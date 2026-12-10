@@ -172,18 +172,29 @@ that closes it. Sizes are the Rust non-test lines it covers.
     Responses, Google and Vertex (with the context cache), Bedrock (Connect
     protocol), Mistral, the Responses compaction endpoint, xAI and Copilot
     request variants beyond the headers Anthropic already sends.
-  - OAuth flows other than Claude: Codex, GitHub Copilot device flow, xAI;
-    `admission` and `billing`; the `pa-models` live catalog transport and
-    refresh (only the compiled fallback catalog is ported).
+  - OAuth flows other than Claude and the models.json `oauth` descriptor:
+    Codex, GitHub Copilot device flow, xAI; the descriptor credential's
+    refresh on the request path (the sign-in stores it bound to its token
+    endpoint; an expired one is not refreshed yet); `admission` (permits
+    per provider, credential and model, AIMD from outcomes and rate-limit
+    headers, `providerLimits` caps, key rotation); the `pa-models` live
+    catalog transport and refresh (only the compiled fallback catalog is
+    ported).
   - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
     retry a `repetition_loop` once with the nudge; today the error is not
-    retried) and wiring the quota fetchers into a `/usage` view.
-  - The live per-provider tests behind an env flag; the Rust detector's
-    linear-work test (the Janet guard is linear by construction but
-    unmeasured).
-  - `test/test-phase8.janet` leaves a task running after its last test (a
-    leak already in the base); `test/harness.janet`'s `report` now exits
-    explicitly, so the file ends, but the leaked task is still to be found.
+    retried).
+  - The Rust detector's linear-work test (the Janet guard is linear by
+    construction but unmeasured).
+- Done (branch `port/cli-rest`): `billing` (`src/ai/billing.janet`, the
+  classifier's rules and its test; each reply's usage is stamped with its
+  mode, saved as the transcript's `usage.billing`, which the spend history
+  splits by); the quota fetchers reach the TUI's `/usage` page through the
+  daemon's `usage`; live provider tests behind `PRIME_AGENT_LIVE_PROVIDERS`
+  (`test/test-providers-live.janet`, skipped without it); the
+  `test/test-phase8.janet` leak: a crashed kernel left its cell waiting in
+  its thread (the thread, and the process, never ended) and its host call
+  polling for 30 s; the thread now cancels its tasks when it dies and the
+  host cancels the kernel's host calls when it closes or crashes.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
@@ -1216,26 +1227,45 @@ while dragging past its edge.
   owner's process by its start identity) and removes its files; `list`'s
   clients column counts the connections attached to the session; `status`
   shows the daemon's version (from its welcome).
+- Done (branch `port/cli-rest`): `--model` resolved as pa-core's
+  `resolve_cli_model` (`src/ai/resolver.janet`: exact, `provider/id`,
+  fuzzy with aliases before dated ids, the `:<level>` suffix, a custom id
+  for a known `--provider` with its warning, the Rust error texts) and
+  `--models` as the scoped model list (globs, levels; the session picks
+  its model from it and keeps it for the model cycle); `--credential` (a
+  named credential of `auth-accounts.json`, the session pinned to it,
+  OAuth refreshed and written back under the accounts lock);
+  `--session-dir` (and `PRIME_AGENT_SESSION_DIR`), `--daemon-socket` (and
+  `PRIME_AGENT_DAEMON_SOCKET`: the daemon's endpoint files), `--theme`
+  files and `--no-themes`; `--no-session` in the interactive TUI (its own
+  runtime over a scratch store, reached in process,
+  `src/runtime/local_client.janet`); images in `@file` arguments attached
+  to the first prompt (resized past 4.5 MB as the Rust release words it);
+  `--mode json` streams `session_events::agent_event_json`'s events
+  (`src/engine/agent_events.janet`, checked against the Rust fixtures in
+  `test/fixtures/agent_event_json.json`); `login <provider> [--device]`
+  for every models.json provider whose `auth` declares `oauth`
+  (`src/ai/descriptor_oauth.janet`: the browser PKCE sign-in on a loopback
+  callback and the RFC 8628 device flow, the credential bound to the
+  token endpoint and client), the Claude subscription kept for
+  `anthropic`; `/usage` opens the quotas and spend page
+  (`src/tui/usage_view.janet`).
 - Remains: `incident` is refused by name (the Rust classifier,
   `pa_types::incident` and `pa-cli/src/incident/`, reconstructs a timeline
   from the old supervisor's `logs/agent.jsonl` messages; the Janet daemon
-  writes no such log, so a port needs the daemon's log first); the flags
-  `--daemon-socket`, `--credential`, `--models`, `--session-dir`,
-  `--theme`, `--no-themes` are accepted by the parser and refused by name
-  with what to use instead; `--no-session` in the interactive TUI (print
-  and json runs only); images in `@file` arguments are named but not
-  attached; the json mode streams the Janet daemon's event payloads, not
-  `session_events::agent_event_json`'s; `config` draws in the Janet
+  writes no such log, so a port needs the daemon's log first);
+  `--daemon-socket` reaches the launch's daemon only (`status`, `list`,
+  `shutdown` and the other daemon commands use the default endpoint);
+  `config` draws in the Janet
   picker's style rather than pa-tui's menu-panel grammar, takes no mouse
   and does not list built-in skills (this build discovers none as
   packages); `session export` reads a transcript without the Rust
   session manager's repair and version migration, and its data carries no
   system prompt, tools or pre-rendered tool HTML (as the Rust CLI's file
-  export); sign-in for providers other than Anthropic; `--model` is
-  matched exactly against the catalog, not by pa-core's
-  `resolve_cli_model` (patterns, a `:<level>` suffix, a custom model id for
-  a known `--provider` with its warning): an unknown one is the run's
-  error.
+  export); `login` sends no `agent provider oauth login` telemetry event
+  and opens a browser only where a display is set; the `/usage` page has
+  the overview only (no details view, local reset clock or request
+  pacing rows).
 - Review (branch `port/w11-cli-review`): a print run whose `--resume`,
   `--fork` or model cannot be opened reports one `Error:` line (it printed
   a stack trace); a `--no-session` run records no workspace checkpoints
