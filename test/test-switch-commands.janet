@@ -5,6 +5,7 @@
 (import ../src/ai/models :as models)
 (import ../src/std/json :as json)
 (import ../src/runtime/bus :as bus)
+(import ../src/session :as session)
 (import ../src/ai/providers/openai-responses :as responses)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-switch-" (os/time) (math/floor (* 1e6 (os/clock)))))
@@ -81,6 +82,14 @@
   (is= ["default" "default"] [(models/clamp-service-tier (models/find-model "claude-sonnet-5-5") "flex")
                               (models/clamp-service-tier nil "priority")])
   (throws (call rt "session.set_service_tier" {:id "t1" :serviceTier "fastest"}) "set_service_tier requires a serviceTier")
+  # The preference is a transcript row: reopened, the session keeps it over
+  # a settings default changed since.
+  (is= ["service_tier_change" "priority"]
+       (let [r (find |(= ($ :type) "service_tier_change") (session/transcript-rows (rt :store) "t1"))] [(r :type) (r :serviceTier)]))
+  (runtime/stop-session rt "t1")
+  (spit (string dir "/settings.json") (json/encode {:defaultServiceTier "flex"}))
+  (runtime/open-session rt "t1" {:env {"OPENAI_API_KEY" "k"}})
+  (is= "priority" (get-in rt [:sessions "t1" :session :service-tier]))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

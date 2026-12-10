@@ -48,6 +48,7 @@
 #     global file (the session's next turn or the next daemon reads it)
 
 (import ../settings :as settings)
+(import ../session :as session)
 (import ../switches :as switches)
 (import ../auth :as auth)
 (import ../ai/models :as models)
@@ -126,8 +127,13 @@
   (def model (models/find-model (s :model-id)))
   (def preference (s :service-tier))
   (put s :service-tier tier)
-  (when (and (not= preference tier) (models/supports-service-tier model tier))
-    (settings/set-global (settings/open (rt :dir) :cwd ((s :scope) :cwd)) "defaultServiceTier" tier))
+  (unless (= preference tier)
+    # The transcript keeps the requested tier (not the clamped one), so a
+    # rebuild or a reopen keeps it (session/open reads the newest row).
+    (array/push (s :custom-entries) {:row {:type "service_tier_change" :serviceTier tier}})
+    (session/save-new-messages (rt :store) s)
+    (when (models/supports-service-tier model tier)
+      (settings/set-global (settings/open (rt :dir) :cwd ((s :scope) :cwd)) "defaultServiceTier" tier)))
   (tier-moved rt id (models/clamp-service-tier model preference) (models/clamp-service-tier model tier))
   nil)
 

@@ -110,7 +110,8 @@
   (put s :saved (length msgs))
   # The engine's state rows: each context edit, and the goal's state when it
   # changed, as custom entries the model's context never holds; an entry
-  # with :content is a display-only notice row the user reads.
+  # with :content is a display-only notice row the user reads, one with
+  # :row a row of its own type (a `service_tier_change`).
   (def owed (array/slice (get s :custom-entries [])))
   (when-let [entries (s :custom-entries)] (array/clear entries))
   (when-let [g (s :goal)]
@@ -121,7 +122,9 @@
   (each e owed
     (def id (transcript/new-entry-id (s :entry-ids)))
     (def at (transcript/iso-time (transcript/now-ms)))
-    (append-line store (s :id) (transcript/line (if (e :content)
+    (append-line store (s :id) (transcript/line (cond
+                                                  (e :row) (merge (e :row) {:id id :parentId (s :leaf) :timestamp at})
+                                                  (e :content)
                                                   {:type "custom_message" :id id :parentId (s :leaf) :timestamp at
                                                    :customType (e :customType) :content (e :content) :display true}
                                                   {:type "custom" :id id :parentId (s :leaf) :timestamp at
@@ -507,11 +510,14 @@
   (def rows (transcript-rows store id))
   (def history (take-up-branch s rows (transcript/leaf rows)))
   # The branch's context edits and its last goal state carry over a revival.
+  # So does its service tier preference: the newest `service_tier_change`
+  # row (an explicit null is no preference), over the settings' default.
   (each r (transcript/branch rows (s :leaf))
-    (when (= (r :type) "custom")
-      (cond
-        (= (r :customType) context-edits/custom-type) (context-edits/adopt (s :context-edits) (get r :data {}))
-        (= (r :customType) goals/custom-type) (goals/adopt (s :goal) (get r :data {})))))
+    (cond
+      (= (r :type) "service_tier_change") (put s :service-tier (unless (= :null (r :serviceTier)) (r :serviceTier)))
+      (not= (r :type) "custom") nil
+      (= (r :customType) context-edits/custom-type) (context-edits/adopt (s :context-edits) (get r :data {}))
+      (= (r :customType) goals/custom-type) (goals/adopt (s :goal) (get r :data {}))))
   (put s :goal-saved (goals/persisted (s :goal)))
   # What the last compaction carried, for the next one to merge.
   (when-let [c (last (filter |(= ($ :type) "compaction") (transcript/branch rows (s :leaf))))]
