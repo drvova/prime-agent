@@ -130,8 +130,11 @@
                      (feed))))))
   (def code (deadline/within 30 (fn [] (os/proc-wait p))))
   (def exit (- (os/clock :monotonic) t0))
+  # A read cut off by its deadline says so: a launch slower than it (under
+  # load) is not a run that exited without its output.
   (unless (= (length marks) (length needles))
-    (errorf "%j printed %j of %j (exit %v): %s" args (string seen) needles code (string (ev/read (p :err) :all))))
+    (errorf "%j printed %j of %j (%s, exit %v): %s" args (string seen) needles
+            (if (= found :timed-out) "read timed out after 30 s" "output ended") code (string (ev/read (p :err) :all))))
   {:marks marks :exit exit :code code})
 
 (def quiet-env {"DO_NOT_TRACK" "1"})
