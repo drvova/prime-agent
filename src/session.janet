@@ -295,14 +295,16 @@
   (def card (project-card/load (project-card/card (rec :cwd) (opts :dir))))
   (project-card/refresh card (get (get opts :env {}) "HOME"))
   (def mcp-docs (conf :mcpPromptDocs))
-  # The reuse ledger hears what this session does with the harness entries;
-  # every entry is offered to it (its prompt, digest or kernel carries it).
+  # The reuse ledger hears what this session does with the harness entries:
+  # the skills its kernel loads and the prompt notes its system prompt
+  # carries are offered now, the memories and refinements a delivered digest
+  # lists when it is delivered (src/engine/turn.janet).
   (defn note-reuse [event keys]
     (if (= event :forget)
       (reuse/forget store keys)
       (reuse/record store event keys id (rec :cwd))))
   (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
-  (note-reuse :offered (log/keys-with-prefix store "harness/"))
+  (note-reuse :offered [;(log/keys-with-prefix store "harness/skill/") ;(log/keys-with-prefix store "harness/prompt/")])
   # The disk skills the prompt lists are offered too, and marked with what
   # the ledger knows of them; a shipped skill is not tracked.
   (def tracked-skills (filter |(and (not ($ :disable-model-invocation)) (not= "builtin" ($ :source))) (res :skills)))
