@@ -2,6 +2,10 @@
 (use ./harness)
 (import ../src/project_card :as project-card)
 (import ../src/spill :as spill)
+(import ../src/std/json :as json)
+(import ../src/log :as log)
+(import ../src/session :as session)
+(import ../src/reuse :as reuse)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-card-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -78,6 +82,30 @@
   (is (string/find "- Build: `cargo build`" (project-card/render (project-card/load (project-card/card repo agent) 5))))
   (def home-agent (fresh))
   (is= nil (project-card/refresh (project-card/card repo home-agent) repo)))
+
+(deftest a-sessions-cells-feed-the-card-and-the-reuse-ledger
+  # A cell's build command teaches the project card; its read of a tracked
+  # skill's SKILL.md is a use of that skill, its write of a new one under a
+  # skills/ directory the skill's creation.
+  (def project (fresh))
+  (def agent (fresh))
+  (write agent "skills/review/SKILL.md" "---\nname: review\ndescription: Review a change.\n---\nRead the diff.\n")
+  (def st (log/open (string agent "/agent.wal")))
+  (def s (session/open st "s" {:dir agent :create true :cwd project :model "faux"
+                              :script @[{:code (string/format "(bash \"make --version\") (fs-read %j) (fs-write \"skills/fresh/SKILL.md\" \"x\")"
+                                                              (string agent "/skills/review/SKILL.md"))}
+                                        {:text "Done."}]}))
+  (session/turn st s "go")
+  (session/close s)
+  (defn learned [] (try (get-in (json/decode (slurp (project-card/store-path agent project))) [:commands (keyword "make --version")])
+                     ([_] nil)))
+  (def deadline (+ (os/clock :monotonic) 30))
+  (while (not (and (learned) (reuse/record-of st "skill/fresh") (pos? (get (reuse/record-of st "skill/review") :uses 0))))
+    (when (> (os/clock :monotonic) deadline) (error "the cell's notices never reached the card and the ledger"))
+    (ev/sleep 0.01))
+  (is= [1 1 "s"] [(learned) ((reuse/record-of st "skill/review") :uses)
+                  (get-in (reuse/record-of st "skill/fresh") [:created :session])])
+  (log/close st))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

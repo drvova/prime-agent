@@ -78,6 +78,9 @@
             :persistent-home (msg :persistent-home) :shell (msg :shell)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
+            # What the session's host keeps beside the turn (a command a
+            # cell ran, a file it read or wrote): sent, never waited on.
+            :notice (fn [name payload] (ev/give out-ch {:op :notice :notice name :payload payload}))
             :policy (fn [call] ((gates (if (= (current-trust K) :untrusted) :untrusted :owner)) call))})
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
@@ -198,14 +201,14 @@
   host calls, :output-store (the host answers "output.keep" with a spill
   handle), :orphan-journal (where its commands' programs are journaled),
   :persistent-home (where its persistent shells are recorded), :shell (which
-  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
+  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts), :on-notice (fn [name payload], its tools' notices: "bash.command" {:command}, "fs.read" and "fs.write" {:path}) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
   (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :open true
            :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)
-           :before-cell (opts :before-cell)})
+           :on-notice (opts :on-notice) :before-cell (opts :before-cell)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
               :native-dir (natives/native-dir) :scope (table/to-struct (put (merge scope) :log nil))
@@ -227,6 +230,7 @@
                              (ev/give ch m))
                     :log ((k :log) (m :level) (m :text) (m :data))
                     :fact (when-let [f (k :on-fact)] (f (m :fact) (m :props)))
+                    :notice (when-let [f (k :on-notice)] (f (m :notice) (m :payload)))
                     :host (ev/go (fn []
                                    (def handler (or (k :host-handler)
                                                     (fn [call _] (errorf "no host handler for %s" call))))

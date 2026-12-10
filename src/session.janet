@@ -328,6 +328,24 @@
                    :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
                    :auto-refine (conf :autoRefine)
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   # What the kernel's tools did, heard beside the turn: the
+                   # project card learns its commands; the reuse ledger a read
+                   # of a tracked skill's file (a use) and a new skill's
+                   # SKILL.md under a skills/ directory (its creation).
+                   :on-notice (fn [name payload]
+                                (case name
+                                  "bash.command" (project-card/learn card (payload :command))
+                                  "fs.read" (let [path (payload :path)
+                                                  real (or (try (os/realpath path) ([_] nil)) path)
+                                                  used (filter |(index-of ($ :file) [path real]) tracked-skills)]
+                                              (unless (empty? used)
+                                                (ev/spawn (note-reuse :used (map |(string "skill/" ($ :name)) used)))))
+                                  "fs.write" (let [parts (string/split "/" (payload :path))]
+                                               (when (and (>= (length parts) 3) (= "SKILL.md" (last parts))
+                                                          (= "skills" (get parts (- (length parts) 3))))
+                                                 (ev/spawn (note-reuse :created-if-unknown
+                                                                       [(string "skill/" (get parts (- (length parts) 2)))]))))
+                                  nil))
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
                    :read-cost-limits |(settings/cost-limits (opts :dir)) :day-ledger (opts :day-ledger)
