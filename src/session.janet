@@ -386,6 +386,7 @@
                    :compact-reserve-tokens (get-in conf [:compaction :reserveTokens])
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
+                   :cache-warming (conf :cacheWarming) :cache-retention (conf :cacheRetention)
                    :images-max-in-context (get-in conf [:images :maxInContext])
                    :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
                    :model-allowlist (conf :model-allowlist)

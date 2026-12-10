@@ -29,6 +29,7 @@
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
 (import ../ai/admission :as admission)
+(import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ./mcp_commands :as mcp-commands)
@@ -190,6 +191,9 @@
                                           # The running task's metrics (telemetry/run_metrics).
                                           (when-let [m (get-in rt [:sessions id :run-meter])]
                                             (run-metrics/note m e (os/clock :monotonic)))
+                                          # The cache seam's counters, beside the runs (a warmer refreshes between them).
+                                          (when-let [t (get-in rt [:sessions id :run-totals])]
+                                            (cache-warming/fold t e))
                                           # A scripted reply was read: what is left is kept.
                                           (when (and script (= (e :type) :model-request))
                                             (log/put-key store (string "faux/" id) script))

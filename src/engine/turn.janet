@@ -26,6 +26,7 @@
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
 (import ./stalled-reply :as stalled-reply)
+(import ./cache-warming :as cache-warming)
 (import ../autonomous :as autonomous)
 (import ./auto_refine :as auto-refine)
 (import ../refinement :as refinement)
@@ -122,12 +123,22 @@
              (def partial @"")
              (var partial-calls 0)
              (def requested (os/clock :monotonic))
-             (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
+             # The cache seam (engine/cache-warming): this request takes the
+             # armed warmer down, and once it settles may arm the next.
+             (def warmer (s :cache-warmer))
+             (def generation (cache-warming/begin-request warmer))
+             (var ttl nil)
+             (def sent (cache-warming/hinted warmer (target :env)
+                                             (merge request {:messages view
+                                                             :on-payload |(set ttl (cache-warming/warm-shape $))})))
+             (def warm-start ((warmer :clock)))
+             (def [ok r] (protect (providers/stream-turn target sent
                                                          (fn [e]
                                                            (case (e :type)
                                                              :text (buffer/push partial (e :delta))
                                                              :call (++ partial-calls))
                                                            ((s :on-event) e)))))
+             (when ok (cache-warming/settle warmer generation target sent ttl r warm-start))
              (cond
                ok (let [spent (models/cost (target :model) (r :usage))]
                     (cost/record (s :meter) spent)
