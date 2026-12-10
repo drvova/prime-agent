@@ -127,7 +127,8 @@
                          (get m :calls []))]
          :provider (get m :provider "janet") :model (get m :model "unknown")
          :usage {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)
-                 :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}}
+                 :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}
+                 :billing (usage :billing)}
          :stopReason (if (empty? (get m :calls [])) "stop" "toolUse")
          :timestamp ms})
       :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
