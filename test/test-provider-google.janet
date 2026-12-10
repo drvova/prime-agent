@@ -74,11 +74,14 @@
                  {:thought true :text "More."}
                  {:thought true :thoughtSignature "c2lnRQ==" :text "Signed."}
                  {:text "First." :thoughtSignature "c2lnQQ=="}
-                 {:functionCall {:name "eval" :args {:code "(+ 1 2)"}} :thoughtSignature "c2lnQg=="}]}]
+                 {:functionCall {:name "eval" :args {:code "(+ 1 2)"}} :thoughtSignature "c2lnQg=="}]}
+        # A call no result answered gets the failed synthetic one, as transform_messages adds it.
+        {:role "user" :parts [{:functionResponse {:name "eval" :response {:error "No result provided"}}}]}]
        (google/convert-messages [(r :message)] model))
   # Another model gets the thinking as text and no signature.
   (is= [{:role "model" :parts [{:text "Plan.\n\nMore.\n\nSigned.\n\nFirst."}
-                               {:functionCall {:name "eval" :args {:code "(+ 1 2)"}}}]}]
+                               {:functionCall {:name "eval" :args {:code "(+ 1 2)"}}}]}
+        {:role "user" :parts [{:functionResponse {:name "eval" :response {:error "No result provided"}}}]}]
        (google/convert-messages [(r :message)] (gemini "gemini-2.5-pro")))
   (is (string/has-prefix? "eval_" call-id)))
 
@@ -96,7 +99,8 @@
        (google/convert-messages [{:role :tool :id "a" :text "" :images [img]}] (merge model {:id "gemini-2.5-pro"}))))
 
 (deftest claude-on-vertex-gets-sanitized-call-ids
-  (is= [{:role "model" :parts [{:functionCall {:name "eval" :args {:code "1"} :id "call_1_item_2"}}]}]
+  (is= [{:role "model" :parts [{:functionCall {:name "eval" :args {:code "1"} :id "call_1_item_2"}}]}
+        {:role "user" :parts [{:functionResponse {:id "call_1_item_2" :name "eval" :response {:error "No result provided"}}}]}]
        (google/convert-messages [{:role :assistant :text "" :calls [{:id "call_1|item/2" :code "1"}]}]
                                 (gemini "claude-sonnet-4" {:provider :google-vertex :api "google-vertex"}))))
 
