@@ -82,7 +82,8 @@
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
                        :before-cell (extra :before-cell)
                        :child-extra (fam :child-extra)
-                       :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {}))
+                       :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {})
+                                      (if (p :domains) {:domains (p :domains)} {}))
                        :tool-modules (p :tool-modules) :host-handler handler
                        :max-steps (p :max-turns) :parent-meter (fam :meter) :auth-file (fam :auth-file)
                        :shell (fam :shell) :on-family (fam :on-family)
@@ -144,19 +145,24 @@
 (def-tool rlm-spawn
   ```Run a sub-agent on `task` and return its final answer. :agent takes a
   def-agent value (its prompt, model, reach and turn limit apply); :reach is
-  :full, :read-only, :web or :worktree; :model a catalog id. With
-  :background true it returns the child's id at once: follow it with
-  agent-list, agent-wait, agent-cancel, agent-send and agent-receive.```
+  :full, :read-only, :web or :worktree; :domains (a :web worker's only)
+  the hosts, with their subdomains, its web reads may reach (any when
+  none); :model a catalog id. With :background true it returns the child's
+  id at once: follow it with agent-list, agent-wait, agent-cancel,
+  agent-send and agent-receive.```
   {:effect :spawn}
   [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
+   domains [:maybe [:array :string]]
    max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]]
   (when (and agent (not= (get agent :kind) :agent)) (error "rlm-spawn: :agent must be a def-agent value"))
   (def config (if agent (agent :config) {}))
+  (def reach (or reach (config :reach) :full))
+  (when (and domains (not= reach :web)) (error "rlm-spawn: :domains is a :web worker's"))
   ((ctx :host-call) "agent.spawn"
     {:task (if agent ((agent :prompt) task) task)
      :depth (inc (get ctx :depth 0))
      :model (or model (config :model) (ctx :model) "faux")
-     :reach (or reach (config :reach) :full)
+     :reach reach :domains domains
      :max-turns (or max-turns (config :max-turns) 30)
      :name (or name (get agent :name))
      :background background

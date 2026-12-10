@@ -46,6 +46,20 @@
     (is= "\"child read: secret plan\"" (get-in s [:messages 2 :text]))
     (is (not (os/stat (string tmp "/x"))) "the read-only child wrote a file")))
 
+(deftest rlm-spawn-limits-a-web-worker-to-its-domains
+  (def child [{:code `(try (web-read "https://other.test/page") ([e] (string e)))`} {:text "read nothing"}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
+            :script @[{:code `(rlm-spawn "look it up" :reach :web :domains ["example.com"])`}
+                      {:code `(rlm-spawn "read" :reach :read-only :domains ["example.com"])`}
+                      {:text "ok"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "go")
+    # The child's read off its domains was refused.
+    (def result (get-in (first (values (get-in s [:family :children]))) [:session :messages 2 :text]))
+    (is (string/find "refused for a read-only worker: (web-read" result) result)
+    (is (string/find ":domains is a :web worker's" (get-in s [:messages 4 :text])) (get-in s [:messages 4 :text]))))
+
 (deftest a-background-child-talks-with-its-parent
   (def child [{:code `(agent-send "started" :progress true)
                       (def m (agent-receive :timeout 5))
