@@ -121,4 +121,12 @@
   (is= ["worker 5b1d3aeb91ee" (length payload)] [(get-in s [:notice :subject]) (s :offset)]))
 
 (os/execute ["rm" "-rf" tmp] :p)
+(import ../src/tui/update_command :as update-command)
+
+(deftest an-update-run-captures-its-output-and-leaves-no-descriptor-open
+  (defn open-fds [] (length (os/dir "/proc/self/fd")))
+  (def before (open-fds))
+  (is= [0 "out\n" "err\n"] (update-command/run ["sh" "-c" "echo out; echo err >&2"] {"PATH" (os/getenv "PATH")}))
+  (is= before (open-fds)))
+
 (report)

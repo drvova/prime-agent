@@ -54,10 +54,11 @@
   [exit-code stdout stderr], the child's output captured so nothing reaches
   the frame.```
   [command env]
-  (def p (os/spawn command :pe (merge env {self-update/interactive-env "1" :in (os/open "/dev/null" :r)
-                                           :out :pipe :err :pipe})))
-  (def [out err] (ev/gather (ev/read (p :out) :all) (ev/read (p :err) :all)))
-  [(os/proc-wait p) (string (or out "")) (string (or err ""))])
+  (with [null (os/open "/dev/null" :r)]
+    (with [p (os/spawn command :pe (merge env {self-update/interactive-env "1" :in null :out :pipe :err :pipe}))
+           os/proc-close]
+      (def [out err] (ev/gather (ev/read (p :out) :all) (ev/read (p :err) :all)))
+      [(os/proc-wait p) (string (or out "")) (string (or err ""))])))
 
 (defn outcome
   ```The row an update's [code out err] lands as: [text role]. Exit 0 names
