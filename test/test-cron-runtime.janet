@@ -8,6 +8,8 @@
 (import ../src/cron/store :as store)
 (import ../src/cron/scheduler :as scheduler)
 (import ../src/runtime/bus :as bus)
+(import ../src/session :as session)
+(import ../src/transcript :as transcript)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cron-rt-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -50,6 +52,30 @@
   (until 30 "the job to run" |(= "completed" ((first (store/read-jobs (sch :store))) :status)))
   (is= 1 (said rt "s1" "scheduled ping"))
   (is= 1 ((first (store/read-jobs (sch :store))) :runCount))
+  (stop rt))
+
+(deftest a-session-replaced-by-a-fork-keeps-its-scheduled-jobs
+  # replace.rs: a fork_entry's session goes on under its id, and its armed
+  # job fires there, never in the archive of its old transcript.
+  (def dir (fresh-dir "fork"))
+  (def clock @[(jobs/now-ms)])
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt :clock (fn [] (clock 0))))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                  :script @[{:code `(event-define "nightly" :kind "schedule" :prompt "scheduled ping" :timer {:at "in 10m"})`}
+                                            {:text "armed"} {:text "pong"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "s1" "arm it") :id) 30) :status))
+  (runtime/prompt rt "s1" "second")
+  (def second (until 30 "the second turn"
+                     |(find |(= (transcript/content-text (get-in $ [:message :content])) "second") (session/transcript-rows (rt :store) "s1"))))
+  (until 30 "the second turn to settle" |(nil? (get-in rt [:sessions "s1" :lane :running])))
+  (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil))
+                       {:id 1 :method "session.fork_entry" :params {:id "s1" :entryId (second :id) :position "before"}}))
+  (is= "second" (get-in r [:result :selectedText]))
+  (put clock 0 (+ (clock 0) 600001))
+  (scheduler/wake (sch :scheduler))
+  (until 30 "the job to run" |(= "completed" ((first (store/read-jobs (sch :store))) :status)))
+  (is= [1 "s1"] [(said rt "s1" "scheduled ping") ((first (store/read-jobs (sch :store))) :activeSessionId)])
   (stop rt))
 
 (deftest a-restart-fires-a-due-job-exactly-once
