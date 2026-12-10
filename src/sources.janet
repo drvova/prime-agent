@@ -17,6 +17,7 @@
 
 (import ./std/http :as http)
 (import ./schedule :as schedule)
+(import ./ai/oauth :as oauth)
 
 (def timer-min-interval-ms "The shortest interval a timer takes." 1000)
 
@@ -121,9 +122,16 @@
 
 (defn start-webhook
   ```Listen on 127.0.0.1:`port` (0 picks one) for POSTs to `route` carrying
-  `Authorization: Bearer <token>`; emit {:source :body :headers}. Returns
-  {:port n :stop f}. Every event it emits is untrusted input.```
-  [name route token emit &named port body-limit]
+  `Authorization: Bearer <token>` (when `token` is set) and `X-Signature-256:
+  sha256=<hex HMAC-SHA256 of the body>` (when :hmac-secret is set): every
+  secret given must pass, and at least one is. Emits {:source :body
+  :headers}. Returns {:port n :stop f}. Every event it emits is untrusted
+  input.```
+  [name route token emit &named port body-limit hmac-secret]
+  (unless (or token hmac-secret) (errorf "webhook %v: needs a token, an HMAC secret, or both" name))
+  (defn signed? [req]
+    (same-text? (get-in req [:headers "x-signature-256"] "")
+                (string "sha256=" (string/join (map |(string/format "%02x" $) (oauth/hmac-sha256 hmac-secret (string (or (req :body) ""))))))))
   (def server
     (http/serve "127.0.0.1" (or port 0)
                 (fn [req]
@@ -131,7 +139,8 @@
                   (cond
                     (not= (first (string/split "?" (req :target))) route) {:status 404 :body "not found"}
                     (not= (req :method) "POST") {:status 405 :body "POST only"}
-                    (not (same-text? auth (string "Bearer " token))) {:status 401 :body "unauthorized"}
+                    (and token (not (same-text? auth (string "Bearer " token)))) {:status 401 :body "unauthorized"}
+                    (and hmac-secret (not (signed? req))) {:status 401 :body "unauthorized"}
                     (do (emit {:source name :kind :webhook :trust :untrusted
                                :body (req :body) :headers (req :headers)})
                       {:status 202 :body "accepted"})))

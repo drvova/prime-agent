@@ -18,12 +18,16 @@
 # the daemon's scheduled jobs (src/runtime/schedules.janet).
 #
 # A webhook source (`:webhook {:path "/ci"}`) listens on loopback only, for
-# POSTs carrying `Authorization: Bearer <token>`. Its token is generated
-# when it is defined, kept in the agent dir's auth.json as the entry
-# `webhook:<name>`, {"type": "webhook_secret", "token"} as pa-runtime's
-# sources/secrets.rs writes it (a shape no provider list reads), and shown once, in the
-# defining call's answer; its record names its port, path, body limit and
-# that entry, never the secret, and removing the source deletes it. Started
+# POSTs carrying `Authorization: Bearer <token>` (its :token) and
+# `X-Signature-256: sha256=<hex HMAC-SHA256 of the body>` (its
+# :hmac-secret), every secret given checked. Given neither, a token is
+# generated when it is defined and shown once, in the defining call's
+# answer. The secrets are kept in the agent dir's auth.json as the entry
+# `webhook:<name>`, {"type": "webhook_secret", "token", "hmacSecret"} as
+# pa-runtime's sources/secrets.rs writes it (a shape no provider list
+# reads); its record names its port, path, body limit, the secrets it checks
+# (:auth) and that entry, never a secret, and removing the source deletes
+# it. Started
 # again it takes its own port when free and records a new one otherwise.
 # Every event it publishes is untrusted: the turn it starts runs behind the
 # trust gate, its prompt wrapped as an <untrusted-event>. A runtime that
@@ -178,10 +182,14 @@
   new one, recorded. Returns its stop function.```
   [reg rec]
   (def hook (rec :webhook))
-  (def token (get-in (auth/load (auth/auth-path (reg :dir))) [(secret-entry (rec :name)) "token"]))
-  (unless token (errorf "the webhook %s has no token in auth.json (define it again)" (rec :name)))
+  (def entry (get (auth/load (auth/auth-path (reg :dir))) (secret-entry (rec :name)) {}))
+  (def token (get entry "token"))
+  (def hmac-secret (get entry "hmacSecret"))
+  (unless (or token hmac-secret)
+    (errorf "the webhook %s has no token or HMAC key in auth.json (define it again)" (rec :name)))
   (def emit |(fire reg (rec :name) (webhook-payload ($ :body)) nil :untrusted))
-  (defn listen [port] (sources/start-webhook (rec :name) (hook :path) token emit :port port :body-limit (hook :body-limit)))
+  (defn listen [port] (sources/start-webhook (rec :name) (hook :path) token emit :port port :body-limit (hook :body-limit)
+                                             :hmac-secret hmac-secret))
   # Janet's listener sets SO_REUSEPORT, so a port another listener holds
   # would be shared: one that answers a connect is taken.
   (defn taken? [port] (try (do (:close (net/connect "127.0.0.1" (string port))) true) ([_] false)))
@@ -251,14 +259,24 @@
               (def full (types/scope-path scope (w :path)))
               (unless (os/stat full) (errorf ":watch path %s does not exist" (w :path)))
               full))
-  (def hook (when-let [w (p :webhook)]
-              (unless (and (dictionary? w) (string? (w :path)) (string/has-prefix? "/" (w :path)))
-                (error ":webhook is {:path \"/route\"}, a path starting with /"))
-              {:path (w :path) :body-limit webhook-body-limit :auth ["token"] :secret (secret-entry name)}))
-  # The token is generated here and shown once, in this call's answer.
-  (def token (when hook (string/join (map |(string/format "%02x" $) (os/cryptorand 24)))))
-  (when token
-    (auth/set-credential (auth/auth-path (reg :dir)) (secret-entry name) {:type "webhook_secret" :token token}))
+  (def w (p :webhook))
+  (when w
+    (unless (and (dictionary? w) (string? (w :path)) (string/has-prefix? "/" (w :path)))
+      (error ":webhook is {:path \"/route\"}, a path starting with /"))
+    (each k [:token :hmac-secret]
+      (unless (or (nil? (w k)) (and (string? (w k)) (not (empty? (w k)))))
+        (errorf ":webhook's :%s is a non-empty string" k))))
+  # Without a token or an HMAC key a token is generated here, and shown
+  # once, in this call's answer.
+  (def generated (when (and w (nil? (w :token)) (nil? (w :hmac-secret)))
+                   (string/join (map |(string/format "%02x" $) (os/cryptorand 24)))))
+  (def token (when w (or (w :token) generated)))
+  (def hook (when w
+              {:path (w :path) :body-limit webhook-body-limit :secret (secret-entry name)
+               :auth (filter truthy? [(when token "token") (when (w :hmac-secret) "hmac-secret")])}))
+  (when w
+    (auth/set-credential (auth/auth-path (reg :dir)) (secret-entry name)
+                         {:type "webhook_secret" :token token :hmacSecret (w :hmac-secret)}))
   (def rec (table/to-struct
              @{:name name :description (or (p :description) (get old :description) "")
                :schema (p :schema) :owner sid :defined-at (get old :defined-at (now-ms))
@@ -268,7 +286,7 @@
   (save-source reg rec)
   (start-source reg rec)
   (def started (get-in reg [:sources name]))
-  (if token (merge started {:token token}) started))
+  (if generated (merge started {:token generated}) started))
 
 (defn- define-subscription [reg sid p]
   (def src (or (get-in reg [:sources (p :name)]) (errorf "no source %s: define it first" (p :name))))
@@ -361,9 +379,11 @@
   "2026-12-01T09:00"}, UTC), publishing {:scheduled-for :fired-at}; or a
   watch, :watch {:path "src"}, publishing {:changed :removed} as files
   change; or a webhook, :webhook {:path "/ci"}, listening on loopback for
-  POSTs with `Authorization: Bearer <token>`, publishing the JSON body
-  (else {:body text}); its events are untrusted, so the turns they start
-  are too. Returns the source's record (a webhook's :url, and its :token,
+  POSTs with `Authorization: Bearer <token>` (:token) and `X-Signature-256:
+  sha256=<hex HMAC-SHA256 of the body>` (:hmac-secret), each given one
+  checked, publishing the JSON body (else {:body text}); its events are
+  untrusted, so the turns they start are too. Returns the source's record
+  (a webhook's :url, and, with neither secret given, the generated :token,
   shown only here); removing it removes every subscription to it.
   "subscription": subscribes this session to the source `name`: each
   matching event starts a turn reading "[agent-message from event <name>]",

@@ -6,6 +6,7 @@
 (use ./daemon_bed)
 (import ../src/std/http :as http)
 (import ../src/auth :as auth)
+(import ../src/ai/oauth :as oauth)
 
 (defn post [url authorization body]
   ((http/request "POST" url {:headers (merge {"Content-Type" "application/json"}
@@ -44,6 +45,33 @@
              (string/find "green" ((first delivered) :text))))
     (is (find |(string/find "refused for an untrusted turn" (get $ :text "")) rows))
     (is (not (os/stat (string work "/ran"))))))
+
+(deftest a-webhook-with-an-hmac-key-takes-only-a-signed-body
+  (with-daemon [c call dir "hmac"]
+    (def work (fresh-dir "hmac-work"))
+    (def define `[(event-define "signed" :webhook {:path "/gh" :hmac-secret "k3y"})
+                  (event-define "signed" :kind "subscription" :prompt "Read the event.")]`)
+    (def {:id sid} (call "session.create" {:cwd work :model "faux"
+                                           :script [{:code define} {:text "defined"} {:text "read"}]}))
+    (def t (call "publish" {:topic (string "agent/" sid "/input") :data {:text "define it"}}))
+    (is= "done" ((call "task.wait" {:id (t :task) :timeout 20}) :status))
+    (is= {"type" "webhook_secret" "hmacSecret" "k3y"} (get (auth/load (auth/auth-path dir)) "webhook:signed"))
+    (def src (find |(= ($ :name) "signed") ((call "sources" {}) :sources)))
+    (is= ["hmac-secret"] (get-in src [:webhook :auth]))
+    (def body `{"action":"opened"}`)
+    # The signature GitHub sends: HMAC-SHA256 of the body under the key, in hex.
+    (def signature (string "sha256=" (string/join (map |(string/format "%02x" $) (oauth/hmac-sha256 "k3y" body)))))
+    (defn signed-post [sig]
+      ((http/request "POST" (get-in src [:webhook :url])
+                     {:headers {"Content-Type" "application/json" "X-Signature-256" sig} :body body :timeout 10}) :status))
+    (is= 401 (signed-post "sha256=00"))
+    (is= 202 (signed-post signature))
+    (wait-for |(find |(= ($ :text) "read") (call "session.messages" {:id sid})) "the delivery's turn to end")))
+
+(deftest hmac-sha256-matches-rfc-4231
+  # RFC 4231 test case 2.
+  (is= "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+       (string/join (map |(string/format "%02x" $) (oauth/hmac-sha256 "Jefe" "what do ya want for nothing?")))))
 
 (remove-root)
 (report)

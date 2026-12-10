@@ -61,6 +61,17 @@
       (buffer/push-byte out (int/to-number (band (brushift v shift) 0xff)))))
   (string out))
 
+(defn hmac-sha256
+  "The HMAC-SHA256 (RFC 2104) of `data` under `key`, as 32 raw bytes."
+  [key data]
+  (def k (if (> (length key) 64) (sha256 key) key))
+  (def ipad (buffer/new-filled 64 0x36))
+  (def opad (buffer/new-filled 64 0x5c))
+  (for i 0 (length k)
+    (put ipad i (bxor 0x36 (k i)))
+    (put opad i (bxor 0x5c (k i))))
+  (sha256 (string opad (sha256 (string ipad data)))))
+
 (defn base64url
   "Base64url without padding (RFC 4648 section 5)."
   [data]
