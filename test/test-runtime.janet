@@ -129,6 +129,14 @@
        (map |[($ :role) ($ :text)] (filter |(not (string/has-prefix? "[harness]" (get $ :text ""))) (second :seen))))
   (runtime/shutdown rt))
 
+(deftest a-compaction-on-a-parked-lane-is-refused-at-once
+  # queue.rs: a parked queue holds every task, so a compaction would wait for a resume.
+  (def rt (runtime/make-runtime (fresh-dir "compact-parked")))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux" :script @[{:text "hi"}]})
+  (runtime/abort rt "p1")
+  (throws (runtime/compact rt "p1") "session p1's queue is parked: resume it before compacting")
+  (runtime/shutdown rt))
+
 (deftest one-daemon-per-agent-dir
   (def dir (fresh-dir "d2"))
   (def d (daemon/start dir))

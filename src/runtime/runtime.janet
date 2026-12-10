@@ -457,9 +457,12 @@
 (defn compact
   ```Compact a session's conversation (see agent/compact) as a task in its
   lane, after the running turn: {:replaced :kept}, {:replaced 0} when there
-  was nothing to cut.```
+  was nothing to cut. A parked lane is refused: it would hold the
+  compaction until a resume.```
   [rt id &opt focus]
-  (def t (wait-task rt ((lanes/submit ((entry-of rt id) :lane) "compact" focus) :id)))
+  (def lane ((entry-of rt id) :lane))
+  (when (lane :parked) (errorf "session %s's queue is parked: resume it before compacting" id))
+  (def t (wait-task rt ((lanes/submit lane "compact" focus) :id)))
   (if (= (t :status) "done") (t :result) (errorf "compaction %s: %s" (t :status) (get t :error ""))))
 
 (defn autonomous-command
