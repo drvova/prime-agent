@@ -148,7 +148,12 @@
       (if (req :bad)
         (send {:id nil :error (string "bad request: " (req :bad))})
         (ev/go (fn []
-                 (send (or (and on-request (on-request conn req)) (dispatch rt conn req))))
+                 (def resp (or (and on-request (on-request conn req)) (dispatch rt conn req)))
+                 # A daemon's failed command is a line of its diagnostic log
+                 # (the incident timeline's, src/incident/classify.janet).
+                 (when-let [note (rt :note) err (get resp :error)]
+                   (note "warn" (string "Supervisor command " (req :method) " failed: Error: " err)))
+                 (send resp))
                nil (ev/chan 1)))))
   (close-conn rt conn))
 

@@ -276,7 +276,8 @@
       (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
                                               :timestamp (transcript/iso-time (result :timestamp)) :message result}))
       (set parent entry-id)))
-  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)))
+  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)
+                               :log (opts :log)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)

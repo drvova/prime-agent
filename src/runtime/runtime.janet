@@ -10,6 +10,7 @@
 # is held in memory only, never stored.
 
 (import ../log :as log)
+(import ../agent_log :as agent-log)
 (import ../session :as session)
 (import ../catalog :as catalog)
 (import ../revival :as revival)
@@ -80,8 +81,15 @@
   [rt id data]
   (bus/publish (rt :bus) (stream-topic id) data))
 
+(defn- note
+  ```A line in the daemon's diagnostic log (src/agent_log.janet), when the
+  runtime is a daemon's (it sets :note).```
+  [rt level msg]
+  (when-let [f (rt :note)] (f level msg)))
+
 (defn- record-crash [rt id err]
   (def rec {:session id :at (os/time) :error (string err) :kind "kernel"})
+  (note rt "error" (string "Session " id " crashed: " (first (string/split "\n" (string err)))))
   (log/append (rt :store) "crashes" rec)
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
   (publish-stream rt id
@@ -97,11 +105,13 @@
   (try (session/close (entry :session)) ([_] nil))
   (if (> n crash-give-up)
     (do (put entry :failed true)
+      (note rt "error" (string "Session " id " failed after " n " crashes in a row"))
       (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
       (publish-stream rt id {:type "session_failed" :failures n}))
     (do
       (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
       (put entry :session (session/open (rt :store) id (entry :opts)))
+      (note rt "info" (string "Recovered session " id))
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
       (publish-stream rt id {:type "session_recovered" :failures n}))))
 
@@ -127,6 +137,13 @@
     (def counts @{})
     (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
                             :mcp-login-ui (mcp-commands/login-ui rt id)
+                            # A daemon's session logs its warnings and errors to the
+                            # daemon's diagnostic log (src/agent_log.janet).
+                            :log (when (rt :note)
+                                   (fn [level msg data]
+                                     (unless (= level :debug)
+                                       (agent-log/append (rt :dir) (string level) (get data :component "coding-agent.session") msg
+                                                         (merge {:sessionId id} (struct ;(kvs data)))))))
                             # costLimits.perDay reads the agent dir's day from the spend history.
                             :day-ledger (usage-report/day-ledger store)
                             :on-fact |(facts/note counts $0 $1)

@@ -345,6 +345,49 @@
   (is= 1 (with-dyns [:err err] (incident/run ["--json"] dir now {})))
   (is= "Error: Unknown option for incident: --json\nRun \"prime-agent help incident\" for usage.\n" (string err)))
 
+# ------------------------------------------------------------------
+# The writer and the daemon's lines
+
+(import ../src/agent_log :as agent-log)
+(import ../src/runtime/daemon :as daemon)
+
+(deftest the-log-is-private-keeps-its-reserved-keys-and-rotates-past-its-cap
+  (def dir (agent-dir))
+  (def file (agent-log/path dir))
+  (os/rm (string dir "/logs"))
+  (is= nil (agent-log/append dir "warn" "coding-agent.session" "first" {:msg "a field's msg" :pid -1 :kind "x"}))
+  (def rec (entries/parse-log-line (string/trim (slurp file))))
+  (is= ["warn" "coding-agent.session" "first" "x" 8r600]
+       [(rec :level) (rec :component) (rec :msg) (get-in rec [:fields :kind]) (os/stat file :int-permissions)])
+  (is (not= -1 (rec :pid)))
+  # A sparse file past the cap: the next line starts a new log.
+  (os/execute ["truncate" "-s" (string (inc agent-log/max-bytes)) file] :p)
+  (agent-log/append dir "info" "c" "after")
+  (is= [(inc agent-log/max-bytes) "after"]
+       [(os/stat (string file ".old") :size) ((entries/parse-log-line (string/trim (slurp file))) :msg)]))
+
+(deftest the-daemon-logs-its-start-a-refused-start-its-failed-commands-and-its-stop
+  (def dir (agent-dir))
+  (def d (daemon/start dir))
+  (protect (daemon/start dir))
+  (def c (daemon/connect dir))
+  (protect ((c :call) "no.such.method" {}))
+  (def events (c :events))
+  ((c :call) "subscribe" {:topic "system/closing"})
+  ((c :call) "daemon.shutdown" {:reason "update" :estSeconds 7})
+  (var closing nil)
+  (ev/with-deadline 20
+    (while (def f (ev/take events)) (when (= (f :event) "system/closing") (set closing (f :data)))))
+  (is= {:reason "update" :payload {:resume true :updateId "" :estSeconds 7 :sessions []}} closing)
+  (ev/with-deadline 20 (while (not (d :finished)) (ev/sleep 0.01)))
+  (def lines (map entries/parse-log-line (filter |(not (empty? $)) (string/split "\n" (slurp (agent-log/path dir))))))
+  (is= @["coding-agent.daemon-supervisor"] (distinct (map |($ :component) lines)))
+  (is= @[["info" "supervisor-start" "daemon supervisor listening"]
+         ["warn" "supervisor-start" "supervisor startup blocked: another daemon holds the lock"]
+         ["warn" "command-failure" "command no.such.method failed: unknown method no.such.method"]
+         ["info" "supervisor-stop" "daemon stopping (update); 0 active session(s) closed"]]
+       (map |(let [[e] (classify/collect [$] {})] [($ :level) (e :event-class) (e :summary)]) lines)))
+
 (os/execute ["rm" "-rf" tmp] :p)
 
 (report)
