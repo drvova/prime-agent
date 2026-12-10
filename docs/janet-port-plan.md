@@ -1432,9 +1432,11 @@ Remains:
   migration; `--source`; `--archive` for a managed root; the opaque
   build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK`
   knobs; the TUI's `/update`.
-- A first launch reading the Rust agent dir (`~/.prime/agent`): the Janet
-  build keeps `~/.prime-agent`, so an upgrade from a Rust install does not
-  yet carry its sessions over (W5's importer runs on its own store).
+- Open bug seen once in a full `make janet-test` run and not reproduced
+  since (40 parallel print runs, CPU load): a one-turn print run exited 0
+  without printing its answer (`print-run` prints nothing when the settled
+  task's result has no text). The telemetry launch guards' 1 s bounds also
+  fail under CPU load.
 
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
