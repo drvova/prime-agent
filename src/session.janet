@@ -263,20 +263,21 @@
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
+  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)))
   # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
   # left calls without a result: each is answered once, before the session
-  # adopts the transcript.
+  # adopts the transcript (a call that only read files by running it again).
   (when-let [end (opts :interrupted-end)]
     (def rows (transcript-rows store id))
     (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
     (var parent (transcript/leaf rows))
-    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)))
+    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)
+                                                       :rerun (revival/read-only-rerun scope (opts :policy))))
       (def entry-id (transcript/new-entry-id taken))
       (put taken entry-id true)
       (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
                                               :timestamp (transcript/iso-time (result :timestamp)) :message result}))
       (set parent entry-id)))
-  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)
