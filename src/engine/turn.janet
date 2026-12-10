@@ -92,13 +92,15 @@
                                             :text retry/stream-drop-continuation})))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
+             # A failed request's error row is the user's to read, never the model's.
+             (def answered (filter |(not (and (= ($ :role) :assistant) ($ :error))) (s :messages)))
              # Only the newest re-read files row stays in the request view.
-             (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) (s :messages)))
+             (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) answered))
              (def thinned
                (context-thinning/thin (if (> (length files-rows) 1)
                                         (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
-                                                (s :messages))
-                                        (s :messages))
+                                                answered)
+                                        answered)
                                       (get (models/find-model (s :model-id)) :context 0)
                                       (s :thinning) (s :spill-dir)))
              # The images the request's provider takes, newest first.
@@ -341,8 +343,14 @@
           (set final text)
           (set stop :context-unreducible))
         (do
-      (def turn (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
-                                                :thinking (s :thinking-level)}))
+      (def turn (try (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
+                                                     :thinking (s :thinking-level)})
+                  ([err fib]
+                    # A failed request leaves its error as the turn's
+                    # assistant row (an abort leaves none).
+                    (unless (= err "aborted")
+                      (array/push (s :messages) {:role :assistant :text "" :calls [] :error (string err) :model (s :model-id)}))
+                    (propagate err fib))))
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
       (update (s :usage) :output + (get-in turn [:usage :output] 0))
       (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))

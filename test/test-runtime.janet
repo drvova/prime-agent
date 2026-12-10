@@ -115,6 +115,20 @@
     (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (failed :sequence)} failed)
     ((c :close))))
 
+(deftest a-failed-model-call-leaves-an-assistant-error-row-the-model-never-reads
+  (def rt (runtime/make-runtime (fresh-dir "error-row")))
+  (def second @{:text "fine"})
+  (runtime/open-session rt "e1" {:create true :cwd tmp :model "faux" :script @[{:error "provider: boom"} second]})
+  (is= "failed" ((runtime/wait-task rt ((runtime/prompt rt "e1" "first") :id) 10) :status))
+  (def row (get-in (last (session/transcript-rows (rt :store) "e1")) [:message]))
+  (is= ["assistant" "error" "provider: boom" []]
+       [(row :role) (row :stopReason) (row :errorMessage) (row :content)])
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "e1" "second") :id) 10) :status))
+  # The next request carries the prompts, not the error row.
+  (is= @[[:user "first"] [:user "second"]]
+       (map |[($ :role) ($ :text)] (filter |(not (string/has-prefix? "[harness]" (get $ :text ""))) (second :seen))))
+  (runtime/shutdown rt))
+
 (deftest one-daemon-per-agent-dir
   (def dir (fresh-dir "d2"))
   (def d (daemon/start dir))

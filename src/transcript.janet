@@ -128,7 +128,8 @@
          :provider (get m :provider "janet") :model (get m :model "unknown")
          :usage {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)
                  :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}}
-         :stopReason (if (empty? (get m :calls [])) "stop" "toolUse")
+         :stopReason (cond (m :error) "error" (empty? (get m :calls [])) "stop" "toolUse")
+         :errorMessage (m :error)
          :timestamp ms})
       :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
              :content [{:type "text" :text (m :text)}
@@ -171,6 +172,7 @@
                                           {:id ($ :id) :code (if (string? (get args :code)) (args :code) (json/encode-string args))}))
                                      blocks))
            :model (m :model)
+           :error (when (= "error" (m :stopReason)) (get m :errorMessage ""))
            :usage {:input (get usage :input 0) :output (get usage :output 0)}})
         "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id
                       :error (when (= true (m :isError)) true)
