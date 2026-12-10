@@ -27,6 +27,8 @@
 (import ./project_card :as project-card)
 (import ./prompt :as prompt)
 (import ./checkpoints :as checkpoints)
+(import ./branch_summary :as branch-summary)
+(import ./engine/cost :as cost)
 (import ./lease :as lease)
 (import ./transcript :as transcript)
 (import ./navigation :as navigation)
@@ -146,14 +148,38 @@
 
 (defn navigate
   ```Move an open session's leaf to the entry `target-id` by the navigation
-  rules; its conversation becomes that branch. Returns {:leaf :text}, the
-  text handed back to the editor.```
-  [store s target-id]
+  rules; its conversation becomes that branch. With :summarize the branch it
+  leaves (back to the common ancestor) is summarized on the session's model
+  (`custom` adds a focus) into a `branch_summary` entry under the new leaf,
+  which becomes the leaf; the call is billed to the session. Returns {:leaf
+  :text}, the text handed back to the editor, and :summary when one was
+  written.```
+  [store s target-id &named summarize custom]
   (def rows (transcript-rows store (s :id)))
   (def target (or (find |(= ($ :id) target-id) rows) (errorf "Entry %s not found" target-id)))
   (def point (navigation/navigation-point target))
-  (take-up-branch s rows (point :leaf))
-  point)
+  (def entries (if summarize (branch-summary/collect rows (s :leaf) target-id) []))
+  (if (empty? entries)
+    (do (take-up-branch s rows (point :leaf)) point)
+    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :script (s :script))
+          model (models/find-model (s :model-id))
+          usage (get r :usage {})
+          spend (models/cost model usage)
+          [input output] [(get usage :input 0) (get usage :output 0)]
+          id (transcript/new-entry-id (s :entry-ids))]
+      (update (s :usage) :input + input)
+      (update (s :usage) :output + output)
+      (cost/record (s :meter) spend)
+      (append-line store (s :id) (transcript/line
+                                   {:type "branch_summary" :id id :parentId (point :leaf)
+                                    :timestamp (transcript/iso-time (transcript/now-ms))
+                                    :fromId (s :leaf) :summary (r :summary)
+                                    :usage {:input input :output output :cacheRead 0 :cacheWrite 0
+                                            :totalTokens (+ input output)
+                                            :cost {:input 0 :output 0 :cacheRead 0 :cacheWrite 0 :total spend}}
+                                    :provider (string (model :provider)) :modelId (model :id)}))
+      (take-up-branch s (transcript-rows store (s :id)) id)
+      (merge point {:leaf id :summary (r :summary)}))))
 
 (defn rename
   ```Name session `id`: a `session_info` entry under its leaf, as the Rust
@@ -479,12 +505,26 @@
   (when (and used (not= "builtin" (used :source)))
     ((s :note-reuse) :used [(string "skill/" (used :name))]))
   (def text (skills/expand-prompt-template skill-text (get s :prompt-templates [])))
-  (when-let [dir (s :checkpoints)]
-    # A workspace that cannot be recorded still runs its turn.
-    (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
-      ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
+  # The workspace is recorded before the turn (under the turn's first
+  # entry) and as it settled (under its new leaf), so a tree move can rewind
+  # the files with the conversation. A workspace that cannot be recorded
+  # still runs its turn.
+  (def dir (s :checkpoints))
+  (def at (length (s :messages)))
+  (def from-leaf (s :leaf))
+  (def label (string/slice text 0 (min 60 (length text))))
+  (defn guarded [f]
+    (try (f) ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}) nil)))
+  (def before (when dir (guarded |(checkpoints/record dir (s :scope) (string "before: " label)))))
   # The saved rows are offered to trace delivery, which never holds the turn.
-  (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
+  (defer (do (save-new-messages store s)
+           (when (and before (not= from-leaf (s :leaf)))
+             (guarded (fn []
+                        (when-let [first-entry (get-in s [:messages at :entry-id])]
+                          (checkpoints/note-entry dir (s :scope) (s :id) first-entry before))
+                        (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
+                                                (checkpoints/record dir (s :scope) (string "after: " label))))))
+           (agent-traces/note store (s :id) (s :scope)))
     (if (= (keyword trust) :untrusted)
       (do
         (worker/kernel-set-trust (s :kernel) :untrusted)

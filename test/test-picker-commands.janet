@@ -3,6 +3,7 @@
 # and its moves, a fork at an entry, and a saved session's delete.
 (use ./harness)
 (import ../src/session :as session)
+(import ../src/branch_summary :as branch-summary)
 (import ../src/log :as log)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
@@ -95,6 +96,47 @@
     (def f (call "session.fork" {:id sid :entryId u2 :position "before"}))
     (is= "second" (f :selectedText))
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
+
+(deftest a-move-summarizes-the-branch-it-leaves-and-rewinds-the-files
+  (def dir (fresh-dir "rewind"))
+  (def work (fresh-dir "rewind-work"))
+  (defn file [name] (string work "/" name))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (spit (file "a.txt") "v1")
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:text "one"} {:text "two"} {:text "explored the second idea"}]}) :id))
+    (prompt call rt sid "first")
+    (spit (file "a.txt") "v2")
+    (spit (file "b.txt") "made for the second")
+    (prompt call rt sid "second")
+    # Written after the session's last record: someone else's change.
+    (spit (file "c.txt") "not the session's")
+    (def [u1 a1 u2 a2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    (def r (call "session.navigate_tree" {:id sid :targetId a1 :summarize true :customInstructions "the files"
+                                          :restoreFiles true}))
+    (def t (call "session.tree" {:id sid}))
+    (def summary (find |(= ($ :kind) "branch_summary") (t :nodes)))
+    (is= {:cancelled false :summaryEntry (summary :id)
+          :files {:restored 1 :removed ["b.txt"] :conflicts ["c.txt"]}}
+         r)
+    (is= [(summary :id) a1] [(t :leaf) (summary :parentId)])
+    (def row (find |(= ($ :type) "branch_summary") (session/transcript-rows (rt :store) sid)))
+    (is= [(string branch-summary/preamble "explored the second idea") a2 "faux"]
+         [(row :summary) (row :fromId) (row :provider)])
+    # The summarizer read the branch left (the second prompt and its answer), not the first.
+    (is= @[true false true]
+         (map |(truthy? (string/find $ (branch-summary/request-text
+                                         (branch-summary/collect (session/transcript-rows (rt :store) sid) a2 a1)
+                                         "the files")))
+              ["[User]: second" "[User]: first" "Additional focus: the files"]))
+    (is= @["v1" nil "not the session's"]
+         (map |(when (os/stat (file $)) (string (slurp (file $)))) ["a.txt" "b.txt" "c.txt"]))
+    # Files only: the conversation stays where it is.
+    (is= {:cancelled false :files {:restored 2 :removed [] :conflicts ["c.txt"]}}
+         (call "session.navigate_tree" {:id sid :targetId u2 :restoreFiles true :filesOnly true}))
+    (is= [(summary :id) "v2"] [((call "session.tree" {:id sid}) :leaf) (string (slurp (file "a.txt")))])))
 
 (deftest a-fork-at-an-entry-replaces-the-session-under-its-id
   (def dir (fresh-dir "fork-entry"))
