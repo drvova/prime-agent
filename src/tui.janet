@@ -154,9 +154,9 @@
              (when (= status :error) (ev/give inbox [:task-failed (fiber/last-value f)]))))
          nil (ev/chan 1))
   (var client nil)
-  # Whether the daemon announced its stop (`system/closing`): then the
-  # connection's end is the window's, not a death to recover from.
-  (var announced false)
+  # The daemon's announced stop (`system/closing`'s data), if any: the
+  # connection's end then follows its rules (src/tui/reconnect.janet).
+  (var announced nil)
   (defn follow
     "Hand connection `c`'s events to the run loop until it ends."
     [c]
@@ -198,23 +198,31 @@
                      (ev/give inbox [:notice row]))
                    (follow c))))))
          nil tasks)
-  # A connection that ended unannounced (src/tui/reconnect.janet): the
-  # daemon is polled for at the recovery's pace, started once if the first
-  # attempt finds none, and the session reattached on the new connection.
-  (defn recover []
+  # A connection that ended (src/tui/reconnect.janet; `kind` :lost, or
+  # :shutdown or :update when announced): the daemon is polled for at the
+  # recovery's pace, started once if a lost connection's first attempt finds
+  # none, and the session reattached on the new connection.
+  (defn recover [kind]
     (def sid (a :sid))
-    (def r (reconnect/start (os/clock :monotonic) (os/time)))
+    (def r (reconnect/start (os/clock :monotonic) (os/time) kind))
     (ev/go (fn []
              (forever
                (ev/sleep (max 0 (- (r :next) (os/clock :monotonic))))
-               (when (reconnect/expired? r (os/clock :monotonic)) (ev/give inbox [:reconnect-expired]) (break))
+               (when (reconnect/expired? r (os/clock :monotonic)) (ev/give inbox [:reconnect-expired (reconnect/expiry r)]) (break))
                (def [ok c] (protect ((info :reconnect))))
                (if ok
                  (let [[ok2 snap] (protect (do ((c :call) "session.open" {:id sid :env (info :env)})
                                                 ((c :call) "subscribe" {:topic (string "agent/" sid "/stream")})
                                                 ((c :call) "session.snapshot" {:id sid :shape "attach"})))]
-                   (if ok2
-                     (do (ev/give inbox [:reattached c sid snap (r :lost-at)]) (follow c) (break))
+                   (cond
+                     ok2 (do (ev/give inbox [:reattached c sid snap (r :lost-at)]) (follow c) (break))
+                     # An update's reattach that fails detaches the window.
+                     (= kind :update)
+                     (do ((c :close))
+                       (ev/give inbox [:reconnect-expired [(string "reattach after the update failed: " snap
+                                                                   " — run `prime-agent attach` to resume")
+                                                           "update_reattach_failed"]])
+                       (break))
                      (do ((c :close))
                        (ev/give inbox [:notice [(string "reattach failed: " snap " — retrying…") :warning]])
                        (reconnect/back-off r (os/clock :monotonic)))))
@@ -315,7 +323,11 @@
   (defn handle [msg]
     (match msg
       [:keys ks] (each k ks (app/key a k))
-      [:event e] (do (when (= (e :event) "system/closing") (set announced true))
+      [:event e] (do (when (= (e :event) "system/closing")
+                       (set announced (or (e :data) {}))
+                       # An update says so as it is announced.
+                       (when (= "update" (announced :reason))
+                         (show (first (reconnect/update-notes (announced :payload))))))
                    (app/stream-event a e))
       [:reply tag ok r] (app/reply a tag ok r)
       [:aborted] (put a :running false)
@@ -337,16 +349,21 @@
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:closed c]
       (when (= c client)
-        (if (or announced (nil? (info :reconnect)) (nil? (a :sid)))
+        (if (or (nil? (info :reconnect)) (nil? (a :sid)))
           (do (set failure notices/shutdown-text) (set quit "daemon_closed"))
-          (do ((c :close))
+          (let [kind (cond (nil? announced) :lost (= "update" (announced :reason)) :update :shutdown)]
+            ((c :close))
             (set client nil)
-            (app/lose-connection a)
-            (recover))))
+            (app/lose-connection a (case kind
+                                     :update (last (reconnect/update-notes (announced :payload)))
+                                     :shutdown [reconnect/shutdown-note :warning]
+                                     [reconnect/lost-note :warning]))
+            (set announced nil)
+            (recover kind))))
       [:reattached c sid snap lost-at]
       (do (set client c)
         (app/reattach a sid snap (c :welcome) platform/version lost-at (os/time)))
-      [:reconnect-expired] (do (set failure reconnect/expiry-note) (set quit reconnect/expiry-reason))
+      [:reconnect-expired [note reason]] (do (set failure note) (set quit reason))
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
       [:tick] nil

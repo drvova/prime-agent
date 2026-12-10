@@ -14,8 +14,14 @@
 # reconnected, what the daemon's death was, and the fault the reconnect
 # finds on the session (`lastCrash`, when recent).
 #
-# An announced stop is not recovered: the window leaves saying so
-# (notices/shutdown-text).
+# An announced stop (`system/closing`, src/runtime/daemon.janet) is
+# recovered too, by its own rules (pa-tui's `RecoveryKind`):
+# - a shutdown: an explicit stop stays stopped, so the window starts no
+#   daemon and waits 60 s for one to come back, polling every 0.1 s; past
+#   that it leaves saying the transcript is saved (reason daemon_closed);
+# - an update's restart: the update starts the successor, so the window
+#   starts none either, and waits the 10 minutes, at the lost connection's
+#   pace; a reattach that fails then leaves (update_reattach_failed).
 #
 # Pure: the run loop (src/tui.janet) performs the attempts.
 
@@ -27,31 +33,66 @@
   not report it.```
   (* 15 60))
 
+(def shutdown-window "Seconds an announced shutdown's recovery waits for a daemon." 60)
+(def shutdown-poll "Seconds between an announced shutdown's attempts (fixed)." 0.1)
+
 (def lost-note "The row a lost connection shows." "the daemon connection closed — reconnecting…")
+(def shutdown-note "The row an announced shutdown shows." "the Prime Agent daemon shut down; waiting for it to come back…")
+
+(defn update-notes
+  ```The rows an update's announced restart shows, from its closing payload
+  {:estSeconds :sessions [{:sessionId :name}]}: the update's status, then
+  the recovery's note.```
+  [payload]
+  (def est (max 1 (get payload :estSeconds 1)))
+  (def names (string/join (map |(let [n (get $ :name "")] (if (empty? n) (get $ :sessionId "") n))
+                               (get payload :sessions [])) ", "))
+  [[(string "Prime Agent is updating — restarting the daemon (about " est "s). "
+            (if (empty? names) "Your session" names) " will resume automatically.") :text]
+   [(string "the daemon is restarting for an update (about " est "s) — reconnecting…") :text]])
+
 (def expiry-note
-  "The row a recovery that ran out of time leaves with."
+  "The row a lost connection's recovery that ran out of time leaves with."
   "could not reconnect to the daemon within 10 minutes — run `prime-agent attach` to resume.")
-(def expiry-reason "The exit reason of a recovery that ran out of time." "daemon_reconnect_failed")
+(def expiry-reason "The exit reason of a lost connection's recovery that ran out of time." "daemon_reconnect_failed")
 
 (defn start
-  "A recovery of a connection lost at `now` (monotonic seconds); `lost-at` the wall clock then."
-  [now lost-at]
-  @{:deadline (+ now window) :next (+ now first-delay) :delay first-delay :launch-asked false :lost-at lost-at})
+  ```A recovery of a connection lost at `now` (monotonic seconds); `lost-at`
+  the wall clock then. `kind` is what ended it: :lost (unannounced, the
+  default), :shutdown or :update (announced).```
+  [now lost-at &opt kind]
+  (def kind (or kind :lost))
+  (def delay (if (= kind :shutdown) shutdown-poll first-delay))
+  @{:kind kind :deadline (+ now (if (= kind :shutdown) shutdown-window window)) :next (+ now delay) :delay delay
+    :launch-asked false :lost-at lost-at})
 
 (defn back-off
-  "After a failed attempt at `now`: the next one waits twice as long (at most `max-delay`)."
+  ```After a failed attempt at `now`: the next one waits twice as long (at
+  most `max-delay`); a shutdown's recovery keeps its fixed poll.```
   [r now]
-  (put r :delay (min max-delay (* 2 (r :delay))))
+  (unless (= (r :kind) :shutdown) (put r :delay (min max-delay (* 2 (r :delay)))))
   (put r :next (+ now (r :delay))))
+
+(defn expiry
+  "The [note exit-reason] a recovery `r` that ran out of time leaves with."
+  [r]
+  (case (r :kind)
+    :shutdown ["The Prime Agent daemon shut down while this window was attached. The session transcript remains saved; restart Prime Agent and reopen it from Agents View."
+               "daemon_closed"]
+    :update ["could not reconnect to the daemon within 10 minutes — the update finished but this window is detached. Run `prime-agent attach` to resume."
+             "update_reconnect_failed"]
+    [expiry-note expiry-reason]))
 
 (defn expired? "Whether recovery `r` is out of time at `now`." [r now] (> now (r :deadline)))
 
 (defn launch?
   ```Whether a failed attempt asks for a daemon to be started: only the first
-  failure of a recovery does (once: a daemon that dies at every start is
-  not relaunched in a loop by its windows). Marks it asked.```
+  failure of a lost connection's recovery does (once: a daemon that dies
+  at every start is not relaunched in a loop by its windows; an explicit
+  stop stays stopped, and an update starts its own successor). Marks it
+  asked.```
   [r]
-  (unless (r :launch-asked)
+  (unless (or (r :launch-asked) (not= (r :kind) :lost))
     (put r :launch-asked true)
     true))
 
