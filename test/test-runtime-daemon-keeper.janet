@@ -86,6 +86,31 @@
   (is (not (answers? dir)))
   (is= 1 (length (deaths dir))))
 
+(deftest a-turn-a-killed-daemon-was-running-is-continued-by-the-restarted-one
+  (def dir (fresh-dir "killed-mid-turn"))
+  (def work (fresh-dir "killed-mid-turn-work"))
+  (def k (kept dir))
+  (def first-owner (serving dir))
+  (def c (daemon/connect dir))
+  (def sid (((c :call) "session.create"
+             {:cwd work :model "faux"
+              :script [{:code `(bash "touch started; until [ -f go ]; do sleep 0.02; done; echo released")`}
+                       {:text "continued"}]}) :id))
+  (def sent ((c :call) "publish" {:topic (string "agent/" sid "/input") :data {:text "run it"}}))
+  (wait-for |(os/stat (string work "/started")) "the turn's command")
+  ((c :close))
+  (is (processes/signal-process (first-owner :pid) (first-owner :processStartId) "KILL"))
+  (serving dir (first-owner :pid))
+  # The restarted daemon revived the session: its turn's call is answered
+  # as of unknown outcome, and the turn goes on to the model's answer.
+  (def c2 (daemon/connect dir))
+  (def done ((c2 :call) "task.wait" {:id (sent :task) :timeout 30}))
+  (is= ["done" "continued"] [(done :status) (get-in done [:result :text])])
+  (is= @[[sid "daemon_restart"]] (map |[($ :session) ($ :kind)] ((c2 :call) "crashes.list" {})))
+  ((c2 :close))
+  (processes/signal-child k :term)
+  (is= 0 (exit-code k)))
+
 (deftest a-deliberate-stop-of-a-kept-daemon-is-not-restarted
   # A client's daemon.shutdown: answered, then the daemon and its keeper end.
   (def shut (fresh-dir "shut"))
