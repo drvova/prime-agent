@@ -94,6 +94,30 @@
             results))
   (is= @{"rerun" 2 "outcome_unknown" 3} counts))
 
+(deftest a-revived-session-reruns-only-what-an-untrusted-turn-could-read
+  # The interrupted turn's trust is unknown: a read under the session's
+  # directory runs again, one outside it stays of unknown outcome.
+  (def dir (string tmp "/reopen"))
+  (def work (string dir "/work"))
+  (os/mkdir dir)
+  (os/mkdir work)
+  (spit (string work "/notes.txt") "inside")
+  (spit (string dir "/secret.txt") "outside")
+  (def st (log/open (string dir "/agent.wal")))
+  (session/close (session/open st "s" {:dir dir :create true :cwd work :model "faux" :script @[]}))
+  (session/append-line st "s" (transcript/line {:type "message" :id "m1" :parentId (transcript/leaf (session/transcript-rows st "s"))
+                                                 :timestamp "2026-01-01T00:00:06.000Z"
+                                                 :message {:role "assistant" :stopReason "toolUse"
+                                                           :content [{:type "toolCall" :id "in" :name "eval" :arguments {:code `(fs-read "notes.txt")`}}
+                                                                     {:type "toolCall" :id "out" :name "eval"
+                                                                      :arguments {:code (string/format "(fs-read %j)" (string dir "/secret.txt"))}}]}}))
+  (session/close (session/open st "s" {:dir dir :model "faux" :script @[] :interrupted-end :daemon-restart}))
+  (is= @[["in" "rerun"] ["out" "unknown"]]
+       (keep |(when (= (get-in $ [:message :role]) "toolResult")
+                [(get-in $ [:message :toolCallId]) (get-in $ [:message :details :outcome])])
+             (session/transcript-rows st "s")))
+  (log/close st))
+
 (deftest a-turn-saves-its-rows-as-it-goes
   # By the first step's end the prompt and the model's call are saved, so a
   # daemon that dies in the cell leaves the evidence revival reads.

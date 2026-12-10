@@ -267,12 +267,17 @@
   # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
   # left calls without a result: each is answered once, before the session
   # adopts the transcript (a call that only read files by running it again).
+  # The interrupted turn's trust is not known here, so a read is run again
+  # only where an untrusted turn's would be admitted, under the session's
+  # own reach (pa-runtime's host: `TrustGate::untrusted` of its cwd).
   (when-let [end (opts :interrupted-end)]
     (def rows (transcript-rows store id))
     (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
     (var parent (transcript/leaf rows))
     (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)
-                                                       :rerun (revival/read-only-rerun scope (opts :policy))))
+                                                       :rerun (revival/read-only-rerun
+                                                                scope (merge {:cwd (rec :cwd)} (or (opts :policy) {})
+                                                                             {:trust :untrusted}))))
       (def entry-id (transcript/new-entry-id taken))
       (put taken entry-id true)
       (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
