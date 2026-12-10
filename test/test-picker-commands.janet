@@ -27,6 +27,8 @@
 (deftest the-model-catalog-and-the-settings-switches-read-and-write
   (def dir (fresh-dir "catalog"))
   (spit (string dir "/settings.json") (json/encode {:recentModels ["faux/faux"]}))
+  (spit (string dir "/auth-accounts.json")
+        (json/encode {:version 1 :providers {:anthropic [{:id "a1" :label "work" :credential {:type "api_key" :key "k"}}]}}))
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
@@ -37,8 +39,12 @@
     # Faux needs no key; a model's :ref is what set_model takes.
     (is (index-of "faux" (c :configuredProviders)))
     (def sonnet (find |(= ($ :id) "claude-sonnet-5-5") (c :models)))
-    (is= ["anthropic" "claude-sonnet-5-5" 200000 true {:input 3 :output 15}]
-         [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)])
+    (is= ["anthropic" "claude-sonnet-5-5" 200000 true {:input 3 :output 15 :cacheRead 0.3 :cacheWrite 3.75}
+          "pay_as_you_go" "anthropic-messages"]
+         [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)
+          (sonnet :billing) (sonnet :api)])
+    (is= "free" ((find |(= ($ :provider) "faux") (c :models)) :billing))
+    (is= @{"anthropic" @["work"]} (c :accounts))
     (is= "high" (last (sonnet :thinkingLevels)))
     (call "settings.set_favorite_models" {:favorites ["anthropic/claude-sonnet-5-5"]})
     (call "settings.set_default_model" {:provider "anthropic" :model "claude-haiku-5-5"})

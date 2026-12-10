@@ -299,10 +299,10 @@
   {"version": 1, "providers": {"<provider>": [{"id", "label", "addedAt", "credential"}]}}.```
   "auth-accounts.json")
 
-(defn- named-credentials
-  # The named credentials of each provider in agent dir `dir`: provider ->
-  # [{"id" "label" "credential"} ...]. An absent or unreadable file shows the
-  # default slots alone, as /logout reports it.
+(defn named-credentials
+  ```The named credentials of each provider in agent dir `dir`: provider ->
+  [{"id" "label" "credential"} ...]. An absent or unreadable file shows the
+  default slots alone, as /logout reports it.```
   [dir]
   (def path (string dir "/" accounts-file))
   (def document (when (os/stat path) (try (json/decode (slurp path) :string) ([_] nil))))

@@ -90,6 +90,51 @@
         (model-picker/context-label 1500000) (model-picker/context-label nil)
         (model-picker/price-label {:cost {:input 0.3 :output 1.25}})]))
 
+(deftest the-model-pickers-chips-filter-the-list-and-the-details-view-reads-a-model
+  (def models [(merge (model "anthropic" "claude-sonnet" :reasoning true :levels ["off" "high"] :input 3 :output 15)
+                      {:billing "plan" :input ["text" "image"] :api "anthropic-messages" :maxTokens 64000
+                       :cost {:input 3 :output 15 :cacheRead 0.3 :cacheWrite 3.75}})
+               (merge (model "openai" "gpt-x" :context 1000000 :input 2 :output 8) {:billing "pay_as_you_go"})
+               (merge (model "faux" "faux") {:billing "free"})])
+  (def p (model-picker/make (merge catalog {:models models :favoriteModels [] :recentModels []
+                                            :accounts {"anthropic" ["work"]}})
+                            ""))
+  (defn ids [] (map |(get-in $ [:model :id]) (filter |($ :model) (model-picker/rows p))))
+  (is= "  sort recent  provider all  billing any  caps any  ctx any" ((texts (model-picker/render p @{:keymap km} 90 20)) 1))
+  # The provider chip steps through the list's providers, then back to all.
+  (press model-picker/apply-key p "alt+1")
+  (is= @["faux"] (ids))
+  (press model-picker/apply-key p "alt+1" "alt+1")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+1")
+  (is= 3 (length (ids)))
+  # Billing, capability and context chips.
+  (press model-picker/apply-key p "alt+2")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+2" "alt+2" "alt+2" "alt+3")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+3" "alt+3" "alt+4" "alt+4" "alt+4")
+  (is= @["gpt-x"] (ids))
+  (is= "  sort recent  provider all  billing any  caps any  ctx ≥1M" ((texts (model-picker/render p @{:keymap km} 90 20)) 1))
+  (press model-picker/apply-key p "alt+2")
+  (is= "  no model passes the filters" ((texts (model-picker/render p @{:keymap km} 90 20)) 2))
+  (press model-picker/apply-key p "alt+2" "alt+2" "alt+2" "alt+4")
+  (is= 19 (get-in p [:stats :chip_change_count]))
+  # The details view: the last action of the menu; Esc goes back to it.
+  (while (not= "claude-sonnet" (get (model-picker/selected-model p) :id)) (press model-picker/apply-key p "down"))
+  (press model-picker/apply-key p "tab" "down" "down" "enter")
+  (is= @["    api       anthropic-messages"
+         "    context   200k · max output 64k"
+         "    input     text, image"
+         "    effort    off, high"
+         "    price     $3 in · $15 out · $0.3 cache read · $3.75 cache write per 1M"
+         "    billing   plan"
+         "    accounts  default, work"]
+       (array/slice (texts (model-picker/render p @{:keymap km} 90 20)) 3 10))
+  (is= 1 (get-in p [:stats :details_count]))
+  (press model-picker/apply-key p "escape")
+  (is= :actions (p :view)))
+
 (deftest the-effort-command-applies-a-level-or-opens-the-picker
   (is= {:screen "effort" :name "effort"} (commands/parse "/effort"))
   (is= {:method "session.set_effort" :params {:level "high"} :name "effort"} (commands/parse "/effort HIGH"))
