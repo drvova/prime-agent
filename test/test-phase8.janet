@@ -140,6 +140,10 @@
     # The copy is a session of its own, opened with a fresh kernel.
     (is= ["hi" "hello" session/kernel-reset-notice]
          (tuple/slice (map |($ :text) ((call "session.messages" {:id (fork :id)}) :result))))
+    # On the faux model again, it answers from what its source's script had left.
+    (call "session.set_model" {:id (fork :id) :model "faux"})
+    (is= "again" (get-in (runtime/wait-task rt (((call "session.prompt" {:id (fork :id) :text "and?"}) :result) :id) 10)
+                         [:result :text]))
     (is= {:id 1 :result []} (call "crashes.list" {}))))
 
 (deftest slash-commands-parse
