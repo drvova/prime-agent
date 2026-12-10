@@ -128,9 +128,15 @@
                                :let [h (get-in (require m) ['before-cell :value])] :when h]
                            h))
   # Fault injection for tests: a cell of a kernel opened with test seams
-  # kills its own kernel thread with `(test-crash)`.
+  # kills its own kernel thread with `(test-crash)`, or holds it with
+  # `(test-block fifo)`: it writes the file <fifo>.blocked and blocks the
+  # whole thread in one call no cancellation reaches, opening the FIFO
+  # `fifo` to read, until the test opens it to write.
   (when (get-in msg [:extra :test-seams])
-    (put env 'test-crash @{:value (fn test-crash [] (ev/give in-ch {:op :test-crash :rid "test-crash"}) nil)}))
+    (put env 'test-crash @{:value (fn test-crash [] (ev/give in-ch {:op :test-crash :rid "test-crash"}) nil)})
+    (put env 'test-block @{:value (fn test-block [fifo]
+                                    (spit (string fifo ".blocked") "")
+                                    (file/close (file/open fifo :r)))}))
   (ev/give out-ch {:op :ready})
   (def start-cell (S scheduler "start-cell"))
   (def wait-cell (S scheduler "wait-cell"))
@@ -284,13 +290,17 @@
               nil (ev/chan 1)))
   k)
 
-(defn- request [k body]
+(defn- send-request
+  "Send a request to the kernel thread; returns the channel its reply comes on."
+  [k body]
   (unless (k :open) (error (if (k :crashed) (string "kernel crashed: " (k :crashed)) "kernel is closed")))
   (def rid (string "req-" ((update k :seq inc) :seq)))
   (def ch (ev/chan 1))
   (put (k :pending) rid ch)
   (ev/give (k :in) (merge body {:rid rid}))
-  (ev/take ch))
+  ch)
+
+(defn- request [k body] (ev/take (send-request k body)))
 
 (defn kernel-eval
   ```Run a cell. Options: :id, :timeout (wall seconds before it is stopped),
@@ -312,6 +322,28 @@
   "Stop every running cell and job of a kernel."
   [k &opt reason]
   (request k {:op :cancel-all :reason reason}))
+
+(defn kernel-interrupt
+  ```Stop every running cell and job of a kernel without waiting: the request
+  is on the kernel's queue when this returns, ahead of any later one, and
+  the returned channel gets its reply once the kernel thread took it. A
+  thread blocked where no cancellation reaches never replies: the caller
+  decides how long to wait (the runtime's stuck-cell grace).```
+  [k &opt reason]
+  (send-request k {:op :cancel-all :reason reason}))
+
+(defn kernel-abandon
+  ```Let go of a kernel whose thread does not answer (a stuck cell): every
+  waiting call fails with `reason`, and the thread closes once it takes
+  its queue again.```
+  [k reason]
+  (when (k :open)
+    (put k :open false)
+    (put k :crashed reason)
+    (ev/give (k :in) {:op :close})
+    (each f (values (k :host-calls)) (ev/cancel f "kernel abandoned"))
+    (each ch (values (k :pending)) (ev/give ch {:status :error :error (string "kernel crashed: " reason)}))
+    (put k :pending @{})))
 
 (defn kernel-wait
   "Wait for a job (at most `timeout` seconds) and return its summary."

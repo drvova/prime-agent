@@ -7,8 +7,9 @@
 # With leases.rs: a given-up session's lease went with it and an open makes
 # it a session of its own; a session the next daemon revived is supervised
 # in that daemon's lifetime, and an open answers with it.
-# The crashes use the test seam a daemon launched with
-# PRIME_AGENT_TEST_SEAMS gives its kernels: a cell's `(test-crash)`.
+# The crashes use the test seams a daemon launched with
+# PRIME_AGENT_TEST_SEAMS gives its kernels: a cell's `(test-crash)`, and
+# `(test-block fifo)`, a cell no interrupt reaches.
 (use ./harness)
 (use ./daemon_bed)
 (import ../src/runtime/daemon :as daemon)
@@ -24,7 +25,7 @@
   [[c call name] & body]
   (with-syms [d dir]
     ~(let [,dir (,fresh-dir ,name)
-           ,d (,daemon/start ,dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1"})]
+           ,d (,daemon/start ,dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1" "PRIME_AGENT_STUCK_CELL_GRACE_MS" "300"})]
        (put (,d :runtime) :crash-backoff 0.01)
        (defer ((,d :stop))
          (def ,c (,daemon/connect ,dir))
@@ -70,6 +71,27 @@
     (spit (string other-work "/go") "")
     (is= "done" ((settled call beside) :status))
     (is= 1 (length (call "crashes.list" {})))))
+
+(deftest a-cell-that-ignores-its-interrupt-is-reported-as-stuck-and-its-session-rebuilt
+  (with-seamed-daemon [c call "stuck"]
+    (def work (fresh-dir "stuck-work"))
+    (def fifo (string work "/release"))
+    (os/execute ["mkfifo" fifo] :px)
+    (def sid (create call work [{:code (string/format "(test-block %j)" fifo)} {:text "after the rebuild"}]))
+    (call "subscribe" {:topic (string "agent/" sid "/*")})
+    (def wedged (publish call sid "block the kernel"))
+    (wait-for |(os/stat (string fifo ".blocked")) "the blocked cell")
+    # The abort reaches the turn, never the blocked thread: after the grace
+    # the cell is reported stuck and the session rebuilt.
+    (call "session.abort_and_send_queued" {:id sid})
+    (is= @[["turn_end" nil] ["crashed"] ["session_crashed" nil] ["recovered"] ["session_recovered" 1]]
+         (fault-frames c |(= "session_recovered" (stream-type $))))
+    (is= "aborted" ((settled call wedged) :status))
+    # The abandoned thread is let go; the rebuilt session runs on a new kernel.
+    (file/close (file/open fifo :w))
+    (def after (settled call (publish call sid "go on")))
+    (is= ["done" "after the rebuild"] [(after :status) (get-in after [:result :text])])
+    (is= @[[sid "stuck"]] (map |[($ :session) ($ :kind)] (call "crashes.list" {})))))
 
 (deftest a-session-that-keeps-crashing-is-given-up-on-and-its-client-is-told
   (with-seamed-daemon [c call "given-up"]
