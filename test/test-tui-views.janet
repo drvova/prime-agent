@@ -214,15 +214,48 @@
   (def [_ [_ method params tag]] (app/take-effects a))
   (is= ["session.start_side_question" "why blue?" :silent] [method (params :question) tag])
   (def id (params :sideQuestionId))
-  (is= @["/btw why blue?" "  thinking…" "Esc stop and close"] (shown a 60 8))
+  (is= @["/btw why blue?" "  thinking…"] (array/slice (shown a 60 8) 0 2))
   (app/stream-event a {:event "agent/s1/side_question" :data {:id id :question "why blue?" :answer "Because" :status "running"}})
   (app/stream-event a {:event "agent/s2/side_question" :data {:id id :question "x" :answer "other session" :status "running"}})
-  (is= @["/btw why blue?" "  Because" "Esc stop and close"] (shown a 60 8))
+  (is= @["/btw why blue?" "  Because"] (array/slice (shown a 60 8) 0 2))
   (press a "escape")
   (is= @[[:call "session.abort_side_question" {:sideQuestionId id} :silent]] (app/take-effects a))
   (is= nil (screens/top a))
   (press a "/" "b" "t" "w" "enter")
   (is= "/btw needs a question" ((last (get-in a [:chat :entries])) :text)))
+
+(deftest btw-follow-ups-carry-the-thread-and-a-bang-runs-in-the-pane
+  (def a (attached))
+  (press a ;(map string/from-bytes "/btw why blue?") "enter")
+  (def [_ [_ _ first-params]] (app/take-effects a))
+  (def id (first-params :sideQuestionId))
+  (is= @[] (first-params :previousTurns))
+  # A follow-up waits for the running question; the draft goes back.
+  (press a "s" "o" "?" "enter")
+  (is= @[] (app/take-effects a))
+  (is= "so?" (editor/text (a :editor)))
+  (app/stream-event a {:event "agent/s1/side_question" :data {:id id :answer "Rayleigh" :status "complete"}})
+  # A `!` runs in the pane, transient; its events never reach the chat.
+  (editor/clear (a :editor))
+  (press a ;(map string/from-bytes "!echo hi") "enter")
+  (def [[_ bash-method bash-params]] (app/take-effects a))
+  (is= ["session.bash" {:command "echo hi" :transient true :runId (bash-params :runId)}] [bash-method bash-params])
+  (def chat-rows (length (get-in a [:chat :entries])))
+  (app/stream-event a {:event "agent/s1/stream" :data {:type "bash_start" :command "echo hi" :transient true :runId (bash-params :runId)}})
+  (app/stream-event a {:event "agent/s1/stream" :data {:type "bash_end" :command "echo hi" :output "hi\n" :exitCode 0
+                                                       :transient true :runId (bash-params :runId)}})
+  (is= chat-rows (length (get-in a [:chat :entries])))
+  (is= @["/btw why blue?" "  Rayleigh" "! $ echo hi" "│ hi" "╰ ✓ exit 0"]
+       (array/slice (shown a 60 12) 0 5))
+  # The follow-up is asked over the answered question and the command's output.
+  (press a ;(map string/from-bytes "and red?") "enter")
+  (def [[_ _ follow-params]] (app/take-effects a))
+  (is= ["and red?" @[{:question "why blue?" :answer "Rayleigh"} {:question "!echo hi" :answer "```\nhi\n```"}]]
+       [(follow-params :question) (follow-params :previousTurns)])
+  (is= "› and red?" ((shown a 60 12) 5))
+  # A slash command still runs as one under the pane.
+  (press a ;(map string/from-bytes "/agents") "enter")
+  (is= "agents" ((screens/top a) :name)))
 
 (deftest the-context-window-paints-from-the-tray-then-the-breakdown
   (def a (attached))
@@ -279,33 +312,96 @@
   (press a "alt+a")
   (is= @[[:call "runtime.roster" {:root "s1"} {:screen "agents" :what :roster}]
          [:call "runtime.traffic" {:root "s1"} {:screen "agents" :what :traffic}]
-         [:call "agent_messages" {} {:screen "agents" :what :paused}]]
+         [:call "agent_messages" {} {:screen "agents" :what :paused}]
+         [:call "sessions.summaries" {} {:screen "agents" :what :saved}]]
        (app/take-effects a))
   (app/reply a {:screen "agents" :what :roster} true
              [{:id "s1" :root "s1" :status "active"}
               {:id "agent_a" :parent "s1" :root "s1" :name "helper" :task "fix it" :status "running" :created 1}
               {:id "agent_b" :parent "agent_a" :root "s1" :name "grandchild" :status "done" :created 2}])
   (app/reply a {:screen "agents" :what :paused} true {:paused false})
+  (app/reply a {:screen "agents" :what :saved} true {:sessions [{:id "s1" :cwd tmp} {:id "agent_a" :cwd tmp}]})
   # The feeds: another root's rows are not this view's.
   (app/stream-event a {:event "runtime/traffic" :data {:root "s1" :from "agent_a" :to "s1" :text "halfway" :progress true}})
   (app/stream-event a {:event "runtime/traffic" :data {:root "s9" :from "x" :to "s9" :text "elsewhere"}})
   (is= @["Agents  1 running" "› ● s1  active" "    ● helper  running  fix it" "      ● grandchild  done"
-         "Traffic" "  helper → s1 (progress)  halfway" "↑↓ move · c cancel · p pause messages · Esc close"]
-       (shown a 60 12))
-  (press a "c")
-  (is= "select a sub-agent to cancel" ((shown a 60 12) 6))
-  (press a "down" "c")
+         "Saved  this folder · 0" "Traffic" "  helper → s1 (progress)  halfway"]
+       (array/slice (shown a 60 12) 0 7))
+  (press a "ctrl+x")
+  (is= "the session this window follows cannot be stopped or deleted from here" (last (shown a 90 12)))
+  (press a "down" "ctrl+x")
   (is= @[[:call "session.cancel_child" {:childId "agent_a"} {:screen "agents" :what :cancel}]] (app/take-effects a))
   (app/stream-event a {:event "runtime/roster"
                        :data {:root "s1" :rows [{:id "s1" :root "s1" :status "active"}
                                                 {:id "agent_a" :parent "s1" :root "s1" :name "helper" :status "cancelled"}]}})
   (is= "›   ● helper  cancelled" ((shown a 60 12) 2))
-  (press a "p")
+  (press a "alt+p")
   (is= @[[:call "agent_messages.pause" {} {:screen "agents" :what :paused}]] (app/take-effects a))
   (app/reply a {:screen "agents" :what :paused} true {:paused true})
   (is= "Agents  0 running · messages paused" ((shown a 60 12) 0))
   (press a "escape")
   (is= nil (screens/top a)))
+
+(deftest the-agents-view-lists-the-saved-catalog-and-acts-on-it
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (app/reply a {:screen "agents" :what :roster} true
+             [{:id "s1" :root "s1" :status "active"}
+              {:id "agent_a" :parent "s1" :root "s1" :name "helper" :status "running"}
+              {:id "agent_b" :parent "agent_a" :root "s1" :name "grandchild" :status "running"}])
+  (def saved [{:id "s1" :cwd tmp}
+              {:id "s7" :cwd tmp :sessionName "parser work" :messageCount 3 :modified "2026-12-01T10:00:00Z" :open true}
+              {:id "s8" :cwd tmp :firstMessage "fix the\nlexer" :messageCount 1 :modified "2026-11-30T09:30:00Z"}
+              {:id "s9" :cwd "/elsewhere" :sessionName "other folder"}])
+  (app/reply a {:screen "agents" :what :saved} true {:sessions saved})
+  (is= @["Saved  this folder · 2"
+         "  ● parser work                     3 msgs  2026-12-01 10:00"
+         "    fix the lexer                   1 msgs  2026-11-30 09:30"]
+       (array/slice (shown a 60 12) 4 7))
+  # The folder key shows every folder's; typing searches name, id and folder.
+  (press a "tab")
+  (is= "Saved  every folder · 3" ((shown a 60 12) 4))
+  (press a "e" "l" "s" "e")
+  (is= @["Agents  0 running  search: else" "Saved  every folder · 1"] (array/slice (shown a 60 12) 0 2))
+  (press a "escape" "tab")
+  (is= "Agents  2 running" ((shown a 60 12) 0))
+  # Drilling into an agent scopes the family to its subtree; back returns.
+  (press a "down" "right")
+  (is= @["Agents  2 running  scope: agent_a" "› ● helper  running" "    ● grandchild  running"]
+       (array/slice (shown a 60 12) 0 3))
+  (press a "left")
+  (is= "›   ● helper  running" ((shown a 60 12) 2))
+  # A reply to a session the daemon does not hold opens it first.
+  (press a "down" "down" "down" " " "h" "i" " " "t" "h" "e" "r" "e" "enter")
+  (def [[_ open-method open-params open-tag]] (app/take-effects a))
+  (is= ["session.open" {:id "s8" :env {}}] [open-method open-params])
+  (app/reply a open-tag true {:id "s8"})
+  (is= @[[:call "session.prompt" {:id "s8" :text "hi there" :kind "follow-up"}
+          {:screen "agents" :what :replied :title "fix the lexer"}]]
+       (app/take-effects a))
+  # A held session's reply is a prompt at once; /name renames it.
+  (press a "up" " " "o" "k" "enter")
+  (is= @[[:call "session.prompt" {:id "s7" :text "ok" :kind "follow-up"}
+          {:screen "agents" :what :replied :title "parser work"}]]
+       (app/take-effects a))
+  (press a " " ;(map string/from-bytes "/name parser v2") "enter")
+  (is= @[[:call "session.rename" {:id "s7" :name "parser v2"} {:screen "agents" :what :renamed}]]
+       (app/take-effects a))
+  (app/reply a {:screen "agents" :what :renamed} true {:session "s7" :name "parser v2"})
+  (is= "renamed to parser v2" (last (shown a 60 12)))
+  (app/take-effects a)
+  # The rename key edits the name in place; the delete key asks first.
+  (press a "ctrl+r" "backspace" "3" "enter")
+  (is= @[[:call "session.rename" {:id "s7" :name "parser wor3"} {:screen "agents" :what :renamed}]]
+       (app/take-effects a))
+  (press a "ctrl+x")
+  (is= "Delete \"parser work\"? y/n" (last (shown a 60 12)))
+  (press a "y")
+  (is= @[[:call "session.delete" {:id "s7"} {:screen "agents" :what :deleted}]] (app/take-effects a))
+  # Enter follows the selected session.
+  (press a "enter")
+  (is= @[[:switch "s7"]] (app/take-effects a)))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

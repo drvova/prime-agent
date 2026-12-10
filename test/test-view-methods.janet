@@ -52,6 +52,18 @@
   (is= {:aborted false} (call rt "session.abort_bash" {:id "s1"}))
   (runtime/shutdown rt))
 
+(deftest a-transient-bang-command-is-named-on-the-stream-and-leaves-no-row
+  (def rt (runtime/make-runtime (string tmp "/t")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (call rt "session.bash" {:id "s1" :command "echo pane" :transient true :runId "side-bash-1"})
+  (is= @{:type "bash_start" :command "echo pane" :excluded true :transient true :runId "side-bash-1" :sequence 1}
+       (next-of sub "bash_start"))
+  (is= ["side-bash-1" "pane\n"] (let [e (next-of sub "bash_end")] [(e :runId) (e :output)]))
+  (is= @[] (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
+  (is= @[] (get-in rt [:sessions "s1" :session :messages]))
+  (runtime/shutdown rt))
+
 (deftest a-running-bang-commands-output-streams-before-it-ends
   (def rt (runtime/make-runtime (string tmp "/g")))
   (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})

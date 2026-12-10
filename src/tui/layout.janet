@@ -120,6 +120,7 @@
                 (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")
                   (string "scrolled back · " follow " to follow")))))
   (screen/put-line scr tray-row (status/tray (merge (app :status) {:hint hint}) cols))
-  (when (and connected (nil? top-screen))
+  # A screen that keeps the editor live (:editor, the /btw pane) keeps its cursor.
+  (when (and connected (or (nil? top-screen) (top-screen :editor)))
     (put scr :cursor [(+ ed-top (- crow ed-first)) (min (dec cols) (+ 2 ccol))]))
   scr)

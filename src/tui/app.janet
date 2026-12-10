@@ -138,7 +138,10 @@
   (def c (unless own (commands/parse (string/trim text))))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
+  # An open screen with :submit (the /btw pane) takes the lines it wants.
+  (def taker (find |($ :submit) (reverse (app :screens))))
   (cond
+    (and taker ((taker :submit) taker app text)) nil
     (= bang :bare) (chat/notice (app :chat) "! runs a command: !<command> (!!<command> keeps it out of the context)" :warning)
     bang (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent)
     (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
@@ -177,7 +180,8 @@
 (defn event
   "Fold one stream event's wire payload into the app."
   [app d]
-  (chat/apply-event (app :chat) d)
+  # The /btw pane's commands (transient) are the pane's, never the chat's.
+  (if (d :transient) (side-question/fold-bash app d) (chat/apply-event (app :chat) d))
   (attention/on-event app d)
   (def st (app :status))
   (case (d :type)
@@ -375,8 +379,9 @@
   (def km (app :keymap))
   (def complete (app :complete))
   (cond
-    # A mouse or focus report reaches the chrome even under a screen.
-    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus))))) (screens/key app k)
+    # A mouse or focus report reaches the chrome even under a screen; a key
+    # the screen passes on (:pass) goes on to the chat's handling.
+    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus)))) (screens/key app k)) nil
     (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))

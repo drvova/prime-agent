@@ -155,10 +155,30 @@
         (has s1 "1 running")
         (type-in t "Down")
         (has ((t :wait-for) "›     ● spinner") "spinner  running")
-        (type-in t "c")
+        (type-in t "C-x")
         (has ((t :wait-for) "spinner  cancelled") "0 running")
-        (type-in t "p")
-        ((t :wait-for) "messages paused")))))
+        (type-in t "M-p")
+        ((t :wait-for) "messages paused")))
+
+    (deftest the-agents-view-renames-and-replies-to-a-saved-session
+      # /clone leaves the first session behind: it lists under Saved.
+      (def t (launch "agents-saved" [{:text "first answer"} {:text "reply answer"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "hello" "Enter")
+        ((t :wait-for) "first answer")
+        (type-in t "/clone" "Enter")
+        ((t :wait-for) "> ")
+        (type-in t "/agents" "Enter")
+        (has ((t :wait-for) "Saved  this folder · 1") "hello")
+        (type-in t "Down" "C-r")
+        (type-in t "-l" "greeting" "Enter")
+        (has ((t :wait-for) "renamed to greeting") "› ● greeting")
+        (type-in t "Space" "-l" "again please" "Enter")
+        ((t :wait-for) "sent to greeting")
+        # The reply ran in the saved session: its transcript has it.
+        (type-in t "Enter")
+        ((t :wait-for) "again please")))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

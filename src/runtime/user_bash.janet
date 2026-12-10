@@ -11,6 +11,9 @@
 #     truncated excluded}`. Its `bashExecution` row is saved in the
 #     transcript and joins the model's context (`!!`, excludeFromContext,
 #     keeps it out); while a turn runs, the output is steered into it.
+#     A `transient` run (a `!` typed in the `/btw` pane, pa-tui's side bash)
+#     saves no row, joins no context and steers nothing: its events carry
+#     `transient` and the client's `runId`, for the pane that shows it.
 #   session.abort_bash {id}  {:aborted}: kills the running command's group;
 #     its bash_end carries what it printed before.
 #
@@ -43,11 +46,14 @@
       (def command (string/trim (or (p :command) "")))
       (when (empty? command) (error "a command cannot be empty"))
       (def entry (entry-of rt p))
-      (def excluded (truthy? (p :excludeFromContext)))
+      (def transient (truthy? (p :transient)))
+      (def excluded (or transient (truthy? (p :excludeFromContext))))
+      # A transient run's events name it for the client's pane.
+      (def tag (if transient {:transient true :runId (p :runId)} {}))
       (when (entry :stopping) (errorf "Active session %s is closing" (entry :id)))
       (when (entry :user-bash) (error "A bash command is already running in this session"))
       (def id (entry :id))
-      (def publish |(runtime/publish-stream rt id $))
+      (def publish |(runtime/publish-stream rt id (merge $ tag)))
       (def run @{:command command})
       (var streamed 0)
       (def live @"")
@@ -86,7 +92,7 @@
                     (def output (if (> (length full) max-output) (string/slice full (- (length full) max-output)) full))
                     (def exit-code (if ok (r :exit) nil))
                     # A stopped session's lifetime has ended: nothing of it writes.
-                    (unless (entry :stopping)
+                    (unless (or (entry :stopping) transient)
                       (def s (entry :session))
                       (def store (rt :store))
                       (if (and (not excluded) (get-in entry [:lane :running]))
