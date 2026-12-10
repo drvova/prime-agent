@@ -364,9 +364,8 @@
   (is= {:code 0 :out "openai is not signed in.\n" :err ""} (run-cli ["logout" "openai"] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent logout <provider>\n"} (run-cli ["logout"] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent login <provider> [--device]\n"} (run-cli ["login" "--device"] dir))
-  (def other (run-cli ["login" "mistral"] dir))
-  (is= 1 (other :code))
-  (is (string/has-prefix? "Error: could not sign in to mistral: mistral has no sign-in in this build" (other :err))))
+  (is= {:code 1 :out "" :err (string "Error: could not sign in to mistral: " dir "/models.json could not be read\n")}
+       (run-cli ["login" "mistral"] dir)))
 
 (deftest packages-install-list-and-remove-from-user-settings
   (def dir (string tmp "/pkg"))
