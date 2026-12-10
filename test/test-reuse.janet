@@ -82,6 +82,20 @@
   (reuse/record st :used ["skill/a"] "t" "/p")
   (is= [1 0 "used-once"] [first-import (reuse/import-file st path) (reuse/standing (reuse/record-of st "skill/a"))]))
 
+(deftest agent-dbs-partition-wins-over-the-file-a-session-open-read-first
+  # A session's open can read the stale ledger file before the boot imports
+  # agent.db's `reuse:` partition; the partition is the newer, and once it
+  # is in, nothing replaces it.
+  (def st (fresh))
+  (def path (string tmp "/stale-ledger.json"))
+  (defn ledger [key] {:schema 1 :entries {key {:offeredSessions 1 :offeredElsewhere 0 :uses 0 :usesElsewhere 0
+                                               :usedElsewhere 0 :recent []}}})
+  (spit path (json/encode-string (ledger "skill/stale")))
+  (reuse/import-file st path)
+  (is= [1 0] [(reuse/import-ledger st (ledger "skill/newer") :over-file true)
+              (reuse/import-ledger st (ledger "skill/later") :over-file true)])
+  (is= @[false true false] (map |(truthy? (reuse/record-of st $)) ["skill/stale" "skill/newer" "skill/later"])))
+
 (deftest the-harness-calls-record-creation-use-and-forgetting
   (def st (fresh))
   (defn note-of [session] (fn [event keys] (if (= event :forget) (reuse/forget st keys) (reuse/record st event keys session "/p"))))

@@ -19,6 +19,7 @@
 #                stay in the Rust store, as do a session's own stores (the
 #                Janet harness is the agent dir's)
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
+#                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
 #   event-bus, context-windows, mcp-catalog
 #                stay in the Rust store: the Janet event registry keeps its
@@ -121,7 +122,7 @@
                                   :dispatches (keep |(decode-text ($ :claim)) (part :sources))})
                         (cron-store/notify cron))
                "harness" (harness path (document))
-               "reuse" (reuse/import-ledger store (document))
+               "reuse" (reuse/import-ledger store (document) :over-file true)
                "crashes" (import-crashes store (map json/decode (part :crashes)))
                "the Janet build keeps its own (event sources, or a cache that refills)"))))
   # The files whose partition the database does not hold.

@@ -179,27 +179,39 @@
                   (each key keys (put table key nil))
                   (write st table))))
 
+(def- file-origin-key
+  "Set while the store's ledger is the one a session's open read from the Rust ledger file."
+  "reuse/ledger-from-file")
+
 (defn import-ledger
   ```Bring a parsed Rust ledger ({schema, entries}) into the store, only while
   the store holds no ledger (a damaged one, not a ledger, is ignored: the
-  ledger only informs). Returns the number of records imported.```
-  [st parsed]
-  (if (and (nil? (log/get-key st ledger-key)) (dictionary? parsed) (dictionary? (parsed :entries)))
+  ledger only informs). With :over-file (agent.db's `reuse:` partition,
+  which the boot imports after sessions may have opened), a ledger read
+  from the Rust file gives way too: a Rust release writes the file no more
+  once the database holds its partition, so the partition is the newer.
+  Returns the number of records imported.```
+  [st parsed &named over-file]
+  (if (and (or (nil? (log/get-key st ledger-key)) (and over-file (log/get-key st file-origin-key)))
+           (dictionary? parsed) (dictionary? (parsed :entries)))
     (with-lock st (fn []
                     (def table (thaw parsed))
                     (write st table)
+                    (when (log/get-key st file-origin-key) (log/delete-key st file-origin-key))
                     (length table)))
     0))
 
 (defn import-file
   ```Bring the Rust release's ledger file at `path` into the store once
-  (import-ledger), only a readable file of at most 4 MiB. Returns the
-  number of records imported.```
+  (import-ledger), only a readable file of at most 4 MiB, marked as read
+  from the file. Returns the number of records imported.```
   [st path]
   (def stat (os/stat path))
   (if (or (log/get-key st ledger-key) (nil? stat) (> (stat :size) max-ledger-bytes))
     0
-    (import-ledger st (try (json/decode (slurp path)) ([_] nil)))))
+    (let [n (import-ledger st (try (json/decode (slurp path)) ([_] nil)))]
+      (when (pos? n) (log/put-key st file-origin-key true))
+      n)))
 
 (defn report
   ```One row per harness entry in `listed` ([{:kind :name :text}]), with what
