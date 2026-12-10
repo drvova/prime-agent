@@ -517,24 +517,27 @@
     (try (f) ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}) nil)))
   (def before (when dir (guarded |(checkpoints/record dir (s :scope) (string "before: " label)))))
   # The saved rows are offered to trace delivery, which never holds the turn.
-  (defer (do (save-new-messages store s)
-           (when (and before (not= from-leaf (s :leaf)))
-             (guarded (fn []
-                        # The turn's prompt, unless a compaction inside the turn moved it.
-                        (def first-message (get-in s [:messages at]))
-                        (when (and first-message (= (first-message :text) text) (first-message :entry-id))
-                          (checkpoints/note-entry dir (s :scope) (s :id) (first-message :entry-id) before))
-                        (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
-                                                (checkpoints/record dir (s :scope) (string "after: " label))))))
-           (agent-traces/note store (s :id) (s :scope)))
-    (if (= (keyword trust) :untrusted)
-      (do
-        (worker/kernel-set-trust (s :kernel) :untrusted)
-        (put s :turn-trust :untrusted)
-        (defer (do (put s :turn-trust nil)
-                 (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
-          (agent/run-turn s text)))
-      (agent/run-turn s text))))
+  (def result
+    (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
+      (if (= (keyword trust) :untrusted)
+        (do
+          (worker/kernel-set-trust (s :kernel) :untrusted)
+          (put s :turn-trust :untrusted)
+          (defer (do (put s :turn-trust nil)
+                   (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
+            (agent/run-turn s text)))
+        (agent/run-turn s text))))
+  # A turn that ended (not one aborted or failed: the next turn's record
+  # holds what it left) is noted in the checkpoint index.
+  (when (and before (not= from-leaf (s :leaf)))
+    (guarded (fn []
+               # The turn's prompt, unless a compaction inside the turn moved it.
+               (def first-message (get-in s [:messages at]))
+               (when (and first-message (= (first-message :text) text) (first-message :entry-id))
+                 (checkpoints/note-entry dir (s :scope) (s :id) (first-message :entry-id) before))
+               (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
+                                       (checkpoints/record dir (s :scope) (string "after: " label))))))
+  result)
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)

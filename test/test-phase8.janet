@@ -133,7 +133,8 @@
     (is (string/find "blocked by the daemon model allowlist" ((call "session.set_model" {:id sid :model "gpt-4.1"}) :error)))
     (is= {:input 0 :output 0 :model "claude-haiku-5-5" :cost 0} ((call "session.usage" {:id sid}) :result))
     (is= @[] ((call "session.children" {:id sid}) :result))
-    (is= 1 (length ((call "session.checkpoints" {:id sid}) :result)))
+    # The turn's workspace before it and as it settled.
+    (is= 2 (length ((call "session.checkpoints" {:id sid}) :result)))
     (def fork ((call "session.fork" {:id sid}) :result))
     # The copy is a session of its own, opened with a fresh kernel.
     (is= ["hi" "hello" session/kernel-reset-notice]
