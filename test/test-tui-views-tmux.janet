@@ -74,6 +74,36 @@
         (type-in t "M-t")
         (has ((t :wait-for) "Alt+T collapse") "○ Ship it")))
 
+    (deftest a-form-of-questions-is-answered-one-at-a-time
+      (def t (launch "form"
+                     [{:code `(ask [(question :db "Which database?" :choices [(choice "pg" "Postgres" :description "in compose") "sqlite"])
+                                    (question :keep "Keep these files?" :kind :deck :cards ["a.txt" "b.txt"])]
+                                   :context "Compose already runs **Postgres**.")`}
+                      {:text "noted"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        (def s1 ((t :wait-for) "Which database? (1/2)" "1 more question"))
+        (has s1 "Compose already runs Postgres.")
+        (has s1 "in compose")
+        # A note on Postgres, then pick it with its digit.
+        (type-in t "n")
+        ((t :wait-for) "Write a note on this option")
+        (type-in t "pin 16" "Enter")
+        ((t :wait-for) "✎ note")
+        (type-in t "1")
+        (def s2 ((t :wait-for) "Keep these files? (2/2)" "Card 1/2"))
+        (has s2 "✓ Which database? → Postgres")
+        (type-in t "Right")
+        ((t :wait-for) "1 yes · 0 no · 0 skipped")
+        (type-in t "Left")
+        ((t :wait-for) "Every card is called")
+        (type-in t "Enter")
+        (def s3 ((t :wait-for) "— answered"))
+        (has s3 `:db "pg"`)
+        (has s3 `:keep @[true false]`)
+        (has s3 `:note "pin 16"`)))
+
     (deftest btw-and-bang-commands-stay-beside-the-conversation
       (def t (launch "btw-bang" [{:text "it is blue because of scattering"} {:text "main answer"}]))
       (defer ((t :stop))
