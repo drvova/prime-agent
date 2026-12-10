@@ -54,7 +54,16 @@
   # parks on its ticket; a stopped cell just abandons it.
   (def tickets @{})
   (var ticket-seq 0)
+  # A dead kernel answers no host call: each waiting one fails, so its cell
+  # ends and the thread with it (its programs stay for the reaper), and none
+  # parks again.
+  (var crashed false)
+  (array/push (msg :on-crash)
+              (fn []
+                (set crashed true)
+                (each ch (values tickets) (ev/give ch {:error "kernel crashed"}))))
   (defn host-call [call payload]
+    (when crashed (error "kernel crashed"))
     (def t (++ ticket-seq))
     (def ch (ev/chan 1))
     (put tickets t ch)
@@ -184,16 +193,15 @@
   # is copied into the new thread, so it names only core values: nothing of
   # the opening thread's state (a kernel opening a sub-agent's kernel has
   # live fibers) may be reachable from it.
+  # What the kernel asks to run when it dies (`run` registers it).
+  (def on-crash @[])
   (try
     (do
       (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
-      ((get-in (require (msg :worker)) ['run :value]) msg))
+      ((get-in (require (msg :worker)) ['run :value]) (merge msg {:on-crash on-crash})))
     ([err f]
       (ev/give (msg :out) {:op :failed :error (string err)})
-      # The thread ends with its kernel: a cell or host wait the crash left
-      # behind would keep its event loop, and the process, alive.
-      (each task (ev/all-tasks)
-        (unless (= task (fiber/current)) (ev/cancel task "kernel crashed"))))))
+      (each hook on-crash (hook)))))
 
 (defn open-kernel
   ```Start a session kernel thread. Options: :scope (a session scope), :policy

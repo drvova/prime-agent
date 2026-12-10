@@ -193,7 +193,8 @@ that closes it. Sizes are the Rust non-test lines it covers.
   (`test/test-providers-live.janet`, skipped without it); the
   `test/test-phase8.janet` leak: a crashed kernel left its cell waiting in
   its thread (the thread, and the process, never ended) and its host call
-  polling for 30 s; the thread now cancels its tasks when it dies and the
+  polling for 30 s; a dead kernel now fails its cells' waiting host calls
+  (its programs stay for the reaper) and the
   host cancels the kernel's host calls when it closes or crashes.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
