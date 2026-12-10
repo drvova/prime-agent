@@ -173,6 +173,11 @@
       (fn [task]
         (when (entry :failed) (errorf "session %s failed after repeated crashes" id))
         (def s (entry :session))
+        # A compaction the client asked for runs in the lane, between turns.
+        (when (= (task :kind) "compact")
+          (def r (agent/compact s :instructions (task :text)))
+          (session/save-new-messages store s)
+          (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         (def started (os/clock :monotonic))
@@ -362,7 +367,8 @@
     (var end nil)
     (var settled false)
     (each t (lanes/pending store id)
-      (if (= (t :status) "running")
+      # A compaction cut off by the death just runs again.
+      (if (and (= (t :status) "running") (not= (t :kind) "compact"))
         (let [evidence (if (t :pickedUpMs) (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)) :unstarted)
               [message action] (revival/host-death evidence (dec (get t :attempts 1)))]
           (log/append store "crashes" {:session id :at (os/time) :kind "daemon_restart" :error message})
@@ -439,9 +445,12 @@
   (table/to-struct (merge u {:model (s :model-id) :cost (models/cost (models/find-model (s :model-id)) u)})))
 
 (defn compact
-  "Compact a session's conversation now (see agent/compact)."
+  ```Compact a session's conversation (see agent/compact) as a task in its
+  lane, after the running turn: {:replaced :kept}, {:replaced 0} when there
+  was nothing to cut.```
   [rt id &opt focus]
-  (agent/compact (session-of rt id) :instructions focus))
+  (def t (wait-task rt ((lanes/submit ((entry-of rt id) :lane) "compact" focus) :id)))
+  (if (= (t :status) "done") (t :result) (errorf "compaction %s: %s" (t :status) (get t :error ""))))
 
 (defn autonomous-command
   ```Apply `/autonomous <args>` (on with its budget flags, off, or status) to

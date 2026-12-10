@@ -1,8 +1,10 @@
 # Task lanes: one ordered queue of work per session, kept in the store.
 #
 # A task is {:id :session :kind :text :status :trust :source} with kind
-# "prompt", "follow-up" or "steer" and status "queued" "running" "done"
-# "failed" "aborted". A lane runs one task at a time through its runner; a
+# "prompt", "follow-up", "steer" or "compact" (a compaction the client
+# asked for, its focus as :text: it waits behind the running turn and holds
+# the lane while it runs; no queue view row shows it) and status "queued"
+# "running" "done" "failed" "aborted". A lane runs one task at a time through its runner; a
 # steer goes ahead of every queued prompt (behind earlier steers), and a
 # running turn takes the steers queued behind it at its next step
 # (`take-steers`: only those of its own trust, so an outside event's steer
@@ -57,7 +59,7 @@
   [lane]
   (def q (lane :queue))
   {:steering (tuple/slice (map |($ :text) (filter |(= ($ :kind) "steer") q)))
-   :followUp (tuple/slice (map |($ :text) (filter |(not= ($ :kind) "steer") q)))
+   :followUp (tuple/slice (map |($ :text) (filter |(index-of ($ :kind) ["prompt" "follow-up"]) q)))
    :running (truthy? (lane :running)) :parked (lane :parked)})
 
 (defn- queue-changed [lane] ((lane :on-queue) (view lane)))
@@ -75,7 +77,7 @@
   notice, src/revival.janet), :trust (default :owner) and :source (who
   sent it).```
   [lane kind text &named id attempts trust source continuation]
-  (unless (index-of kind ["prompt" "follow-up" "steer"]) (errorf "lane: unknown task kind %v" kind))
+  (unless (index-of kind ["prompt" "follow-up" "steer" "compact"]) (errorf "lane: unknown task kind %v" kind))
   (def task (save lane {:id (or id (types/new-id "task")) :session (lane :sid) :kind kind :text text
                         :status "queued" :attempts (or attempts 0) :at (os/time)
                         :trust (or trust :owner) :source source :continuation continuation}))
@@ -140,8 +142,9 @@
 (defn withdraw-all
   "Take every queued task out of the lane, oldest first; each settles \"aborted\". Returns them."
   [lane]
-  (def taken (array/slice (lane :queue)))
-  (array/clear (lane :queue))
+  # A queued compaction is no input: it stays.
+  (def taken (filter |(not= ($ :kind) "compact") (lane :queue)))
+  (put lane :queue (filter |(= ($ :kind) "compact") (lane :queue)))
   (unless (empty? taken) (queue-changed lane))
   (map |(set-status lane $ "aborted" {:result {:withdrawn true}}) taken))
 
@@ -153,7 +156,7 @@
   "rejected"; an applied edit resumes a parked lane.```
   [lane list index expected change]
   (def steer? (case list "steering" true "followUp" false (errorf "queue edit: unknown list %v" list)))
-  (def rows (filter |(= steer? (= ($ :kind) "steer")) (lane :queue)))
+  (def rows (filter |(if steer? (= ($ :kind) "steer") (index-of ($ :kind) ["prompt" "follow-up"])) (lane :queue)))
   (def task (get rows index))
   (if (or (nil? task) (not= (task :text) expected))
     "rejected"

@@ -99,5 +99,28 @@
     (is= @["run the cell" "Running the cell." "follow X" "follow Y" "reply to the restored input"]
          (texts-from call sid "run the cell"))))
 
+(deftest a-compaction-the-client-asks-for-runs-in-the-lane-after-the-running-turn
+  (with-daemon [c call dir "compact"]
+    # Everything but the newest exchange may be cut.
+    (spit (string dir "/settings.json") `{"compactionKeepTokens": 1}`)
+    (def work (fresh-dir "compact-work"))
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:text "first reply"} {:code hold} {:text "held reply"} {:text "the summary"}]}) :id))
+    (status-of call (publish call sid "one"))
+    (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (def held (publish call sid "two"))
+    (frames-until c |(= "call" (stream-type $)))
+    (def compacted (ev/chan 1))
+    (ev/go (fn [] (ev/give compacted (call "session.compact" {:id sid}))))
+    (call "subscribe" {:topic (string "agent/" sid "/tasks") :since {:after 0}})
+    (frames-until c |(and (= "compact" (get-in $ [:data :kind])) (= "queued" (get-in $ [:data :status]))))
+    # Queued behind the turn: no queue row shows it, and nothing is cut yet.
+    (is= {:steering [] :followUp [] :running true :parked false} (call "session.queue" {:id sid}))
+    (spit (string work "/go") "")
+    (def answer (ev/take compacted))
+    (is= "done" (status-of call held))
+    (is (pos? (answer :replaced)) (string/format "%j" answer))
+    (is (string/find "the summary" (get (first (call "session.messages" {:id sid})) :text "")))))
+
 (remove-root)
 (report)
