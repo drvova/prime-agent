@@ -37,7 +37,12 @@
   (is= [1200 1334 (math/ceil (/ (length "[image omitted from this request: among the oldest past this model's budget of 0 images; it is still in the transcript]") 4))]
        [(compaction/estimate-tokens messages)
         (compaction/estimate-tokens messages nil :request {:api "anthropic-messages"})
-        (compaction/estimate-tokens messages nil :request {:api "anthropic-messages" :max-in-context 0})]))
+        (compaction/estimate-tokens messages nil :request {:api "anthropic-messages" :max-in-context 0})])
+  # A JPEG's frame header past its first KiB (after 4 KiB of metadata) sizes it too.
+  (def jpeg (attach/base64 (string "\xff\xd8\xff\xe1\x10\x02" (string/repeat "\0" 4096)
+                                   "\xff\xc0\x00\x11\x08\x03\xe8\x03\xe8\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xd9")))
+  (is= 1334 (compaction/estimate-tokens [{:role :user :text "" :images [{:data jpeg :mime "image/jpeg"}]}] nil
+                                        :request {:api "anthropic-messages"})))
 
 (deftest the-engine-sends-the-budgeted-view
   (def last-request @{:text "seen"})

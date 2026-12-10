@@ -123,7 +123,7 @@
 (defn tokens
   ```The tokens the images of `messages` add to a request over `api`: each
   one the request carries by its provider's formula (its pixel size read from
-  its header, in its first 64 KiB), each it leaves out as its placeholder's
+  its header, in its first KiB or, for a JPEG, its first 64 KiB), each it leaves out as its placeholder's
   text. Without an api every image counts flat-image-tokens.```
   [messages api &opt max-in-context]
   (def images (seq [m :in messages img :in (get m :images [])] img))
@@ -133,9 +133,13 @@
           fates (plan l (map |(length (get $ :data "")) images))]
       (sum (map (fn [img fate]
                   (if (= fate :sent)
+                    # The first KiB holds a PNG's, GIF's or WebP's size;
+                    # only a JPEG whose frame header sits further on (after
+                    # its metadata) is read to 64 KiB.
                     (let [data (get img :data "")
-                          bytes (oauth/base64url-decode (string/trim (string/slice data 0 (min (length data) 87384))))
-                          info (when bytes (attach/image-info bytes))]
+                          info-at |(when-let [bytes (oauth/base64url-decode (string/trim (string/slice data 0 (min (length data) $))))]
+                                     (attach/image-info bytes))
+                          info (or (info-at 1368) (info-at 87384))]
                       (if info (image-tokens api (info :width) (info :height)) unsized-image-tokens))
                     (math/ceil (/ (length (placeholder l fate)) 4))))
                 images fates)))))

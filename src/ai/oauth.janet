@@ -79,18 +79,27 @@
     (+= i 3))
   (string out))
 
+(def- base64-digits
+  ```Each byte's base64 digit value, base64url's and the standard alphabet's
+  + and / alike; 255 for a byte that is no digit. A table, so decoding an
+  image's payload costs one lookup per character.```
+  (let [t (buffer/new-filled 256 255)]
+    (eachp [i c] "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" (put t c i))
+    (put t 43 62)
+    (put t 47 63)
+    (string t)))
+
 (defn base64url-decode
   ```The bytes of base64url text (padding and the standard alphabet's + and /
   accepted too); nil for text that is not base64.```
   [text]
-  (def alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
   (def out @"")
   (var acc 0)
   (var bits 0)
   (var ok true)
   (each c (string/trimr text "=")
-    (def v (or (index-of c alphabet) (case c 43 62 47 63)))
-    (if (nil? v)
+    (def v (base64-digits c))
+    (if (= v 255)
       (set ok false)
       (do (set acc (bor (blshift (band acc 0xffff) 6) v))
           (+= bits 6)
