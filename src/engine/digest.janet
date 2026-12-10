@@ -89,10 +89,14 @@
                  "\0\0")))
 
 (defn latest-fingerprint
-  "The fingerprint of the newest digest row in `messages`, or nil."
+  ```The fingerprint of the newest digest in `messages` (a digest row's, or a
+  compaction summary's that carries the digest snapshot it was made with),
+  or nil.```
   [messages]
   (var found nil)
-  (each m messages (when (= (m :custom) custom-type) (set found (m :fingerprint))))
+  (each m messages
+    (when (or (= (m :custom) custom-type) (m :compaction))
+      (when-let [f (get-in m [:details :stateFingerprint])] (set found f))))
   found)
 
 (defn deliver
@@ -106,6 +110,6 @@
   (unless (or (= f latest) (and (nil? latest) (empty? entries)))
     (def body (render entries terms))
     (def row {:role :user :text (string prefix body suffix) :custom custom-type
-              :digest body :fingerprint f})
+              :details {:digest body :stateFingerprint f}})
     (array/push messages row)
     row))

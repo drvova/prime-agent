@@ -19,6 +19,7 @@
 
 (import ./std/json :as json)
 (import ./compaction :as compaction)
+(import ./engine/digest :as digest)
 
 (def format-version "The transcript format version written in a new header." 3)
 
@@ -223,18 +224,35 @@
 (defn context
   ```The conversation (Janet messages) on the branch to `leaf` (default the
   transcript's leaf), its last compaction folded: the summary, the messages
-  from the compaction's first kept entry, then those after it.```
+  from the compaction's first kept entry, then those after it.
+
+  Only the newest harness digest rides it (pa-core `build_session_context`):
+  older digest rows are regenerable copies and are left out. A compaction's
+  digest snapshot (`harnessDigest`, from a Rust release) is the newest when
+  no digest row follows the compaction: every digest row is left out and the
+  summary opens with the snapshot, carrying its fingerprint; a digest row
+  after the compaction outranks it.```
   [rows &opt leaf-id]
   (def path (branch rows leaf-id))
+  (defn digest? [i] (and (= (get (path i) :type) "custom_message") (= (get (path i) :customType) digest/custom-type)))
   (def at (last (keep |(when (= (get (path $) :type) "compaction") $) (range (length path)))))
+  (def newest-digest (last (filter digest? (range (length path)))))
+  (def snapshot (when (and at (string? ((path at) :harnessDigest)) (or (nil? newest-digest) (< newest-digest at)))
+                  (path at)))
+  (def keep-digest (unless snapshot newest-digest))
+  (defn messages-of [from to]
+    (keep |(unless (and (digest? $) (not= $ keep-digest)) (row-message (path $))) (range from to)))
   (if (nil? at)
-    (keep row-message path)
+    (messages-of 0 (length path))
     (let [c (path at)
           first-kept (c :firstKeptEntryId)
-          start (or (find-index |(= ($ :id) first-kept) (slice path 0 at)) at)]
-      @[{:role :user :text (string compaction/summary-prefix (c :summary)) :compaction true :entry-id (c :id)}
-        ;(keep row-message (slice path start at))
-        ;(keep row-message (slice path (inc at)))])))
+          start (or (find-index |(= ($ :id) first-kept) (slice path 0 at)) at)
+          summary @{:role :user :compaction true :entry-id (c :id)
+                    :text (string (if snapshot (string digest/prefix (c :harnessDigest) digest/suffix "\n\n") "")
+                                  compaction/summary-prefix (c :summary))}]
+      (when (and snapshot (string? (c :harnessStateFingerprint)))
+        (put summary :details {:stateFingerprint (c :harnessStateFingerprint)}))
+      @[(table/to-struct summary) ;(messages-of start at) ;(messages-of (inc at) (length path))])))
 
 (defn new-entry-id
   "A short random entry id (8 hex digits) not in the table `taken`."
