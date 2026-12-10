@@ -655,4 +655,5 @@
   (is= "light" (export-html/default-theme-name {"COLORFGBG" "0;15"}))
   (is= [false "Theme not found: missing"] (protect (export-html/resolve-theme "missing" dir {}))))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

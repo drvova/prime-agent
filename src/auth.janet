@@ -175,8 +175,8 @@
   # lock, unless a peer refreshed it first).
   [path pin refresh env]
   (def provider (pin :provider))
-  (defn stored-in [doc]
-    (find |(= ($ "id") (pin :id)) (get-in doc ["providers" provider] [])))
+  (defn stored-in [document]
+    (find |(= ($ "id") (pin :id)) (get-in document ["providers" provider] [])))
   (def account (stored-in (load path)))
   (unless account
     (errorf "credential '%s' for %s is no longer stored; /login or choose another" (pin :label) provider))
@@ -190,16 +190,16 @@
                                            provider err provider)))
                     written (update-file
                               path
-                              (fn [doc]
-                                (def accounts (array ;(get-in doc ["providers" provider] [])))
+                              (fn [document]
+                                (def accounts (array ;(get-in document ["providers" provider] [])))
                                 (def i (find-index |(= ($ "id") (pin :id)) accounts))
                                 # Only while it is still the credential refreshed: a peer's refresh stands.
                                 (when (and i (= (get-in accounts [i "credential" "refresh"]) (c "refresh")))
                                   (put accounts i (merge (accounts i)
                                                          {"credential" (merge c {"access" (fresh :access) "refresh" (fresh :refresh)
                                                                                  "expires" (fresh :expires)})}))
-                                  (put doc "providers" (merge (doc "providers") {provider accounts})))
-                                doc))]
+                                  (put document "providers" (merge (document "providers") {provider accounts})))
+                                document))]
                 {:key (get-in (stored-in written) ["credential" "access"]) :type "oauth"}))
     (errorf "credential '%s' for %s is a %s credential; a session pins only an API key or a subscription sign-in"
             (pin :id) provider (c "type"))))

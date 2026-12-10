@@ -179,6 +179,35 @@
   (is= {:key "env-ant" :type "env"}
        (auth/api-key with-env path :anthropic :refresh (fn [&] (error "invalid_grant")))))
 
+(deftest a-pinned-session-resolves-through-its-named-credential
+  (def path (fresh-path))
+  (def dir (string/slice path 0 -11))
+  (def scope (types/make-scope :cwd tmp :env {"ANTHROPIC_API_KEY" "env-ant"}))
+  (spit (auth/accounts-path dir)
+        (json/encode {"version" 1
+                      "providers" {"anthropic" [{"id" "c_00000000000000a1" "label" "Work" "addedAt" 1
+                                                 "credential" {"type" "oauth" "access" "old" "refresh" "r1" "expires" 0}}]
+                                   "openai" [{"id" "c_00000000000000b2" "label" "work" "addedAt" 2
+                                              "credential" {"type" "api_key" "key" "sk-named"}}]}}))
+  # A label is matched without case across providers; an id names one.
+  (throws (auth/select-credential dir "WORK")
+          "the label 'WORK' names credentials of several providers; pass the credential id instead")
+  (def pin (auth/new-session-pin dir :credential "c_00000000000000a1"))
+  (is= {:provider "anthropic" :id "c_00000000000000a1" :label "Work"} pin)
+  (throws (auth/new-session-pin dir :credential "home")
+          "no stored credential is named 'home'; /login and choose Add another to store one")
+  # The pin wins over the environment and the default slot; its expired
+  # sign-in is refreshed and written back to the named slot.
+  (defn refresh [provider token _] {:access "fresh" :refresh "r2" :expires (+ (now-ms) 3600000)})
+  (is= {:key "fresh" :type "oauth"} (auth/api-key scope path :anthropic :pin pin :refresh refresh))
+  (is= "r2" (get-in ((auth/load-accounts (auth/accounts-path dir)) "anthropic") [0 "credential" "refresh"]))
+  # Without the pin the provider resolves as before.
+  (is= {:key "env-ant" :type "env"} (auth/api-key scope path :anthropic))
+  # A deleted credential is the request's error, never a fallback.
+  (spit (auth/accounts-path dir) (json/encode {"version" 1 "providers" {}}))
+  (throws (auth/api-key scope path :anthropic :pin pin)
+          "credential 'Work' for anthropic is no longer stored; /login or choose another"))
+
 (deftest the-claude-login-stores-its-credential
   (def [ts _ token-url] (token-server tokens))
   (defer (:close ts)
