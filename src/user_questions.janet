@@ -51,15 +51,6 @@
     (indexed? value) (tuple/slice value)
     [value]))
 
-(defn- read-answer
-  "A question's answer as the cell reads it, from the hub's strings."
-  [kind answer]
-  (case kind
-    :multi (tuple/slice answer)
-    :yes-no (= form/yes (first answer))
-    :deck (map |(case $ form/yes true form/no false :skip) answer)
-    (first answer)))
-
 (def-tool ask
   ```Ask the user and wait inside the turn, for a decision only the user can
   make or a step only the user can take (approve a prompt on their screen,
@@ -126,6 +117,11 @@
       {:status status
        :answers (table/to-struct
                   (tabseq [[i a] :pairs given :when (and (< i (length keys)) (not (empty? a)))]
-                    (keys i) (read-answer (kinds i) a)))
+                    # The answer as the cell reads it, from the hub's strings.
+                    (keys i) (case (kinds i)
+                               :multi (tuple/slice a)
+                               :yes-no (= form/yes (first a))
+                               :deck (map |(case $ form/yes true form/no false :skip) a)
+                               (first a))))
        :notes (map |{:question (keys ($ :item)) :choice ($ :choice) :note ($ :note)}
                    (get reply :notes []))})))

@@ -125,26 +125,6 @@
 (defn- load-saved [app]
   (screens/call app "sessions.summaries" {} {:screen "agents" :what :saved}))
 
-(defn- dispatch-reply
-  ```Send reply `text` typed for view row `row`: `/name <name>` renames its
-  session, `/kill` stops its runtime, anything else is a prompt to it (a
-  session the daemon does not hold is opened first).```
-  [self app row text]
-  (def id (row :id))
-  (def name (get (peg/match ~(* "/name" (some " ") (<- (any 1))) text) 0))
-  (cond
-    name (screens/call app "session.rename" {:id id :name name} {:screen "agents" :what :renamed})
-    (= text "/kill") (if (= id (app :sid))
-                       (put self :message "this window's session is stopped with /quit, not from here")
-                       (screens/call app "session.stop" {:id id} {:screen "agents" :what :killed :title (row :title)}))
-    (let [send |(screens/call $ "session.prompt" {:id id :text text :kind "follow-up"}
-                              {:screen "agents" :what :replied :title (row :title)})]
-      (if (or (= (row :kind) :family) (get-in row [:row :open]))
-        (send app)
-        (screens/call app "session.open" {:id id :env (get-in app [:info :env] {})}
-                      (fn [app ok r]
-                        (if ok (send app)
-                          (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r))))))))))
 
 (screens/register "agents"
   (fn [app _]
@@ -269,7 +249,26 @@
             (kb/bound? km "tui.select.confirm" k)
             (do (put self :mode :list)
               (def text (string/trim (self :input)))
-              (unless (empty? text) (dispatch-reply self app (self :target) text)))
+              # `/name <name>` renames the session, `/kill` stops its runtime,
+              # anything else is a prompt to it (a session the daemon does
+              # not hold is opened first).
+              (def row (self :target))
+              (def id (get row :id))
+              (def name (get (peg/match ~(* "/name" (some " ") (<- (any 1))) text) 0))
+              (cond
+                (empty? text) nil
+                name (screens/call app "session.rename" {:id id :name name} {:screen "agents" :what :renamed})
+                (= text "/kill") (if (= id (app :sid))
+                                   (put self :message "this window's session is stopped with /quit, not from here")
+                                   (screens/call app "session.stop" {:id id} {:screen "agents" :what :killed :title (row :title)}))
+                (let [send |(screens/call $ "session.prompt" {:id id :text text :kind "follow-up"}
+                                          {:screen "agents" :what :replied :title (row :title)})]
+                  (if (or (= (row :kind) :family) (get-in row [:row :open]))
+                    (send app)
+                    (screens/call app "session.open" {:id id :env (get-in app [:info :env] {})}
+                                  (fn [app ok r]
+                                    (if ok (send app)
+                                      (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r))))))))))
             (= k "backspace") (put self :input (string/slice (self :input) 0 (max 0 (dec (length (self :input))))))
             (and (string? k) (= 1 (length (width/graphemes k)))) (put self :input (string (self :input) k)))
           :delete

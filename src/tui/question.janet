@@ -51,9 +51,6 @@
   [app key]
   (update-in app [:question-counts key] |(inc (or $ 0))))
 
-(defn- label-of [item value]
-  (if-let [c (find |(= ($ :value) value) (get item :choices []))] (get c :label value) value))
-
 (defn- tally [calls]
   (def f (frequencies calls))
   (string (get f "yes" 0) " yes · " (get f "no" 0) " no · " (- (length calls) (get f "yes" 0) (get f "no" 0)) " skipped"))
@@ -64,18 +61,10 @@
   (case (item :kind)
     "deck" (tally answer)
     "yes_no" (if (= "yes" (first answer)) "Yes" "No")
-    (string/join (map |(label-of item $) answer) ", ")))
-
-(defn- item-state [item]
-  (def dflt (get item :default []))
-  (def choices (get item :choices []))
-  (def field (editor/make))
-  (when (and (= (item :kind) "text") (first dflt)) (editor/insert field (first dflt)))
-  @{:selected (case (item :kind)
-                "yes_no" (if (= "no" (first dflt)) 1 0)
-                (or (find-index |(index-of ($ :value) dflt) choices) 0))
-    :checked (tabseq [[i c] :pairs choices :when (index-of (c :value) dflt)] i true)
-    :field field :deck @[] :answer nil})
+    (string/join (map (fn [value]
+                        (if-let [c (find |(= ($ :value) value) (get item :choices []))] (get c :label value) value))
+                      answer)
+                 ", ")))
 
 (defn- entry-for [item] (if (= (item :kind) "text") :typing :choosing))
 
@@ -83,7 +72,19 @@
   "The panel's state for question event `q`, each question at its recommendation."
   [q]
   (def items (get q :items []))
-  @{:question q :items items :states (map item-state items) :current 0
+  @{:question q :items items
+    :states (map (fn [item]
+                   (def dflt (get item :default []))
+                   (def choices (get item :choices []))
+                   (def field (editor/make))
+                   (when (and (= (item :kind) "text") (first dflt)) (editor/insert field (first dflt)))
+                   @{:selected (case (item :kind)
+                                 "yes_no" (if (= "no" (first dflt)) 1 0)
+                                 (or (find-index |(index-of ($ :value) dflt) choices) 0))
+                     :checked (tabseq [[i c] :pairs choices :when (index-of (c :value) dflt)] i true)
+                     :field field :deck @[] :answer nil})
+                 items)
+    :current 0
     :entry (entry-for (get items 0 {:kind "text"})) :note (editor/make) :notes @[]})
 
 (defn- item [self] ((self :items) (self :current)))
@@ -107,18 +108,6 @@
 
 (defn- note-on [self i choice] (find |(and (= ($ :item) i) (= ($ :choice) choice)) (self :notes)))
 
-(defn- current-values
-  "The current question's answer as its rows stand (a draft's)."
-  [self]
-  (def it (item self))
-  (def st (state self))
-  (case (it :kind)
-    "text" (let [t (string/trim (editor/text (st :field)))] (if (empty? t) [] [t]))
-    "single" (if-let [c (get-in it [:choices (st :selected)])] [(c :value)] [])
-    "multi" (checked-choices self)
-    "yes_no" [(if (zero? (st :selected)) "yes" "no")]
-    "deck" [;(st :deck) ;(array/new-filled (- (length (it :cards)) (length (st :deck))) "skip")]))
-
 (defn- given [self] (map |(or ($ :answer) []) (self :states)))
 (defn- notes [self] (map |(table/to-struct $) (self :notes)))
 
@@ -129,7 +118,15 @@
   [self]
   {:answers (seq [[i st] :pairs (self :states)]
               (cond (st :answer) (st :answer)
-                    (= i (self :current)) (current-values self)
+                    # The current question's answer as its rows stand.
+                    (= i (self :current))
+                    (let [it (item self)]
+                      (case (it :kind)
+                        "text" (let [t (string/trim (editor/text (st :field)))] (if (empty? t) [] [t]))
+                        "single" (if-let [c (get-in it [:choices (st :selected)])] [(c :value)] [])
+                        "multi" (checked-choices self)
+                        "yes_no" [(if (zero? (st :selected)) "yes" "no")]
+                        "deck" [;(st :deck) ;(array/new-filled (- (length (it :cards)) (length (st :deck))) "skip")]))
                     (get-in self [:items i :default] [])))
    :notes (notes self)})
 
@@ -180,45 +177,6 @@
     (string? k) (each id (get-in km [:by-key k] [])
                   (when (and (string/has-prefix? "tui.editor." id) (editor/act field id)) (break)))))
 
-(defn- choosing-key [self app k]
-  (def km (app :keymap))
-  (def it (item self))
-  (def st (state self))
-  (def n (max 1 (row-count self)))
-  (def digit (when (and (string? k) (peg/match ~(* (range "19") -1) k)) (dec (scan-number k))))
-  (cond
-    (kb/bound? km "tui.select.cancel" k) (back self app)
-    (= (it :kind) "deck")
-    (cond
-      (kb/bound? km "tui.select.confirm" k)
-      (advance self app [;(st :deck) ;(array/new-filled (- (length (it :cards)) (length (st :deck))) "skip")])
-      (= k "down") (array/pop (st :deck))
-      (index-of k ["right" "left" "up"])
-      (when (< (length (st :deck)) (length (it :cards)))
-        (array/push (st :deck) (case k "right" "yes" "left" "no" "skip")))
-      (printable? k) (interrupt self app k))
-    (kb/bound? km "tui.select.confirm" k) (confirm self app)
-    (kb/bound? km "tui.select.up" k) (put st :selected (% (+ (st :selected) n -1) n))
-    (kb/bound? km "tui.select.down" k) (put st :selected (% (inc (st :selected)) n))
-    (and (= (it :kind) "multi") (kb/bound? km "app.question.toggle" k) (< (st :selected) (length (it :choices))))
-    (update (st :checked) (st :selected) not)
-    (and digit (< digit (row-count self)))
-    (do (put st :selected digit)
-      (count-answer app :question_digit_answer_count)
-      (cond
-        (and (index-of (it :kind) ["single" "multi"]) (= digit (length (it :choices)))) (put self :entry :typing)
-        (= (it :kind) "multi") (update (st :checked) digit not)
-        (confirm self app)))
-    (and (= (it :kind) "yes_no") (index-of k ["y" "n"]))
-    (do (put st :selected (if (= k "y") 0 1)) (confirm self app))
-    (and (= k "n") (selected-choice self))
-    (do (editor/clear (self :note))
-      (when-let [existing (note-on self (self :current) (selected-choice self))]
-        (editor/insert (self :note) (existing :note)))
-      (put self :entry :noting))
-    (and (string? k) (or (string/has-prefix? "ctrl+" k) (string/has-prefix? "alt+" k))) :pass
-    (printable? k) (interrupt self app k)))
-
 (defn- key [self app k]
   (def km (app :keymap))
   (def it (item self))
@@ -244,7 +202,43 @@
         (unless (empty? t) (array/push (self :notes) @{:item i :choice choice :note t}))
         (put self :entry :choosing))
       (text-key app (self :note) k))
-    (choosing-key self app k)))
+    # Choosing: the rows of the current question.
+    (do
+      (def st (state self))
+      (def n (max 1 (row-count self)))
+      (def digit (when (and (string? k) (peg/match ~(* (range "19") -1) k)) (dec (scan-number k))))
+      (cond
+        (kb/bound? km "tui.select.cancel" k) (back self app)
+        (= (it :kind) "deck")
+        (cond
+          (kb/bound? km "tui.select.confirm" k)
+          (advance self app [;(st :deck) ;(array/new-filled (- (length (it :cards)) (length (st :deck))) "skip")])
+          (= k "down") (array/pop (st :deck))
+          (index-of k ["right" "left" "up"])
+          (when (< (length (st :deck)) (length (it :cards)))
+            (array/push (st :deck) (case k "right" "yes" "left" "no" "skip")))
+          (printable? k) (interrupt self app k))
+        (kb/bound? km "tui.select.confirm" k) (confirm self app)
+        (kb/bound? km "tui.select.up" k) (put st :selected (% (+ (st :selected) n -1) n))
+        (kb/bound? km "tui.select.down" k) (put st :selected (% (inc (st :selected)) n))
+        (and (= (it :kind) "multi") (kb/bound? km "app.question.toggle" k) (< (st :selected) (length (it :choices))))
+        (update (st :checked) (st :selected) not)
+        (and digit (< digit (row-count self)))
+        (do (put st :selected digit)
+          (count-answer app :question_digit_answer_count)
+          (cond
+            (and (index-of (it :kind) ["single" "multi"]) (= digit (length (it :choices)))) (put self :entry :typing)
+            (= (it :kind) "multi") (update (st :checked) digit not)
+            (confirm self app)))
+        (and (= (it :kind) "yes_no") (index-of k ["y" "n"]))
+        (do (put st :selected (if (= k "y") 0 1)) (confirm self app))
+        (and (= k "n") (selected-choice self))
+        (do (editor/clear (self :note))
+          (when-let [existing (note-on self (self :current) (selected-choice self))]
+            (editor/insert (self :note) (existing :note)))
+          (put self :entry :noting))
+        (and (string? k) (or (string/has-prefix? "ctrl+" k) (string/has-prefix? "alt+" k))) :pass
+        (printable? k) (interrupt self app k)))))
 
 (defn- field-line [ed placeholder w]
   (width/truncate-line @[["  ┃ " :accent]
