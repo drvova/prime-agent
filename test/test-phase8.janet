@@ -42,6 +42,8 @@
     (while (not (index-of "agent/c1/recovered" topics))
       (array/push topics ((ev/with-deadline 5 (ev/take (sub :chan))) :topic)))
     (is (index-of "agent/c1/crashed" topics))
+    # The crashed kernel's host call (the cell's 30 s receive) ended with it.
+    (is= @{} (k :host-calls))
     (is= 1 (length (runtime/crashes rt)))
     (put (e :session) :script @[{:code "x"} {:text "after"}])
     (def t3 (runtime/prompt rt "c1" "three"))

@@ -189,7 +189,11 @@
       (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
       ((get-in (require (msg :worker)) ['run :value]) msg))
     ([err f]
-      (ev/give (msg :out) {:op :failed :error (string err)}))))
+      (ev/give (msg :out) {:op :failed :error (string err)})
+      # The thread ends with its kernel: a cell or host wait the crash left
+      # behind would keep its event loop, and the process, alive.
+      (each task (ev/all-tasks)
+        (unless (= task (fiber/current)) (ev/cancel task "kernel crashed"))))))
 
 (defn open-kernel
   ```Start a session kernel thread. Options: :scope (a session scope), :policy
@@ -203,7 +207,7 @@
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
-  (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :open true
+  (def k @{:in in-ch :out out-ch :pending @{} :host-calls @{} :seq 0 :open true
            :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)
            :before-cell (opts :before-cell)})
   (ev/thread thread-main
@@ -227,16 +231,24 @@
                              (ev/give ch m))
                     :log ((k :log) (m :level) (m :text) (m :data))
                     :fact (when-let [f (k :on-fact)] (f (m :fact) (m :props)))
-                    :host (ev/go (fn []
-                                   (def handler (or (k :host-handler)
-                                                    (fn [call _] (errorf "no host handler for %s" call))))
-                                   (def r (try {:value (handler (m :call) (m :payload))}
-                                            ([err] {:error (string err)})))
-                                   (ev/give (k :in) (merge r {:op :host-reply :ticket (m :ticket)}))))
+                    # A host call runs until it answers or the kernel ends:
+                    # nothing is left to answer then, so it is cancelled.
+                    :host (let [ticket (m :ticket)]
+                            (put (k :host-calls) ticket
+                                 (ev/go (fn []
+                                          (def handler (or (k :host-handler)
+                                                           (fn [call _] (errorf "no host handler for %s" call))))
+                                          (def r (try {:value (handler (m :call) (m :payload))}
+                                                   ([err] {:error (string err)})))
+                                          (put (k :host-calls) ticket nil)
+                                          (ev/give (k :in) (merge r {:op :host-reply :ticket ticket})))
+                                        nil (ev/chan 1))))
                     :closed (do (set going false) (put k :open false)
+                              (each f (values (k :host-calls)) (ev/cancel f "kernel closed"))
                               (each ch (values (k :pending)) (ev/give ch {:status :error :error "kernel closed"})))
                     # The thread died: every waiting call fails with the reason.
                     :failed (do (set going false) (put k :open false) (put k :crashed (m :error))
+                              (each f (values (k :host-calls)) (ev/cancel f "kernel crashed"))
                               (each ch (values (k :pending))
                                 (ev/give ch {:status :error :error (string "kernel crashed: " (m :error))})))
                     nil)))
