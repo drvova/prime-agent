@@ -55,7 +55,8 @@
   settings' default. Raises the resolver's refusal.```
   [parsed &named continuing default-model warn]
   (def warn (or warn eprint))
-  (def scope (when (parsed :models) (resolver/resolve-scope (parsed :models) models/catalog warn)))
+  (def scope (when (parsed :models)
+               (resolver/resolve-scope (parsed :models) models/catalog |(warn (string "Warning: " $)))))
   (def scoped (when scope
                 (tuple/slice (map |(table/to-struct @{:model {:provider (string (get-in $ [:model :provider])) :id (get-in $ [:model :id])}
                                          :thinkingLevel ($ :thinking)})

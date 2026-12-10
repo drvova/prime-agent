@@ -79,14 +79,15 @@
 
 (defn- fuzzy-match
   # Entries whose id or name contains the pattern; aliases beat dated ids,
-  # and the greatest id wins among them.
+  # and the greatest id wins among them (the last of equal ids, as Rust's
+  # max_by keeps).
   [pattern models]
   (def p (lower pattern))
   (def matches (filter |(or (string/find p (lower ($ :id))) (string/find p (lower (name-of $)))) models))
   (unless (empty? matches)
     (def aliases (filter |(alias? ($ :id)) matches))
     (def pool (if (empty? aliases) matches aliases))
-    (reduce (fn [best m] (if (> (m :id) (best :id)) m best)) (first pool) pool)))
+    (reduce (fn [best m] (if (>= (m :id) (best :id)) m best)) (first pool) pool)))
 
 (defn- exact-or-fuzzy [pattern models]
   (or (find-exact pattern models) (fuzzy-match pattern models)))
@@ -116,11 +117,10 @@
 (defn fallback-model
   ```A custom id on `provider`'s template (its default model, else its first
   entry): the template with the id and name replaced. nil for a provider
-  the catalog does not have.```
+  the catalog does not have or one without a default model.```
   [provider model-id models]
   (def own (filter |(= (string ($ :provider)) provider) models))
-  (unless (empty? own)
-    (def default-id (default-model-per-provider provider))
+  (when-let [_ (not (empty? own)) default-id (default-model-per-provider provider)]
     (def template (or (find |(= ($ :id) default-id) own) (first own)))
     (table/to-struct (merge template {:id model-id :name model-id}))))
 

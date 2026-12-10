@@ -166,6 +166,10 @@
   (is= {:model "faux/faux" :thinking "low" :scoped [{:model {:provider "faux" :id "faux"} :thinkingLevel "low"}]}
        (launch/model-selection (args/parse ["--models" "faux:low"])))
   (is= nil (selected ["--models" "faux" "-c"] :continuing true))
+  # A pattern that matches nothing is warned of as Rust's eprintln does.
+  (array/clear warnings)
+  (is= nil (selected ["--models" "nothing-like-it"]))
+  (is= @["Warning: No models match pattern \"nothing-like-it\""] warnings)
   (throws (launch/model-selection (args/parse ["--provider" "nowhere"]))
           "Unknown provider \"nowhere\". Use \"prime-agent model list\" to see available providers/models.")
   (is= {"anthropic" "k"} (launch/key-overrides (args/parse ["--provider" "anthropic" "--api-key" "k"]) nil)))

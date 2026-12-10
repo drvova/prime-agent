@@ -44,4 +44,12 @@
 (deftest openrouter-slash-ids-resolve-without-provider-inference
   (is= {:model (catalog 3)} (resolver/resolve-cli-model nil "openai/gpt-4o" catalog)))
 
+(deftest equal-ids-pick-the-last-catalog-entry-and-a-provider-without-a-default-has-no-custom-id
+  # Rust's max_by keeps the last of equal ids.
+  (def twins [(model "zai" "glm-5.3" "GLM") (model "scaleway" "glm-5.3" "GLM")])
+  (is= {:model (twins 1)} (resolver/resolve-cli-model nil "glm-5." twins))
+  # build_fallback_model needs the provider's default model.
+  (is= {:error "Model \"acme/other\" not found. Use \"prime-agent model list\" to see available models."}
+       (resolver/resolve-cli-model "acme" "other" [(model "acme" "one" "One")])))
+
 (report)
