@@ -90,6 +90,51 @@
         (model-picker/context-label 1500000) (model-picker/context-label nil)
         (model-picker/price-label {:cost {:input 0.3 :output 1.25}})]))
 
+(deftest the-model-pickers-chips-filter-the-list-and-the-details-view-reads-a-model
+  (def models [(merge (model "anthropic" "claude-sonnet" :reasoning true :levels ["off" "high"] :input 3 :output 15)
+                      {:billing "plan" :input ["text" "image"] :api "anthropic-messages" :maxTokens 64000
+                       :cost {:input 3 :output 15 :cacheRead 0.3 :cacheWrite 3.75}})
+               (merge (model "openai" "gpt-x" :context 1000000 :input 2 :output 8) {:billing "pay_as_you_go"})
+               (merge (model "faux" "faux") {:billing "free"})])
+  (def p (model-picker/make (merge catalog {:models models :favoriteModels [] :recentModels []
+                                            :accounts {"anthropic" ["work"]}})
+                            ""))
+  (defn ids [] (map |(get-in $ [:model :id]) (filter |($ :model) (model-picker/rows p))))
+  (is= "  sort recent  provider all  billing any  caps any  ctx any" ((texts (model-picker/render p @{:keymap km} 90 20)) 1))
+  # The provider chip steps through the list's providers, then back to all.
+  (press model-picker/apply-key p "alt+1")
+  (is= @["faux"] (ids))
+  (press model-picker/apply-key p "alt+1" "alt+1")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+1")
+  (is= 3 (length (ids)))
+  # Billing, capability and context chips.
+  (press model-picker/apply-key p "alt+2")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+2" "alt+2" "alt+2" "alt+3")
+  (is= @["claude-sonnet"] (ids))
+  (press model-picker/apply-key p "alt+3" "alt+3" "alt+4" "alt+4" "alt+4")
+  (is= @["gpt-x"] (ids))
+  (is= "  sort recent  provider all  billing any  caps any  ctx ≥1M" ((texts (model-picker/render p @{:keymap km} 90 20)) 1))
+  (press model-picker/apply-key p "alt+2")
+  (is= "  no model passes the filters" ((texts (model-picker/render p @{:keymap km} 90 20)) 2))
+  (press model-picker/apply-key p "alt+2" "alt+2" "alt+2" "alt+4")
+  (is= 19 (get-in p [:stats :chip_change_count]))
+  # The details view: the last action of the menu; Esc goes back to it.
+  (while (not= "claude-sonnet" (get (model-picker/selected-model p) :id)) (press model-picker/apply-key p "down"))
+  (press model-picker/apply-key p "tab" "down" "down" "enter")
+  (is= @["    api       anthropic-messages"
+         "    context   200k · max output 64k"
+         "    input     text, image"
+         "    effort    off, high"
+         "    price     $3 in · $15 out · $0.3 cache read · $3.75 cache write per 1M"
+         "    billing   plan"
+         "    accounts  default, work"]
+       (array/slice (texts (model-picker/render p @{:keymap km} 90 20)) 3 10))
+  (is= 1 (get-in p [:stats :details_count]))
+  (press model-picker/apply-key p "escape")
+  (is= :actions (p :view)))
+
 (deftest the-effort-command-applies-a-level-or-opens-the-picker
   (is= {:screen "effort" :name "effort"} (commands/parse "/effort"))
   (is= {:method "session.set_effort" :params {:level "high"} :name "effort"} (commands/parse "/effort HIGH"))
@@ -233,15 +278,47 @@
   # The selector opens on the leaf, under the setting's filter; the cycle keys step it.
   (def v (tree-selector/make {:nodes tree-nodes :leaf "a3" :filterMode "no-tools"}))
   (is= "a3" (get-in (tree-selector/rows-of v) [(v :selected) :node :id]))
-  (is= [:navigate "a3"] (press tree-selector/apply-key v "enter"))
+  # Enter asks what to restore, then whether to summarize.
+  (is= @[nil nil [:navigate "a3" {:restoreFiles true :summarize false}]]
+       (map |(press tree-selector/apply-key v $) ["enter" "enter" "enter"]))
   (press tree-selector/apply-key v "ctrl+o")
   (is= "user-only" (v :mode))
   (press tree-selector/apply-key v "ctrl+a")
   (is= "all" (v :mode))
-  (is= [:navigate "u3"] (press tree-selector/apply-key v "enter"))
+  (is= @[nil nil [:navigate "u3" {:restoreFiles true :summarize false}]]
+       (map |(press tree-selector/apply-key v $) ["enter" "enter" "enter"]))
   (def lines (texts (tree-selector/render v @{:keymap km} 80 20)))
   (is (index-of "› └⊟ • user: second try" lines) (string/join lines "\n"))
   (is (index-of "  │    [good] assistant: it is 3" lines) (string/join lines "\n")))
+
+(deftest a-tree-move-asks-what-to-restore-and-whether-to-summarize
+  (defn chosen [& ks]
+    (def v (tree-selector/make {:nodes tree-nodes :leaf "a3" :filterMode "user-only"}))
+    (last (map |(press tree-selector/apply-key v $) ks)))
+  (def v (tree-selector/make {:nodes tree-nodes :leaf "a3" :filterMode "user-only"}))
+  (press tree-selector/apply-key v "enter")
+  (def asked (texts (tree-selector/render v @{:keymap km} 60 20)))
+  (press tree-selector/apply-key v "enter")
+  (def summary-asked (texts (tree-selector/render v @{:keymap km} 60 20)))
+  (is= @[["Restore what?" "› Restore code and conversation" "  Restore conversation only" "  Restore code only"]
+        ["Summarize branch?" "› No summary" "  Summarize" "  Summarize with custom prompt"]]
+       (map |(tuple/slice $ (- (length $) 5) (- (length $) 1)) [asked summary-asked]))
+  (is= [[:navigate "u3" {:restoreFiles false :summarize false}]
+        # Code only moves no conversation, so it asks nothing more.
+        [:navigate "u3" {:restoreFiles true :filesOnly true}]
+        [:navigate "u3" {:restoreFiles true :summarize true}]
+        # Esc on the summary question goes back to the answer picked, which Enter picks again.
+        [:navigate "u3" {:restoreFiles false :summarize true}]
+        [:navigate "u3" {:restoreFiles true :summarize true :customInstructions "the tests"}]
+        # Esc on the first question leaves the tree as it was.
+        nil]
+       [(chosen "enter" "down" "enter" "enter")
+        (chosen "enter" "up" "enter")
+        (chosen "enter" "enter" "down" "enter")
+        (chosen "enter" "down" "enter" "escape" "enter" "down" "enter")
+        (chosen "enter" "enter" "up" "enter" "t" "h" "e" " " "t" "e" "s" "t" "s" "enter")
+        (chosen "enter" "escape")])
+  (is= "u3" (get-in (tree-selector/rows-of v) [(v :selected) :node :id])))
 
 (defn- attached [] (def a (app/make {:cwd "/w" :model "faux" :env {}})) (app/attach a "s1" {:model "faux"}) (app/take-effects a) a)
 
@@ -279,18 +356,22 @@
   (def [_ [_ method _ tag]] (app/take-effects a))
   (is= "session.tree" method)
   (app/reply a tag true {:nodes tree-nodes :leaf "a3" :filterMode "user-only"})
-  (app/key a "enter")
+  (each k ["enter" "enter" "enter"] (app/key a k))
   (def [[_ nav-method nav-params nav-tag]] (app/take-effects a))
-  (is= ["session.navigate_tree" {:targetId "u3"}] [nav-method nav-params])
-  (app/reply a nav-tag true {:cancelled false :editorText "second try"})
+  (is= ["session.navigate_tree" @{:targetId "u3" :restoreFiles true :summarize false}] [nav-method nav-params])
+  (app/reply a nav-tag true {:cancelled false :editorText "second try"
+                             :files {:restored 2 :removed ["b.txt"] :conflicts ["c.txt"]}})
   # The same session again: its snapshot is read, the chat starts over quietly.
   (is= @[[:switch "s1"]] (app/take-effects a))
   (is= "second try" (editor/text (a :editor)))
   (app/attach a "s1" {:model "faux" :messages [{:message {:role "user" :content "hello"}}]})
-  (is= [:splash :user] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
-  (is= 1 (get-in a [:counters :feature_tree_completed_count])))
+  # The files the move put back are told in the chat read again.
+  (is= [:splash "hello" "files: 2 restored, 1 removed; left alone (changed outside the session): c.txt"]
+       (tuple/slice (map |(or ($ :text) ($ :kind)) (get-in a [:chat :entries]))))
+  (is= [1 1] [(get-in a [:counters :feature_tree_completed_count])
+              (get-in a [:counters :feature_tree_rewind_code_and_conversation_count])]))
 
-(deftest the-fork-selector-forks-before-a-message-into-a-new-session
+(deftest the-fork-selector-replaces-the-session-from-before-a-message
   (def a (attached))
   (each k ["/" "f" "o" "r" "k" "enter"] (app/key a k))
   (def [_ [_ method _ tag]] (app/take-effects a))
@@ -299,9 +380,10 @@
   # The newest message is selected.
   (app/key a "enter")
   (def [[_ fork-method fork-params fork-tag]] (app/take-effects a))
-  (is= ["session.fork" {:entryId "u3" :position "before"}] [fork-method fork-params])
-  (app/reply a fork-tag true {:id "s9" :selectedText "second try"})
-  (is= @[[:switch "s9"]] (app/take-effects a))
+  (is= ["session.fork_entry" {:entryId "u3" :position "before"}] [fork-method fork-params])
+  (app/reply a fork-tag true {:cancelled false :selectedText "second try" :archive "s9"})
+  # The same session, gone on from the fork: its snapshot is read again.
+  (is= @[[:switch "s1"]] (app/take-effects a))
   (is= "second try" (editor/text (a :editor))))
 
 (deftest a-kept-settings-change-sends-its-adoption-event

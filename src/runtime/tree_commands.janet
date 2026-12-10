@@ -9,22 +9,42 @@
 #     model, thinking, title, label, custom or the row's own type; :text is
 #     the entry's one-line summary (at most `summary-chars` characters), and
 #     :label the newest label a `label` entry gave it, :labelTime its time.
-#   session.navigate_tree {id targetId}  the open session's leaf moves onto
-#     the entry (a user or custom message is re-entered: the leaf goes to its
-#     parent and its text comes back as :editorText). A running turn is
-#     aborted first and the lane resumed after the move. Answers {:cancelled
-#     false :editorText}; the target being the leaf already, {:cancelled false}.
+#   session.navigate_tree {id targetId summarize customInstructions
+#     restoreFiles filesOnly}  the open session's leaf moves onto the entry (a
+#     user or custom message is re-entered: the leaf goes to its parent and
+#     its text comes back as :editorText). A running turn is aborted first
+#     and the lane resumed after the move. With summarize the branch it
+#     leaves is summarized on the session's model (customInstructions adds a
+#     focus) into a branch_summary entry, the new leaf (:summaryEntry; see
+#     src/branch_summary.janet). Answers {:cancelled false :editorText
+#     :summaryEntry}; the target being the leaf already, {:cancelled false}.
+#     With restoreFiles the workspace goes back to the target's checkpoint
+#     (src/checkpoints.janet `rewind`): :files is {:restored n :removed
+#     [...] :conflicts [...]}, the conflicts the paths changed outside the
+#     session and left alone, or {:error}; absent when nothing at or before
+#     the target was recorded. With filesOnly too, only the files go back.
 #   session.label {id entry label}  a `label` entry naming the entry (a
 #     missing or blank label removes it), under the leaf, which moves to it.
 #     Answers {:session :entry :label}.
 #   session.fork_messages {id}  the fork selector's list: {:messages
 #     [{:entryId :text}]}, the user messages with text, in file order.
 #
-# A fork at an entry is `session.fork {id entryId position}` (src/runtime/rpc.janet).
+#   session.fork_entry {id entryId position}  the open session goes on from
+#     its branch up to the entry under its own id (pa-runtime
+#     `daemon/handlers/replace.rs`): up to and with it for position "at",
+#     else up to a user message's parent, whose text comes back. Its whole
+#     transcript before is kept as a saved session of its own (:archive), a
+#     running turn is aborted first, the lane held for the move, and the
+#     session is built again from the new transcript with a fresh kernel, as
+#     a crash's rebuild is; its stream and its lane go on. Answers
+#     {:cancelled false :selectedText :archive}.
+#
+# A copy into a new session is `session.fork {id entryId position}` (src/runtime/rpc.janet).
 
 (import ../session :as session)
 (import ../transcript :as transcript)
 (import ../navigation :as navigation)
+(import ../checkpoints :as checkpoints)
 (import ../settings :as settings)
 (import ./runtime :as runtime)
 
@@ -81,17 +101,53 @@
 
 (defn navigate
   "session.navigate_tree (see above)."
-  [rt id target]
+  [rt id target p]
   (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
   (def s (entry :session))
+  (def files-only (and (p :restoreFiles) (p :filesOnly)))
   (def running (truthy? (get-in entry [:lane :running])))
   (when running (runtime/abort rt id))
-  (session/save-new-messages (rt :store) s)
-  (def r (if (= target (s :leaf))
-           {:cancelled false}
-           {:cancelled false :editorText ((session/navigate (rt :store) s target) :text)}))
-  (when running (runtime/resume rt id))
-  r)
+  # The lane resumes however the move ends (a summary's model call can fail).
+  (defer (when running (runtime/resume rt id))
+    (session/save-new-messages (rt :store) s)
+    (def r (if (or files-only (= target (s :leaf)))
+             {:cancelled false}
+             (let [point (session/navigate (rt :store) s target :summarize (p :summarize)
+                                           :custom (p :customInstructions))]
+               {:cancelled false :editorText (point :text)
+                :summaryEntry (when (point :summary) (point :leaf))})))
+    # The files go back once the conversation moved: to the workspace as the
+    # target's turn found it (a re-entered prompt) or settled it, else as the
+    # nearest recorded entry before it.
+    (def files
+      (when (p :restoreFiles)
+        (if-let [dir (s :checkpoints)]
+          (try
+            (let [rows (session/transcript-rows (rt :store) id)
+                  path (reverse (map |($ :id) (transcript/branch rows target)))]
+              (when-let [w (checkpoints/rewind dir (s :scope) id path)]
+                {:restored (w :restored) :removed (w :removed) :conflicts (w :kept)}))
+            ([err] {:error (string err)}))
+          {:error "workspace checkpoints are off for this session (the checkpoints setting)"})))
+    (if files (struct ;(kvs r) :files files) r)))
+
+(defn fork-entry
+  "session.fork_entry (see above)."
+  [rt id target position]
+  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (def lane (entry :lane))
+  (def was-parked (lane :parked))
+  (runtime/abort rt id)
+  (defer (unless was-parked (runtime/resume rt id))
+    (def store (rt :store))
+    (session/save-new-messages store (entry :session))
+    # A point the fork rules refuse is refused before the session closes.
+    (navigation/fork-point (find |(= ($ :id) target) (session/transcript-rows store id)) position)
+    (session/close (entry :session))
+    (def r (session/fork-in-place store id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
+                                  target position))
+    (put entry :session (session/open store id (entry :opts)))
+    {:cancelled false :selectedText (r :selected-text) :archive (r :archive)}))
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
@@ -126,7 +182,8 @@
       (def rows (session/transcript-rows (rt :store) id))
       (merge (tree rows (if entry (get-in entry [:session :leaf]) (transcript/leaf rows)))
              {:filterMode (settings/tree-filter-mode (settings/open (rt :dir) :cwd (rec :cwd)))}))
-    "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId)))
+    "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId) p))
+    "session.fork_entry" (fn [rt conn p] (fork-entry rt (need p :id) (need p :entryId) (p :position)))
     "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
     "session.fork_messages"
     (fn [rt conn p]

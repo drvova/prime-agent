@@ -6,6 +6,7 @@
 (import ../src/runtime/rpc :as rpc)
 (import ../src/runtime/bus :as bus)
 (import ../src/session :as session)
+(import ../src/transcript :as transcript)
 (import ../src/std/json :as json)
 (import ../src/types :as types)
 
@@ -50,6 +51,18 @@
   (is= {:aborted true} (call rt "session.abort_bash" {:id "s1"}))
   (is= [true nil] (let [e (next-of sub "bash_end")] [(e :cancelled) (e :exitCode)]))
   (is= {:aborted false} (call rt "session.abort_bash" {:id "s1"}))
+  (runtime/shutdown rt))
+
+(deftest a-transient-bang-command-is-named-on-the-stream-and-leaves-no-row
+  (def rt (runtime/make-runtime (string tmp "/t")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (call rt "session.bash" {:id "s1" :command "echo pane" :transient true :runId "side-bash-1"})
+  (is= @{:type "bash_start" :command "echo pane" :excluded true :transient true :runId "side-bash-1" :sequence 1}
+       (next-of sub "bash_start"))
+  (is= ["side-bash-1" "pane\n"] (let [e (next-of sub "bash_end")] [(e :runId) (e :output)]))
+  (is= @[] (filter |(= "bashExecution" (get-in $ [:message :role])) (session/transcript-rows (rt :store) "s1")))
+  (is= @[] (get-in rt [:sessions "s1" :session :messages]))
   (runtime/shutdown rt))
 
 (deftest a-running-bang-commands-output-streams-before-it-ends
@@ -123,6 +136,28 @@
   (is (<= (b :tokens) (+ (c :system) (c :user) (c :assistant) (c :results)) (+ (b :tokens) 4)) b)
   (is (pos? (c :results)) c)
   (is= {:enabled true :dropped @[] :notes {}} (b :edits))
+  (runtime/shutdown rt))
+
+(deftest the-context-breakdown-reads-the-cache-compactions-and-sub-agents
+  (def rt (runtime/make-runtime (string tmp "/e")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:code `(agent-receive :timeout 600)`}])}
+                                 :script @[{:code `(rlm-spawn "wait" :background true :name "waiter")`
+                                            :usage {:input 100 :output 5 :cache-write 300}}
+                                           {:text "spawned" :usage {:input 20 :output 3 :cache-read 300}}]})
+  (runtime/wait-task rt ((runtime/prompt rt "s1" "go") :id) 10)
+  # A compaction as the transcript keeps it (this conversation is too short to compact).
+  (session/append-line (rt :store) "s1"
+                       (transcript/line {:type "compaction" :id "c1" :parentId (get-in rt [:sessions "s1" :session :leaf])
+                                         :timestamp "2026-12-01T10:00:00.000Z" :summary "earlier" :tokensBefore 5000}))
+  (def b (call rt "session.context_breakdown" {:id "s1"}))
+  # The cache totals are the session's own; the last request's alone beside them.
+  (is= {:input 120 :output 8 :cacheRead 300 :cacheWrite 300 :lastRequest {:input 20 :cacheRead 300 :cacheWrite 0}}
+       (b :cache))
+  (is= {:count 1 :last {:tokensBefore 5000 :atMs (transcript/iso-ms "2026-12-01T10:00:00.000Z")}} (b :compaction))
+  (is= @[{:label "waiter" :depth 1 :status "running" :cost 0}]
+       (map |(struct ;(kvs $) :contextTokens nil :contextWindow nil) (b :agents)))
+  (is (pos? (get-in b [:agents 0 :contextTokens])) b)
   (runtime/shutdown rt))
 
 (deftest a-launch-environment-from-the-wire-is-read-by-name

@@ -16,10 +16,17 @@
 # segment; Ctrl+Right unfolds it or moves down to the next branch point.
 # Shift+L edits the selected entry's label in an input under the tree
 # (Enter saves it with `session.label`, an empty one removes it, Esc
-# leaves it); Shift+T shows each label's time. Enter moves the session there (`session.navigate_tree`):
-# a user message is re-entered (the leaf goes to its parent and its text
-# comes back to the editor), any other entry becomes the leaf; the chat is
-# then read again from the session's snapshot.
+# leaves it); Shift+T shows each label's time. Enter asks what to restore
+# (code and conversation, the conversation only, or the code only), then,
+# when the conversation moves, whether to summarize the branch it leaves (no
+# summary, a summary, or one with a focus typed in); Esc steps back a
+# question. The session moves there (`session.navigate_tree` with
+# restoreFiles, filesOnly, summarize and customInstructions): a user message
+# is re-entered (the leaf goes to its parent and its text comes back to the
+# editor), any other entry becomes the leaf, a summary entry under it when
+# one was asked for; the chat is then read again from the session's
+# snapshot, and the files the move put back, removed or left alone (changed
+# outside the session) are told in a notice.
 #
 # /fork lists the session's user messages (`session.fork_messages`), the
 # newest selected; Enter continues in a new session holding the
@@ -162,8 +169,13 @@
         (set cur p))))
   result)
 
+(def restore-choices "The rewind question's answers, in order." ["Restore code and conversation" "Restore conversation only" "Restore code only"])
+(def summary-choices "The summary question's answers, in order." ["No summary" "Summarize" "Summarize with custom prompt"])
+
 (defn apply-key
-  "One key on selector `v`: :close, [:navigate entry-id], [:label entry-id label], or nil."
+  ```One key on selector `v`: :close, [:navigate entry-id params] (the
+  navigation's restoreFiles, filesOnly, summarize and customInstructions),
+  [:label entry-id label], or nil.```
   [v km k]
   (def rows (rows-of v))
   (def n (length rows))
@@ -178,6 +190,15 @@
   (def filter-id (find |(kb/bound? km $ k) (keys mode-keys)))
   (def sel (get rows (v :selected)))
   (def edit (v :label-edit))
+  (def ask (v :ask))
+  # A key typed into a one-line field (a label, a summary's focus).
+  (defn type-into [field]
+    (cond
+      (and (dictionary? k) (k :paste)) (editor/paste field (k :paste))
+      (and (string? k) (= 1 (length (width/graphemes k)))) (editor/insert field k)
+      (string? k) (each id (get-in km [:by-key k] [])
+                    (when (and (string/has-prefix? "tui.editor." id) (editor/act field id)) (break))))
+    nil)
   (cond
     edit
     (cond
@@ -186,11 +207,35 @@
         (put v :label-edit nil)
         [:label (edit :id) (when (not (empty? t)) t)])
       (kb/bound? km "tui.select.cancel" k) (do (put v :label-edit nil) nil)
-      (and (dictionary? k) (k :paste)) (do (editor/paste (edit :field) (k :paste)) nil)
-      (and (string? k) (= 1 (length (width/graphemes k)))) (do (editor/insert (edit :field) k) nil)
-      (string? k) (do (each id (get-in km [:by-key k] [])
-                          (when (and (string/has-prefix? "tui.editor." id) (editor/act (edit :field) id)) (break)))
-                      nil))
+      (type-into (edit :field)))
+    ask
+    (let [stage (ask :stage)
+          moves {:restoreFiles (= 0 (ask :scope)) :summarize false}
+          r (cond
+        (= stage :custom)
+        (cond
+          (kb/bound? km "tui.select.confirm" k)
+          (let [t (string/trim (editor/text (ask :field)))]
+            [:navigate (ask :id) (struct ;(kvs moves) :summarize true :customInstructions (when (not (empty? t)) t))])
+          (kb/bound? km "tui.select.cancel" k) (do (put ask :stage :summarize) nil)
+          (type-into (ask :field)))
+        (kb/bound? km "tui.select.up" k) (do (put ask :choice (mod (dec (ask :choice)) 3)) nil)
+        (kb/bound? km "tui.select.down" k) (do (put ask :choice (mod (inc (ask :choice)) 3)) nil)
+        # Esc on the summary question goes back to the rewind question's answer.
+        (kb/bound? km "tui.select.cancel" k)
+        (do (if (= stage :restore) (put v :ask nil) (merge-into ask {:stage :restore :choice (ask :scope)})) nil)
+        (kb/bound? km "tui.select.confirm" k)
+        (if (= stage :restore)
+          (if (= 2 (ask :choice))
+            [:navigate (ask :id) {:restoreFiles true :filesOnly true}]
+            (do (merge-into ask {:scope (ask :choice) :stage :summarize :choice 0}) nil))
+          (case (ask :choice)
+            0 [:navigate (ask :id) moves]
+            1 [:navigate (ask :id) (struct ;(kvs moves) :summarize true)]
+            (do (merge-into ask {:stage :custom :field (editor/make)}) nil))))]
+      # A move asked for ends the questions.
+      (when r (put v :ask nil))
+      r)
     (kb/bound? km "app.tree.editLabel" k)
     (when sel
       (def field (editor/make))
@@ -211,7 +256,8 @@
         (put v :selected (segment-start rows (v :selected) :down)))
       nil)
     (kb/bound? km "tui.select.cancel" k) (if (empty? (v :query)) :close (do (put v :query "") (set-mode (v :mode))))
-    (kb/bound? km "tui.select.confirm" k) (when-let [r (get rows (v :selected))] [:navigate (get-in r [:node :id])])
+    (kb/bound? km "tui.select.confirm" k)
+    (when-let [r (get rows (v :selected))] (put v :ask @{:id (get-in r [:node :id]) :stage :restore :choice 0 :scope 0}) nil)
     filter-id (set-mode (mode-keys filter-id))
     (kb/bound? km "app.tree.filter.cycleForward" k) (set-mode (modes (mod (inc (index-of (v :mode) modes)) (length modes))))
     (kb/bound? km "app.tree.filter.cycleBackward" k) (set-mode (modes (mod (dec (index-of (v :mode) modes)) (length modes))))
@@ -231,7 +277,8 @@
   (def out @[[["Session tree" :accent-bold] [(string "  filter: " (v :mode)) :dim]
               ;(if (empty? (v :query)) [["  type to search" :dim]] [["  " nil] [(v :query) :text]])]])
   (def edit (v :label-edit))
-  (def room (max 1 (- h (if edit 4 2))))
+  (def ask (v :ask))
+  (def room (max 1 (- h (cond edit 4 (and ask (= (ask :stage) :custom)) 4 ask 6 2))))
   (def today (os/date (os/time)))
   (def start (screens/window-start (length rows) (v :selected) room))
   (if (empty? rows)
@@ -268,7 +315,20 @@
                          [(width/clean (nd :text)) (if on :accent-bold (get kind-roles (nd :kind) :text))]
                          ;(if (= (nd :id) (v :leaf)) [[" (current)" :dim]] [])]
                         w))))
-  (if edit
+  (cond
+    (and ask (= (ask :stage) :custom))
+    (let [lay (editor/layout (ask :field) (max 1 (- w 9)))]
+      (array/push out [["Summary focus" :accent-bold] ["  empty summarizes without one" :dim]])
+      (array/push out [["focus: " :accent] [(last (lay :rows)) :text] ["▏" :accent]])
+      (array/push out (screens/footer app w [["summarize" "tui.select.confirm"] ["back" "tui.select.cancel"]])))
+    ask
+    (do
+      (array/push out [[(if (= (ask :stage) :restore) "Restore what?" "Summarize branch?") :accent-bold]])
+      (eachp [i c] (if (= (ask :stage) :restore) restore-choices summary-choices)
+        (def on (= i (ask :choice)))
+        (array/push out [[(if on "› " "  ") :accent] [c (if on :accent-bold :text)]]))
+      (array/push out (screens/footer app w [["move" "tui.select.up"] ["choose" "tui.select.confirm"] ["back" "tui.select.cancel"]])))
+    edit
     (let [lay (editor/layout (edit :field) (max 1 (- w 9)))]
       (array/push out [[(string "Label for " (string/slice (edit :id) 0 (min 8 (length (edit :id))))) :accent-bold]
                        ["  empty removes it" :dim]])
@@ -278,6 +338,13 @@
                                            ["fold" "app.tree.foldOrUp"] ["label" "app.tree.editLabel"]
                                            ["filter" "app.tree.filter.cycleForward"] ["close" "tui.select.cancel"]])))
   out)
+
+(defn files-text
+  "What a rewind did to the files, from its :files answer, as one line."
+  [f]
+  (string "files: " (f :restored) " restored, " (length (f :removed)) " removed"
+          (if (empty? (f :conflicts)) ""
+            (string "; left alone (changed outside the session): " (string/join (f :conflicts) ", ")))))
 
 (defn- after-move
   "The session moved to another point of its tree or a new session: follow `sid` and put `text` in the editor."
@@ -309,14 +376,28 @@
                                       (set-label v id label (notices/iso-time (* 1000 (os/time))))
                                       (screens/notice app (string "error: " r) :error))))
                     nil)
-                  [:navigate id]
+                  [:navigate id params]
                   (do
                     (put self :moved true)
-                    (screens/call app "session.navigate_tree" {:targetId id}
+                    (screens/count-use app (cond (params :filesOnly) :feature_tree_rewind_code_only_count
+                                                 (params :restoreFiles) :feature_tree_rewind_code_and_conversation_count
+                                                 :feature_tree_rewind_conversation_only_count))
+                    (when (params :summarize)
+                      (screens/count-use app :feature_tree_summary_count)
+                      (screens/notice app "Summarizing the branch…" :dim))
+                    (screens/call app "session.navigate_tree" (merge {:targetId id} params)
                                   (fn [app ok r]
                                     (if ok
                                       (do (screens/count-use app :feature_tree_completed_count)
-                                        (after-move app (app :sid) (r :editorText)))
+                                        # The files' outcome is told in the chat the switch reads again.
+                                        (when-let [f (r :files)]
+                                          (def told (if (f :error)
+                                                      [(string "files not restored: " (f :error)) :error]
+                                                      [(files-text f) :text]))
+                                          (if (params :filesOnly)
+                                            (screens/notice app ;told)
+                                            (put app :switch-notices @[told])))
+                                        (unless (params :filesOnly) (after-move app (app :sid) (r :editorText))))
                                       (do (screens/count-use app :feature_tree_failed_count)
                                         (screens/notice app (string "error: " r) :error)))))
                     :close)
@@ -339,11 +420,11 @@
                                  :items items
                                  :on-pick (fn [app item]
                                             (put s :forked true)
-                                            (screens/call app "session.fork" {:entryId (item :entry) :position "before"}
+                                            (screens/call app "session.fork_entry" {:entryId (item :entry) :position "before"}
                                                           (fn [app ok r]
                                                             (if ok
                                                               (do (screens/count-use app :feature_fork_completed_count)
-                                                                (after-move app (r :id) (r :selectedText)))
+                                                                (after-move app (app :sid) (r :selectedText)))
                                                               (do (screens/count-use app :feature_fork_failed_count)
                                                                 (screens/notice app (string "error: " r) :error))))))})]
                         (put p :selected (dec (length items)))

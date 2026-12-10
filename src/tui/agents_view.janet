@@ -1,22 +1,36 @@
-# The agents view (pa-tui `agents_view.rs`, `agents_view/traffic.rs`): the
-# attached session's family, opened by `/agents` or its key
-# (`app.subagents.focus`). It renders from the runtime's live-only feeds,
-# which the app follows once attached: `runtime/roster` ({:root :rows}, the
-# root's row and its descendants' ledger rows each time one changes) and
-# `runtime/traffic` (each message between a parent and a child); opening it
-# reads both (`runtime.roster`, `runtime.traffic`) and whether agent
-# messages are paused (`agent_messages`).
+# The agents view (pa-tui `agents_view.rs`, `agents_view/traffic.rs`,
+# `reply.rs`, `rename.rs`, `delete.rs`, `agents_view_search.rs`): the
+# attached session's family and the saved-session catalog in one list,
+# opened by `/agents` or its key (`app.subagents.focus`).
 #
-#   Agents  2 running · messages paused
+# The family renders from the runtime's live-only feeds, which the app
+# follows once attached: `runtime/roster` ({:root :rows}, the root's row and
+# its descendants' ledger rows each time one changes) and `runtime/traffic`
+# (each message between a parent and a child); opening the view reads both
+# (`runtime.roster`, `runtime.traffic`), whether agent messages are paused
+# (`agent_messages`) and the saved catalog (`sessions.summaries`). The Saved
+# section lists the catalog's other sessions, this folder's (the folder key
+# shows every folder's), newest activity first.
+#
+#   Agents  2 running · messages paused  search: fix
 #   › ● session_ab       active
 #       ● helper         running   fix the parser
+#   Saved  this folder · 1
+#     ● old chat                       3 msgs  2026-12-01 10:00
 #   Traffic
 #     helper → session_ab  halfway
-#   c cancel · p pause messages · Esc close
+#   Enter open · → drill in · Space reply · …
 #
-# Keys: Up/Down select; `c` cancels the selected child
-# (`session.cancel_child`); `p` pauses or resumes the agent messages
-# delivered to the session (`agent_messages.pause`/`.resume`); Esc closes.
+# Keys: Up/Down select; typing searches the rows (name, id and folder, every
+# word matching; Backspace edits, Esc clears it, then closes); Enter opens the
+# selected session (the TUI follows it); the open key (Right) scopes the
+# family to the selected agent's subtree and the back key (Left) returns; the
+# reply key (Space) types a prompt to the selected session (a saved one is
+# opened first), where `/name <name>` renames it and `/kill` stops its
+# runtime (it stays resumable); the rename key renames in place; the delete
+# key cancels a sub-agent or, after a y/n, deletes a saved session (never the
+# one this window follows); the pause key pauses or resumes the agent
+# messages delivered to the session (`agent_messages.pause`/`.resume`).
 # The traffic shown is the selected agent's (every agent's on the root row),
 # newest last.
 #
@@ -37,8 +51,15 @@
 (def traffic-rows "The traffic entries the view shows." 6)
 
 (kb/define "app.subagents.focus" ["alt+a"] "Open the agents view")
+(kb/define "app.agents.open" ["right"] "Agents view: drill into the selected agent")
+(kb/define "app.agents.back" ["left"] "Agents view: return to the parent agent scope")
+(kb/define "app.agents.reply" ["space"] "Agents view: reply to the selected session")
+(kb/define "app.agents.rename" ["ctrl+r"] "Agents view: rename the selected session")
+(kb/define "app.agents.delete" ["ctrl+x"] "Agents view: stop the selected agent or delete a saved session")
+(kb/define "app.agents.folderScope" ["tab"] "Agents view: this folder's saved sessions or every folder's")
+(kb/define "app.agents.pauseMessages" ["alt+p"] "Agents view: pause or resume agent messages")
 
-(commands/define "agents" {:usage "/agents" :doc "this session's sub-agents, their traffic, cancel and pause"
+(commands/define "agents" {:usage "/agents" :doc "this session's sub-agents and the saved sessions: open, reply, rename, delete"
                            :to (fn [_ _] {:screen "agents"})})
 
 (defn tree
@@ -65,8 +86,54 @@
       "runtime/traffic" (put app :traffic [;(take -50 (or (app :traffic) [])) d])
       nil)))
 
-(defn- name-of [rows id]
-  (or (get (find |(= ($ :id) id) rows) :name) id))
+(defn saved-title
+  "A saved row's title: its name, else its first message on one line, else its id."
+  [row]
+  (def name (string/trim (or (row :sessionName) "")))
+  (def first-message (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (or (row :firstMessage) "")))) " "))
+  (cond (not (empty? name)) name (not (empty? first-message)) first-message (row :id)))
+
+(defn matches?
+  "Whether every word of `query` is in one of `fields` (case ignored)."
+  [query fields]
+  (def hay (string/ascii-lower (string/join (map |(string (or $ "")) fields) " ")))
+  (all |(string/find $ hay) (filter |(not (empty? $)) (string/split " " (string/ascii-lower query)))))
+
+(defn rows
+  ```The view's rows: the family under the scope's root (each {:kind :family
+  :id :title :depth :row}), then, unscoped, the saved sessions the family
+  does not hold (each {:kind :saved :id :title :row}), in the folder scope,
+  every row matching the query.```
+  [self app]
+  (def root (app :sid))
+  (def scope (last (self :scopes)))
+  (def roster (or (app :roster) []))
+  (def family (tree roster root))
+  (def scoped (if scope
+                (let [at (or (find-index |(= ($ :id) scope) family) 0)
+                      base ((family at) :depth)]
+                  # The scope's row and every row under it, up to the next row at
+                  # its depth, the scope's row at depth 0.
+                  (def out @[(merge (family at) {:depth 0})])
+                  (loop [r :in (array/slice family (inc at)) :while (> (r :depth) base)]
+                    (array/push out (merge r {:depth (- (r :depth) base)})))
+                  out)
+                family))
+  (def q (self :query))
+  (def held (tabseq [r :in roster] (r :id) true))
+  (put held root true)
+  [;(seq [r :in scoped :when (matches? q [(r :name) (r :id) (r :task)])]
+      {:kind :family :id (r :id) :title (string (or (r :name) (r :id))) :depth (r :depth) :row r})
+   ;(if scope []
+      (seq [r :in (or (self :saved) [])
+            :when (not (held (r :id)))
+            :when (or (= (self :folder) :all) (= (r :cwd) (get-in app [:info :cwd])))
+            :when (matches? q [(saved-title r) (r :id) (r :cwd)])]
+        {:kind :saved :id (r :id) :title (saved-title r) :row r}))])
+
+(defn- load-saved [app]
+  (screens/call app "sessions.summaries" {} {:screen "agents" :what :saved}))
+
 
 (screens/register "agents"
   (fn [app _]
@@ -74,45 +141,85 @@
     (screens/call app "runtime.roster" {:root root} {:screen "agents" :what :roster})
     (screens/call app "runtime.traffic" {:root root} {:screen "agents" :what :traffic})
     (screens/call app "agent_messages" {} {:screen "agents" :what :paused})
-    @{:selected 0 :message nil
+    (load-saved app)
+    @{:selected 0 :message nil :query "" :folder :folder :scopes @[] :mode :list :input "" :target nil :saved nil
       :render
       (fn agents-render [self app w h]
-        (def rows (tree (or (app :roster) []) root))
-        (def running (count |(= ($ :status) "running") rows))
+        (def all (rows self app))
+        (def family (filter |(= ($ :kind) :family) all))
+        (def saved (filter |(= ($ :kind) :saved) all))
+        (def running (count |(= (get-in $ [:row :status]) "running") family))
         (def out @[@[["Agents" :accent-bold] [(string "  " running " running") :dim]
-                     ;(if (app :messages-paused) [[" · messages paused" :warning]] [])]])
+                     ;(if (app :messages-paused) [[" · messages paused" :warning]] [])
+                     ;(if-let [s (last (self :scopes))] [[(string "  scope: " (width/clean s)) :accent]] [])
+                     ;(if (empty? (self :query)) [] [["  search: " :dim] [(self :query) :text]])]])
         (when-let [n (get-in app [:incident :notice])]
           (each row (width/wrap-line [[(string "⚠ " (width/clean (n :text)) " " incident-notices/pointer) :warning]] (dec w))
             (array/push out @[[" " nil] ;row])))
-        (eachp [i r] rows
+        (defn row-line [i e]
           (def on (= i (self :selected)))
-          (array/push out (width/truncate-line
-                            @[[(if on "› " "  ") :accent] [(string/repeat "  " (r :depth)) nil]
-                              ["● " (case (r :status) "running" :success "active" :accent "failed" :error
-                                      "cancelled" :warning "interrupted" :warning :dim)]
-                              [(width/clean (string (or (r :name) (r :id)))) (if on :accent-bold :text)]
-                              [(string "  " (r :status)) :dim]
-                              ;(if (r :task) [[(string "  " (width/clean (r :task))) :text]] [])]
-                            w)))
-        (def sel (get rows (self :selected)))
-        # The selected agent's outcome, once it settled.
-        (when-let [e (get sel :error)] (array/push out (width/truncate-line @[["  ✖ " :error] [(width/clean e) :error]] w)))
-        (when-let [r (get sel :result)] (array/push out (width/truncate-line @[["  → " :success] [(width/clean (string r)) :text]] w)))
-        (def traffic (filter |(or (nil? sel) (= (sel :id) root) (= ($ :from) (sel :id)) (= ($ :to) (sel :id)))
-                             (or (app :traffic) [])))
-        (unless (empty? traffic)
-          (array/push out @[["Traffic" :md-bold]])
-          (def all-rows (or (app :roster) []))
-          (each t (take (- traffic-rows) traffic)
-            (array/push out (width/truncate-line
-                              @[["  " nil] [(string (name-of all-rows (t :from)) " → " (name-of all-rows (t :to))) :accent]
-                                ;(if (t :progress) [[" (progress)" :dim]] [])
-                                [(string "  " (width/clean (first (string/split "\n" (or (t :text) ""))))) :text]]
-                              w))))
-        (when-let [m (self :message)] (array/push out @[[m :warning]]))
-        (array/push out @[[(string "↑↓ move · c cancel · p " (if (app :messages-paused) "resume" "pause")
-                                   " messages · Esc close") :dim]])
-        (if (> (length out) h) (array/slice out 0 h) out))
+          (def r (e :row))
+          (if (= (e :kind) :family)
+            (width/truncate-line
+              @[[(if on "› " "  ") :accent] [(string/repeat "  " (e :depth)) nil]
+                ["● " (case (r :status) "running" :success "active" :accent "failed" :error
+                        "cancelled" :warning "interrupted" :warning :dim)]
+                [(width/clean (e :title)) (if on :accent-bold :text)]
+                [(string "  " (r :status)) :dim]
+                ;(if (r :task) [[(string "  " (width/clean (r :task))) :text]] [])]
+              w)
+            (screens/spread w
+                            [[(if on "› " "  ") :accent]
+                             [(cond (= (r :activity) "working") "◆ " (r :open) "● " "  ")
+                              (if (= (r :activity) "working") :warning :success)]
+                             [(width/clean (e :title)) (if on :accent-bold :text)]
+                             ;(if (= (self :folder) :all) [["  " nil] [(width/clean (or (r :cwd) "")) :muted]] [])]
+                            [[(string (or (r :messageCount) 0) " msgs  "
+                                      (let [iso (r :modified)]
+                                        (if (and (string? iso) (>= (length iso) 16))
+                                          (string (string/slice iso 0 10) " " (string/slice iso 11 16))
+                                          "")))
+                              :dim]])))
+        (eachp [i e] family (array/push out (row-line i e)))
+        (unless (last (self :scopes))
+          (array/push out @[["Saved" :md-bold]
+                            [(string "  " (if (= (self :folder) :folder) "this folder" "every folder") " · "
+                                     (if (self :saved) (length saved) "loading…")) :dim]])
+          (eachp [i e] saved (array/push out (row-line (+ i (length family)) e))))
+        (def sel (get all (self :selected)))
+        (when (= (get sel :kind) :family)
+          (def r (sel :row))
+          # The selected agent's outcome, once it settled.
+          (when-let [e (get r :error)] (array/push out (width/truncate-line @[["  ✖ " :error] [(width/clean e) :error]] w)))
+          (when-let [x (get r :result)] (array/push out (width/truncate-line @[["  → " :success] [(width/clean (string x)) :text]] w)))
+          (def traffic (filter |(or (= (r :id) root) (= ($ :from) (r :id)) (= ($ :to) (r :id)))
+                               (or (app :traffic) [])))
+          (unless (empty? traffic)
+            (array/push out @[["Traffic" :md-bold]])
+            (def roster (or (app :roster) []))
+            (defn name-of [id] (or (get (find |(= ($ :id) id) roster) :name) id))
+            (each t (take (- traffic-rows) traffic)
+              (array/push out (width/truncate-line
+                                @[["  " nil] [(string (name-of (t :from)) " → " (name-of (t :to))) :accent]
+                                  ;(if (t :progress) [[" (progress)" :dim]] [])
+                                  [(string "  " (width/clean (first (string/split "\n" (or (t :text) ""))))) :text]]
+                                w)))))
+        (def last-line
+          (case (self :mode)
+            :rename @[["Rename: " :accent] [(self :input) :text] ["▏" :accent]]
+            :reply @[[(string "Reply to " (width/clean (get-in self [:target :title] "")) ": ") :accent]
+                     [(self :input) :text] ["▏" :accent]]
+            :delete @[[(string "Delete \"" (width/clean (get-in self [:target :title] "")) "\"? y/n") :warning]]
+            (if-let [m (self :message)]
+              @[[m :warning]]
+              (screens/footer app w [["open" "tui.select.confirm"] ["drill in" "app.agents.open"]
+                                     ;(if (empty? (self :scopes)) [] [["back" "app.agents.back"]])
+                                     ["reply" "app.agents.reply"] ["rename" "app.agents.rename"]
+                                     ["stop/delete" "app.agents.delete"] ["folders" "app.agents.folderScope"]
+                                     [(if (app :messages-paused) "resume messages" "pause messages") "app.agents.pauseMessages"]
+                                     ["close" "tui.select.cancel"]]))))
+        # The last line stays on screen: rows give way first.
+        (array/push (if (>= (length out) h) (array/slice out 0 (max 0 (dec h))) out) last-line))
       :reply
       (fn agents-reply [self app tag ok r]
         (if (not ok)
@@ -121,22 +228,105 @@
             :roster (put app :roster r)
             :traffic (put app :traffic r)
             :paused (put app :messages-paused (r :paused))
-            :cancel (put self :message (string (or (r :name) (r :id)) " " (r :status))))))
+            :saved (put self :saved (r :sessions))
+            :cancel (put self :message (string (or (r :name) (r :id)) " " (r :status)))
+            :renamed (do (when (= (r :session) (app :sid)) (put-in app [:status :name] (r :name)))
+                       (put self :message (string "renamed to " (r :name)))
+                       (load-saved app))
+            :deleted (do (put self :message "deleted") (load-saved app))
+            :killed (do (put self :message (string (tag :title) " stopped; it stays resumable")) (load-saved app))
+            :replied (do (put self :message (string "sent to " (tag :title))) (load-saved app)))))
       :key
       (fn agents-key [self app k]
         (def km (app :keymap))
-        (def rows (tree (or (app :roster) []) root))
-        (cond
-          (kb/bound? km "tui.select.cancel" k)
-          (if (and (app :incident) (incident-notices/dismiss (app :incident)))
-            (put self :message "Incident notice dismissed")
-            :close)
-          (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
-          (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length rows))) (inc (self :selected))))
-          (= k "c") (let [r (get rows (self :selected))]
-                      (if (or (nil? r) (= (r :id) root))
-                        (put self :message "select a sub-agent to cancel")
-                        (screens/call app "session.cancel_child" {:childId (r :id)} {:screen "agents" :what :cancel})))
-          (= k "p") (screens/call app (if (app :messages-paused) "agent_messages.resume" "agent_messages.pause") {}
-                                  {:screen "agents" :what :paused})
-          nil))}))
+        (def all (rows self app))
+        (def row (get all (self :selected)))
+        (def typed? (and (string? k) (= 1 (length (width/graphemes k))) (not (kb/bound? km "app.agents.reply" k))))
+        (unless (= (self :mode) :list) (put self :message nil))
+        (case (self :mode)
+          :rename
+          (cond
+            (kb/bound? km "tui.select.cancel" k) (put self :mode :list)
+            (kb/bound? km "tui.select.confirm" k)
+            (do (put self :mode :list)
+              (def name (string/trim (self :input)))
+              (unless (empty? name)
+                (screens/call app "session.rename" {:id (get-in self [:target :id]) :name name}
+                              {:screen "agents" :what :renamed})))
+            (= k "backspace") (put self :input (string/slice (self :input) 0 (max 0 (dec (length (self :input))))))
+            (and (string? k) (= 1 (length (width/graphemes k)))) (put self :input (string (self :input) k)))
+          :reply
+          (cond
+            (kb/bound? km "tui.select.cancel" k) (put self :mode :list)
+            (kb/bound? km "tui.select.confirm" k)
+            (do (put self :mode :list)
+              (def text (string/trim (self :input)))
+              # `/name <name>` renames the session, `/kill` stops its runtime,
+              # anything else is a prompt to it (a session the daemon does
+              # not hold is opened first).
+              (def row (self :target))
+              (def id (get row :id))
+              (def name (get (peg/match ~(* "/name" (some " ") (<- (any 1))) text) 0))
+              (cond
+                (empty? text) nil
+                name (screens/call app "session.rename" {:id id :name name} {:screen "agents" :what :renamed})
+                (= text "/kill") (if (= id (app :sid))
+                                   (put self :message "this window's session is stopped with /quit, not from here")
+                                   (screens/call app "session.stop" {:id id} {:screen "agents" :what :killed :title (row :title)}))
+                (let [send |(screens/call $ "session.prompt" {:id id :text text :kind "follow-up"}
+                                          {:screen "agents" :what :replied :title (row :title)})]
+                  (if (or (= (row :kind) :family) (get-in row [:row :open]))
+                    (send app)
+                    (screens/call app "session.open" {:id id :env (get-in app [:info :env] {})}
+                                  (fn [app ok r]
+                                    (if ok (send app)
+                                      (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r))))))))))
+            (= k "backspace") (put self :input (string/slice (self :input) 0 (max 0 (dec (length (self :input))))))
+            (and (string? k) (= 1 (length (width/graphemes k)))) (put self :input (string (self :input) k)))
+          :delete
+          (do (put self :mode :list)
+            (when (index-of k ["y" "Y"])
+              (screens/call app "session.delete" {:id (get-in self [:target :id])} {:screen "agents" :what :deleted})))
+          (do
+            (put self :message nil)
+            (cond
+              (kb/bound? km "tui.select.cancel" k)
+              (cond
+                # Esc first dismisses the incident notice the view shows.
+                (and (app :incident) (incident-notices/dismiss (app :incident))) (put self :message "Incident notice dismissed")
+                (empty? (self :query)) :close
+                (do (put self :query "") (put self :selected 0)))
+              (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
+              (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
+              (kb/bound? km "tui.select.confirm" k)
+              (when row
+                (if (= (row :id) root) :close
+                  (do (screens/count-use app :feature_agents_open_count) (screens/switch-to app (row :id)) :close)))
+              (kb/bound? km "app.agents.open" k)
+              (if (and (= (get row :kind) :family) (find |(= ($ :parent) (row :id)) (or (app :roster) [])))
+                (do (array/push (self :scopes) (row :id)) (put self :selected 0))
+                (put self :message "select an agent with sub-agents to drill into"))
+              (kb/bound? km "app.agents.back" k)
+              (when-let [s (array/pop (self :scopes))]
+                # The scope left is selected again.
+                (put self :selected (max 0 (find-index |(= ($ :id) s) (rows self app)))))
+              (kb/bound? km "app.agents.reply" k)
+              (when row (put self :target row) (put self :input "") (put self :mode :reply))
+              (kb/bound? km "app.agents.rename" k)
+              (when row (put self :target row) (put self :input (or (get-in row [:row :sessionName]) (get-in row [:row :name]) ""))
+                (put self :mode :rename))
+              (kb/bound? km "app.agents.delete" k)
+              (cond
+                (nil? row) nil
+                (= (row :id) root) (put self :message "the session this window follows cannot be stopped or deleted from here")
+                (= (row :kind) :family) (screens/call app "session.cancel_child" {:childId (row :id)} {:screen "agents" :what :cancel})
+                (do (put self :target row) (put self :mode :delete)))
+              (kb/bound? km "app.agents.folderScope" k)
+              (do (put self :folder (if (= (self :folder) :folder) :all :folder)) (put self :selected 0))
+              (kb/bound? km "app.agents.pauseMessages" k)
+              (screens/call app (if (app :messages-paused) "agent_messages.resume" "agent_messages.pause") {}
+                            {:screen "agents" :what :paused})
+              (= k "backspace") (do (put self :query (string/slice (self :query) 0 (max 0 (dec (length (self :query))))))
+                                  (put self :selected 0))
+              typed? (do (put self :query (string (self :query) k)) (put self :selected 0))
+              nil))))}))

@@ -32,19 +32,19 @@
     (is= @["todo_update" "notify" "question_open"] kinds)
     (is= @["ship"] (map |($ :text) (get-in (find |(= "todo_update" (stream-type $)) frames) [:data :items])))
     (def q (get (last frames) :data))
-    (is= ["Proceed?" ["yes" "no"]] [(q :question) (q :choices)])
+    (is= ["Proceed?" @["yes" "no"]] [(q :question) (map |($ :value) (get-in q [:items 0 :choices]))])
     # A client attaching meanwhile is told the question is open.
     (def late (daemon-connect dir))
     (def told ((late :call) "session.attach" {:id sid}))
     (is= [(q :questionId) (q :questionId) "Proceed?"]
          [(told :openQuestion) (get-in told [:question :questionId]) (get-in told [:question :question])])
     ((late :close))
-    (is= true (call "session.answer_question" {:id sid :questionId (q :questionId) :answer "yes"}))
+    (is= true (call "session.answer_question" {:id sid :questionId (q :questionId) :answers [["yes"]]}))
     (def closed (get (last (frames-until c |(= "question_closed" (stream-type $)))) :data))
     (is= [(q :questionId) "answered"] [(closed :questionId) (closed :status)])
     (is= "done" ((call "task.wait" {:id (t2 :task) :timeout 10}) :status))
     (is (string/find `"yes"` (get (last (filter |(= ($ :role) "tool") (call "session.messages" {:id sid}))) :text "")))
-    (throws (call "session.answer_question" {:id sid :questionId (q :questionId) :answer "no"}) "no open question")))
+    (throws (call "session.answer_question" {:id sid :questionId (q :questionId) :answers [["no"]]}) "no open question")))
 
 (remove-root)
 (report)

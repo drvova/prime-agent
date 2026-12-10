@@ -11,8 +11,15 @@
 # between the session's scoped models and the whole catalog, the sort key
 # cycles recent (grouped), name, price and context; the actions key opens the
 # highlighted model's actions: the default for new sessions, a favorite, the
-# effort of the running model. Each run ends with `tui model picker closed`
-# and counts the `model` feature's outcome on `tui exit`.
+# effort of the running model, and its details (api, context and max output,
+# inputs, effort levels, the four prices, how it is billed, the provider's
+# named accounts; Esc back to the actions). The filter chips under the
+# search (pa-tui `model_picker/filters.rs`), each cycled by its key: the
+# provider (each provider of the list in turn, then all), the billing class
+# (plan, pay-as-you-go, free), a capability (vision, reasoning) and a
+# minimum context (≥128k, ≥200k, ≥1M); a non-default chip shows in the
+# accent. Each run ends with `tui model picker closed` and counts the `model`
+# feature's outcome on `tui exit`.
 #
 # `rows` (the display rows) and `apply-key` are pure over the picker's state.
 
@@ -24,11 +31,29 @@
 (kb/define "app.model.select" ["ctrl+l"] "Open the model selector")
 (kb/define "app.model.toggleScope" ["alt+s"] "Model selector: toggle the scoped models and every model")
 (kb/define "app.model.sort" ["alt+o"] "Model selector: cycle the sort")
+(kb/define "app.model.filterProvider" ["alt+1"] "Model selector: cycle the provider filter")
+(kb/define "app.model.filterBilling" ["alt+2"] "Model selector: cycle the billing filter")
+(kb/define "app.model.filterCapability" ["alt+3"] "Model selector: cycle the capability filter")
+(kb/define "app.model.filterContext" ["alt+4"] "Model selector: cycle the minimum context filter")
 (kb/define "app.model.actions" ["tab"] "Model selector: open the highlighted model's actions")
 (kb/define "app.model.cycleForward" ["alt+m"] "Cycle to the next scoped model")
 (kb/define "app.model.cycleBackward" ["shift+alt+m"] "Cycle to the previous scoped model")
 
 (def sorts "The sort keys, in the order the sort key cycles them." [:recent :name :price :context])
+(def billing-chips "The billing chip's values, as it cycles (a model's catalog :billing)." ["any" "plan" "pay_as_you_go" "free"])
+(def capability-chips "The capability chip's values, as it cycles." ["any" "vision" "reasoning"])
+(def context-chips "The minimum-context chip's values, as it cycles." [0 128000 200000 1000000])
+
+(defn admits?
+  "Whether model `m` passes filter chips `f` ({:provider :billing :capability :context})."
+  [f m]
+  (and (or (nil? (f :provider)) (= (f :provider) (m :provider)))
+       (or (= (f :billing) "any") (= (f :billing) (m :billing)))
+       (case (f :capability)
+         "vision" (truthy? (index-of "image" (get m :input [])))
+         "reasoning" (truthy? (m :reasoning))
+         true)
+       (>= (get m :contextWindow 0) (f :context))))
 
 (defn key-of "A model's provider/id key." [m] (string (m :provider) "/" (m :id)))
 
@@ -59,9 +84,10 @@
   the order the list shows them, for state `p` ({:models :configured
   :favorites :recent :scoped :scope :sort :query}).```
   [p]
-  (def models (if (= (p :scope) :scoped)
-                 (keep (tabseq [m :in (p :models)] (key-of m) m) (p :scoped))
-                 (p :models)))
+  (def models (filter |(admits? (p :filters) $)
+                      (if (= (p :scope) :scoped)
+                        (keep (tabseq [m :in (p :models)] (key-of m) m) (p :scoped))
+                        (p :models))))
   (def q (string/ascii-lower (string/trim (p :query))))
   (cond
     (not (empty? q))
@@ -133,7 +159,8 @@
            :default (catalog :defaultModel)
            :scope (if (empty? (get catalog :scopedModels [])) :all :scoped) :sort :recent
            :query (or query "") :selected 0 :navigated false :efforts @{} :edited @{}
-           :view :list :action 0
+           :view :list :action 0 :accounts (get catalog :accounts {})
+           :filters @{:provider nil :billing "any" :capability "any" :context 0}
            :stats @{:chip_change_count 0 :sort_change_count 0 :action_menu_count 0 :favorite_toggle_count 0
                     :default_set_count 0 :effort_set_count 0 :details_count 0 :account_set_count 0}})
   (select-key p (p :current))
@@ -146,7 +173,25 @@
   (def level (effort-of p m))
   [{:label "Set as default for new sessions" :do :default}
    {:label (if favorite "Remove from favorites" "Add to favorites") :do :favorite}
-   ;(if (and level (= (key-of m) (p :current))) [{:label (string "Apply effort " level) :do :effort}] [])])
+   ;(if (and level (= (key-of m) (p :current))) [{:label (string "Apply effort " level) :do :effort}] [])
+   {:label "Details" :do :details}])
+
+(defn details-of
+  "The details view's [label value] rows for model `m`."
+  [p m]
+  (def c (get m :cost {}))
+  (defn money [x]
+    (cond (or (nil? x) (<= x 0)) "$0" (>= x 100) (string/format "$%d" (math/round x))
+          (string "$" (string/trimr (string/trimr (string/format "%.3f" x) "0") "."))))
+  (def accounts (get-in p [:accounts (m :provider)] []))
+  [["api" (or (m :api) "—")]
+   ["context" (string (context-label (m :contextWindow)) " · max output " (context-label (m :maxTokens)))]
+   ["input" (string/join (get m :input ["text"]) ", ")]
+   ["effort" (if (empty? (get m :thinkingLevels [])) "none" (string/join (m :thinkingLevels) ", "))]
+   ["price" (string (money (c :input)) " in · " (money (c :output)) " out · " (money (c :cacheRead)) " cache read · "
+                    (money (c :cacheWrite)) " cache write per 1M")]
+   ["billing" (case (m :billing) "plan" "plan" "free" "free" "pay_as_you_go" (price-label m) "—")]
+   ["accounts" (if (empty? accounts) "default" (string/join ["default" ;accounts] ", "))]])
 
 (defn apply-key
   ```One key on picker `p` with keymap `km`. Returns what the caller does:
@@ -159,6 +204,8 @@
     (put p :navigated true)
     (when (pos? n) (put p :selected (mod (+ (p :selected) d n) n))))
   (cond
+    (= (p :view) :details)
+    (when (kb/bound? km "tui.select.cancel" k) (put p :view :actions) nil)
     (= (p :view) :actions)
     (let [m (selected-model p)
           acts (actions-of p m)]
@@ -179,7 +226,24 @@
                         # The model moves between groups; the selection follows it.
                         (select-key p key)
                         [:favorites (tuple/slice (p :favorites))])
-            :effort (do (update-in p [:stats :effort_set_count] inc) [:effort (effort-of p m)])))))
+            :effort (do (update-in p [:stats :effort_set_count] inc) [:effort (effort-of p m)])
+            :details (do (update-in p [:stats :details_count] inc) (put p :view :details) nil)))))
+    (some |(kb/bound? km $ k) ["app.model.filterProvider" "app.model.filterBilling"
+                                "app.model.filterCapability" "app.model.filterContext"])
+    (let [f (p :filters)
+          step (fn [values v] (values (mod (inc (or (index-of v values) 0)) (length values))))]
+      (cond
+        (kb/bound? km "app.model.filterProvider" k)
+        # Each provider of the list (unfiltered by provider) in turn, then all.
+        (let [providers (distinct (map |(get-in $ [:model :provider])
+                                       (filter |($ :model) (rows (merge p {:filters (put (merge f) :provider nil)})))))]
+          (put f :provider (if-let [i (index-of (f :provider) providers)] (get providers (inc i)) (first providers))))
+        (kb/bound? km "app.model.filterBilling" k) (put f :billing (step billing-chips (f :billing)))
+        (kb/bound? km "app.model.filterCapability" k) (put f :capability (step capability-chips (f :capability)))
+        (put f :context (step context-chips (f :context))))
+      (update-in p [:stats :chip_change_count] inc)
+      (select-key p (p :current))
+      nil)
     (kb/bound? km "app.model.actions" k)
     (when (selected-model p)
       (update-in p [:stats :action_menu_count] inc)
@@ -230,8 +294,24 @@
               [(string "  " (if (= (p :scope) :scoped) "scoped" "all models")
                        (if (= (p :sort) :recent) "" (string " · by " (p :sort)))) :dim]
               ;(if (empty? (p :query)) [["  type to search" :dim]] [["  " nil] [(p :query) :text]])])
-  (def out @[title])
-  (if (= (p :view) :actions)
+  (def f (p :filters))
+  (def chips [["sort" (string (p :sort)) (not= (p :sort) :recent)]
+              ["provider" (or (f :provider) "all") (truthy? (f :provider))]
+              ["billing" (string/replace-all "_" "-" (f :billing)) (not= (f :billing) "any")]
+              ["caps" (f :capability) (not= (f :capability) "any")]
+              ["ctx" (if (zero? (f :context)) "any" (string "≥" (context-label (f :context)))) (pos? (f :context))]])
+  (def out @[title (width/truncate-line (mapcat (fn [[name value on]] [[(string "  " name " ") :dim] [value (if on :accent :text)]])
+                                                chips)
+                                        w)])
+  (cond
+    (= (p :view) :details)
+    (let [m (selected-model p)]
+      (array/push out [[(string "  " (m :name)) :accent-bold] [(string "  " (key-of m)) :dim]])
+      (each [label value] (details-of p m)
+        (array/push out (width/truncate-line [[(string "    " label (string/repeat " " (- 10 (length label)))) :muted]
+                                              [value :text]] w)))
+      (array/push out (screens/footer app w [["back" "tui.select.cancel"]])))
+    (= (p :view) :actions)
     (let [m (selected-model p)]
       (array/push out [[(string "  " (m :name)) :text] [(string "  " (key-of m)) :dim]])
       (eachp [i a] (actions-of p m)
@@ -241,11 +321,11 @@
           ms (keep |($ :model) rs)
           sel-key (when-let [m (get ms (p :selected))] (key-of m))
           sel-row (or (find-index |(and ($ :model) (= (key-of ($ :model)) sel-key)) rs) 0)
-          room (max 1 (- h 2))
+          room (max 1 (- h 3))
           start (screens/window-start (length rs) sel-row room)
           name-w (min (div w 3) (max 8 ;(map |(width/str-width (get-in $ [:model :name] "")) rs)))]
       (if (empty? rs)
-        (array/push out [["  no model matches" :dim]])
+        (array/push out [[(if (some |($ 2) (array/slice chips 1)) "  no model passes the filters" "  no model matches") :dim]])
         (for i start (min (length rs) (+ start room))
           (def r (rs i))
           (if-let [m (r :model)]

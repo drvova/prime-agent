@@ -27,6 +27,8 @@
 (import ./project_card :as project-card)
 (import ./prompt :as prompt)
 (import ./checkpoints :as checkpoints)
+(import ./branch_summary :as branch-summary)
+(import ./engine/cost :as cost)
 (import ./lease :as lease)
 (import ./transcript :as transcript)
 (import ./navigation :as navigation)
@@ -146,14 +148,38 @@
 
 (defn navigate
   ```Move an open session's leaf to the entry `target-id` by the navigation
-  rules; its conversation becomes that branch. Returns {:leaf :text}, the
-  text handed back to the editor.```
-  [store s target-id]
+  rules; its conversation becomes that branch. With :summarize the branch it
+  leaves (back to the common ancestor) is summarized on the session's model
+  (`custom` adds a focus) into a `branch_summary` entry under the new leaf,
+  which becomes the leaf; the call is billed to the session. Returns {:leaf
+  :text}, the text handed back to the editor, and :summary when one was
+  written.```
+  [store s target-id &named summarize custom]
   (def rows (transcript-rows store (s :id)))
   (def target (or (find |(= ($ :id) target-id) rows) (errorf "Entry %s not found" target-id)))
   (def point (navigation/navigation-point target))
-  (take-up-branch s rows (point :leaf))
-  point)
+  (def entries (if summarize (branch-summary/collect rows (s :leaf) target-id) []))
+  (if (empty? entries)
+    (do (take-up-branch s rows (point :leaf)) point)
+    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :script (s :script))
+          model (models/find-model (s :model-id))
+          usage (get r :usage {})
+          spend (models/cost model usage)
+          [input output] [(get usage :input 0) (get usage :output 0)]
+          id (transcript/new-entry-id (s :entry-ids))]
+      (update (s :usage) :input + input)
+      (update (s :usage) :output + output)
+      (cost/record (s :meter) spend)
+      (append-line store (s :id) (transcript/line
+                                   {:type "branch_summary" :id id :parentId (point :leaf)
+                                    :timestamp (transcript/iso-time (transcript/now-ms))
+                                    :fromId (s :leaf) :summary (r :summary)
+                                    :usage {:input input :output output :cacheRead 0 :cacheWrite 0
+                                            :totalTokens (+ input output)
+                                            :cost {:input 0 :output 0 :cacheRead 0 :cacheWrite 0 :total spend}}
+                                    :provider (string (model :provider)) :modelId (model :id)}))
+      (take-up-branch s (transcript-rows store (s :id)) id)
+      (merge point {:leaf id :summary (r :summary)}))))
 
 (defn rename
   ```Name session `id`: a `session_info` entry under its leaf, as the Rust
@@ -203,6 +229,34 @@
     (when (and row (kept (get row :id)) (not= (row :type) "session"))
       (append-line store new-id (string (string/trimr (all-lines i) "\r\n") "\n"))))
   {:id new-id :selected-text (point :selected-text)})
+
+(defn fork-in-place
+  ```Session `id` goes on from its branch up to a fork point (the rules of
+  fork-transcript), under its own id (pa_core::session::replacement): its
+  whole transcript is kept as saved session `archive-id`, which the new
+  transcript names as its parent, and `id`'s transcript is rewritten to the
+  branch. Close the open session first and open it again after. Returns
+  {:archive :selected-text}.```
+  [store id archive-id entry-id position]
+  (def rec (or (record store id) (errorf "no saved session %s" id)))
+  (def all-lines (lines store id))
+  (def parsed (map transcript/parse-row all-lines))
+  (def rows (filter truthy? parsed))
+  (def point (navigation/fork-point (find |(= ($ :id) entry-id) rows) position))
+  (def kept (tabseq [r :in (transcript/branch rows (point :leaf))] (r :id) true))
+  (def archive (create store :cwd (rec :cwd) :model (rec :model) :id archive-id
+                       :parent-session (get (find |(= (get $ :type) "session") rows) :parentSession)))
+  (def line-of |(string (string/trimr (all-lines $) "\r\n") "\n"))
+  (eachp [i row] parsed
+    (unless (= (get row :type) "session") (append-line store archive-id (line-of i))))
+  (log/drop-stream store (string "jsonl/" id))
+  (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
+                                          :timestamp (transcript/iso-time (transcript/now-ms)) :cwd (rec :cwd)
+                                          :parentSession (archive :locator)}))
+  (eachp [i row] parsed
+    (when (and row (kept (get row :id)) (not= (row :type) "session")) (append-line store id (line-of i))))
+  (when-let [c (store :catalog)] (put (c :folds) id nil))
+  {:archive archive-id :selected-text (point :selected-text)})
 
 # ------------------------------------------------------------------
 # History
@@ -347,7 +401,7 @@
                                           (set r ((opts :runtime-host-call) call payload)))
                                         # Without a runtime nobody can answer a question.
                                         (when (and (= r :unhandled) (= call "user.ask"))
-                                          (set r {:status "no_user" :answer (payload :default)}))
+                                          (set r {:status "no_user"}))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers mcp-docs)
@@ -454,20 +508,39 @@
   (when (and used (not= "builtin" (used :source)))
     ((s :note-reuse) :used [(string "skill/" (used :name))]))
   (def text (skills/expand-prompt-template skill-text (get s :prompt-templates [])))
-  (when-let [dir (s :checkpoints)]
-    # A workspace that cannot be recorded still runs its turn.
-    (try (checkpoints/record dir (s :scope) (string "before: " (string/slice text 0 (min 60 (length text)))))
-      ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}))))
+  # The workspace is recorded before the turn (under the turn's first
+  # entry) and as it settled (under its new leaf), so a tree move can rewind
+  # the files with the conversation. A workspace that cannot be recorded
+  # still runs its turn.
+  (def dir (s :checkpoints))
+  (def at (length (s :messages)))
+  (def from-leaf (s :leaf))
+  (def label (string/slice text 0 (min 60 (length text))))
+  (defn guarded [f]
+    (try (f) ([err] (types/scope-log (s :scope) :warn "checkpoint not recorded" {:error (string err)}) nil)))
+  (def before (when dir (guarded |(checkpoints/record dir (s :scope) (string "before: " label)))))
   # The saved rows are offered to trace delivery, which never holds the turn.
-  (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
-    (if (= (keyword trust) :untrusted)
-      (do
-        (worker/kernel-set-trust (s :kernel) :untrusted)
-        (put s :turn-trust :untrusted)
-        (defer (do (put s :turn-trust nil)
-                 (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
-          (agent/run-turn s text)))
-      (agent/run-turn s text))))
+  (def result
+    (defer (do (save-new-messages store s) (agent-traces/note store (s :id) (s :scope)))
+      (if (= (keyword trust) :untrusted)
+        (do
+          (worker/kernel-set-trust (s :kernel) :untrusted)
+          (put s :turn-trust :untrusted)
+          (defer (do (put s :turn-trust nil)
+                   (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
+            (agent/run-turn s text)))
+        (agent/run-turn s text))))
+  # A turn that ended (not one aborted or failed: the next turn's record
+  # holds what it left) is noted in the checkpoint index.
+  (when (and before (not= from-leaf (s :leaf)))
+    (guarded (fn []
+               # The turn's prompt, unless a compaction inside the turn moved it.
+               (def first-message (get-in s [:messages at]))
+               (when (and first-message (= (first-message :text) text) (first-message :entry-id))
+                 (checkpoints/note-entry dir (s :scope) (s :id) (first-message :entry-id) before))
+               (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
+                                       (checkpoints/record dir (s :scope) (string "after: " label))))))
+  result)
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)

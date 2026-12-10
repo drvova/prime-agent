@@ -31,10 +31,15 @@
 # What the TUI's pickers and settings menu read and write beside them:
 #
 #   session.model_catalog {id}  the /model picker's catalog: {:models [{:provider
-#     :id :ref :name :contextWindow :maxTokens :reasoning :input :cost
-#     :thinkingLevels}] :configuredProviders :current :thinkingLevel
-#     :recentModels :favoriteModels :scopedModels :defaultModel}; a model's
-#     :ref is what session.set_model takes for it
+#     :id :ref :name :api :contextWindow :maxTokens :reasoning :input :cost
+#     :billing :thinkingLevels}] :configuredProviders :current :thinkingLevel
+#     :recentModels :favoriteModels :scopedModels :defaultModel :accounts};
+#     a model's :ref is what session.set_model takes for it; its :billing
+#     how its calls are paid for (pa-tui's billing class): "plan" under a
+#     stored sign-in (an OAuth credential), "free" for the faux provider,
+#     else "pay_as_you_go" when the catalog prices it, else "unknown";
+#     :accounts names each provider's named credentials (auth-accounts.json:
+#     provider -> [label], never a credential)
 #   settings.set_default_model {provider model}  the default for new sessions
 #   settings.set_favorite_models {favorites}     the favorites (provider/id keys)
 #   session.settings {id}  the values the /settings menu's rows show (and the
@@ -46,6 +51,7 @@
 (import ../switches :as switches)
 (import ../auth :as auth)
 (import ../ai/models :as models)
+(import ../usage_report :as usage-report)
 (import ./runtime :as runtime)
 (import ./bus :as bus)
 
@@ -155,11 +161,21 @@
   (def running (models/find-model (s :model-id)))
   (def default-provider (settings/get-setting m "defaultProvider"))
   (def default-model (settings/get-setting m "defaultModel"))
+  (def stored (auth/load (s :auth-file)))
+  (defn billing [e]
+    (cond
+      (= (get-in stored [(string (e :provider)) "type"]) "oauth") "plan"
+      (= (e :provider) :faux) "free"
+      (some |(pos? (get e $ 0)) [:input-price :output-price :cache-read-price :cache-write-price]) "pay_as_you_go"
+      "unknown"))
   {:models (map |{:provider (string ($ :provider)) :id ($ :id) :ref (model-ref $) :name (or ($ :name) ($ :id))
-                  :contextWindow ($ :context) :maxTokens ($ :max-output) :reasoning (truthy? ($ :reasoning))
-                  :input (or ($ :input) ["text"]) :cost {:input ($ :input-price) :output ($ :output-price)}
-                  :thinkingLevels (supported-levels $)}
+                  :api ($ :api) :contextWindow ($ :context) :maxTokens ($ :max-output) :reasoning (truthy? ($ :reasoning))
+                  :input (or ($ :input) ["text"])
+                  :cost {:input ($ :input-price) :output ($ :output-price)
+                         :cacheRead (get $ :cache-read-price 0) :cacheWrite (get $ :cache-write-price 0)}
+                  :billing (billing $) :thinkingLevels (supported-levels $)}
                 models/catalog)
+   :accounts (tabseq [[p xs] :pairs (usage-report/named-credentials (rt :dir))] p (map |($ "label") xs))
    # The faux provider needs no key.
    :configuredProviders ["faux" ;(distinct (map |(string ($ :provider)) (available-models (s :scope) (s :auth-file))))]
    :current {:provider (string (running :provider)) :id (running :id)}

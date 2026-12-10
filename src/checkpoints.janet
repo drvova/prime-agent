@@ -69,6 +69,61 @@
   (git agent-dir scope "checkout" target "--" ".")
   {:undo undo :restored (length changed) :removed (tuple/slice added)})
 
+# Each transcript's index: lines `<entry id> <commit>`, appended as its turns
+# are recorded (a turn's first entry gets the workspace before it, its new
+# leaf the workspace it settled to) and as a rewind puts the files back; a
+# later line for an entry wins, and the last line is the session's own
+# latest state of the workspace.
+
+(defn- index-path [agent-dir scope session-id]
+  (string (store-dir agent-dir (scope :cwd)) "/index-" session-id))
+
+(defn note-entry
+  "Keep that entry `entry-id` of session `session-id` stands for checkpoint `commit`."
+  [agent-dir scope session-id entry-id commit]
+  (with [f (file/open (index-path agent-dir scope session-id) :a)]
+    (file/write f entry-id " " commit "\n")))
+
+(defn rewind
+  ```Put the workspace back as session `session-id` recorded it at the
+  newest entry of `path` (entry ids, newest first) that has a checkpoint.
+  The state it replaces is recorded first (:undo, which a restore of that
+  commit brings back), and paths changed since the session's own last
+  record (by anyone but the session) are left alone and named in :kept.
+  Returns {:checkpoint :undo :restored n :removed [...] :kept [...]}, or nil
+  when no entry of the path was recorded.```
+  [agent-dir scope session-id path]
+  (def lines (if-let [text (try (slurp (index-path agent-dir scope session-id)) ([_] nil))]
+               (filter |(not= $ "") (string/split "\n" text))
+               []))
+  (def index @{})
+  (var latest nil)
+  (each line lines
+    (def [entry commit] (string/split " " line 0 2))
+    (put index entry commit)
+    (set latest commit))
+  (when-let [target (some index path)]
+    (def undo (record agent-dir scope (string "before rewinding to " (string/slice target 0 12))))
+    (def outside (tabseq [p :in (string/split "\n" (git agent-dir scope "diff" "--no-renames" "--name-only" latest undo))
+                          :when (not= p "")]
+                   p true))
+    (def restored @[])
+    (def removed @[])
+    (each line (string/split "\n" (git agent-dir scope "diff" "--no-renames" "--name-status" undo target))
+      (def [status file] (string/split "\t" line 0 2))
+      (when (and file (not (outside file)))
+        (if (= status "D") (array/push removed file) (array/push restored file))))
+    (each f removed (os/rm (types/scope-path scope f)))
+    (var i 0)
+    (while (< i (length restored))
+      (git agent-dir scope "checkout" target "--" ;(array/slice restored i (min (length restored) (+ i 100))))
+      (+= i 100))
+    # The session's files are now the target's: what differs from it next is
+    # someone else's change. ("-" is no entry's id.)
+    (note-entry agent-dir scope session-id "-" target)
+    {:checkpoint target :undo undo :restored (length restored) :removed (tuple/slice removed)
+     :kept (tuple/slice (sort (keys outside)))}))
+
 (defn handle
   "Serve a kernel host call; :unhandled when it is not a checkpoint call."
   [agent-dir scope op payload]

@@ -3,7 +3,8 @@
 # (`app.context.open`). It paints at once from what the tray already holds
 # (the tokens, the window, the model), and the one
 # `session.context_breakdown` call fills in the categories, the message
-# count, the auto-compaction threshold and the context edits when it lands.
+# count, the auto-compaction threshold, the context edits, the prompt cache,
+# the compaction history and the sub-agents when it lands.
 #
 #   Context  faux · 2.3k / 200k tokens (1%)
 #   ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
@@ -15,8 +16,17 @@
 #     Auto-compaction      on at 80%
 #     Dropped results    1a2b3c4d
 #     Notes              1a2b3c4d  the note
+#   Prompt cache
+#     read 300 · write 300 · fresh 120 · hit 42% (last 94%)
+#   Compaction
+#     1 so far · the last replaced 5.0k, 2m ago
+#   Subagents
+#     waiter               1.2k/200k 1%   $0.00  running
 #   c compact now · r refresh · Esc close
 #
+# The cache hit rate is the share of the prompt read from the cache,
+# read / (fresh + read + written) (pa-tui `cache_hit_percent`); at most
+# eight sub-agent rows show, the rest counted.
 # `c` compacts now (the /compact command's call; the chat reports it), `r`
 # reads the breakdown again.
 
@@ -27,6 +37,18 @@
 (import ./status :as status)
 
 (def max-bar "The usage bar's widest run." 48)
+(def agent-rows "The sub-agent rows shown before the rest are counted." 8)
+
+(defn ago
+  "A span of `ms` milliseconds as pa-tui's countdown floors it: 45s, 13m, 2h 13m, 5h, 3d 4h."
+  [ms]
+  (def s (math/floor (/ (max 0 ms) 1000)))
+  (def [d h m] [(div s 86400) (% (div s 3600) 24) (% (div s 60) 60)])
+  (cond
+    (< s 60) (string s "s")
+    (< s 3600) (string m "m")
+    (< s 86400) (if (zero? m) (string h "h") (string h "h " m "m"))
+    (if (zero? h) (string d "d") (string d "d " h "h"))))
 
 (kb/define "app.context.open" ["alt+x"] "Open the context window")
 
@@ -35,8 +57,9 @@
 
 (defn render
   ```The view's lines at `w` columns: `b` is the breakdown (nil while it
-  loads), `st` the tray's status ({:model :context {:tokens :window}}).```
-  [b st w]
+  loads), `st` the tray's status ({:model :context {:tokens :window}}),
+  `now-ms` the wall clock (for the last compaction's age).```
+  [b st w now-ms]
   (def tokens (or (get b :tokens) (get-in st [:context :tokens])))
   (def window (or (get b :window) (get-in st [:context :window])))
   (def share (when (and tokens window (pos? window)) (/ tokens window)))
@@ -76,7 +99,41 @@
           (unless (empty? (edits :dropped))
             (array/push out (row "Dropped results" (string/join (edits :dropped) " "))))
           (eachp [h note] (edits :notes)
-            (array/push out (row "Note" (string h) (width/clean note))))))))
+            (array/push out (row "Note" (string h) (width/clean note))))))
+      (defn note [text role] (array/push out (width/truncate-line @[["    " nil] [text role]] w)))
+      (when-let [cache (b :cache)]
+        (array/push out @[["  Prompt cache" :md-bold]])
+        (defn hit [c] (let [total (+ (c :input) (c :cacheRead) (c :cacheWrite))]
+                        (when (pos? total) (math/round (* 100 (/ (c :cacheRead) total))))))
+        (if-let [h (hit cache)]
+          (note (string "read " (status/token-count (cache :cacheRead)) " · write " (status/token-count (cache :cacheWrite))
+                        " · fresh " (status/token-count (cache :input)) " · hit " h "%"
+                        (if-let [l (and (cache :lastRequest) (hit (cache :lastRequest)))] (string " (last " l "%)") ""))
+                :text)
+          (note "No prompt tokens billed yet." :dim)))
+      (when-let [c (b :compaction)]
+        (array/push out @[["  Compaction" :md-bold]])
+        (if-let [l (and (pos? (c :count)) (c :last))]
+          (note (string (c :count) " so far · the last replaced " (status/token-count (l :tokensBefore))
+                        (if (l :atMs) (string ", " (ago (- now-ms (l :atMs))) " ago") ""))
+                :text)
+          (note "No compactions yet." :dim)))
+      (def agents (get b :agents []))
+      (unless (empty? agents)
+        (array/push out @[["  Subagents" :md-bold]])
+        (each a (take agent-rows agents)
+          (def tokens (a :contextTokens))
+          (def win (a :contextWindow))
+          (array/push out (row (string (string/repeat "  " (dec (a :depth))) (width/clean (a :label)))
+                               (cond
+                                 (and tokens win (pos? win))
+                                 (string (status/token-count tokens) "/" (status/token-count win)
+                                         (string/format " %d%%" (math/round (* 100 (/ tokens win)))))
+                                 tokens (status/token-count tokens)
+                                 "—")
+                               (string/format "$%.2f  %s" (a :cost) (a :status)))))
+        (when (> (length agents) agent-rows)
+          (note (string (- (length agents) agent-rows) " more sub-agents") :dim)))))
   (array/push out @[["c compact now · r refresh · Esc close" :dim]])
   out)
 
@@ -87,7 +144,7 @@
       :render (fn context-render [self app w h]
                 (def out (if-let [e (self :error)]
                            @[@[["Context" :accent-bold]] @[[(string "✖ " e) :error]] @[["r refresh · Esc close" :dim]]]
-                           (render (self :breakdown) (app :status) w)))
+                           (render (self :breakdown) (app :status) w (* 1000 (os/time)))))
                 (if (> (length out) h) (array/slice out 0 h) out))
       :reply (fn context-reply [self app tag ok r]
                (if ok (put self :breakdown r) (put self :error (string r))))

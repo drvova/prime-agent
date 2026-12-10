@@ -65,7 +65,8 @@
     (session/turn st s "change things")
     (session/turn st s "undo")
     (def [_ n refused] (tool-texts s))
-    (is= "2" n)
+    # The first turn before and as it settled, then the second before it ran.
+    (is= "3" n)
     # The model cannot restore; the user does (the TUI's /restore).
     (is (string/find "only the user does it; ask them to run /restore" refused) refused)
     (is= "v2" (string (slurp (string cwd "/keep.txt"))))

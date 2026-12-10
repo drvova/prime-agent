@@ -269,13 +269,14 @@
   (def a (app/make {:cwd tmp :model "faux" :env {}}))
   (app/attach a "s1" {:model "faux" :messages []})
   (def [_ method params tag] (find |(= ($ 1) "session.attach") (app/take-effects a)))
-  (app/reply a tag true {:openQuestion "q3" :question {:questionId "q3" :question "Keep going?" :choices ["yes" "no"]}})
+  (app/reply a tag true {:openQuestion "q3" :question {:questionId "q3" :question "Keep going?"
+                                                         :items [{:text "Keep going?" :kind "yes_no" :default []}]}})
   (is= ["q3" "question"] [(get-in a [:question :questionId]) ((screens/top a) :name)]))
 
 (deftest a-timed-question-counts-down-to-its-deadline
   (def a (attached))
-  (app/event a {:type "question_open" :questionId "q1" :question "Ship?" :choices ["yes" "no"] :default "no"
-                :timeout 30 :expiresAt 100000})
+  (app/event a {:type "question_open" :questionId "q1" :question "Ship?" :timeout 30 :expiresAt 100000
+                :items [{:text "Ship?" :kind "single" :choices [{:value "yes"} {:value "no"}] :default ["no"] :allowOther true}]})
   (put a :now-ms 88500)
   (is (string/find "Continues with no in 12s" (frame-text a 80 24)))
   (put a :now-ms 99999)

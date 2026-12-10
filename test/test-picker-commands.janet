@@ -3,9 +3,11 @@
 # and its moves, a fork at an entry, and a saved session's delete.
 (use ./harness)
 (import ../src/session :as session)
+(import ../src/branch_summary :as branch-summary)
 (import ../src/log :as log)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
 (import ../src/runtime/schedules :as schedules)
 (import ../src/cron/store :as store)
 (import ../src/std/json :as json)
@@ -27,6 +29,8 @@
 (deftest the-model-catalog-and-the-settings-switches-read-and-write
   (def dir (fresh-dir "catalog"))
   (spit (string dir "/settings.json") (json/encode {:recentModels ["faux/faux"]}))
+  (spit (string dir "/auth-accounts.json")
+        (json/encode {:version 1 :providers {:anthropic [{:id "a1" :label "work" :credential {:type "api_key" :key "k"}}]}}))
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
@@ -37,8 +41,12 @@
     # Faux needs no key; a model's :ref is what set_model takes.
     (is (index-of "faux" (c :configuredProviders)))
     (def sonnet (find |(= ($ :id) "claude-sonnet-5-5") (c :models)))
-    (is= ["anthropic" "claude-sonnet-5-5" 200000 true {:input 3 :output 15}]
-         [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)])
+    (is= ["anthropic" "claude-sonnet-5-5" 200000 true {:input 3 :output 15 :cacheRead 0.3 :cacheWrite 3.75}
+          "pay_as_you_go" "anthropic-messages"]
+         [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)
+          (sonnet :billing) (sonnet :api)])
+    (is= "free" ((find |(= ($ :provider) "faux") (c :models)) :billing))
+    (is= @{"anthropic" @["work"]} (c :accounts))
     (is= "high" (last (sonnet :thinkingLevels)))
     (call "settings.set_favorite_models" {:favorites ["anthropic/claude-sonnet-5-5"]})
     (call "settings.set_default_model" {:provider "anthropic" :model "claude-haiku-5-5"})
@@ -89,6 +97,87 @@
     (def f (call "session.fork" {:id sid :entryId u2 :position "before"}))
     (is= "second" (f :selectedText))
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id (f :id)})))))
+
+(deftest a-move-summarizes-the-branch-it-leaves-and-rewinds-the-files
+  (def dir (fresh-dir "rewind"))
+  (def work (fresh-dir "rewind-work"))
+  (defn file [name] (string work "/" name))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (spit (file "a.txt") "v1")
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:text "one"} {:text "two"} {:text "explored the second idea"}]}) :id))
+    (prompt call rt sid "first")
+    (spit (file "a.txt") "v2")
+    (spit (file "b.txt") "made for the second")
+    (prompt call rt sid "second")
+    # Written after the session's last record: someone else's change.
+    (spit (file "c.txt") "not the session's")
+    (def [u1 a1 u2 a2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    (def r (call "session.navigate_tree" {:id sid :targetId a1 :summarize true :customInstructions "the files"
+                                          :restoreFiles true}))
+    (def t (call "session.tree" {:id sid}))
+    (def summary (find |(= ($ :kind) "branch_summary") (t :nodes)))
+    (is= {:cancelled false :summaryEntry (summary :id)
+          :files {:restored 1 :removed ["b.txt"] :conflicts ["c.txt"]}}
+         r)
+    (is= [(summary :id) a1] [(t :leaf) (summary :parentId)])
+    (def row (find |(= ($ :type) "branch_summary") (session/transcript-rows (rt :store) sid)))
+    (is= [(string branch-summary/preamble "explored the second idea") a2 "faux"]
+         [(row :summary) (row :fromId) (row :provider)])
+    # The summarizer read the branch left (the second prompt and its answer), not the first.
+    (is= @[true false true]
+         (map |(truthy? (string/find $ (branch-summary/request-text
+                                         (branch-summary/collect (session/transcript-rows (rt :store) sid) a2 a1)
+                                         "the files")))
+              ["[User]: second" "[User]: first" "Additional focus: the files"]))
+    (is= @["v1" nil "not the session's"]
+         (map |(when (os/stat (file $)) (string (slurp (file $)))) ["a.txt" "b.txt" "c.txt"]))
+    # Files only: the conversation stays where it is.
+    (is= {:cancelled false :files {:restored 2 :removed [] :conflicts ["c.txt"]}}
+         (call "session.navigate_tree" {:id sid :targetId u2 :restoreFiles true :filesOnly true}))
+    (is= [(summary :id) "v2"] [((call "session.tree" {:id sid}) :leaf) (string (slurp (file "a.txt")))])))
+
+(deftest a-move-whose-summary-fails-leaves-the-lane-running
+  (def dir (fresh-dir "summary-fails"))
+  (def rt (runtime/make-runtime dir))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    # The second turn waits on a question; nothing is left in the script for the summary.
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:code "(ask \"Go?\")"}]}) :id))
+    (prompt call rt sid "first")
+    (rpc/dispatch rt conn {:id 1 :method "session.attach" :params {:id sid :userQuestions true}})
+    (def sub (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (call "session.prompt" {:id sid :text "second"})
+    (ev/with-deadline 10 (while (not= "question_open" (get-in (ev/take (sub :chan)) [:data :type]))))
+    (def a1 (get-in (call "session.tree" {:id sid}) [:nodes 1 :id]))
+    (throws (call "session.navigate_tree" {:id sid :targetId a1 :summarize true}) "faux script is exhausted")
+    (is= false ((runtime/queue-view rt sid) :parked))))
+
+(deftest a-fork-at-an-entry-replaces-the-session-under-its-id
+  (def dir (fresh-dir "fork-entry"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:text "two"} {:text "after"}]}) :id))
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (def [u1 a1 u2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    (throws (call "session.fork_entry" {:id sid :entryId a1 :position "before"}) "Invalid entry ID for forking")
+    (def r (call "session.fork_entry" {:id sid :entryId u2 :position "before"}))
+    (is= [false "second"] [(r :cancelled) (r :selectedText)])
+    # The session goes on under its id from what came before the prompt, with
+    # a fresh kernel; its whole conversation is kept as a saved session.
+    (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id sid})))
+    (is= @["user" "assistant" "user"] (map |($ :kind) ((call "session.tree" {:id sid}) :nodes)))
+    (is= @["first" "one" "second" "two"] (map |($ :text) (filter |(index-of ($ :kind) ["user" "assistant"])
+                                                                   ((call "session.tree" {:id (r :archive)}) :nodes))))
+    (prompt call rt sid "third")
+    (is= @["first" "one" "third" "after"]
+         (map |($ :text) (filter |(and (index-of ($ :kind) ["user" "assistant"]) (not (string/has-prefix? "[" ($ :text))))
+                                ((call "session.tree" {:id sid}) :nodes))))))
 
 (deftest a-label-names-an-entry-under-the-leaf-and-a-blank-one-removes-it
   (def dir (fresh-dir "label"))

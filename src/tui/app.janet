@@ -139,7 +139,10 @@
   (def c (unless own (commands/parse (string/trim text))))
   (def bang (bash-card/parse-bang text))
   (when (and c (not (c :error))) (effect app :track "agent command used" {:command_name (c :name)}))
+  # An open screen with :submit (the /btw pane) takes the lines it wants.
+  (def taker (find |($ :submit) (reverse (app :screens))))
   (cond
+    (and taker ((taker :submit) taker app text)) nil
     (= bang :bare) (chat/notice (app :chat) "! runs a command: !<command> (!!<command> keeps it out of the context)" :warning)
     bang (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent)
     (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
@@ -178,7 +181,8 @@
 (defn event
   "Fold one stream event's wire payload into the app."
   [app d]
-  (chat/apply-event (app :chat) d)
+  # The /btw pane's commands (transient) are the pane's, never the chat's.
+  (if (d :transient) (side-question/fold-bash app d) (chat/apply-event (app :chat) d))
   (attention/on-event app d)
   (def st (app :status))
   (case (d :type)
@@ -190,7 +194,11 @@
     "todo_update" (put app :todos (d :items))
     "bash_start" (put app :bash-running true)
     "bash_end" (put app :bash-running false)
-    "question_open" (do (put app :question d) (screens/open app "question" d))
+    "question_open"
+    (if-let [open (find |(= (get-in $ [:question :questionId]) (d :questionId)) (get app :screens []))]
+      # The open question again: a draft restarted its countdown.
+      (put (open :question) :expiresAt (d :expiresAt))
+      (do (put app :question d) (screens/open app "question" (merge d))))
     "question_closed" (do (put app :question nil)
                         (screens/close-named app "question" |(= (get-in $ [:question :questionId]) (d :questionId))))
     "session_crashed" (effect app :track "tui crash notice" {:kind "session_crashed"})
@@ -259,6 +267,9 @@
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
   (when switched
     (when moved (chat/notice (app :chat) (string "now in " sid) :text))
+    # What the move that asked for the switch has to tell (a tree move's files).
+    (each [text kind] (or (app :switch-notices) []) (chat/notice (app :chat) text kind))
+    (put app :switch-notices nil)
     (put app :switching nil)
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))
@@ -374,8 +385,9 @@
   (def km (app :keymap))
   (def complete (app :complete))
   (cond
-    # A mouse or focus report reaches the chrome even under a screen.
-    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus))))) (screens/key app k)
+    # A mouse or focus report reaches the chrome even under a screen; a key
+    # the screen passes on (:pass) goes on to the chat's handling.
+    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus)))) (screens/key app k)) nil
     (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))
@@ -437,7 +449,11 @@
             "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "shortcuts") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
             "app.tools.expand" (do (update (app :chat) :expanded not) true)
-            "app.todos.toggle" (if (app :todos) (do (update app :todos-expanded not) true) false)
+            "app.todos.toggle" (if (app :todos)
+                                 (do (update app :todos-expanded not)
+                                   (update-in app [:question-counts :todo_tray_toggle_count] |(inc (or $ 0)))
+                                   true)
+                                 false)
             "app.context.open" (if (app :connected) (do (screens/open app "context") true) false)
             "app.subagents.focus" (if (app :connected) (do (screens/open app "agents") true) false)
             "tui.viewport.pageUp" (do (scroll-by app page) true)
