@@ -57,10 +57,11 @@
         (type-in t "Escape")
         (def s2 ((t :wait-for) "Incident notice dismissed"))
         (is (not (string/find "crashed at" s2)) s2)
-        (is (string/find "Esc close" s2) s2)
+        # The view stays open (its status line replaces the key hint).
+        (is (string/find "Agents  " s2) s2)
         # With no notice left, Esc closes the view.
         (type-in t "Escape")
-        (is (not (string/find "Esc close" ((t :wait-gone) "Esc close"))))))
+        (is (not (string/find "Agents  " ((t :wait-gone) "Agents  "))))))
 
     (deftest update-confirms-runs-and-lands-its-outcome-as-a-row
       (def t (launch "update" [{:text "ok"}]))
