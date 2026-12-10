@@ -107,6 +107,10 @@
   (def before-cell-hooks (seq [m :in (or (msg :tool-modules) [])
                                :let [h (get-in (require m) ['before-cell :value])] :when h]
                            h))
+  # Fault injection for tests: a cell of a kernel opened with test seams
+  # kills its own kernel thread with `(test-crash)`.
+  (when (get-in msg [:extra :test-seams])
+    (put env 'test-crash @{:value (fn test-crash [] (ev/give in-ch {:op :test-crash :rid "test-crash"}) nil)}))
   (ev/give out-ch {:op :ready})
   (def start-cell (S scheduler "start-cell"))
   (def wait-cell (S scheduler "wait-cell"))

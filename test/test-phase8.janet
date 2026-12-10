@@ -24,15 +24,18 @@
   (put rt :crash-backoff 0.01)
   (def sub (bus/subscribe (rt :bus) "agent/c1/*" 64))
   (def e (runtime/open-session rt "c1" {:create true :cwd tmp :model "faux" :kernel-extra {:test-seams true}
-                                        :script @[{:code "(def x 1) x"} {:text "first"} {:text "after"}]}))
+                                        # The session's one script runs on across its rebuild.
+                                        :script @[{:code "(def x 1) x"} {:text "first"}
+                                                  {:code "(agent-receive :timeout 30)"}
+                                                  {:code "x"} {:text "after"}]}))
   (defer (runtime/shutdown rt)
     (def t1 (runtime/prompt rt "c1" "one"))
     (is= "done" ((runtime/wait-task rt (t1 :id) 10) :status))
     # The kernel dies while the next turn waits on a cell.
     (def k (get-in e [:session :kernel]))
-    (put (e :session) :script @[{:code "(agent-receive :timeout 30)"}])
     (def t2 (runtime/prompt rt "c1" "two"))
-    (ev/sleep 0.3)
+    (ev/with-deadline 10
+      (while (not= "(agent-receive :timeout 30)" (get-in (ev/take (sub :chan)) [:data :code]))))
     (try (worker/kernel-test-crash k) ([_] nil))
     (def r2 (runtime/wait-task rt (t2 :id) 10))
     (is= "failed" (r2 :status))
@@ -43,7 +46,6 @@
       (array/push topics ((ev/with-deadline 5 (ev/take (sub :chan))) :topic)))
     (is (index-of "agent/c1/crashed" topics))
     (is= 1 (length (runtime/crashes rt)))
-    (put (e :session) :script @[{:code "x"} {:text "after"}])
     (def t3 (runtime/prompt rt "c1" "three"))
     (is= "done" ((runtime/wait-task rt (t3 :id) 10) :status))
     (is (string/find "unknown symbol x" (get-in (last (filter |(= ($ :role) :tool) ((e :session) :messages))) [:text])))

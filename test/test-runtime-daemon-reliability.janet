@@ -1,0 +1,85 @@
+# runtime_daemon_e2e's reliability.rs against the Janet daemon: a crash in
+# one session's kernel fails its turn with the crash's reason, is logged and
+# announced (`agent/<id>/crashed`, `/recovered`, mirrored onto the stream
+# around the cut-off turn's `turn_end`), and the session heals from its
+# transcript while another session runs on; a session that keeps crashing
+# is given up on after the sixth crash in a row and its client is told.
+# The crashes use the test seam a daemon launched with
+# PRIME_AGENT_TEST_SEAMS gives its kernels: a cell's `(test-crash)`.
+(use ./harness)
+(use ./daemon_bed)
+(import ../src/runtime/daemon :as daemon)
+
+(def crash-cell
+  "A cell that kills its kernel thread and waits on a host call the crash fails."
+  `(test-crash) (agent-receive :timeout 30)`)
+
+(defmacro with-seamed-daemon
+  ```Run `body` with a daemon whose kernels have the test seams (and whose
+  rebuilds wait 10 ms) on a fresh agent dir `name`, its client bound to `c`
+  and `call`.```
+  [[c call name] & body]
+  (with-syms [d dir]
+    ~(let [,dir (,fresh-dir ,name)
+           ,d (,daemon/start ,dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1"})]
+       (put (,d :runtime) :crash-backoff 0.01)
+       (defer ((,d :stop))
+         (def ,c (,daemon/connect ,dir))
+         (def ,call (,c :call))
+         (defer ((,c :close)) ,;body)))))
+
+(defn publish [call sid text]
+  (call "publish" {:topic (string "agent/" sid "/input") :data {:text text}}))
+
+(defn settled [call reply] (call "task.wait" {:id (reply :task) :timeout 20}))
+
+(defn create [call work script]
+  ((call "session.create" {:cwd work :model "faux" :script script}) :id))
+
+(defn fault-frames
+  "The crash, recovery and failure frames (and the stream's turn ends) client `c` gets up to the first that satisfies `done?`."
+  [c done?]
+  (keep |(cond
+           (string/has-suffix? "/stream" ($ :event))
+           (when (index-of (stream-type $) ["session_crashed" "turn_end" "session_recovered" "session_failed"])
+             [(stream-type $) (get-in $ [:data :failures])])
+           (index-of (last (string/split "/" ($ :event))) ["crashed" "recovered" "failed"]) [(last (string/split "/" ($ :event)))])
+        (frames-until c done?)))
+
+(deftest a-crash-in-one-session-fails-its-turn-is-reported-and-heals-while-another-runs
+  (with-seamed-daemon [c call "crash"]
+    (def other-work (fresh-dir "crash-other"))
+    (def other (create call other-work [{:code hold} {:text "beside"}]))
+    (def crashing (create call (fresh-dir "crash-work") [{:code crash-cell} {:text "healed"}]))
+    (call "subscribe" {:topic (string "agent/" other "/stream")})
+    (def beside (publish call other "run beside"))
+    (frames-until c |(= "call" (stream-type $)))
+    (call "subscribe" {:topic (string "agent/" crashing "/*")})
+    (def failed (settled call (publish call crashing "crash now")))
+    (is= ["failed" true] [(failed :status) (string/has-prefix? "kernel crashed: " (failed :error))])
+    (is= @[["crashed"] ["session_crashed" nil] ["turn_end" nil] ["recovered"] ["session_recovered" 1]]
+         (fault-frames c |(= "session_recovered" (stream-type $))))
+    (is= @[[crashing "kernel"]] (map |[($ :session) ($ :kind)] (call "crashes.list" {})))
+    (is= crashing (get-in (call "session.snapshot" {:id crashing :shape "state"}) [:lastCrash :session]))
+    # Healed from its transcript; the other session ran on, uncrashed.
+    (def healed (settled call (publish call crashing "again")))
+    (is= ["done" "healed"] [(healed :status) (get-in healed [:result :text])])
+    (spit (string other-work "/go") "")
+    (is= "done" ((settled call beside) :status))
+    (is= 1 (length (call "crashes.list" {})))))
+
+(deftest a-session-that-keeps-crashing-is-given-up-on-and-its-client-is-told
+  (with-seamed-daemon [c call "given-up"]
+    (def sid (create call (fresh-dir "given-up-work") (array/new-filled 6 {:code crash-cell})))
+    (call "subscribe" {:topic (string "agent/" sid "/*")})
+    (for n 1 6
+      (is= "failed" ((settled call (publish call sid (string "crash " n))) :status))
+      (is= ["session_recovered" n] (last (fault-frames c |(= "session_recovered" (stream-type $))))))
+    (is= "failed" ((settled call (publish call sid "crash 6")) :status))
+    (is= ["session_failed" 6] (last (fault-frames c |(= "session_failed" (stream-type $)))))
+    # Given up on: its next input fails at once, naming why.
+    (def after (settled call (publish call sid "anyone?")))
+    (is= ["failed" true] [(after :status) (truthy? (string/find "failed after repeated crashes" (after :error)))])))
+
+(remove-root)
+(report)

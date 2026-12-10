@@ -134,6 +134,11 @@
       (put-in rt [:faux id] script)
       (log/put-key store (string "faux/" id) script))
     (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id)
+                            # A daemon launched with PRIME_AGENT_TEST_SEAMS gives its kernels
+                            # the fault-injection seams (worker's `test-crash`).
+                            :kernel-extra (if (get (rt :launch-env) "PRIME_AGENT_TEST_SEAMS")
+                                            (merge (get opts :kernel-extra {}) {:test-seams true})
+                                            (opts :kernel-extra))
                             :mcp-login-ui (mcp-commands/login-ui rt id)
                             # costLimits.perDay reads the agent dir's day from the spend history.
                             :day-ledger (usage-report/day-ledger store)
