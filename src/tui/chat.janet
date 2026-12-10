@@ -131,6 +131,8 @@
                                   :output (m :output) :exit-code (m :exitCode) :cancelled (m :cancelled)
                                   :truncated (m :truncated)})
       "compactionSummary" (notice chat "(earlier messages were compacted)" :dim)
+      # A tree move's summary of the branch it left, as the model reads it.
+      "branchSummary" (notice chat (string "branch summary: " (m :summary)) :dim)
       "custom" (notice chat (content-text (m :content)) :dim)
       nil)))
 

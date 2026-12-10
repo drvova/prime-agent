@@ -103,7 +103,7 @@
         (is (string/find "\"treeFilterMode\": \"labeled-only\"" saved) saved)))
 
     (deftest the-tree-moves-back-and-the-fork-selector-forks
-      (def t (launch "tree" [{:text "answer one"} {:text "answer two"}]))
+      (def t (launch "tree" [{:text "answer one"} {:text "answer two"} {:text "the reply it left was two"}]))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "first question" "Enter")
@@ -114,11 +114,22 @@
         (type-in t "/tree" "Enter")
         (def s1 ((t :wait-for) "Session tree"))
         (is (string/find "› • user: second question" ((t :wait-for) "user: second question")) s1)
+        # Enter asks what to restore (the conversation only), then to summarize the branch left.
         (type-in t "Enter")
-        # The second prompt is re-entered: back in the editor, gone from the chat.
-        (def s2 ((t :wait-gone) "answer two"))
+        ((t :wait-for) "› Restore code and conversation")
+        (type-in t "Down")
+        ((t :wait-for) "› Restore conversation only")
+        (type-in t "Enter")
+        ((t :wait-for) "Summarize branch?")
+        (type-in t "Down")
+        ((t :wait-for) "› Summarize")
+        (type-in t "Enter")
+        # The second prompt is re-entered: back in the editor, its answer gone
+        # from the chat and summarized under the first.
+        (def s2 ((t :wait-for) "the reply it left was two"))
         (is (string/find "> second question" s2) s2)
         (is (string/find "answer one" s2) s2)
+        (is (not (string/find "answer two" s2)) s2)
         (type-in t "C-u")
         ((t :wait-gone) "> second question")
         # /fork continues in a new session from before the newest prompt,

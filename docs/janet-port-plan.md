@@ -1140,6 +1140,54 @@ module under `src/tui/` where it is new:
   `test/test-picker-commands.janet` (`session.label`) and
   `test/test-tui-goldens.janet`.
 
+Done, the question forms and the remaining views (branch `port/ask-views`):
+- The kernel's `ask` takes a list of questions built with `question` and
+  `choice` (`src/user_questions.janet`, `src/question_form.janet`; the hub
+  checks the replies, keeps drafts and answers an interruption), with the
+  api-help session topic and the prompt guard updated; the question panel
+  walks a form: one question at a time, decks, notes, drafts.
+- Agents view: the saved-session catalog (`sessions.summaries`) beside the
+  family tree, this folder or all (Tab), typed search, drilling into a
+  family row and back (Right/Left), Enter opens (resumes) a session, Space
+  replies (a saved one is opened first; `/name x` renames, `/kill` stops),
+  Ctrl+R renames, Ctrl+X cancels a child or deletes a saved session after a
+  y/n, Alt+P pauses agent messages.
+- `/btw`: follow-ups carry the thread's earlier answers
+  (`previousTurns`), and `!cmd` runs in the pane as a transient
+  `session.bash` (`transient`, `runId`: no row, no context, no steer; its
+  events carry `transient`).
+- Context view: the prompt cache (read, write, fresh, hit rate, the last
+  request's), the compaction history (count, the last one's tokens and
+  age) and the sub-agent rows (context, spend, status) from
+  `session.context_breakdown`; transcripts now keep an assistant message's
+  cache tokens.
+- Bash view: the detail loads the tail lazily (50 lines, doubled as it
+  scrolls past the top, up to 200), a late answer of an earlier open dropped.
+- Model picker: filter chips (provider, billing, capability, context;
+  Alt+1..4) and a details view (API, context, input, effort, price,
+  billing, the provider's accounts); `session.model_catalog` names each
+  model's API, price and billing and the accounts from
+  `auth-accounts.json`.
+- `fork {entryId}` replaces the session under its id
+  (`session.fork_entry`, `session/fork-in-place`), its transcript before
+  kept as a saved session.
+- Tree moves: Enter asks what to restore (code and conversation, the
+  conversation only, the code only) and whether to summarize the branch
+  left (none, a summary, one with a typed focus). `session.navigate_tree`
+  takes `summarize`, `customInstructions`, `restoreFiles` and `filesOnly`:
+  the summary (`src/branch_summary.janet`, pa-core's prompt and preamble)
+  is a `branch_summary` entry under the new leaf, billed to the session;
+  the files go back over the checkpoint index (`src/checkpoints.janet`
+  `note-entry`/`rewind`: each turn's first entry is noted with the
+  workspace before it and its new leaf with the workspace it settled to;
+  paths changed outside the session are left alone and named), told in a
+  chat notice.
+- Tests: `test/test-tui-views.janet`, `test/test-view-methods.janet`,
+  `test/test-tui-pickers.janet`, `test/test-picker-commands.janet`, and
+  tmux in `test/test-tui-views-tmux.janet` (a form, agents rename and
+  reply, `/btw` follow-up and `!`) and `test/test-tui-pickers-tmux.janet`
+  (a tree move with a summary).
+
 Remains (W10): an announced stop (`system/closing`, a deliberate
 shutdown or an update) still leaves the window at once, where pa-tui waits
 up to 60 s for the successor; a session revived by the restarted daemon has
@@ -1150,18 +1198,19 @@ incident notices from the daemon's log, the half-block and sixel image
 fallbacks, the terminal's pixel cell size, click targets inside a picker, a
 clipboard helper program beside OSC 52, and the keybinding ids of screens not
 yet ported. Pickers: a forked session of a faux launch has no script (the
-daemon's `session.fork` passes none); `fork {entryId}` makes a new session
-where pa-tui's replaces the session under its id; navigation without the
-branch summary or `restoreFiles`; unlisted effort levels; the model picker's
-filter chips, details view and accounts; recent models recorded only by a
-cycle or a default; delete moves nothing to a trash; `tui rewinds used` and
-`tui toolbar pickers used`; settings rows beyond those the daemon reads (the
-theme row lists the themes without a live preview while moving). Views: the
-agents view's saved-session catalog (open, resume, rename, delete, reply,
-search, scopes), a `!` pane inside `/btw` and `/btw` follow-ups, the question
-panel's forms, decks and notes (they need the kernel's `ask` to take a list
-of questions, and `question`/`choice`), the context view's cache and
-compaction history and subagent rows, and the bash view's lazy tail paging.
+daemon's `session.fork` passes none); `session.abort_branch_summary` (a
+summary runs to its end once asked for) and a navigation's `label` and
+`replaceInstructions`; unlisted effort levels; picking an account in the
+model picker (Janet sessions have no credential pin, so the accounts are
+listed in the details view only); recent models recorded only by a cycle
+or a default; delete moves nothing to a trash; the rewind and summary
+choices are counted on `tui exit` but `tui rewinds used` and `tui toolbar
+pickers used` are not sent; settings rows beyond those the daemon reads
+(the theme row lists the themes without a live preview while moving).
+Views: the agents view's `?` content search, Ctrl+N new session and the
+program column; `/context all`; the checkpoint index notes a turn's first
+entry by its position, so a compaction inside the turn leaves that entry
+unnoted (its leaf still is).
 The selection keeps no selection inside screens and does not scroll the chat
 while dragging past its edge.
 

@@ -266,6 +266,9 @@
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
   (when switched
     (when moved (chat/notice (app :chat) (string "now in " sid) :text))
+    # What the move that asked for the switch has to tell (a tree move's files).
+    (each [text kind] (or (app :switch-notices) []) (chat/notice (app :chat) text kind))
+    (put app :switch-notices nil)
     (put app :switching nil)
     (each d (app :held) (stream-event app {:event (stream-of sid) :data d}))
     (array/clear (app :held)))

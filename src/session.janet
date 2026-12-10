@@ -520,8 +520,10 @@
   (defer (do (save-new-messages store s)
            (when (and before (not= from-leaf (s :leaf)))
              (guarded (fn []
-                        (when-let [first-entry (get-in s [:messages at :entry-id])]
-                          (checkpoints/note-entry dir (s :scope) (s :id) first-entry before))
+                        # The turn's prompt, unless a compaction inside the turn moved it.
+                        (def first-message (get-in s [:messages at]))
+                        (when (and first-message (= (first-message :text) text) (first-message :entry-id))
+                          (checkpoints/note-entry dir (s :scope) (s :id) (first-message :entry-id) before))
                         (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
                                                 (checkpoints/record dir (s :scope) (string "after: " label))))))
            (agent-traces/note store (s :id) (s :scope)))
