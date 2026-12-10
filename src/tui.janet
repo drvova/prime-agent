@@ -76,6 +76,7 @@
 (import ./tui/screens :as screens)
 (import ./tui/reconnect :as reconnect)
 (import ./tui/incident_notices :as incident-notices)
+(import ./tui/update_command :as update-command)
 (import ./agent_log :as agent-log)
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
@@ -251,9 +252,13 @@
              (forever
                (def ch (ev/thread-chan 1))
                (def state (a :incident))
-               (ev/thread (fn [] (ev/give ch (protect (incident-notices/refresh state (agent-log/path dir)
-                                                                                (math/floor (* 1000 (os/clock :realtime))))
-                                                      state))))
+               # The thread's function closes over nothing of this one: its
+               # arguments come as the thread's value (a closure would carry
+               # this frame's fibers, which cannot cross threads).
+               (ev/thread (fn [[ch state path]]
+                            (ev/give ch (protect (incident-notices/refresh state path (math/floor (* 1000 (os/clock :realtime))))
+                                                 state)))
+                          [ch state (agent-log/path dir)])
                (def [ok r] (ev/take ch))
                (ev/give inbox (if ok [:incident r] [:notice [(string "incident notices stopped: " r) :warning]]))
                (unless ok (break))
@@ -334,6 +339,13 @@
                (ev/thread (fn [] (ev/give ch (autocomplete/file-index cwd))))
                (ev/give inbox [:file-index (ev/take ch)]))
              nil tasks)
+      # /update's run (src/tui/update_command.janet), off the paint path.
+      [:self-update]
+      (if-let [command (info :update-command)]
+        (ev/go (fn [] (ev/give inbox [:update-done (protect (update-command/run command (or (info :env) {})))]))
+               nil tasks)
+        (do (put a :update-running nil)
+          (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
@@ -386,6 +398,8 @@
       [:resize] (set shown nil)
       [:tick] nil
       [:file-index entries] (app/file-index a entries)
+      [:update-done [ok r]] (do (put a :update-running nil)
+                              (show (if ok (update-command/outcome r) [(string "could not start the update: " r) :error])))
       # A refreshed notice state: the dismissals made meanwhile hold.
       [:incident state]
       (let [horizons (get-in a [:incident :horizons])]

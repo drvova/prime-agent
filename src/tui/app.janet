@@ -55,6 +55,7 @@
 (import ./history_search)
 (import ./autonomous_command)
 (import ./traces_command)
+(import ./update_command)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
