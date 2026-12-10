@@ -21,12 +21,13 @@
         context-file-names))
 
 (defn context-files
-  ```The context files for a session in `cwd`: the agent dir's own first, then
-  those of cwd and its ancestors, root-most first, as [path content] pairs.```
+  ```The context files for a session in `cwd`: the agent dir's own first (none
+  for a nil `agent-dir`), then those of cwd and its ancestors, root-most
+  first, as [path content] pairs.```
   [cwd agent-dir]
   (def out @[])
   (def seen @{})
-  (when-let [g (context-file-in agent-dir)] (put seen (g 0) true) (array/push out g))
+  (when-let [g (and agent-dir (context-file-in agent-dir))] (put seen (g 0) true) (array/push out g))
   (def ancestors @[])
   (var dir (string/trimr cwd "/"))
   (forever

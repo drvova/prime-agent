@@ -17,6 +17,7 @@
 (import ../std/json :as json)
 (import ../kernel/worker :as worker)
 (import ../worktree :as worktree)
+(import ../resources :as resources)
 
 (def max-depth "How deep sub-agents may nest." 3)
 
@@ -55,13 +56,20 @@
 (defn- spawn-child [ops fam parent outer p]
   (def depth (p :depth))
   (when (> depth max-depth) (errorf "rlm-spawn: sub-agents may nest at most %d deep" max-depth))
+  # A name is admitted once among a parent's children.
+  (when-let [name (p :name)]
+    (when (find |(= name ($ :name)) (values (fam :children)))
+      (errorf "Agent name %j is unavailable: an agent of that name already exists at depth %d under this parent"
+              name depth)))
   (def id (types/new-id "agent"))
   (def reach (p :reach))
-  # A worktree worker works in a checkout of its own.
+  # A worktree worker works in a checkout of its own; :cwd starts a child in
+  # a directory (relative to its parent's), with that directory's context.
   (def wt (when (= reach :worktree) (worktree/create parent)))
-  (def scope (if wt
-               (types/scope-with parent :session-id id :cwd (wt :path))
-               (types/scope-with parent :session-id id)))
+  (def cwd (when-let [c (p :cwd)] ((types/scope-with parent :cwd c) :cwd)))
+  (when (and cwd (not= :directory (os/stat cwd :mode)))
+    (errorf "rlm.spawn cwd %s is not a directory" cwd))
+  (def scope (types/scope-with parent :session-id id :cwd (cond wt (wt :path) cwd cwd (parent :cwd))))
   (def child @{:id id :name (or (p :name) id) :status :running :to-child @[]
                :worktree (when wt (wt :id)) :family fam})
   (put (fam :children) id child)
@@ -81,6 +89,7 @@
   (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
                        :before-cell (extra :before-cell)
+                       :context-files (when cwd (resources/context-files cwd nil))
                        :child-extra (fam :child-extra)
                        :policy (merge (p :policy) {:reach reach} (if wt {:root (wt :path)} {})
                                       (if (p :domains) {:domains (p :domains)} {}))
@@ -145,24 +154,27 @@
 (def-tool rlm-spawn
   ```Run a sub-agent on `task` and return its final answer. :agent takes a
   def-agent value (its prompt, model, reach and turn limit apply); :reach is
-  :full, :read-only, :web or :worktree; :domains (a :web worker's only)
+  :full, :read-only, :web or :worktree; :cwd the directory the child starts
+  in (relative to this session's; not a :worktree worker's), whose project
+  context it loads; :name a name no other child of this session holds; :domains (a :web worker's only)
   the hosts, with their subdomains, its web reads may reach (any when
   none); :model a catalog id. With :background true it returns the child's
   id at once: follow it with agent-list, agent-wait, agent-cancel,
   agent-send and agent-receive.```
   {:effect :spawn}
   [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
-   domains [:maybe [:array :string]]
+   domains [:maybe [:array :string]] cwd [:maybe :string]
    max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]]
   (when (and agent (not= (get agent :kind) :agent)) (error "rlm-spawn: :agent must be a def-agent value"))
   (def config (if agent (agent :config) {}))
   (def reach (or reach (config :reach) :full))
   (when (and domains (not= reach :web)) (error "rlm-spawn: :domains is a :web worker's"))
+  (when (and cwd (= reach :worktree)) (error "rlm-spawn: a :worktree worker works in its own checkout, not :cwd"))
   ((ctx :host-call) "agent.spawn"
     {:task (if agent ((agent :prompt) task) task)
      :depth (inc (get ctx :depth 0))
      :model (or model (config :model) (ctx :model) "faux")
-     :reach reach :domains domains
+     :reach reach :domains domains :cwd cwd
      :max-turns (or max-turns (config :max-turns) 30)
      :name (or name (get agent :name))
      :background background

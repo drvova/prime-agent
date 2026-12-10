@@ -60,6 +60,52 @@
     (is (string/find "refused for a read-only worker: (web-read" result) result)
     (is (string/find ":domains is a :web worker's" (get-in s [:messages 4 :text])) (get-in s [:messages 4 :text]))))
 
+(defn- only-child [s] (get-in (first (values (get-in s [:family :children]))) [:session]))
+
+(deftest a-spawn-with-a-relative-cwd-starts-the-child-in-that-directory-with-its-context
+  (def root (string tmp "/spawn-cwd"))
+  (each [dir text] [["main" "SPAWN_CWD_PARENT_CONTEXT"] ["project" "SPAWN_CWD_CONTEXT"]]
+    (os/mkdir root) (os/mkdir (string root "/" dir))
+    (spit (string root "/" dir "/AGENTS.md") text))
+  (def child [{:code `((session-info) :cwd)`} {:text "child answer"}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd (string root "/main")
+                                     :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
+            :script @[{:code `(rlm-spawn "ship the lane" :name "worker-cwd" :cwd "../project")`}
+                      {:code `(rlm-spawn "ship the lane" :cwd "../project/missing")`}
+                      {:text "ok"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "delegate")
+    (def c (only-child s))
+    (is= [(string "\"" root "/project\"") true false
+          (string "error: rlm.spawn cwd " root "/project/missing is not a directory")]
+         [(get-in c [:messages 2 :text]) (truthy? (string/find "SPAWN_CWD_CONTEXT" (c :system)))
+          (truthy? (string/find "SPAWN_CWD_PARENT_CONTEXT" (c :system)))
+          (get-in s [:messages 4 :text])])))
+
+(deftest a-session-at-the-recursion-bound-may-not-spawn
+  (def child [{:code `(rlm-spawn "go deeper")`} {:text "done"}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child)})
+            :script @[{:code `(rlm-spawn "go deeper")`} {:text "done"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "delegate")
+    (def deepest (only-child (only-child (only-child s))))
+    (is= [3 "error: rlm-spawn: sub-agents may nest at most 3 deep"]
+         [(get-in deepest [:prompt-info :depth])
+          (get-in deepest [:messages 2 :text])])))
+
+(deftest a-name-is-admitted-once-among-a-parents-children
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "twin answer"}])})
+            :script @[{:code `(def first (rlm-spawn "twin task" :name "twin-worker" :background true))
+                              (try (rlm-spawn "twin task" :name "twin-worker") ([e] (string e)))`}
+                      {:text "done"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "delegate")
+    (is= [1 `"Agent name \"twin-worker\" is unavailable: an agent of that name already exists at depth 1 under this parent"`]
+         [(length (get-in s [:family :children])) (get-in s [:messages 2 :text])])))
+
 (deftest a-background-child-talks-with-its-parent
   (def child [{:code `(agent-send "started" :progress true)
                       (def m (agent-receive :timeout 5))
