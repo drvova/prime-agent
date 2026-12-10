@@ -77,7 +77,7 @@
       (= c 0x200D) (<= 0xFE00 c 0xFE0F) (<= 0x1F3FB c 0x1F3FF) (<= 0xE0020 c 0xE007F)))
 
 (defn- clip
-  "The line cut to at most  characters, the cut marked with … (which counts), never between a character and what joins or marks it."
+  "The line cut to at most `cap` characters, the cut marked with … (which counts), never between a character and what joins or marks it."
   [line cap]
   (if (<= (chars line) cap)
     line

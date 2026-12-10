@@ -66,7 +66,7 @@
 
 (deftest a-call-that-only-reads-files-is-run-again
   # Literal reads run again outside the kernel (a failed one ends its cell
-  # there); code that is not only literal reads, or a read the session's
+  # there); code that is not only literal reads (a name as an argument too), or a read the session's
   # policy refuses, stays of unknown outcome.
   (def dir (string tmp "/rerun"))
   (os/mkdir dir)
@@ -74,7 +74,9 @@
   (def calls [["a" `(fs-read "notes.txt")`]
               ["b" `(fs-read "notes.txt") (fs-read "gone.txt") (fs-read "notes.txt")`]
               ["c" `(def x 1) (fs-read "notes.txt")`]
-              ["d" `(fs-read "/etc/hostname")`]])
+              ["d" `(fs-read "/etc/hostname")`]
+              # A name is not a literal: the cell read what it was bound to.
+              ["e" `(fs-read notes)`]])
   (def branch [{:type "message" :id "m" :timestamp "2026-01-01T00:00:06.000Z"
                 :message {:role "assistant" :stopReason "toolUse"
                           :content (map (fn [[id code]] {:type "toolCall" :id id :name "eval" :arguments {:code code}}) calls)}}])
@@ -84,12 +86,13 @@
   (is= @[["a" "rerun" false (string lead "hello")]
         ["b" "rerun" true (string lead "hello\n\nfs-read failed: fs-read: cannot read gone.txt")]
         ["c" "unknown" true]
-        ["d" "unknown" true]]
+        ["d" "unknown" true]
+        ["e" "unknown" true]]
        (map |(if (= "rerun" (get-in $ [:details :outcome]))
                [($ :toolCallId) "rerun" ($ :isError) (get-in $ [:content 0 :text])]
                [($ :toolCallId) (get-in $ [:details :outcome]) ($ :isError)])
             results))
-  (is= @{"rerun" 2 "outcome_unknown" 2} counts))
+  (is= @{"rerun" 2 "outcome_unknown" 3} counts))
 
 (deftest a-turn-saves-its-rows-as-it-goes
   # By the first step's end the prompt and the model's call are saved, so a

@@ -113,7 +113,7 @@
     (var refused false)
     (when (and parsed (not (empty? forms))
                (all |(and (= :tuple (type $)) (= :parens (tuple/type $)) (reads (first $))
-                          (all (fn [a] (or (bytes? a) (number? a) (keyword? a) (boolean? a) (nil? a))) (slice $ 1)))
+                          (all (fn [a] (or (string? a) (buffer? a) (number? a) (keyword? a) (boolean? a) (nil? a))) (slice $ 1)))
                     forms))
       (def ctx {:scope scope :kernel @{}
                 :policy (fn [call] (def v (admit call)) (unless (= v true) (set refused true)) v)})
