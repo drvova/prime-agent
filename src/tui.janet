@@ -368,6 +368,13 @@
     (track "tui inline images rendered" {:protocol (string proto) :kitty_count (if (= proto :kitty) drawn 0)
                                          :iterm2_count (if (= proto :iterm2) drawn 0) :sixel_count 0
                                          :half_block_count 0}))
+  # The todo tray and the question panel's counts (src/tui/question.janet).
+  (when-let [c (a :question-counts)]
+    (track "tui todos and questions"
+           (table/to-struct (merge (tabseq [k :in [:todo_tray_toggle_count :question_answer_count :question_digit_answer_count
+                                                  :question_other_answer_count :question_decline_count :question_click_count]]
+                                     k 0)
+                                   c))))
   (when-let [n (a :card-toggles)]
     (track "tui blocks toggled" {:card_toggle_count n :thinking_toggle_count 0 :diff_toggle_count 0}))
   # The screen is already left: the last delivery is bounded, never a hang.

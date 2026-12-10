@@ -118,33 +118,95 @@
   (chat/load-messages c [{:message {:role "bashExecution" :command "pwd" :output "/x\n" :exitCode 0 :cancelled false}}])
   (is= @["! $ pwd" "│ /x" "╰ ✓ exit 0"] (texts (chat/render-entry (last (c :entries)) 40 false))))
 
+(defn- one-question
+  "A question_open event of one question."
+  [qid text &named choices kind default timeout expiresAt]
+  {:type "question_open" :questionId qid :question text :timeout timeout :expiresAt expiresAt
+   :items [{:text text :kind (or kind (if choices "single" "text")) :choices (map |{:value $} (or choices []))
+            :default (or default []) :allowOther (truthy? choices) :cards []}]})
+
+(defn- answered [qid & answers] [:call "session.answer_question" {:questionId qid :answers (array ;answers) :notes @[]} :silent])
+
 (deftest a-question-opens-a-panel-that-answers-and-declines
   (def a (attached))
-  (app/stream-event a {:event "agent/s1/stream"
-                       :data {:type "question_open" :questionId "q1" :question "Which one?" :choices ["red" "blue"]}})
-  (is= @["? Which one?" "› 1. (•) red" "  2. ( ) blue" "  Other…" "↑↓ move · 1-9 pick · Enter answer · Esc decline"]
+  (app/stream-event a {:event "agent/s1/stream" :data (one-question "q1" "Which one?" :choices ["red" "blue"])})
+  (is= @["? Which one?" "› (•) 1. red" "  ( ) 2. blue" "      3. Other…" "↑↓ move · 1-9 pick · n note · Enter answer · Esc decline"]
        (shown a 60 10))
   (press a "down" "enter")
-  (is= @[[:call "session.answer_question" {:questionId "q1" :answer "blue"} :silent]] (app/take-effects a))
+  (is= @[(answered "q1" ["blue"])] (app/take-effects a))
   (is= nil (screens/top a))
   # Several: Space toggles, Enter sends the checked ones.
-  (app/event a {:type "question_open" :questionId "q2" :question "Which?" :choices ["a" "b" "c"] :multi true})
+  (app/event a (one-question "q2" "Which?" :choices ["a" "b" "c"] :kind "multi"))
   (press a " " "down" "down" " ")
-  (is= "› 3. [x] c" ((shown a 60 10) 3))
+  (is= "› [x] 3. c" ((shown a 60 10) 3))
   (press a "enter")
-  (is= @[[:call "session.answer_question" {:questionId "q2" :answer @["a" "c"]} :silent]] (app/take-effects a))
+  (is= @[(answered "q2" @["a" "c"])] (app/take-effects a))
   # A typed answer through Other…, and a decline.
-  (app/event a {:type "question_open" :questionId "q3" :question "Name?" :choices ["x" "y"]})
+  (app/event a (one-question "q3" "Name?" :choices ["x" "y"]))
   (press a "down" "down" "enter" "z" "e" "d" "enter")
-  (is= @[[:call "session.answer_question" {:questionId "q3" :answer "zed"} :silent]] (app/take-effects a))
-  (app/event a {:type "question_open" :questionId "q4" :question "Free?"})
+  (is= @[(answered "q3" ["zed"])] (app/take-effects a))
+  (app/event a (one-question "q4" "Free?"))
   (is= @["? Free?" "  ┃ Type your answer" "Enter answer · Esc decline"] (shown a 60 10))
   (press a "escape")
   (is= @[[:call "session.answer_question" {:questionId "q4" :decline true} :silent]] (app/take-effects a))
   # Closed elsewhere (a timeout, another client): the panel goes.
-  (app/event a {:type "question_open" :questionId "q5" :question "Later?" :choices ["y" "n"]})
+  (app/event a (one-question "q5" "Later?" :choices ["y" "n"]))
   (app/event a {:type "question_closed" :questionId "q5" :status "timed_out"})
   (is= nil (screens/top a)))
+
+(def- form-event
+  {:type "question_open" :questionId "f1" :question "Which database?" :context "Compose runs **Postgres**."
+   :items [{:key "db" :text "Which database?" :kind "single" :allowOther true :default ["sqlite"] :cards []
+            :choices [{:value "pg" :label "Postgres" :description "in compose"} {:value "sqlite"}]}
+           {:key "slow" :text "Run the slow suite?" :kind "yes_no" :default ["no"] :choices [] :cards []}
+           {:key "keep" :text "Keep these?" :kind "deck" :default [] :choices [] :cards ["a.txt" "b.txt" "c.txt"]}]})
+
+(deftest a-form-walks-its-questions-with-notes-and-a-deck
+  (def a (attached))
+  (app/event a form-event)
+  # The recommendation is preselected; the context shows above.
+  (is= @["  Compose runs Postgres." "" "? Which database? (1/3)" "  ( ) 1. Postgres  in compose" "› (•) 2. sqlite"
+         "      3. Other…" "2 more questions" "↑↓ move · 1-9 pick · n note · Enter next · Esc decline"]
+       (shown a 60 20))
+  # A note on Postgres, then pick it.
+  (press a "up" "n" "p" "1" "6" "enter")
+  (is= "› (•) 1. Postgres  ✎ note  in compose" ((shown a 60 20) 3))
+  (press a "enter")
+  (is= @["  Compose runs Postgres." "" "✓ Which database? → Postgres" "? Run the slow suite? (2/3)"
+         "  ( ) 1. Yes" "› (•) 2. No" "1 more question" "↑↓ move · 1-9 pick · Enter next · Esc back"]
+       (shown a 60 20))
+  # Esc goes back a question, and forward again keeps the answer.
+  (press a "escape")
+  (is= "? Which database? (1/3)" ((shown a 60 20) 2))
+  (press a "enter" "y")
+  # The deck: yes, no, undo, skip; Enter skips the rest.
+  (press a "right" "left" "down" "up")
+  (is= ["Card 3/3" "  c.txt" "1 yes · 0 no · 1 skipped"] (slice (shown a 60 20) 5 8))
+  (press a "enter")
+  (is= @[[:call "session.answer_question"
+          {:questionId "f1" :answers @[["pg"] ["yes"] ["yes" "skip" "skip"]] :notes @[{:item 0 :choice "pg" :note "p16"}]}
+          :silent]]
+       (app/take-effects a)))
+
+(deftest typing-a-message-leaves-the-form-with-the-answers-so-far
+  (def a (attached))
+  (app/event a form-event)
+  (press a "enter" "w")
+  (is= @[[:call "session.answer_question" {:questionId "f1" :interrupted true :answers @[["sqlite"] [] []] :notes @[]} :silent]]
+       (app/take-effects a))
+  (is= ["w" nil] [(editor/text (a :editor)) (screens/top a)]))
+
+(deftest a-timed-form-sends-a-draft-at-each-key-and-follows-the-new-deadline
+  (def a (attached))
+  (app/event a (merge form-event {:timeout 30 :expiresAt 100000}))
+  (press a "up")
+  (is= @[[:call "session.answer_question" {:questionId "f1" :draft true :answers @[["pg"] ["no"] []] :notes @[]} :silent]]
+       (app/take-effects a))
+  (app/event a (merge form-event {:timeout 30 :expiresAt 160000}))
+  (put a :now-ms 100000)
+  # The same panel (the selection kept), counting down to the new deadline.
+  (is= ["› (•) 1. Postgres  in compose" "Sends the current answers in 60s"]
+       (let [l (shown a 60 20)] [(l 3) (l 7)])))
 
 (deftest btw-asks-on-the-side-and-escape-stops-it
   (def a (attached))

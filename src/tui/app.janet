@@ -189,7 +189,11 @@
     "todo_update" (put app :todos (d :items))
     "bash_start" (put app :bash-running true)
     "bash_end" (put app :bash-running false)
-    "question_open" (do (put app :question d) (screens/open app "question" d))
+    "question_open"
+    (if-let [open (find |(= (get-in $ [:question :questionId]) (d :questionId)) (get app :screens []))]
+      # The open question again: a draft restarted its countdown.
+      (put (open :question) :expiresAt (d :expiresAt))
+      (do (put app :question d) (screens/open app "question" (merge d))))
     "question_closed" (do (put app :question nil)
                         (screens/close-named app "question" |(= (get-in $ [:question :questionId]) (d :questionId))))
     "session_crashed" (effect app :track "tui crash notice" {:kind "session_crashed"})
@@ -434,7 +438,11 @@
             "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "shortcuts") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
             "app.tools.expand" (do (update (app :chat) :expanded not) true)
-            "app.todos.toggle" (if (app :todos) (do (update app :todos-expanded not) true) false)
+            "app.todos.toggle" (if (app :todos)
+                                 (do (update app :todos-expanded not)
+                                   (update-in app [:question-counts :todo_tray_toggle_count] |(inc (or $ 0)))
+                                   true)
+                                 false)
             "app.context.open" (if (app :connected) (do (screens/open app "context") true) false)
             "app.subagents.focus" (if (app :connected) (do (screens/open app "agents") true) false)
             "tui.viewport.pageUp" (do (scroll-by app page) true)
