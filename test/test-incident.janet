@@ -255,4 +255,96 @@
                      "  (none)"] "\n")
        (report-of [(sup-line "2026-09-10T20:00:05.000Z" "Prime Agent daemon supervisor e14de15c listening on /tmp/prime-agent-501/daemon.sock")])))
 
+# ------------------------------------------------------------------
+# The command: options, window, sources
+
+(import ../src/cli/incident :as incident)
+
+(def now 1789597800000) # 2026-09-16T22:30:00Z
+
+(deftest options-read-separated-and-attached-values-and-refuse-the-rest
+  (is= {:since "20:02" :until "21:00" :session "abc"}
+       (incident/parse-options ["--since" "20:02" "--until=21:00" "--session" "abc"]))
+  (is= {} (incident/parse-options []))
+  (is= @[[:error "Unknown option for incident: --json"] [:error "Unknown option for incident: extra"]
+         [:error "Option --since requires a value."] [:error "Option --since requires a value."]
+         [:error "Option --since requires a value."] [:error "Option --session requires a value."]]
+       (map incident/parse-options [["--json"] ["extra"] ["--since"] ["--since" ""] ["--since="] ["--session" "  "]])))
+
+(deftest time-bounds-read-iso-dates-and-bare-times-as-utc
+  (is= @[(entries/timestamp-ms "2026-09-16T20:02:00Z") (entries/timestamp-ms "2026-09-16T00:00:00Z")
+         (entries/timestamp-ms "2026-09-16T20:02:00Z") (entries/timestamp-ms "2026-09-16T20:02:39.764Z")
+         (entries/timestamp-ms "2026-09-16T20:02:39.700Z") (entries/timestamp-ms "2026-09-16T14:17:00Z")
+         (entries/timestamp-ms "2026-09-16T15:02:00Z")]
+       (map |(incident/parse-time-bound $ now "--since")
+            ["2026-09-16T20:02" "2026-09-16" "20:02" "2026-09-16T20:02:39.764" "2026-09-16T20:02:39.7"
+             "2026-09-16T20:02+05:45" "2026-09-16T20:02+05"]))
+  (each garbage ["yesterday" "2026-13-01" "2026-09-32" "25:00" "2026-09-16T" "2026-02-31" "2026-09-16T25:00"
+                 "2026-09-16T20:99" "2026-09-16T20:02+00:60" "2026-09-16T20:02+24:00"]
+    (is= [:error (string "Invalid time for --since: \"" garbage "\". Use \"2026-09-16T20:02\", \"2026-09-16\", or \"20:02\" (today, UTC).")]
+         (incident/parse-time-bound garbage now "--since")))
+  (is= [:error "--until requires a time."] (incident/parse-time-bound "  " now "--until")))
+
+(deftest the-window-defaults-to-a-day-and-refuses-unordered-bounds
+  (is= {:since-ms (- now incident/default-window-ms) :until-ms now} (incident/resolve-window {} now))
+  (is= [:error "--until must be after --since."]
+       (incident/resolve-window {:since "2026-09-10T20:30" :until "2026-09-10T20:00"} now)))
+
+(deftest daemon-log-file-names-match-the-hash-suffix
+  (is= @[true true true false false false false true]
+       (map incident/daemon-log-name? ["daemon.sock.98ed5cb2.log" "old-sock.a1b2c3d4.log" "prime-daemon.a1b2c3d4.log"
+                                       "agent.jsonl" "agent.jsonl.old" "daemon.sock.log" "daemon.sock.98ED5CB2.log"
+                                       ".98ed5cb2.log"])))
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-incident-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+(var dirs 0)
+(defn- agent-dir [] (def d (string tmp "/" (++ dirs))) (os/mkdir d) (os/mkdir (string d "/logs")) d)
+(defn- run-text [dir args]
+  (def out @"")
+  (def code (with-dyns [:out out] (incident/run args dir now {"NO_COLOR" "1"})))
+  [code (string out)])
+(def window ["--since" "2026-09-10T20:00" "--until" "2026-09-10T20:30"])
+
+(deftest malformed-lines-and-a-torn-multibyte-tail-are-skipped-not-fatal
+  (def dir (agent-dir))
+  (spit (string dir "/logs/agent.jsonl")
+        (string "this is not json\n" `{"noTs":true,"msg":"missing ts"}` "\n"
+                (sup-line "2026-09-10T20:02:39.764Z" "Session worker 5b1d3aeb91ee stderr: uncaught exception: Error: write EPIPE") "\n"
+                `{"ts":"2026-09-10T20:06:00.000Z","msg":"daemon restarting ` "\xE2\x9A"))
+  (def [code text] (run-text dir window))
+  (is= 0 code)
+  (is (string/find "worker 5b1d3aeb91ee crashed: uncaught exception: Error: write EPIPE" text) text)
+  (is (string/find (string "Source: " dir "/logs/agent.jsonl (4 lines scanned, 1 events in window, 3 unreadable skipped)") text) text))
+
+(deftest the-newest-per-daemon-log-is-the-fallback-and-a-parsing-agent-log-wins
+  (def dir (agent-dir))
+  (spit (string dir "/logs/old-sock.a1b2c3d4.log")
+        "[2026-09-09T10:00:00.000Z] supervisor: Daemon supervisor startup failed: Error: Lock file is already being held\n")
+  (spit (string dir "/logs/daemon.sock.98ed5cb2.log")
+        (string/join ["[2026-09-10T20:00:05.000Z] supervisor: Daemon supervisor startup failed: Error: Lock file is already being held"
+                      "[2026-09-10T20:23:29.521Z] supervisor: Recovered worker 5b1d3aeb91ee without replaying uncertain operations: tool_execution_start, agent_end"] "\n"))
+  # A directory matching the pattern, newer than both, is never the pick.
+  (os/mkdir (string dir "/logs/daemon.sock.deadbeef.log"))
+  (os/execute ["touch" "-d" "@2000000000" (string dir "/logs/daemon.sock.deadbeef.log")] :p)
+  (os/execute ["touch" "-d" "@1900000000" (string dir "/logs/daemon.sock.98ed5cb2.log")] :p)
+  (spit (string dir "/logs/agent.jsonl") "\n")
+  (def [_ text] (run-text dir window))
+  (is (string/find "daemon.sock.98ed5cb2.log" text) text)
+  (is (string/find "supervisor startup blocked: another daemon holds the lock" text) text)
+  (is (string/find "worker 5b1d3aeb91ee recovered; 2 uncertain operations not replayed (agent_end x1, tool_execution_start x1)" text) text)
+  (spit (string dir "/logs/agent.jsonl") (string (sup-line "2026-09-11T20:00:00.000Z" "Recovered session s1") "\n"))
+  (def [_ structured] (run-text dir window))
+  (is (string/find "/logs/agent.jsonl (1 lines scanned, 0 events in window)" structured) structured)
+  (is (not (string/find "98ed5cb2" structured)) structured))
+
+(deftest missing-logs-and-usage-errors-are-reported
+  (def dir (agent-dir))
+  (is= [0 (string "No daemon logs found under " dir "/logs.\n")] (run-text dir []))
+  (def err @"")
+  (is= 1 (with-dyns [:err err] (incident/run ["--json"] dir now {})))
+  (is= "Error: Unknown option for incident: --json\nRun \"prime-agent help incident\" for usage.\n" (string err)))
+
+(os/execute ["rm" "-rf" tmp] :p)
+
 (report)
