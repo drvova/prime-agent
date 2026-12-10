@@ -878,6 +878,21 @@ Remains:
 - A revived session runs its queued steers ahead of the continuation
   prompt (Rust queues the continuation at the front).
 
+Review fixes (branch `port/w9-rest-review`): `session.compact` on a
+parked lane is refused at once (queue.rs's "queue is parked: resume it
+before compacting"), where it waited for a resume; a failed call's error
+row is dropped in every request (`turn/transform-messages`, pa-ai's
+drops_errored_assistant_turns), not only the turn's, so a side question
+or `better` never replays it; the questions test expects the todo update
+as the cell sets it (questions.rs's order). Remains from the review: a
+tier preference is not kept as a transcript row (Rust's
+`service_tier_change`), so a rebuild falls back to the settings default;
+reopening a given-up session skips the stop path's side-run, interaction
+and telemetry teardown; `X-Signature-256` is compared as lowercase hex
+(Rust decodes the hex); `PRIME_AGENT_TEST_SEAMS` opens `(test-crash)` in
+any build (Janet has no debug build); the stopped-on-purpose no-wake rule
+(schedules.rs) is still W8's.
+
 Review fixes (branch `port/w9-runtime-review`): a background job an
 untrusted turn spawned keeps that turn's trust after it ends (each cell
 records the trust it started under); an aborted turn or a stopping session
