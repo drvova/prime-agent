@@ -268,6 +268,6 @@
                                    (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
                                      (fn [name] (get-in t [(symbol name) :value]))))
       # Only the release binary (csrc/standalone.c) is an installed one.
-      "update" (self-update/run rest :env env
+      "update" (self-update/run rest :env env :agent-dir dir
                                 :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))
   [:done code])

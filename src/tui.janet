@@ -75,6 +75,8 @@
 (import ./tui/attention :as attention)
 (import ./tui/screens :as screens)
 (import ./tui/reconnect :as reconnect)
+(import ./tui/incident_notices :as incident-notices)
+(import ./agent_log :as agent-log)
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
@@ -241,6 +243,22 @@
              (unless bytes (ev/give inbox [:eof]) (break))
              (ev/give inbox [:keys (keys/decode d bytes)])))
          nil tasks)
+  # The daemon log's incident notice (src/tui/incident_notices.janet): read
+  # and classified on a thread of its own every 30 s, after the first paint.
+  (when-let [dir (info :agent-dir)]
+    (put a :incident (incident-notices/make-state))
+    (ev/go (fn []
+             (forever
+               (def ch (ev/thread-chan 1))
+               (def state (a :incident))
+               (ev/thread (fn [] (ev/give ch (protect (incident-notices/refresh state (agent-log/path dir)
+                                                                                (math/floor (* 1000 (os/clock :realtime))))
+                                                      state))))
+               (def [ok r] (ev/take ch))
+               (ev/give inbox (if ok [:incident r] [:notice [(string "incident notices stopped: " r) :warning]]))
+               (unless ok (break))
+               (ev/sleep incident-notices/poll-seconds)))
+           nil tasks))
   # A second's tick while a question counts down: its frame changes with the clock.
   (ev/go (fn [] (forever (ev/sleep 1) (when (get-in a [:question :timeout]) (ev/give inbox [:tick])))) nil tasks)
   # Resizes.
@@ -367,7 +385,14 @@
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
       [:tick] nil
-      [:file-index entries] (app/file-index a entries))
+      [:file-index entries] (app/file-index a entries)
+      # A refreshed notice state: the dismissals made meanwhile hold.
+      [:incident state]
+      (let [horizons (get-in a [:incident :horizons])]
+        (put state :horizons horizons)
+        (when (and (state :notice) (incident-notices/dismissed? (state :notice) horizons))
+          (put state :notice nil))
+        (put a :incident state)))
     (each e (app/take-effects a) (perform e)))
   (defer (do (write leave-modes) (when raw? ((tty-lib "restore") 0)))
     (while (not quit)

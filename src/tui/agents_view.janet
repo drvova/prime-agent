@@ -19,11 +19,20 @@
 # delivered to the session (`agent_messages.pause`/`.resume`); Esc closes.
 # The traffic shown is the selected agent's (every agent's on the root row),
 # newest last.
+#
+# Above the roster, the daemon log's incident notice when there is one
+# (src/tui/incident_notices.janet, app :incident), wrapped:
+#
+#    ⚠ worker 5b1d3aeb91ee crashed at 20:23 — run prime-agent incident for the timeline
+#
+# Esc dismisses it first (`Incident notice dismissed`); with none showing,
+# Esc closes the view.
 
 (import ./width :as width)
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
+(import ./incident_notices :as incident-notices)
 
 (def traffic-rows "The traffic entries the view shows." 6)
 
@@ -72,6 +81,9 @@
         (def running (count |(= ($ :status) "running") rows))
         (def out @[@[["Agents" :accent-bold] [(string "  " running " running") :dim]
                      ;(if (app :messages-paused) [[" · messages paused" :warning]] [])]])
+        (when-let [n (get-in app [:incident :notice])]
+          (each row (width/wrap-line [[(string "⚠ " (width/clean (n :text)) " " incident-notices/pointer) :warning]] (dec w))
+            (array/push out @[[" " nil] ;row])))
         (eachp [i r] rows
           (def on (= i (self :selected)))
           (array/push out (width/truncate-line
@@ -115,7 +127,10 @@
         (def km (app :keymap))
         (def rows (tree (or (app :roster) []) root))
         (cond
-          (kb/bound? km "tui.select.cancel" k) :close
+          (kb/bound? km "tui.select.cancel" k)
+          (if (and (app :incident) (incident-notices/dismiss (app :incident)))
+            (put self :message "Incident notice dismissed")
+            :close)
           (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
           (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length rows))) (inc (self :selected))))
           (= k "c") (let [r (get rows (self :selected))]
