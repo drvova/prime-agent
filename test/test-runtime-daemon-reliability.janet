@@ -84,8 +84,12 @@
     (def after (settled call (publish call sid "anyone?")))
     (is= ["failed" true] [(after :status) (truthy? (string/find "failed after repeated crashes" (after :error)))])
     # leases.rs: its lease went with it, and an open makes it a session of
-    # its own again.
+    # its own again, after the stop path ended what was left of it.
+    (call "subscribe" {:topic "runtime/sessions"})
     (call "session.open" {:id sid :script [{:text "reopened"}]})
+    (is= @["stopped" "opened"]
+         (map |(get-in $ [:data :event])
+              (filter |(= "runtime/sessions" ($ :event)) (frames-until c |(= "opened" (get-in $ [:data :event]))))))
     (def again (settled call (publish call sid "back?")))
     (is= ["done" "reopened"] [(again :status) (get-in again [:result :text])])))
 

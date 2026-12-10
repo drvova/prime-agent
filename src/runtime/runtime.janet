@@ -118,16 +118,45 @@
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
       (publish-stream rt id {:type "session_recovered" :failures n}))))
 
+(defn stop-session
+  "Close a session: abort its turn, end its kernel, release its lease."
+  [rt id]
+  (when-let [e (get-in rt [:sessions id])]
+    (put e :stopping true)
+    # The user's running `!` command is killed first (runtime/user_bash).
+    (when-let [b (e :user-bash)] ((b :abort)))
+    (side-runs/stop-session rt id)
+    (interaction/cancel rt id)
+    (lanes/stop (e :lane))
+    # The session's end: its capability events around `agent session ended`.
+    (def sid (session-events/session-uuid id))
+    (def ended (facts/capability-events (e :capability-counts) sid))
+    (each [name props] (ended :before) (tm/track (rt :telemetry) name props))
+    (tm/track (rt :telemetry) "agent session ended"
+              (merge (e :run-totals)
+                     {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))
+                      :terminal_outcome (if (e :failed) "error" "success")}))
+    (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
+    # A given-up session was closed when it was given up on.
+    (unless (e :failed) (session/close (e :session)))
+    # Its fold is kept for the next process (the catalog's info sidecar).
+    (catalog/persist (rt :store) id)
+    (put (rt :sessions) id nil)
+    (subagents/session-changed rt id)
+    (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
+  true)
+
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
   :env (the client's launch environment) :script (faux turns) :create.```
   [rt id opts]
   # A session given up on after repeated crashes is closed (its lease went
-  # with it); an open makes it a session of its own again.
+  # with it); an open ends what is left of it through the stop path (its
+  # side runs, its question, its telemetry) and makes it a session of its
+  # own again.
   (when-let [e (get-in rt [:sessions id])]
     (unless (e :failed) (break e))
-    (lanes/stop (e :lane))
-    (put-in rt [:sessions id] nil))
+    (stop-session rt id))
   # Opens of one session overlap (a client's, a revival's, a scheduled job's
   # wake): a later one waits for the open under way, then answers what it
   # opened (or tries again after its failure), so the lease is taken once.
@@ -357,32 +386,6 @@
   [rt]
   (map |(merge $ {:open (truthy? (get-in rt [:sessions ($ :id)]))}) (session/list-sessions (rt :store))))
 
-(defn stop-session
-  "Close a session: abort its turn, end its kernel, release its lease."
-  [rt id]
-  (when-let [e (get-in rt [:sessions id])]
-    (put e :stopping true)
-    # The user's running `!` command is killed first (runtime/user_bash).
-    (when-let [b (e :user-bash)] ((b :abort)))
-    (side-runs/stop-session rt id)
-    (interaction/cancel rt id)
-    (lanes/stop (e :lane))
-    # The session's end: its capability events around `agent session ended`.
-    (def sid (session-events/session-uuid id))
-    (def ended (facts/capability-events (e :capability-counts) sid))
-    (each [name props] (ended :before) (tm/track (rt :telemetry) name props))
-    (tm/track (rt :telemetry) "agent session ended"
-              (merge (e :run-totals)
-                     {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))
-                      :terminal_outcome "success"}))
-    (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
-    (session/close (e :session))
-    # Its fold is kept for the next process (the catalog's info sidecar).
-    (catalog/persist (rt :store) id)
-    (put (rt :sessions) id nil)
-    (subagents/session-changed rt id)
-    (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
-  true)
 
 (defn revive
   ```Reopen every session with work a previous process left unfinished and
