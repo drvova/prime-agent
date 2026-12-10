@@ -9,6 +9,8 @@
 (import ../src/engine/better :as better)
 (import ../src/engine/auxiliary-model :as auxiliary)
 (import ../src/runtime/side_runs :as side-runs)
+(import ../src/engine/turn :as turn)
+(import ../src/kernel/facts :as facts)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-better-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
 (os/mkdir tmp)
@@ -138,6 +140,38 @@
     (is= 1 (length recorded))
     (is (string/has-prefix? "[acceptance checks] passed (1/1)" ((first recorded) :text)))
     (is= {:status "none"} (better/checks-status s))))
+
+(deftest a-briefs-depth-follows-its-subagents-delegation-levels-and-every-run-is-counted
+  # mod.rs `BriefDepth`, instructions.rs `delegation_rule`, telemetry
+  # `note_better`/`note_scaled_brief`: a brief from the root (its child may
+  # delegate two more levels) reads 12 of the cold 8, one from depth 2 (a
+  # leaf below it) 4; a deepen run that fails counts as one.
+  (def counts @{})
+  (defn first-ask [depth mode reply]
+    (def step @{:text reply})
+    (def s (agent/open-session {:scope (types/make-scope :cwd tmp) :depth depth
+                                :on-fact |(facts/note counts $0 $1) :script @[step]}))
+    (defer (agent/close-session s)
+      (protect (better/run s (turn/session-target s) {:task "Port the parser." :mode mode})))
+    (def text (((step :seen) 0) :text))
+    [(truthy? (string/find (if (= mode "brief") "You have 12 reads" "You have 8 reads") text))
+     (truthy? (string/find "You have 4 reads" text))
+     (truthy? (string/find "may delegate 2 more level(s)" text))
+     (truthy? (string/find "cannot delegate further" text))])
+  (is= [[true false true false] [false true false true] [true false false false]]
+       [(first-ask 0 "brief" "<unchanged/>") (first-ask 2 "brief" "<unchanged/>")
+        (first-ask 0 "deepen" "no blocks")])
+  (is= {:before @[]
+        :after @[["agent better prompt"
+                  {"session_id" "s1" "better_run_count" 3 "better_completed_count" 2
+                   "better_cancelled_count" 0 "better_failed_count" 1 "better_sent_as_is_count" 0
+                   "better_edited_count" 0 "better_discarded_count" 0 "better_brief_run_count" 2
+                   "better_brief_unchanged_count" 2 "better_verification_pass_count" 0
+                   "better_check_round_count" 0 "better_check_passed_count" 0 "better_check_failed_count" 0}]
+                 ["agent rlm delegation depth"
+                  {"session_id" "s1" "rlm_depth_raised_count" 0 "rlm_depth_lowered_count" 0
+                   "rlm_depth_scaled_brief_count" 2}]]}
+       (facts/capability-events counts "s1")))
 
 (deftest unset-selector-routes-to-the-cheapest-model-on-the-session-provider
   (each [id price] [["aux-big" 3] ["aux-small" 0.25] ["aux-unpriced" 0]]
