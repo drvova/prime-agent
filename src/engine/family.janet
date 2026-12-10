@@ -74,7 +74,7 @@
                               true)
         "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
         # A sub-agent never asks the user.
-        "user.ask" {:status "no_user" :answer (payload :default)}
+        "user.ask" {:status "no_user"}
         (outer call payload))))
   # The MCP namespaces defined so far, from the child kernel's start.
   (def extra (if-let [f (fam :child-extra)] (f) {}))

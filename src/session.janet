@@ -344,7 +344,7 @@
                                           (set r ((opts :runtime-host-call) call payload)))
                                         # Without a runtime nobody can answer a question.
                                         (when (and (= r :unhandled) (= call "user.ask"))
-                                          (set r {:status "no_user" :answer (payload :default)}))
+                                          (set r {:status "no_user"}))
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers mcp-docs)
