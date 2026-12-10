@@ -823,20 +823,60 @@ Done (branch `port/w9-e2e`):
   (on `test/daemon_bed.janet`), and the window and sequence tests in
   `test-wire`.
 
+Done (branch `port/w9-rest`):
+- A faux script per session (`faux/<id>` in the store, Rust's
+  `faux-<session id>`): given at create or open, kept as each request reads
+  it, so a revived, rebuilt or forked session answers from what is left
+  (a fork copies its source's). The lifecycle, revival and crash tests
+  that worked around it now check the reply.
+- A failed model call leaves an assistant error row (`stopReason`
+  "error", `errorMessage`), which the model's request view leaves out.
+- `session.compact` is a "compact" task in the session's lane, after the
+  running turn (a revival reruns one cut off; a withdraw leaves it).
+- The todo list reaches the stream (`todo_update`) as a cell sets it.
+- A webhook takes an HMAC key (`hmacSecret` in its `auth.json` entry),
+  checked as `X-Signature-256: sha256=<hex>` (`oauth/hmac-sha256`).
+- Service tiers: the session's preference (`defaultServiceTier`,
+  `session.set_service_tier`) clamped to its model on each request, sent
+  as `service_tier` (OpenAI responses and chat, OpenRouter), and
+  `service_tier_changed` on the stream when the active tier moves.
+- `rlm-spawn :domains` reaches a web worker's policy (refused for another
+  reach); `:cwd` starts a child in a directory relative to its parent's
+  with that directory's project context (a missing one is refused); a
+  name is admitted once among a parent's children.
+- A session given up on after repeated crashes opens again as a session of
+  its own (its lease went with it).
+- A daemon launched with `PRIME_AGENT_TEST_SEAMS` gives its kernels
+  `(test-crash)` (debug seam, as Rust's `panicOn`).
+- Ported scenarios: user bash (`test-runtime-daemon-bash`), reliability
+  and leases (`test-runtime-daemon-reliability`: a crash fails its turn,
+  is reported and heals while another session runs; the sixth crash in a
+  row gives up and tells the client; a given-up session reopens; a revived
+  session is supervised in the next daemon's lifetime), spawn gates
+  (`test-agent`), compaction in the lane (`test-runtime-daemon-turns`),
+  the todo stream (`test-runtime-daemon-stream`), the HMAC key
+  (`test-runtime-daemon-webhooks`), tiers (`test-switch-commands`). Side
+  questions, heartbeats over the wire, tree moves and switches were
+  already covered over the rpc dispatch (`test-side-runs`,
+  `test-cron-runtime`, `test-picker-commands`, `test-switch-commands`).
+- The W13 print-run report (exit 0, nothing printed): no path in the
+  lane, runner or turn settles a print run's prompt done without its text
+  (a steer's `{:steered}`, a revival's `{:revived}` and a compaction's
+  result are never a print run's prompt; the turn's own empty answers are
+  the step limit and the loop guard). The launch guard that reported it
+  read stdout under a 30 s deadline and worded an expired read as a run
+  that printed nothing; it now says which. Left open until it recurs.
+
 Remains:
-- `/better` and `session.record_better_outcome`; service tiers;
-  `rlm-spawn` passing `domains:` to a web worker.
-- `runtime_daemon_e2e` scenarios not yet ported: side questions, schedules
-  and heartbeats over the wire, spawn gates, leases, reliability (crash and
-  rebuild), switches, tree moves, user bash, the inbound goldens.
-- A revived session's faux model has no script (Rust keeps a faux queue per
-  session); the continuation's run is checked by its task, not its reply.
-- A failed model call leaves no assistant error row; `session.compact` does
-  not run in the lane.
-- The todo list reaches the stream when its cell ends (it rides the cell's
-  reply), not as it is set.
-- A webhook takes a bearer token only; Rust's HMAC key (`hmacSecret` in the
-  same entry) is not ported.
+- `runtime_daemon_e2e` scenarios not ported: the inbound goldens, the
+  replacements' golden (`replace.rs`) and a fork rebinding the session's
+  scheduled jobs, side questions' golden stream, a daemon killed outright
+  (only a deliberate stop is exercised in process), a spawned child's
+  deletion freeing its name (there is no delete of a child here).
+- Stuck-cell detection (a cell still on the engine after the grace) and
+  `runId`/`transient` on the user bash events.
+- A revived session runs its queued steers ahead of the continuation
+  prompt (Rust queues the continuation at the front).
 
 Review fixes (branch `port/w9-runtime-review`): a background job an
 untrusted turn spawned keeps that turn's trust after it ends (each cell
