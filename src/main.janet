@@ -227,7 +227,7 @@
       # store, never the daemon, and keeps nothing.
       (def scratch (when (p :no-session) (scratch-dir env)))
       (def own-rt (when scratch (runtime/make-runtime dir :launch-env env :execution-mode "interactive"
-                                                      :store-path (string scratch "/agent.wal"))))
+                                                      :store-path (string scratch "/agent.wal") :kept-nowhere true)))
       # The TUI reads :session once connected, so --continue and --resume
       # resolve the session after the first paint, on the connecting fiber.
       (def info @{:cwd session-cwd :model model :session (p :session) :env env :script (load-script p) :agent-dir dir

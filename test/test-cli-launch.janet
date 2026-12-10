@@ -57,7 +57,7 @@
 (deftest a-local-client-serves-the-daemon-methods-in-process
   (def dir (string tmp "/ns"))
   (os/mkdir dir)
-  (def rt (runtime/make-runtime dir :store-path (string tmp "/ns-scratch.wal")))
+  (def rt (runtime/make-runtime dir :store-path (string tmp "/ns-scratch.wal") :kept-nowhere true))
   (defer (runtime/shutdown rt)
     (def c (local-client/connect rt))
     (def id ((c :call) "session.create" {:cwd tmp :model "faux" :script [{:text "hello back"}]}))
@@ -70,8 +70,8 @@
       (when (= "turn_end" (get-in e [:data :type])) (set ended (e :data))))
     (is= "hello back" (ended :text))
     ((c :close)))
-  # Nothing of the run is in the agent dir's own store.
-  (is= nil (os/stat (string dir "/agent.wal"))))
+  # Nothing of the run is in the agent dir: no store, no workspace checkpoint.
+  (is= [nil nil] [(os/stat (string dir "/agent.wal")) (os/stat (string dir "/checkpoints"))]))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

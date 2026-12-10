@@ -46,8 +46,10 @@
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
   product's, see telemetry/build-client); :store-path (the store's file in
   place of <dir>/agent.wal: a run that keeps no session writes a scratch
-  one). A launch environment with PI_OFFLINE set starts no catalog refresh.```
-  [dir &named telemetry-sinks launch-env execution-mode store-path]
+  one); :kept-nowhere (a --no-session run's runtime: its sessions record no
+  workspace checkpoints). A launch environment with PI_OFFLINE set starts
+  no catalog refresh.```
+  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere]
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
@@ -56,7 +58,7 @@
              url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-            :launch-env env
+            :launch-env env :kept-nowhere kept-nowhere
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   # A print run keeps nothing, so it listens for no webhook (no :dir).
@@ -125,7 +127,8 @@
     (def revived (not (nil? (session/record store id))))
     (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
-    (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
+    (def sopts (merge opts {:dir (rt :dir) :kept-nowhere (or (opts :kept-nowhere) (rt :kept-nowhere))
+                            :on-family (subagents/on-family rt id)
                             :mcp-login-ui (mcp-commands/login-ui rt id)
                             # costLimits.perDay reads the agent dir's day from the spend history.
                             :day-ledger (usage-report/day-ledger store)
