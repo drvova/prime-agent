@@ -31,8 +31,8 @@
 
 (defn- changed
   ```Tell the family's listener (:on-family, the runtime's subagent ledger)
-  what changed: :spawned and :settled with the child's row, :traffic with a
-  message between parent and child.```
+  what changed: :spawned, :settled and :deleted with the child's row,
+  :traffic with a message between parent and child.```
   [fam kind data]
   (when-let [f (fam :on-family)] (f kind (merge data {:parent (fam :owner)}))))
 
@@ -136,6 +136,19 @@
                        (worker/kernel-cancel-all ((c :session) :kernel))
                        (when-let [f (c :fiber)] (ev/cancel f "cancelled")))
                      (roster-row c))
+    # A settled child is deleted: it leaves the family (its name is free
+    # again) and its ledger row and display file say so; one still running
+    # is refused, and a handle deleted before answers deleted again
+    # (pa-core's SubagentDeleteOutcome).
+    "agent.delete" (let [c (get-in fam [:children (p :id)])]
+                     (cond
+                       (get-in fam [:deleted (p :id)]) {:deleted true}
+                       (nil? c) {:deleted false}
+                       (= (c :status) :running) {:deleted false :reason "running"}
+                       (do (put (fam :children) (p :id) nil)
+                         (put fam :deleted (put (or (fam :deleted) @{}) (p :id) true))
+                         (changed fam :deleted (roster-row c))
+                         {:deleted true})))
     "agent.send-child" (do (array/push ((child-of fam (p :id) "agent-send") :to-child)
                                        {:from "parent" :text (p :text)})
                          (changed fam :traffic {:from (fam :owner) :to (p :id) :text (p :text)})
@@ -193,10 +206,13 @@
   ((ctx :host-call) "agent.wait" {:id id :timeout timeout}))
 
 (def-tool agent-cancel
-  "Stop a background child (its cells and its own children too)."
+  ```Stop a background child (its cells and its own children too); returns
+  its row. :delete true then deletes it: it leaves this agent's children,
+  so its name is free for another (returns {:deleted true}).```
   {:effect :state}
-  [id :string]
-  ((ctx :host-call) "agent.cancel" {:id id}))
+  [id :string &named delete [:boolean false]]
+  (def row ((ctx :host-call) "agent.cancel" {:id id}))
+  (if delete ((ctx :host-call) "agent.delete" {:id id}) row))
 
 (def-tool agent-send
   ```Send a message: :to "parent" (a child reporting; :progress true marks a

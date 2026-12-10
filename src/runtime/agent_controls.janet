@@ -10,6 +10,11 @@
 #   session.cancel_child {id childId}  the child's roster row once it is
 #     cancelled (its cells and its own children too); a settled child is
 #     answered as it is
+#   session.delete_child {id childId}  deletes a settled direct child: its
+#     name is free again among the session's children, its ledger row goes
+#     and its display file reads "deleted". {:deleted true}; {:deleted false
+#     :reason "running"} for one with live work; {:deleted false} for no
+#     such child
 #
 # The pause is the open session's, in memory: a session opened again starts
 # unpaused.
@@ -37,4 +42,8 @@
       (def fam (get-in (entry-of rt p) [:session :family]))
       (def child (or (p :childId) (error "childId is required")))
       (def r (family/family-call nil fam nil nil "agent.cancel" {:id child}))
-      (merge r {:status (string (r :status))}))})
+      (merge r {:status (string (r :status))}))
+    "session.delete_child"
+    (fn [rt conn p]
+      (family/family-call nil (get-in (entry-of rt p) [:session :family]) nil nil "agent.delete"
+                          {:id (or (p :childId) (error "childId is required"))}))})

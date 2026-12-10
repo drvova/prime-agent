@@ -17,8 +17,8 @@
 # ({:type "rlm_subagent" :childId :sessionName :sessionDir :sessionFile
 # :prompt :status :createdAt}, mode 0600, replaced whole), "running" from
 # its spawn and "completed" once it settles; a reopen leaves the file of a
-# child the restart cut off reading "running". A "deleted" file is never
-# written over.
+# child the restart cut off reading "running". A deleted child's row goes
+# and its file reads "deleted", which is never written over.
 #
 # The feeds are live only and display only: never stored, never in a model's
 # context. `runtime/roster` carries a root's rows (its own and its
@@ -115,6 +115,11 @@
                                         :error (data :error) :updated (os/clock :realtime)}))
                  (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
                    (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"}))))
+      # A deleted child's row goes (its parent opened again does not seed
+      # it); its display file reads "deleted" and is never written over.
+      :deleted (do (log/delete-key store (row-key (data :id)))
+                 (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
+                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "deleted"}))))
       :traffic (let [ring (or (get-in rt [:traffic root]) (get-in (put-in rt [:traffic root] @[]) [:traffic root]))
                      entry {:root root :from (data :from) :to (data :to) :text (data :text)
                             :progress (data :progress) :at (os/clock :realtime)}]

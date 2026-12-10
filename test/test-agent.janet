@@ -95,16 +95,21 @@
          [(get-in deepest [:prompt-info :depth])
           (get-in deepest [:messages 2 :text])])))
 
-(deftest a-name-is-admitted-once-among-a-parents-children
+(deftest a-name-is-admitted-once-among-a-parents-children-until-it-is-deleted
+  # spawn_gates.rs: a second spawn of the name is refused; once the first
+  # child is deleted, the name is free again.
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "twin answer"}])})
             :script @[{:code `(def first (rlm-spawn "twin task" :name "twin-worker" :background true))
                               (try (rlm-spawn "twin task" :name "twin-worker") ([e] (string e)))`}
+                      {:code `(agent-wait first :timeout 30)
+                              [(agent-cancel first :delete true) (rlm-spawn "twin task" :name "twin-worker")]`}
                       {:text "done"}]}))
   (defer (agent/close-session s)
     (agent/run-turn s "delegate")
-    (is= [1 `"Agent name \"twin-worker\" is unavailable: an agent of that name already exists at depth 1 under this parent"`]
-         [(length (get-in s [:family :children])) (get-in s [:messages 2 :text])])))
+    (is= [`"Agent name \"twin-worker\" is unavailable: an agent of that name already exists at depth 1 under this parent"`
+          `({:deleted true} "twin answer")` 1]
+         [(get-in s [:messages 2 :text]) (get-in s [:messages 4 :text]) (length (get-in s [:family :children]))])))
 
 (deftest a-background-child-talks-with-its-parent
   (def child [{:code `(agent-send "started" :progress true)
