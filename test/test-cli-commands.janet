@@ -4,6 +4,7 @@
 
 (use ./harness)
 (import ../src/std/json :as json)
+(import ../src/std/deadline :as deadline)
 (import ../src/cli/registry :as registry)
 (import ../src/cli/args :as args)
 (import ../src/cli/launch :as launch)
@@ -337,11 +338,12 @@
        (telemetry-switch/switch {"DO_NOT_TRACK" "1" "PRIME_AGENT_TELEMETRY" "1"} m))
   (is= {:enabled true :by :env :reason "forced on by PRIME_AGENT_TELEMETRY=1"}
        (telemetry-switch/switch {"PRIME_AGENT_TELEMETRY" "yes"} m))
-  (def off (run-cli ["telemetry" "off"] dir))
+  # The harness's PI_OFFLINE would force telemetry off; these runs clear it.
+  (def off (run-cli ["telemetry" "off"] dir {"PI_OFFLINE" ""}))
   (is= 0 (off :code))
   (is (string/has-prefix? "Telemetry turned off. Nothing more is sent; unsent events are dropped.\nTelemetry is off (turned off in settings)." (off :out)))
   (is= false (get-in (json/decode (slurp (string dir "/settings.json"))) [:telemetry :enabled]))
-  (def forced (run-cli ["telemetry" "on"] dir {"DO_NOT_TRACK" "1"}))
+  (def forced (run-cli ["telemetry" "on"] dir {"DO_NOT_TRACK" "1" "PI_OFFLINE" ""}))
   (is (string/has-prefix? "Saved telemetry on in settings, but it stays off (forced off by DO_NOT_TRACK)." (forced :out)))
   (is= {:code 1 :out "" :err "Error: Usage: prime-agent telemetry [status|on|off]\n"} (run-cli ["telemetry" "maybe"] dir)))
 
@@ -370,6 +372,23 @@
   (is= {:code 2 :out "" :err "Usage: prime-agent login <provider> [--device]\n"} (run-cli ["login" "--device"] dir))
   (is= {:code 1 :out "" :err (string "Error: could not sign in to mistral: " dir "/models.json could not be read\n")}
        (run-cli ["login" "mistral"] dir)))
+
+(deftest an-interactive-sign-in-ends-at-the-end-of-its-input
+  # The Copilot sign-in first prompts for an Enterprise domain; standard
+  # input ending there cancels it rather than waiting for a line forever.
+  # The command runs in-process with :interactive true (a pipe is no
+  # terminal), its input closed at once.
+  (def dir (string tmp "/eof-login"))
+  (def code (string "(import ./src/cli/commands :as c) (os/exit ((c/handle [\"login\" \"github-copilot\"]"
+                    " :env (os/environ) :interactive true) 1))"))
+  (def p (os/spawn [(or (dyn *executable*) "janet") "-e" code] :pe
+                   (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp} {:out :pipe :err :pipe :in :pipe})))
+  (:close (p :in))
+  (def ended (deadline/within 30 (fn [] [(string (ev/read (p :out) :all)) (string (ev/read (p :err) :all))
+                                         (os/proc-wait p)])))
+  (is= ["GitHub Enterprise URL/domain (blank for github.com)\n"
+        "Error: could not sign in to github-copilot: Login cancelled\n" 1]
+       ended))
 
 (deftest packages-install-list-and-remove-from-user-settings
   (def dir (string tmp "/pkg"))

@@ -5,11 +5,18 @@
 # a test's session with it.
 (use ./harness)
 (import ../src/std/json :as json)
+(import ../src/std/http :as http)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tmux-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
 (def null (file/open "/dev/null" :w))
 (def janet-bin (or (dyn *executable*) "janet"))
+# The TUI's runs clear the harness's PI_OFFLINE (it would force telemetry
+# off), so each agent dir names this loopback catalog, which serves none:
+# the daemon's live catalog never reaches the published one and serves the
+# compiled models.
+(def catalog-server (http/serve "127.0.0.1" 0 (fn [_] {:status 404 :body "no catalog"})))
+(def catalog-url (string "http://127.0.0.1:" (in (net/localname catalog-server) 1) "/catalog.v1.json"))
 
 (defn launch
   ```Start the TUI under a tmux server of its own, in a fresh agent dir
@@ -20,6 +27,8 @@
   (def base (string tmp "/" name))
   (os/mkdir base)
   (def dir (string base "/agent"))
+  (os/mkdir dir)
+  (spit (string dir "/settings.json") (json/encode {:catalogUrl catalog-url}))
   (def socket (string base "/tmux.sock"))
   (def session "pa")
   (def script-path (string base "/script.json"))
@@ -46,7 +55,7 @@
     s)
   (defn alive? [] (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" session] :p {:out null :err null})))
   (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40))
-        (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 " (string/join (or env []) " ") " "
+        (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 PI_OFFLINE= " (string/join (or env []) " ") " "
                 janet-bin " " (os/cwd) "/bin/prime-agent --model faux --script " script-path))
   {:dir dir :tmux tmux :screen screen :wait-for wait-for :wait-gone wait-gone :alive? alive?
    :stop (fn []

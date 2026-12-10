@@ -27,6 +27,7 @@
 (import ./subagents :as subagents)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
+(import ../ai/live-catalog :as live-catalog)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ./mcp_commands :as mcp-commands)
@@ -54,12 +55,12 @@
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
-  # The live catalog refreshes in the background; nothing waits on it.
-  (when-let [_ (empty? (get env "PI_OFFLINE" ""))
-             url (get (settings/load dir) :catalogUrl)]
-    (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
+  # The live catalog loads and refreshes in the background (`catalogUrl`
+  # names another catalog); nothing waits on it.
+  (def catalog-stop (ev/chan 1))
+  (live-catalog/start (live-catalog/make dir :url (get (settings/load dir) :catalogUrl)) env catalog-stop)
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-            :launch-env env :kept-nowhere kept-nowhere
+            :launch-env env :kept-nowhere kept-nowhere :catalog-stop catalog-stop
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   # A print run keeps nothing, so it listens for no webhook (no :dir).
@@ -519,6 +520,7 @@
   queue, for the next daemon's revival to run; a subagent's turn is cut
   off with nothing queued.```
   [rt &named continue-turns]
+  (ev/chan-close (rt :catalog-stop))
   (when continue-turns
     (eachp [id e] (rt :sessions)
       (when-let [[task] (get-in e [:lane :running])]

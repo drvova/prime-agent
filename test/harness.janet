@@ -1,5 +1,11 @@
 # Minimal in-house test harness: deftest, is, throws, and a summary.
 
+# No test reaches the published model catalog: a runtime's live catalog
+# serves its cache only (a test that needs a fetch names its own catalog
+# server and sets PI_OFFLINE=0 in the runtime's launch environment). It
+# also forces telemetry off, so a test of telemetry clears it for its run.
+(os/setenv "PI_OFFLINE" "1")
+
 (def- results @{:pass 0 :fail 0})
 
 (defn record

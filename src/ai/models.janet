@@ -8,7 +8,6 @@
 
 (import ../types :as types)
 (import ../std/json :as json)
-(import ../std/http :as http)
 (import ./turn :as turn)
 (import ./catalog :as fallback)
 
@@ -28,29 +27,41 @@
   (def e (model-spec! entry))
   (table/to-struct (merge e (if (e :api) {} {:api (get default-apis (e :provider) "openai-completions")}))))
 
+(def- own
+  # The port's own short list.
+  [(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
+              :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
+              :input-price 3 :output-price 15 :cache-read-price 0.3 :cache-write-price 3.75
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
+              :input-price 1 :output-price 5 :cache-read-price 0.1 :cache-write-price 1.25
+              :reasoning true :input ["text" "image"]})
+   (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
+              :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
+   (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
+              :input-price 0 :output-price 0})])
+
+(def compiled
+  "The compiled fallback catalog (src/ai/catalog.janet), conformed."
+  (map complete fallback/entries))
+
+(def- registered @[])
+
 (def catalog
-  ```Built-in models: the port's own short list first, then every provider's
-  fallback catalog (src/ai/catalog.janet). Settings can add more with
-  `register`.```
-  @[(complete {:id "claude-opus-5-5" :provider :anthropic :context 200000 :max-output 32000
-               :input-price 15 :output-price 75 :cache-read-price 1.5 :cache-write-price 18.75
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "claude-sonnet-5-5" :provider :anthropic :context 200000 :max-output 64000
-               :input-price 3 :output-price 15 :cache-read-price 0.3 :cache-write-price 3.75
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "claude-haiku-5-5" :provider :anthropic :context 200000 :max-output 8192
-               :input-price 1 :output-price 5 :cache-read-price 0.1 :cache-write-price 1.25
-               :reasoning true :input ["text" "image"]})
-    (complete {:id "gpt-4.1" :provider :openai :context 1000000 :max-output 32768
-               :input-price 2 :output-price 8 :cache-read-price 0.5 :input ["text" "image"]})
-    (complete {:id "faux" :provider :faux :context 100000 :max-output 4096
-               :input-price 0 :output-price 0})
-    ;(map complete fallback/entries)])
+  ```Built-in models: the port's own short list first, then the live
+  catalog's models (src/ai/live-catalog.janet) once one is served, then
+  every compiled fallback entry of a provider the live catalog does not
+  carry, then what settings added with `register`.```
+  @[;own ;compiled])
 
 (defn register
   "Add a model to the catalog (validated)."
   [entry]
-  (array/push catalog (complete entry))
+  (def e (complete entry))
+  (array/push registered e)
+  (array/push catalog e)
   entry)
 
 (defn adopt
@@ -62,6 +73,16 @@
   (unless (find |(and (= ($ :provider) provider) (= ($ :id) (entry :id))) catalog)
     (register (merge entry {:provider provider})))
   (string provider "/" (entry :id)))
+
+(defn set-live
+  ```Serve `entries` (the live catalog's, pinned) in place of the compiled
+  rows of the providers they carry. Returns how many models it holds.```
+  [entries]
+  (def live (map complete entries))
+  (def carried (tabseq [e :in live] (e :provider) true))
+  (array/clear catalog)
+  (array/concat catalog own live (filter |(not (carried ($ :provider))) compiled) registered)
+  (length live))
 
 (defn find-model
   ```A catalog entry by id (the first that has it), or by "<provider>/<id>"
@@ -126,22 +147,28 @@
   {:anthropic ["ANTHROPIC_BASE_URL" "https://api.anthropic.com"]
    :openai ["OPENAI_BASE_URL" "https://api.openai.com/v1"]})
 
+(def- keyless
+  ```Providers whose requests may go without a key: Vertex AI falls back to
+  an access token (see providers/google.janet).```
+  [:google-vertex])
+
 (defn target
   ```How a scope reaches `model-id`: {:model entry :base url :key key :env env}.
   The :faux provider needs no key. `key` (a resolved credential) wins over
-  the scope's environment.```
-  [scope model-id &named key]
+  the scope's environment; `base` (a credential's own endpoint, such as a
+  Copilot token's) wins over the model's base URL.```
+  [scope model-id &named key base]
   (def m (find-model model-id))
   (if (= (m :provider) :faux)
     {:model m :env (scope :env)}
     (let [[base-var default-base] (get base-env (m :provider) [nil nil])
           key (or key (env-key scope (m :provider)))
           vars (get key-env-vars (m :provider) [])]
-      (unless key
+      (unless (or key (index-of (m :provider) keyless))
         (errorf "models: %s needs %s in the session environment" model-id
                 (if (empty? vars) (string "a key for " (m :provider)) (string/join vars " or "))))
       {:model m :key key :env (scope :env)
-       :base (or (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
+       :base (or base (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
 
 (defn cost
   "Dollar cost of a usage record {:input :output :cache-read :cache-write} on a model."
@@ -173,18 +200,3 @@
   (cond (nil? tier) nil
         (and m (supports-service-tier m tier)) tier
         "default"))
-
-(defn refresh
-  ```Fetch a catalog (a JSON array of model entries) from `url` and add or
-  update its models. Returns how many it holds. Runs off every user-facing
-  path: callers start it on a background fiber.```
-  [url &opt env]
-  (def r (http/request "GET" url {:timeout 15 :proxy (http/proxy-for env (http/parse-url url))}))
-  (unless (= 200 (r :status)) (errorf "models: %s answered %d" url (r :status)))
-  (def entries (map |(complete (merge $ {:provider (keyword (get $ :provider ""))}))
-                    (json/decode (r :body))))
-  (each e entries
-    (if-let [i (find-index |(= ($ :id) (e :id)) catalog)]
-      (put catalog i e)
-      (array/push catalog e)))
-  (length entries))

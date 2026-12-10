@@ -1,13 +1,14 @@
 # `prime-agent login <provider>` and `logout <provider>` (pa-cli
-# `descriptor_login.rs`). `login` signs in a models.json provider whose
-# `auth` block declares the `oauth` strategy (src/ai/descriptor_oauth.janet):
-# in the browser, or with a device code when the provider has a device
-# endpoint and no browser can open here; the URL or the code is always
-# printed. `login anthropic`, when models.json does not describe it, is the
-# Claude subscription's sign-in (src/auth.janet `login-anthropic`): the
-# authorization URL is printed, and the browser's redirect or a pasted
-# redirect URL finishes it. `logout` removes a provider's stored credential
-# of any kind.
+# `descriptor_login.rs`, `subscription_login.rs`). `login` signs in a
+# models.json provider whose `auth` block declares the `oauth` strategy
+# (src/ai/descriptor_oauth.janet): in the browser, or with a device code when
+# the provider has a device endpoint and no browser can open here; the URL
+# or the code is always printed. Without such a descriptor, the subscription
+# sign-ins: Claude (`anthropic`) and ChatGPT (`openai-codex`) print the
+# authorization URL and finish on the browser's redirect or a pasted
+# redirect URL; GitHub Copilot (`github-copilot`, which first asks for an
+# Enterprise domain) and xAI (`xai`) print a device code to enter at the
+# printed URL. `logout` removes a provider's stored credential of any kind.
 
 (import ../auth :as auth)
 (import ../types :as types)
@@ -50,12 +51,14 @@
     (eprint "Usage: prime-agent login <provider> [--device]")
     (break 2))
   (def path (auth/auth-path dir))
+  (def ui {:on-auth (fn [url message] (print message "\n" url) (flush))
+           :on-progress (fn [text] (print text) (flush))
+           :manual paste
+           :prompt (fn [message] (print message) (flush) (when paste (ev/take paste)))})
   (def [ok err]
-    (if (and (= provider "anthropic") (not (index-of provider (descriptor/oauth-providers dir))))
-      (protect (auth/login-anthropic path {:on-auth (fn [url message] (print message "\n" url) (flush))
-                                           :on-progress (fn [text] (print text) (flush))
-                                           :manual paste}
-                                     :env env))
+    (cond
+      # A models.json descriptor names the provider's sign-in first.
+      (index-of provider (descriptor/oauth-providers dir))
       (match ((descriptor/sign-in dir provider (if (= 2 (length args)) :device-code :auto) (terminal-ui env)
                                   :scope (types/make-scope :cwd (os/cwd) :env env)
                                   :resolve-config-value auth/resolve-config-value
@@ -63,7 +66,10 @@
                :result)
         :ok [true nil]
         :cancelled [false "the sign-in was cancelled"]
-        [:failed reason] [false reason])))
+        [:failed reason] [false reason])
+      (= provider "anthropic") (protect (auth/login-anthropic path ui :env env))
+      (auth/subscription-logins provider) (protect (auth/login-subscription path provider ui :env env))
+      [false (string provider " has no sign-in in this build; store its API key in " path " or its environment variable")]))
   (if ok
     (do (print "Signed in to " provider ". Credentials saved to " path) 0)
     (do (eprint "Error: could not sign in to " provider ": " err) 1)))

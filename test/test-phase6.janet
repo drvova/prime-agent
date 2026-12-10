@@ -59,14 +59,18 @@
   (def hold (ev/chan))
   (def server (http/serve "127.0.0.1" 0
                           (fn [_] (ev/take hold)
-                            {:status 200 :body (json/encode [{:id "live-1" :provider "anthropic" :context 5
-                                                              :max-output 1 :input-price 0 :output-price 0}])})))
+                            {:status 200
+                             :body (json/encode {:schemaVersion 1
+                                                 :models [{:id "live-1" :name "Live 1" :api "anthropic-messages"
+                                                           :provider "anthropic" :baseUrl "https://api.anthropic.com"
+                                                           :reasoning false :input ["text"] :contextWindow 5 :maxTokens 1
+                                                           :cost {:input 0 :output 0 :cacheRead 0 :cacheWrite 0}}]})})))
   (def dir (fresh-dir "cat"))
   (spit (string dir "/settings.json")
         (json/encode {:catalogUrl (string "http://127.0.0.1:" (in (net/localname server) 1) "/c")}))
   (defer (:close server)
     # The runtime is made while the catalog server hangs.
-    (def rt (runtime/make-runtime dir))
+    (def rt (runtime/make-runtime dir :launch-env {"PI_OFFLINE" "0"}))
     (throws (models/find-model "live-1") "unknown model")
     (ev/give hold true)
     (var found nil)

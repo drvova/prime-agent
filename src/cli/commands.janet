@@ -146,11 +146,12 @@
     true))
 
 (defn- paste-lines
-  "A channel of the lines typed on standard input (nothing is given at its end)."
+  ```A channel of the lines typed on standard input, closed at its end (a
+  sign-in reads a closed paste channel as the user giving up).```
   []
   (def ch (ev/chan 8))
   (def next-line (rpc/line-reader (os/open "/dev/stdin" :r)))
-  (ev/go (fn [] (while (def line (next-line)) (ev/give ch line))) nil (ev/chan 1))
+  (ev/go (fn [] (while (def line (next-line)) (ev/give ch line)) (ev/chan-close ch)) nil (ev/chan 1))
   ch)
 
 (defn handle

@@ -4,8 +4,14 @@
 #
 # A login drives a UI given as a table of functions:
 #   {:on-auth (fn [url instructions]) :on-progress (fn [message])
-#    :manual (a channel the user's pasted code or redirect URL arrives on, or nil)}
+#    :manual (a channel the user's pasted code or redirect URL arrives on, or nil)
+#    :prompt (fn [message] -> the line the user typed, nil when cancelled)
+#    :cancelled? (fn [] -> true once the user gave up; optional)}
 # The callback server and the paste race; whichever answers first wins.
+# The other subscriptions' flows (oauth-codex, oauth-copilot, oauth-xai)
+# send their requests through a `send` function (default: `send` below), so
+# tests script the token endpoints, and wait through a `sleep` function, so
+# a device-flow test never waits in real time.
 
 (import ../std/http :as http)
 (import ../std/json :as json)
@@ -222,6 +228,30 @@
 
 # ------------------------------------------------------------------
 # Token requests
+
+(defn form-encode "A form body (application/x-www-form-urlencoded) of [name value] pairs." [pairs]
+  (string/join (map (fn [[k v]] (string (url-encode k) "=" (url-encode v))) pairs) "&"))
+
+(defn send
+  ```The subscription flows' transport: one request {:method :url :headers
+  :body :timeout (seconds) :env}, answered {:status :body}. Redirects are
+  never followed. A transport failure raises its message, a timeout "the
+  request timed out".```
+  [req]
+  (def [ok r] (protect (http/request (req :method) (req :url)
+                                     {:headers (req :headers) :body (req :body) :timeout (req :timeout)
+                                      :proxy (http/proxy-for (req :env) (http/parse-url (req :url)))})))
+  (cond
+    ok {:status (r :status) :body (string (r :body))}
+    (string/find "deadline" (string r)) (error "the request timed out")
+    (error (string r))))
+
+(defn sleep-ms "The flows' default wait." [ms] (ev/sleep (/ ms 1000)))
+
+(defn check-cancelled
+  "Raise `Login cancelled` once the UI says the user gave up."
+  [ui]
+  (when-let [c (get ui :cancelled?)] (when (c) (error "Login cancelled"))))
 
 (defn token-request
   ```POST a JSON token request and read {:access :refresh :expires} from the
