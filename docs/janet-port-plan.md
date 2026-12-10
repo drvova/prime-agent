@@ -196,6 +196,8 @@ that closes it. Sizes are the Rust non-test lines it covers.
   polling for 30 s; a dead kernel now fails its cells' waiting host calls
   (its programs stay for the reaper) and the
   host cancels the kernel's host calls when it closes or crashes.
+  Review (`port/cli-rest-review`): the classifier's unspecified IPv4
+  address is 0.0.0.0 only (any 0/8 address was free).
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
@@ -1274,6 +1276,16 @@ while dragging past its edge.
   unknown `--provider` is worded as the Rust resolver's and matched
   without case; `reuse prune` removes a link inside a skill's directory
   without following it (it emptied the link's target, then failed).
+- Review (branch `port/cli-rest-review`): a `--no-session` TUI records no
+  workspace checkpoints (its runtime's `:kept-nowhere`; it wrote a shadow
+  repository of the cwd under the agent dir); `--models` warnings read
+  `Warning: ...` as Rust's eprintln; the resolver keeps Rust's rules for
+  equal ids (the last catalog entry) and builds a custom id only on a
+  provider with a default model; `--theme`/`--no-themes` are tested.
+  Remains from the review: the private Prime Inference template of
+  `build_fallback_model`; a profile's credential is chosen by the model's
+  provider where Rust's print run passes `--provider` alone; a
+  `--no-session` TUI session still takes a lease in the agent dir.
 
 ### W12 — Telemetry and performance (pa-telemetry 7k, pa-perf 6k, usage 1k)
 - The versioned event schema with every adoption event, sinks and delivery
