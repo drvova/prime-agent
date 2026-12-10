@@ -116,6 +116,32 @@
   (until 30 "the job to be cancelled" |(= "cancelled" ((first (store/read-jobs (sch :store))) :status)))
   (stop rt))
 
+(deftest a-session-stopped-on-purpose-is-never-woken-by-its-due-job
+  # runtime_daemon_e2e schedules.rs: the stop cancels its jobs; a sibling's
+  # job, due at the same time, wakes the sibling in the next daemon.
+  (def dir (fresh-dir "stopped"))
+  (def now (jobs/now-ms))
+  (def rt1 (runtime/make-runtime dir))
+  (schedules/start rt1 :clock (fn [] now))
+  (defn call [method params] (def r (rpc/dispatch rt1 (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (each id ["stopped" "sibling"]
+    (runtime/open-session rt1 id {:create true :cwd tmp :model "faux" :script @[]})
+    (call "schedule.add" {:id id :schedule "every 10m" :prompt "scheduled ping"}))
+  (is= true (call "session.stop" {:id "stopped"}))
+  (stop rt1)
+  (def rt2 (runtime/make-runtime dir))
+  (def sch2 (schedules/start rt2 :clock (fn [] (+ now 900000)) :open-opts {:script @[{:text "pong"}]}))
+  (until 30 "the sibling's job to run"
+         |(= 1 (get (find |(= ($ :activeSessionId) "sibling") (store/read-jobs (sch2 :store))) :runCount)))
+  (is= 1 (said rt2 "sibling" "scheduled ping"))
+  (is= @[["cancelled" 0] ["active" 1]]
+       (map |(let [j (find (fn [j] (= (j :activeSessionId) $)) (store/read-jobs (sch2 :store)))] [(j :status) (j :runCount)])
+            ["stopped" "sibling"]))
+  (is (nil? (get-in rt2 [:sessions "stopped"])))
+  (stop rt2))
+
 (deftest the-wire-sets-and-manages-a-heartbeat
   (def dir (fresh-dir "wire"))
   (def rt (runtime/make-runtime dir))

@@ -11,7 +11,8 @@
 #   a failed task is a failed run, which the scheduler backs off.
 # - Waking: a job due in a session the daemon does not hold open opens it
 #   (under its lease) first. A job of a session that no longer exists
-#   cancels that session's jobs.
+#   cancels that session's jobs. A session stopped on purpose has its jobs
+#   cancelled (`stop-on-purpose`), so nothing wakes it.
 # - Catch-up: the store's claim rule. A job whose time passed while no
 #   daemon ran fires once at the next start, its next run counted from that
 #   fire; a fire a dying daemon had claimed is released, not run again.
@@ -128,6 +129,17 @@
   sch)
 
 (defn stop "Stop the scheduler." [sch] (scheduler/stop (sch :scheduler)))
+
+(defn stop-on-purpose
+  ```Stop session `id` on purpose (session.stop: `prime-agent stop`, the
+  agents view): it closes, and its scheduled jobs and heartbeats are
+  cancelled, so no due job wakes it again, in this daemon or the next
+  (schedules.rs's close of a stop). A daemon's own stop keeps them.```
+  [rt id]
+  (runtime/stop-session rt id)
+  (store/cancel-jobs-for-session (if-let [sch (rt :schedules)] (sch :store) (store/make-store (rt :store)))
+                                 {:activeSessionId id} (jobs/now-ms))
+  true)
 
 # ------------------------------------------------------------------
 # The wire's commands
