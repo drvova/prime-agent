@@ -18,6 +18,7 @@
 (import ./ai/oauth-codex :as oauth-codex)
 (import ./ai/oauth-copilot :as oauth-copilot)
 (import ./ai/oauth-xai :as oauth-xai)
+(import ./ai/admission :as admission)
 
 (defn auth-path "The credentials file of an agent dir." [agent-dir]
   (string agent-dir "/auth.json"))
@@ -285,4 +286,9 @@
   (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides :pin pin)))
   (def base (when (and (= (m :provider) :github-copilot) (= (get resolved :type) "oauth"))
               (oauth-copilot/base-url (resolved :key) (get ((load path) "github-copilot") "enterpriseUrl"))))
-  (models/target scope model-id :key (get resolved :key) :base base))
+  (def t (models/target scope model-id :key (get resolved :key) :base base))
+  # A pinned named credential is its own admission identity: an OAuth
+  # refresh that rotates its token keeps its learned limits.
+  (if (and pin (= (pin :provider) (string (m :provider))))
+    (merge t {:admission-credential (admission/credential-identity (pin :provider) (pin :id))})
+    t))

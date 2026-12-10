@@ -77,7 +77,9 @@
   into the text the error carries after the status (a provider's own
   wording of its errors); by default the body is the text. `path` is
   appended to the target's base; a provider whose URL carries a query
-  passes the whole URL as the base and an empty path.```
+  passes the whole URL as the base and an empty path. `(request
+  :on-response)`, when given, receives {:status :headers} as the response
+  arrives.```
   [target path headers body request on-event parse &named error-text]
   (def url (string (string/trimr (target :base) "/") path))
   (def merged (merge-headers {"Content-Type" "application/json" "Accept" "text/event-stream"} headers))
@@ -103,6 +105,8 @@
                                             :body (json/encode-string body)
                                             :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
+    # Admission reads the status and the rate-limit headers (ai/admission).
+    (when-let [hook (request :on-response)] (hook {:status (res :status) :headers (res :headers)}))
     (unless (= (res :status) 200)
       (def text (watched |(http/read-all (res :next-chunk) (* 1024 1024))))
       (def wait (retry-after/wait-ms (res :headers) (res :status) (math/floor (* 1000 (os/clock :realtime)))))

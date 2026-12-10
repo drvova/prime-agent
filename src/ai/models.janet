@@ -153,7 +153,9 @@
   [:google-vertex])
 
 (defn target
-  ```How a scope reaches `model-id`: {:model entry :base url :key key :env env}.
+  ```How a scope reaches `model-id`: {:model entry :base url :key key :env env
+  :key-pool keys} (the provider's pool variable's keys, which admission
+  rotates a pooled key through).
   The :faux provider needs no key. `key` (a resolved credential) wins over
   the scope's environment; `base` (a credential's own endpoint, such as a
   Copilot token's) wins over the model's base URL.```
@@ -167,7 +169,7 @@
       (unless (or key (index-of (m :provider) keyless))
         (errorf "models: %s needs %s in the session environment" model-id
                 (if (empty? vars) (string "a key for " (m :provider)) (string/join vars " or "))))
-      {:model m :key key :env (scope :env)
+      {:model m :key key :env (scope :env) :key-pool (env-key-pool scope (m :provider))
        :base (or base (when base-var (types/scope-getenv scope base-var)) (m :base-url) default-base)})))
 
 (defn cost
