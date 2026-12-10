@@ -2,7 +2,7 @@
 # session_engine/context_thinning): under context pressure the request
 # replays old, large `eval` results as a short preview of their most
 # informative lines (src/spill_preview.janet, within a 240+120-character
-# head and tail's budget) and a one-line pointer to the whole text in the session's spill store. The conversation
+# head and tail's budget; past 2 MiB that head and tail) and a one-line pointer to the whole text in the session's spill store. The conversation
 # keeps every result whole; only the copy sent to the provider thins.
 #
 # - Append-only between crossings. A provider's prompt cache reuses a prefix
@@ -48,6 +48,26 @@
   "The UTF-8 characters of `text`."
   [text]
   (count |(not= 0x80 (band $ 0xC0)) text))
+
+(def- max-preview-bytes
+  "A result larger than this keeps the plain head and tail cut: a preview's selection reads the whole text."
+  (* 2 1024 1024))
+
+(def- previews
+  ```Each thinned text's preview while the text lives (weak keys): every
+  request rebuilds its view from the same old results, and a preview reads
+  its whole text.```
+  (table/weak-keys 64))
+
+(defn- char-offset
+  "The byte offset of `text`'s `n`th character (its length when past the end)."
+  [text n]
+  (var seen 0)
+  (var at 0)
+  (while (and (< at (length text)) (or (< seen n) (= 0x80 (band (text at) 0xC0))))
+    (when (not= 0x80 (band (text at) 0xC0)) (++ seen))
+    (++ at))
+  at)
 
 (defn- message-chars [m]
   (+ (chars (get m :text ""))
@@ -122,9 +142,15 @@
                             (or (superseded (m :id)) (< (get round-of (m :id) math/inf) boundary)))
                      # The result's most informative lines, within the head
                      # and tail's budget, then its handle (a result over the
-                     # floor never fits that budget whole).
-                     (let [out (string (spill-preview/build text (+ head-chars tail-chars)) "\n"
-                                       (spill/thinned-marker text total))
+                     # floor never fits that budget whole); one past
+                     # max-preview-bytes its head, its handle and its tail.
+                     (let [marker (spill/thinned-marker text total)
+                           out (if (> (length text) max-preview-bytes)
+                                 (string (string/slice text 0 (char-offset text head-chars)) "\n" marker "\n"
+                                         (string/slice text (char-offset text (- total tail-chars))))
+                                 (let [preview (or (previews text) (spill-preview/build text (+ head-chars tail-chars)))]
+                                   (put previews text preview)
+                                   (string preview "\n" marker)))
                            kept (chars out)]
                        (if (>= kept total)
                          m

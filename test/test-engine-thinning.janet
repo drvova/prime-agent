@@ -75,6 +75,15 @@
     (array/push messages (call i code) (result i (cell-output i 4000))))
   (is= (expected messages [0 1 2 3 4 5 6 7 8 9 12]) (thinning/thin messages 20000 on tmp)))
 
+(deftest a-result-past-two-mib-thins-to-its-head-and-tail
+  # A preview's selection reads the whole text: past 2 MiB the plain cut.
+  (def messages (history 20 4000))
+  (def big (cell-output 0 (+ 1 (* 2 1024 1024))))
+  (put messages 2 (result 0 big))
+  (is= (string (string/slice big 0 240) "\n" (spill/thinned-marker big (length big)) "\n"
+               (string/slice big (- (length big) 120)))
+       (get-in (thinning/thin messages 20000 on tmp) [:messages 2 :text])))
+
 (deftest on-a-large-window-the-ceiling-thins-before-the-percentage
   (def messages (history 50 16000))
   (is= [32 {:messages messages :thinned 0 :chars-saved 0}]
