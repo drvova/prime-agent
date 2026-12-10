@@ -62,6 +62,9 @@
                          :parameters turn/eval-schema :strict false}]})
   (when-let [n (request :max-tokens)] (put params :max_output_tokens n))
   (when-let [t (request :temperature)] (put params :temperature t))
+  # GitHub Copilot refuses the field itself, whatever its value.
+  (when-let [tier (and (not= (model :provider) :github-copilot) (request :service-tier))]
+    (put params :service_tier tier))
   (when-let [id (request :session-id)]
     (unless (= (request :cache-retention) :none) (put params :prompt_cache_key id)))
   (when (model :reasoning)

@@ -324,6 +324,8 @@
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
                    :auto-refine (conf :autoRefine)
+                   # A tier the settings name is the session's preference.
+                   :service-tier (when (conf :defaultServiceTier) (settings/service-tier {:merged conf}))
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))

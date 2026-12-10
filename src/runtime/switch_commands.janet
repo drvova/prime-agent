@@ -8,7 +8,11 @@
 #     allowedModels, switched with its level (a scoped entry's pinned level,
 #     else the running one, clamped to the model), recorded on the session,
 #     and the settings' default model follows. Answers {:model {:provider
-#     :id} :thinkingLevel :isScoped}.
+#     :id} :thinkingLevel :serviceTier :isScoped}.
+#   session.set_service_tier {id serviceTier}  the session's tier preference
+#     (auto default flex scale priority), and the settings' default when its
+#     model takes it; its next request carries the preference clamped to
+#     the model (models/clamp-service-tier)
 #   session.set_scoped_models {id scopedModels}  the list for the session's
 #     open life
 #   session.set_effort {id level}  a level the model takes (clamped)
@@ -21,7 +25,8 @@
 #     switch the running session
 #
 # A model or level change is a `model_changed` event on the session's
-# stream. Not ported: service tiers (no Janet provider sends one).
+# stream; a change of the active service tier (a tier set, or a model
+# cycled to one that takes another) is `service_tier_changed`.
 #
 # What the TUI's pickers and settings menu read and write beside them:
 #
@@ -99,6 +104,27 @@
     (model :id)
     (string (model :provider) "/" (model :id))))
 
+(defn- tier-moved
+  "The old `service_tier_changed` event when the active tier moved from `before` to `after`."
+  [rt id before after]
+  (unless (= before after)
+    (bus/publish (rt :bus) (string "agent/" id "/stream") {:type "service_tier_changed" :serviceTier (or after "auto")})))
+
+(defn set-service-tier
+  ```session.set_service_tier: `tier` becomes the session's preference, and
+  the settings' default when its model takes it; the active tier (the
+  preference its model takes) is what its next request carries.```
+  [rt id tier]
+  (unless (index-of tier models/service-tiers) (error "set_service_tier requires a serviceTier"))
+  (def s ((entry-of rt id) :session))
+  (def model (models/find-model (s :model-id)))
+  (def preference (s :service-tier))
+  (put s :service-tier tier)
+  (when (and (not= preference tier) (models/supports-service-tier model tier))
+    (settings/set-global (settings/open (rt :dir) :cwd ((s :scope) :cwd)) "defaultServiceTier" tier))
+  (tier-moved rt id (models/clamp-service-tier model preference) (models/clamp-service-tier model tier))
+  nil)
+
 (defn cycle-model
   "session.cycle_model (see above)."
   [rt id direction]
@@ -115,8 +141,10 @@
     (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
     (settings/set-default-model-and-provider m (string (model :provider)) (model :id))
     (announce rt id s)
+    (def tier (models/clamp-service-tier model (s :service-tier)))
+    (tier-moved rt id (models/clamp-service-tier running (s :service-tier)) tier)
     {:model {:provider (string (model :provider)) :id (model :id)} :thinkingLevel level
-     :isScoped (not (empty? scoped))}))
+     :serviceTier (or tier "auto") :isScoped (not (empty? scoped))}))
 
 (defn model-catalog
   "session.model_catalog (see above)."
@@ -180,6 +208,7 @@
 (def methods
   "The switch methods."
   @{"session.cycle_model" (fn [rt conn p] (cycle-model rt (need p :id) (p :direction)))
+    "session.set_service_tier" (fn [rt conn p] (set-service-tier rt (need p :id) (p :serviceTier)))
     "session.set_scoped_models"
     (fn [rt conn p]
       (put (entry-of rt (need p :id)) :scoped-models (switches/scoped-models (need p :scopedModels)))

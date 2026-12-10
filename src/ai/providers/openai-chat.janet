@@ -107,6 +107,9 @@
                                (if (= (model :provider) :openai) "max_completion_tokens" "max_tokens")))
          n))
   (when-let [t (request :temperature)] (put body :temperature t))
+  # OpenAI and OpenRouter take a top-level service tier; other gateways may refuse the field.
+  (when-let [tier (and (index-of (model :provider) [:openai :openrouter]) (request :service-tier))]
+    (put body :service_tier tier))
   (when (and (model :reasoning) (request :thinking) (not= (request :thinking) :off)
              (not= false (get-in model [:compat :supportsReasoningEffort])))
     (put body :reasoning_effort (case (request :thinking) :minimal "low" :xhigh "high" :max "high"

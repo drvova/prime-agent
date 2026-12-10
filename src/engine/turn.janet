@@ -344,7 +344,9 @@
           (set stop :context-unreducible))
         (do
       (def turn (try (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
-                                                     :thinking (s :thinking-level)})
+                                                     :thinking (s :thinking-level)
+                                                     # The session's tier preference, as its model takes it.
+                                                     :service-tier (models/clamp-service-tier (target :model) (s :service-tier))})
                   ([err fib]
                     # A failed request leaves its error as the turn's
                     # assistant row (an abort leaves none).

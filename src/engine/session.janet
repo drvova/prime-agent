@@ -88,7 +88,7 @@
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
-           :script (opts :script) :usage @{:input 0 :output 0}
+           :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)
            :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)

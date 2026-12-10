@@ -138,6 +138,32 @@
   [m usage]
   ((turn/cost m usage) :total))
 
+(def service-tiers "The service tiers a session may ask for (pa-types' ServiceTier)." ["auto" "default" "flex" "scale" "priority"])
+
+(defn supports-service-tier
+  ```Whether model `m`'s provider takes `tier` (pa-types'
+  supports_service_tier): "default" everywhere; OpenRouter's Completions
+  flex and priority; OpenAI's (and Codex's) Responses auto and scale, and
+  priority on the eligible ids, flex too on OpenAI's own.```
+  [m tier]
+  (def [provider api id] [(string (m :provider)) (m :api) (m :id)])
+  (def eligible (or (index-of id ["gpt-5.4" "gpt-5.5" "gpt-5.6" "gpt-6-astra"]) (string/has-prefix? "gpt-5.6-" id)))
+  (def openai-responses (and (= provider "openai") (= api "openai-responses")))
+  (cond
+    (= tier "default") true
+    (and (= provider "openrouter") (= api "openai-completions")) (truthy? (index-of tier ["flex" "priority"]))
+    (not (or openai-responses (and (= provider "openai-codex") (= api "openai-codex-responses")))) false
+    (index-of tier ["auto" "scale"]) true
+    (= tier "priority") (truthy? eligible)
+    (and (= tier "flex") eligible openai-responses)))
+
+(defn clamp-service-tier
+  "`tier` when model `m` takes it, else \"default\"; nil (no preference) stays nil."
+  [m tier]
+  (cond (nil? tier) nil
+        (and m (supports-service-tier m tier)) tier
+        "default"))
+
 (defn refresh
   ```Fetch a catalog (a JSON array of model entries) from `url` and add or
   update its models. Returns how many it holds. Runs off every user-facing
