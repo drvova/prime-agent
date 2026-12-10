@@ -254,7 +254,8 @@ that closes it. Sizes are the Rust non-test lines it covers.
   or WebP header; a thinned result keeps a preview of its informative
   lines (`src/spill_preview.janet`, preview.rs without the learned noise
   shapes: anchors, failure lines by severity, rare tokens, gap markers and
-  the tail with repeated runs folded). Tests:
+  the tail with repeated runs folded; past 2 MiB the plain head and tail
+  cut, and each text's preview kept while it lives). Tests:
   `test/test-spill-preview.janet` (Rust's fixtures, exact outputs, a
   seeded property test), additions to `test-engine-{images,digest,thinning}`.
 - Remains: cache warming; the Rust wire's
@@ -450,7 +451,8 @@ Status (branch `port/w5-state`):
   keeps only the newest harness digest, and a compaction's digest snapshot
   rides its summary until a later digest; an interrupted `eval` call whose
   cell only calls `fs-read`/`fs-grep`/`fs-find` with literal arguments is
-  run again through the session's call policy (`revival/read-only-rerun`,
+  run again where an untrusted turn's read would be admitted, under the
+  session's reach (pa-runtime's host; `revival/read-only-rerun`,
   `[rerun]`, outcome `rerun`); the attach's image elision sizes JPEG, GIF
   and WebP as PNG. The deliberate stop's continuation prompt queued at the
   front was already W9's (`runtime/shutdown`).
