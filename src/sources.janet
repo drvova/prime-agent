@@ -129,9 +129,12 @@
   input.```
   [name route token emit &named port body-limit hmac-secret]
   (unless (or token hmac-secret) (errorf "webhook %v: needs a token, an HMAC secret, or both" name))
+  # The signature is compared as the bytes its hex decodes to (either case,
+  # as pa-sources' hex::decode reads it); text that is not hex fails.
+  (def hex-grammar (peg/compile ~(* "sha256=" (any (/ (<- (2 (range "09" "af" "AF"))) ,|(scan-number $ 16))) -1)))
   (defn signed? [req]
-    (same-text? (get-in req [:headers "x-signature-256"] "")
-                (string "sha256=" (string/join (map |(string/format "%02x" $) (oauth/hmac-sha256 hmac-secret (string (or (req :body) ""))))))))
+    (when-let [given (peg/match hex-grammar (get-in req [:headers "x-signature-256"] ""))]
+      (same-text? (string/from-bytes ;given) (oauth/hmac-sha256 hmac-secret (string (or (req :body) ""))))))
   (def server
     (http/serve "127.0.0.1" (or port 0)
                 (fn [req]

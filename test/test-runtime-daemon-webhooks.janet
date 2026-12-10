@@ -7,6 +7,7 @@
 (import ../src/std/http :as http)
 (import ../src/auth :as auth)
 (import ../src/ai/oauth :as oauth)
+(import ../src/sources :as sources)
 
 (defn post [url authorization body]
   ((http/request "POST" url {:headers (merge {"Content-Type" "application/json"}
@@ -67,6 +68,20 @@
     (is= 401 (signed-post "sha256=00"))
     (is= 202 (signed-post signature))
     (wait-for |(find |(= ($ :text) "read") (call "session.messages" {:id sid})) "the delivery's turn to end")))
+
+(deftest a-signature-is-compared-as-the-bytes-its-hex-decodes-to
+  # pa-sources decodes the header's hex, so either case signs the body.
+  (def got (ev/chan 4))
+  (def body `{"ref":"main"}`)
+  (def w (sources/start-webhook "gh" "/gh" nil |(ev/give got ($ :body)) :hmac-secret "k3y"))
+  (defer ((w :stop))
+    (def hex (string/join (map |(string/format "%02X" $) (oauth/hmac-sha256 "k3y" body))))
+    (defn post-signed [sig]
+      ((http/request "POST" (string "http://127.0.0.1:" (w :port) "/gh")
+                     {:headers {"X-Signature-256" sig} :body body :timeout 10}) :status))
+    (is= [202 401 401] [(post-signed (string "sha256=" hex)) (post-signed (string "sha256=" hex "0"))
+                        (post-signed (string "sha256=" (string/slice hex 0 -3) "zz"))])
+    (is= body (ev/take got))))
 
 (deftest hmac-sha256-matches-rfc-4231
   # RFC 4231 test case 2.
