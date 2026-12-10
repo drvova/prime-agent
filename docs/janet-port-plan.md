@@ -537,13 +537,21 @@ Status (branch `port/w5-state`):
   `[rerun]`, outcome `rerun`); the attach's image elision sizes JPEG, GIF
   and WebP as PNG. The deliberate stop's continuation prompt queued at the
   front was already W9's (`runtime/shutdown`).
-- Remains. The reuse ledger file a session open
-  imports can win over a newer `reuse:` partition the boot imports later;
-  the event-bus
-  partition into the Janet event registry; a session's own harness store
-  and Scheme skills (no Janet form); hosted-session lease owners;
-  `session.navigate_tree`/`fork {entryId}`/`transcript.page`/saved-shape
-  `sessions.list` on the wire (W9/W11 wire them to these functions).
+- Done (branch `port/r8-runtime`): agent.db's `reuse:` partition replaces
+  a ledger a session's open imported from the file first
+  (`reuse/import-ledger :over-file`); the Rust event bus partition
+  (`event_sources`, `subscriptions`) joins the Janet event registry, its
+  sources started in the running daemon (`events/import-rust-bus`, kept
+  with a reason: a glob watch, a relative watch of an unknown owner, a
+  worker's subscription, one whose source is missing); a lease owned by a
+  session a Rust daemon hosts (pid at `0x40000000` and above) is held while
+  its host lives (`lease/owner-alive?`); `sessions.list {shape: "saved"}`
+  pages and streams the catalog on `runtime/session_list/<stream>`
+  (`runtime/saved_list`); `session.navigate_tree`, `session.fork_entry`,
+  `session.fork {entryId}` and `transcript.page` were already on the wire.
+- Remains: a session's own harness store and Scheme skills (no Janet form);
+  the saved list's spawn-ledger merge, `deletedDescendantUsage` and
+  `persistentShells`.
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -830,8 +838,13 @@ Status (branch `port/w6-mcp`):
     (`port/core-rest`): `fs-read` of a tracked skill's file counts a use
     and `fs-write` of `skills/<name>/SKILL.md` records it, through the
     file tools' `fs.read`/`fs.write` host notices (`:on-notice`).
-  - The stopped-on-purpose no-wake rule, subagent heartbeats, the CLI
-    `schedule` commands (W11).
+  - Subagent heartbeats: a child's `event-define :kind "heartbeat"` is
+    answered through its parent's host calls and binds to the parent (the
+    Janet children are family sessions, not runtime sessions a fire can
+    prompt); the CLI `schedule` commands (W11). Done (branch
+    `port/r8-runtime`): the stopped-on-purpose no-wake rule
+    (`schedules/stop-on-purpose`, `session.stop` cancels the session's
+    jobs and heartbeats; a daemon's own stop keeps them).
   - Not ported by design: the Rust per-session artifact partitions and the
     cross-process lock-directory tests (the daemon is the agent store's one
     writer).
@@ -969,15 +982,41 @@ Done (branch `port/w9-rest`):
   that printed nothing; it now says which. Left open until it recurs.
 
 Remains:
-- `runtime_daemon_e2e` scenarios not ported: the inbound goldens, the
-  replacements' golden (`replace.rs`) and a fork rebinding the session's
-  scheduled jobs, side questions' golden stream, a daemon killed outright
-  (only a deliberate stop is exercised in process), a spawned child's
-  deletion freeing its name (there is no delete of a child here).
-- Stuck-cell detection (a cell still on the engine after the grace) and
-  `runId`/`transient` on the user bash events.
-- A revived session runs its queued steers ahead of the continuation
-  prompt (Rust queues the continuation at the front).
+- `runtime_daemon_e2e` scenarios not ported: the inbound goldens over a
+  daemon connection, the replacements' golden stream (`replace.rs`; the
+  fork's job rebinding is ported), side questions' golden stream.
+- Stuck-cell detection on a session's stop (only an abort probes the
+  kernel; a stop of a session whose kernel thread is blocked waits on it),
+  and `runId`/`transient` on the user bash events.
+
+Done (branch `port/r8-runtime`):
+- Stuck cells: an abort sends the kernel its interrupt without waiting
+  (`worker/kernel-interrupt`); a kernel thread that has not taken it within
+  the grace (20 s; a launch env's `PRIME_AGENT_STUCK_CELL_GRACE_MS`) is
+  abandoned (`worker/kernel-abandon`: its waiting calls fail, it closes once
+  it runs again), the crash recorded as kind `stuck`, and the session
+  rebuilt as a crash's is. The test seam `(test-block fifo)` blocks the
+  kernel thread in one call no interrupt reaches.
+- The test seams in a test build only: a Janet test build is the sources
+  run by `janet` from a checkout; the release binary (csrc/standalone.c)
+  binds `:prime-agent-standalone` in the root environment, and
+  `worker/test-build` is false there, so a kernel opens no seam whatever
+  `PRIME_AGENT_TEST_SEAMS` says.
+- A revived session's continuation is queued at the front, ahead of its
+  steers (`lanes` place a `:continuation` task first).
+- The tier preference is a `service_tier_change` transcript row, so a
+  reopen or rebuild keeps it over the settings default.
+- Reopening a given-up session goes through `stop-session`'s teardown.
+- `X-Signature-256` is compared as the bytes its hex decodes to (either
+  case; an odd or non-hex digest is refused).
+- A spawned child's deletion frees its name: `agent-cancel delete: #t`
+  (family `agent.delete`), `session.delete_child` (`{deleted}`, `{deleted
+  false reason "running"}` for a running child), its ledger row dropped
+  and its display status `deleted`.
+- e2e: a turn a killed (SIGKILL) kept daemon was running is continued by
+  the restarted daemon (`test-runtime-daemon-keeper`); a session replaced
+  by a fork keeps its scheduled jobs and they fire in it
+  (`test-cron-runtime`).
 
 Review fixes (branch `port/w9-rest-review`): `session.compact` on a
 parked lane is refused at once (queue.rs's "queue is parked: resume it
@@ -992,7 +1031,7 @@ reopening a given-up session skips the stop path's side-run, interaction
 and telemetry teardown; `X-Signature-256` is compared as lowercase hex
 (Rust decodes the hex); `PRIME_AGENT_TEST_SEAMS` opens `(test-crash)` in
 any build (Janet has no debug build); the stopped-on-purpose no-wake rule
-(schedules.rs) is still W8's.
+(schedules.rs) is still W8's. (All closed on `port/r8-runtime`, above.)
 
 Review fixes (branch `port/w9-runtime-review`): a background job an
 untrusted turn spawned keeps that turn's trust after it ends (each cell
@@ -1005,9 +1044,8 @@ has Rust's type `webhook_secret` (it was `webhook`); keeper.rs's
 never-signalled scenario is ported (`shutdown --force` leaves a pid the
 lease names without a start identity alone). Still open from keeper.rs: a
 daemon stopped while it boots, one that dies at every start given up on
-over the wire, and a wedged lock holder reaped by the next daemon. A
-revived session runs its queued steers ahead of the continuation prompt
-(Rust queues the continuation at the front).
+over the wire, and a wedged lock holder reaped by the next daemon. (The
+continuation's place ahead of the steers is closed on `port/r8-runtime`.)
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
