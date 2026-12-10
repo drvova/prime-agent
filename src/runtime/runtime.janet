@@ -154,7 +154,8 @@
     (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id)
                             :kept-nowhere (or (opts :kept-nowhere) (rt :kept-nowhere))
                             # A daemon launched with PRIME_AGENT_TEST_SEAMS gives its kernels
-                            # the fault-injection seams (worker's `test-crash`).
+                            # the fault-injection seams (worker's `test-crash`), in a test
+                            # build only (worker/test-build).
                             :kernel-extra (if (get (rt :launch-env) "PRIME_AGENT_TEST_SEAMS")
                                             (merge (get opts :kernel-extra {}) {:test-seams true})
                                             (opts :kernel-extra))

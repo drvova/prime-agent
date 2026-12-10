@@ -23,6 +23,14 @@
 
 (def- src-dir (string/slice here 0 (- (length here) (length "/kernel/worker.janet"))))
 
+(def test-build
+  ```Whether this process is a test build, where a kernel may be opened with
+  the fault-injection seams (Rust keeps them to debug builds): a test build
+  is the sources run by `janet` from a checkout; the release binary
+  (csrc/standalone.c) binds :prime-agent-standalone in the root environment
+  every module loads under, and opens no seam whatever it is asked.```
+  (not (dyn :prime-agent-standalone)))
+
 # ------------------------------------------------------------------
 # Kernel thread side
 
@@ -234,7 +242,8 @@
               :policy (opts :policy) :tool-modules (opts :tool-modules)
               :step-budget (opts :step-budget) :output-store (opts :output-store)
               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
-              :shell (opts :shell) :extra (opts :extra)}
+              :shell (opts :shell)
+              :extra (if test-build (opts :extra) (put (merge (opts :extra)) :test-seams nil))}
              :n)
   (def first-msg (ev/take out-ch))
   (unless (= (first-msg :op) :ready) (errorf "kernel failed to start: %q" first-msg))
@@ -327,7 +336,7 @@
   (if (= (r :status) :ok) (r :tail) (error (r :error))))
 
 (defn kernel-test-crash
-  "Kill the kernel thread (only a kernel opened with {:extra {:test-seams true}})."
+  "Kill the kernel thread (only a test build's kernel opened with {:extra {:test-seams true}})."
   [k]
   (request k {:op :test-crash}))
 

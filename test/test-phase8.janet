@@ -53,6 +53,17 @@
     (is (string/find "unknown symbol x" (get-in (last (filter |(= ($ :role) :tool) ((e :session) :messages))) [:text])))
     (is (find |(= ($ :text) session/kernel-reset-notice) ((e :session) :messages)))))
 
+(deftest the-release-binary-opens-no-test-seam
+  # The release binary binds :prime-agent-standalone in the root environment
+  # (csrc/standalone.c); the worker loaded under it is not a test build.
+  (put root-env :prime-agent-standalone true)
+  (def released (defer (put root-env :prime-agent-standalone nil)
+                  (dofile (string (os/cwd) "/src/kernel/worker.janet"))))
+  (is= false ((released 'test-build) :value))
+  (def k (((released 'open-kernel) :value) {:scope (types/make-scope :cwd tmp) :extra {:test-seams true}}))
+  (defer ((get-in released ['close-kernel :value]) k)
+    (is= "compile error: unknown symbol test-crash" ((((released 'kernel-eval) :value) k "(test-crash)") :error))))
+
 # ------------------------------------------------------------------
 # Retries
 
