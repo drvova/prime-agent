@@ -11,6 +11,9 @@
 # go in steps of a tenth of the limit, so the cache breaks at the oldest kept
 # image once per step's worth of new images rather than on every one.
 
+(import ../attach :as attach)
+(import ../ai/oauth :as oauth)
+
 (def- mb 1000000)
 (def- mib (* 1024 1024))
 
@@ -83,3 +86,56 @@
                               :text (string/join [;(if (empty? (get m :text "")) [] [(m :text)]) ;notes] "\n")})))))
             messages)
        (count |(not= $ :sent) fates)])))
+
+# ------------------------------------------------------------------
+# What an image costs a request (pa-ai `image_tokens`)
+
+(def flat-image-tokens "An image's tokens when no request's provider sizes it." 1200)
+(def unsized-image-tokens "An image's tokens when its provider's formula or its pixel size is unknown." 1600)
+
+(defn image-tokens
+  ```The tokens one `width` x `height` image costs a request over `api`, by
+  each provider's documented formula: Anthropic and Bedrock fit the long
+  edge into 1568 and charge a token per 750 pixels (at most 1,150,000);
+  OpenAI's Responses fit 2048, then the short side into 768, at 85 plus 170
+  per 512-pixel tile; Gemini 258 within 384 x 384, else 258 per 768-pixel
+  tile; Mistral fits 1024 at a token per 16-pixel patch plus one per row;
+  anything else unsized-image-tokens.```
+  [api width height]
+  (def [w h] [(max 1 width) (max 1 height)])
+  (defn fit [w h edge]
+    (def long (max w h))
+    (if (<= long edge) [w h] [(max 1 (div (* w edge) long)) (max 1 (div (* h edge) long))]))
+  (defn ceil-div [a b] (div (+ a b -1) b))
+  (case api
+    "anthropic-messages" (let [[w h] (fit w h 1568)] (ceil-div (min (* w h) 1150000) 750))
+    "bedrock-converse-stream" (let [[w h] (fit w h 1568)] (ceil-div (min (* w h) 1150000) 750))
+    "google-generative-ai" (if (and (<= w 384) (<= h 384)) 258 (* 258 (ceil-div w 768) (ceil-div h 768)))
+    "google-vertex" (if (and (<= w 384) (<= h 384)) 258 (* 258 (ceil-div w 768) (ceil-div h 768)))
+    "mistral-conversations" (let [[w h] (fit w h 1024) rows (ceil-div h 16)] (+ (* (ceil-div w 16) rows) rows))
+    (if (index-of api ["openai-responses" "azure-openai-responses" "openai-codex-responses"])
+      (let [[w h] (fit w h 2048)
+            short (min w h)
+            [w h] (if (> short 768) [(div (* w 768) short) (div (* h 768) short)] [w h])]
+        (+ 85 (* 170 (ceil-div w 512) (ceil-div h 512))))
+      unsized-image-tokens)))
+
+(defn tokens
+  ```The tokens the images of `messages` add to a request over `api`: each
+  one the request carries by its provider's formula (its pixel size read from
+  its header, in its first 64 KiB), each it leaves out as its placeholder's
+  text. Without an api every image counts flat-image-tokens.```
+  [messages api &opt max-in-context]
+  (def images (seq [m :in messages img :in (get m :images [])] img))
+  (if (nil? api)
+    (* flat-image-tokens (length images))
+    (let [l (limits api max-in-context)
+          fates (plan l (map |(length (get $ :data "")) images))]
+      (sum (map (fn [img fate]
+                  (if (= fate :sent)
+                    (let [data (get img :data "")
+                          bytes (oauth/base64url-decode (string/trim (string/slice data 0 (min (length data) 87384))))
+                          info (when bytes (attach/image-info bytes))]
+                      (if info (image-tokens api (info :width) (info :height)) unsized-image-tokens))
+                    (math/ceil (/ (length (placeholder l fate)) 4))))
+                images fates)))))

@@ -155,7 +155,10 @@
   "[tokens window max-output] of the session's live context."
   [s]
   (def model (models/find-model (s :model-id)))
-  [(compaction/estimate-tokens (s :messages) (s :system)) (get model :context 0)
+  # The images the request view keeps, as its provider sizes them.
+  [(compaction/estimate-tokens (s :messages) (s :system)
+                               :request {:api (get model :api) :max-in-context (s :images-max-in-context)})
+   (get model :context 0)
    (min (get model :max-output 32000) 32000)])
 
 (defn- drop-background
@@ -350,7 +353,7 @@
       (def msg (struct ;(kvs (turn :message)) :usage (turn :usage) :model (s :model-id)))
       (array/push (s :messages) msg)
       (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
-      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))
+      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s (target :model))))
       (if (empty? (msg :calls))
         (if budget-note
           (push-context budget-note "goal_context")
