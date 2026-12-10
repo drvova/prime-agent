@@ -17,6 +17,7 @@
 (import ./self_update :as self-update)
 (import ./reuse_command :as reuse-command)
 (import ./config_command :as config-command)
+(import ./incident :as incident)
 (import ../std/natives :as natives)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
@@ -262,13 +263,11 @@
                   (session-store/export-html (slice rest 1) dir cwd env))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
       "reuse" (reuse-command/run rest dir cwd env)
-      # The Rust release's timeline reads the old supervisor's logs, which
-      # this daemon does not write; see the plan's W11 remains.
-      "incident" (report/fail "incident is not supported by this build: its daemon writes no logs/agent.jsonl to reconstruct a timeline from")
+      "incident" (incident/run rest dir (math/floor (* 1000 (os/clock :realtime))) env)
       "config" (config-command/run rest dir cwd (get env "HOME" "")
                                    (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
                                      (fn [name] (get-in t [(symbol name) :value]))))
       # Only the release binary (csrc/standalone.c) is an installed one.
-      "update" (self-update/run rest :env env
+      "update" (self-update/run rest :env env :agent-dir dir
                                 :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))
   [:done code])

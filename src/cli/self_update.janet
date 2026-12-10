@@ -31,6 +31,8 @@
 (import ../lease :as lease)
 (import ./registry :as registry)
 (import ./report :as report)
+(import ../runtime/daemon :as daemon)
+(import ../runtime/keeper :as keeper)
 
 (def default-base-url
   "The official download base (install.sh's DOWNLOAD_BASE_URL_DEFAULT)."
@@ -325,6 +327,29 @@
   (repoint root "prime-agent" previous)
   [(get (peg/match ~(* (<- (to ,(string "-" (platform) "-")))) (m 0)) 0) (string root "/bin/" current)])
 
+(def interactive-env
+  ```Set on the update a window's /update runs (src/tui/update_command.janet):
+  an update with nothing to install then exits 75, "not attempted".```
+  "PRIME_AGENT_INTERACTIVE_SELF_UPDATE")
+
+(defn- restart-daemon
+  ```Restart agent dir `dir`'s daemon onto the new build: its stop is
+  announced as an update's restart (system/closing {:reason "update"}), so
+  its windows wait for the successor and reattach
+  (src/tui/reconnect.janet), and the successor is started from `launcher`
+  (the path this update replaced the build behind) as a kept launch.
+  False when no daemon answers there.```
+  [dir launcher env]
+  (when-let [c (try (daemon/connect dir) ([_] nil))]
+    (defer ((c :close))
+      ((c :call) "daemon.shutdown" {:reason "update" :estSeconds 10}))
+    (def deadline (+ (os/clock :monotonic) 30))
+    (while (and (os/stat (string dir "/daemon.port")) (< (os/clock :monotonic) deadline))
+      (ev/sleep 0.05))
+    (os/spawn [launcher "--mode" "daemon" "--agent-dir" dir] :pde (merge env {keeper/keeper-env "1"}))
+    (print "Restarted the background service on the new build; open windows reattach to it.")
+    true))
+
 (defn- stop-daemon
   "Ask the replaced version's daemon to stop, with that version's own command."
   [exe]
@@ -394,12 +419,17 @@
 
 (defn run
   ```Run `prime-agent update` with `args`. `executable` is the release binary
-  this process runs from (nil for a checkout); `env` the launch environment.
+  this process runs from (nil for a checkout); `env` the launch environment;
+  `agent-dir` the agent dir whose daemon a new build restarts (the replaced
+  version's own `shutdown --force` stops it when none answers there).
   Returns the exit code.```
-  [args &named env executable]
+  [args &named env executable agent-dir]
   (def [ok opts] (protect (parse-options args)))
   (unless ok (break (report/fail opts "Run \"prime-agent help update\" for usage.")))
   (def inst (when executable (installation executable)))
+  (defn switch-daemon [replaced]
+    (unless (and agent-dir (restart-daemon agent-dir executable (or env {})))
+      (stop-daemon replaced)))
   (def [done code]
     (protect
       (cond
@@ -409,7 +439,7 @@
         (opts :rollback)
         (let [[version replaced] (if (= :installer (inst :kind)) (rollback-installer inst) (rollback-managed inst))]
           (print "Rolled back to " version " — restart prime-agent to run it")
-          (stop-daemon replaced)
+          (switch-daemon replaced)
           0)
         (opts :archive)
         (let [path (opts :archive)
@@ -421,18 +451,19 @@
           (def version (string/triml (m 0) "v"))
           (def replaced (publish-installer inst (stage-archive (real path) (string (inst :prefix) "/share") version) version))
           (print "Installed " version " — restart prime-agent to run it")
-          (stop-daemon replaced)
+          (switch-daemon replaced)
           0)
         (let [[base] (base-urls env)
               latest (latest-release base env)
               row (find |(= (platform) ($ "platform")) (latest :rows))]
           (cond
             (and (not (opts :force)) (not (newer? (latest :version) registry/version)))
-            (do (print "Already up to date (" registry/version ").") 0)
+            (do (print "Already up to date (" registry/version ").")
+              (if (= "1" (get env interactive-env)) 75 0))
             (nil? row)
             (report/fail (string (latest :version) " is the latest release, but no build of it is published for " (platform) "."))
             (let [replaced (install-version inst env (latest :version) (row "sha256"))]
               (print "Updated to " (latest :version) " — restart prime-agent to run the new build")
-              (stop-daemon replaced)
+              (switch-daemon replaced)
               0))))))
   (if done code (report/fail code)))

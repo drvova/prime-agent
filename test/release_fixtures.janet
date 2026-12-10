@@ -42,7 +42,8 @@
 (defn fake-archive
   ```A stand-in release archive in `dir`: prime-agent-<version>-<platform>.tar.gz
   whose prime-agent is a script answering `--version` with `reports` (default
-  `version`) and recording a `shutdown` call in <dir>/shutdowns. Returns its path.```
+  `version`) and recording a `shutdown` call in <dir>/shutdowns and a
+  daemon start (`--mode ...`) in <dir>/daemons. Returns its path.```
   [dir version &opt reports]
   (def payload (string dir "/payload-" version))
   (os/mkdir payload)
@@ -51,6 +52,7 @@
                 "case \"$1\" in\n"
                 "  --version) echo " (or reports version) " ;;\n"
                 "  shutdown) echo " version " >> " dir "/shutdowns ;;\n"
+                "  --mode) echo " version " \"$@\" >> " dir "/daemons ;;\n"
                 "esac\n"))
   (os/chmod (string payload "/prime-agent") 8r755)
   (spit (string payload "/package.json") (json/encode {:name "prime-agent" :version version}))

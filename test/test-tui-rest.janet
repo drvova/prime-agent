@@ -41,6 +41,25 @@
   (is= [true nil] [(reconnect/launch? r) (reconnect/launch? r)])
   (is= [false true] [(reconnect/expired? r 700) (reconnect/expired? r 701)]))
 
+(deftest an-announced-stop-is-recovered-by-its-own-rules
+  # A shutdown: 60 s at a fixed 0.1 s poll, never starting a daemon.
+  (def down (reconnect/start 100 5000 :shutdown))
+  (reconnect/back-off down 100.5)
+  (is= [0.1 160 nil] [(down :delay) (down :deadline) (reconnect/launch? down)])
+  # An update: the 10 minutes at the lost connection's pace; its successor is the update's.
+  (def up (reconnect/start 100 5000 :update))
+  (reconnect/back-off up 101)
+  (is= [2 700 nil] [(up :delay) (up :deadline) (reconnect/launch? up)])
+  (is= @[["The Prime Agent daemon shut down while this window was attached. The session transcript remains saved; restart Prime Agent and reopen it from Agents View." "daemon_closed"]
+         ["could not reconnect to the daemon within 10 minutes — the update finished but this window is detached. Run `prime-agent attach` to resume." "update_reconnect_failed"]
+         [reconnect/expiry-note reconnect/expiry-reason]]
+       (map reconnect/expiry [down up (reconnect/start 100 5000)]))
+  (is= [["Prime Agent is updating — restarting the daemon (about 7s). main, 0123abcd will resume automatically." :text]
+        ["the daemon is restarting for an update (about 7s) — reconnecting…" :text]]
+       (reconnect/update-notes {:estSeconds 7 :sessions [{:sessionId "s1" :name "main"} {:sessionId "0123abcd" :name ""}]}))
+  (is= "Prime Agent is updating — restarting the daemon (about 1s). Your session will resume automatically."
+       (first (first (reconnect/update-notes {:estSeconds 0})))))
+
 (deftest the-reconnect-banner-is-version-honest
   (is= @[["Daemon reconnected" :text]
          ["Daemon restarted (v1.2.3) - reconnected" :text]

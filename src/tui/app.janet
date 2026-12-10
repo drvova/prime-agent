@@ -55,6 +55,7 @@
 (import ./history_search)
 (import ./autonomous_command)
 (import ./traces_command)
+(import ./update_command)
 
 (defn make
   ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
@@ -285,10 +286,12 @@
   app)
 
 (defn lose-connection
-  ```The daemon's connection ended unannounced: the window keeps its chat
-  and editor and waits for a reattach; what is submitted meanwhile runs
-  once reattached.```
-  [app]
+  ```The daemon's connection ended (unannounced, or announced by a stop or
+  an update's restart): the window keeps its chat and editor and waits for
+  a reattach; what is submitted meanwhile runs once reattached. `row` is
+  the [text role] the chat shows for it (the lost connection's by
+  default).```
+  [app &opt row]
   (put app :connected false)
   (put app :reconnecting true)
   (put app :running false)
@@ -296,7 +299,7 @@
   # A question still open is shown again by the reattach's answer.
   (put app :question nil)
   (screens/close-named app "question")
-  (chat/notice (app :chat) reconnect/lost-note :warning)
+  (chat/notice (app :chat) ;(or row [reconnect/lost-note :warning]))
   app)
 
 (defn reattach

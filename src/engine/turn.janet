@@ -2,6 +2,7 @@
 # requests and `eval` cells in alternation until the model answers without
 # code, calls `end-turn`, or the step limit is reached.
 
+(import ../types :as types)
 (import ../ai/models :as models)
 (import ../auth :as auth)
 (import ../ai/providers :as providers)
@@ -133,8 +134,16 @@
                     ((s :on-event) {:type :model-request :usage (r :usage) :cost spent
                                     :seconds (- (os/clock :monotonic) requested)})
                     r)
-               (retry/failure-of (string r)) {:stop :error :error (string r) :failure (retry/failure-of (string r))
-                                              :partial (string partial) :partial-calls partial-calls}
+               (retry/failure-of (string r))
+               (let [failure (retry/failure-of (string r))]
+                 # pa-ai's `record_stream_failure` line: the incident
+                 # timeline's provider failures (src/incident/classify.janet).
+                 (types/scope-log (s :scope) :error "provider stream failure"
+                                  {:component "ai.provider" :provider (string (get-in target [:model :provider]))
+                                   :model (s :model-id) :kind (failure :kind) :status (failure :status)
+                                   :message (string r)})
+                 {:stop :error :error (string r) :failure failure
+                  :partial (string partial) :partial-calls partial-calls})
                (error r)))
            (s :on-event)
            |(abortable-wait s $)

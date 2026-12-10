@@ -34,6 +34,7 @@
 
 (import ../std/json :as json)
 (import ../kernel/processes :as processes)
+(import ../agent_log :as agent-log)
 
 (def keeper-env "Set on a daemon launch to make that process the keeper of its daemon." "PRIME_AGENT_DAEMON_KEEPER")
 (def death-env "The death a daemon is started after (one JSON record)." "PRIME_AGENT_DAEMON_DEATH")
@@ -136,6 +137,13 @@
                  :consecutive (verdict :consecutive) :outcome (if (verdict :give-up) "gave_up" "restarted")
                  :gaveUp (truthy? (verdict :give-up))}]
         (with [f (file/open deaths-path :a)] (file/write f (json/encode-string rec) "\n"))
+        # The incident timeline's line for it (src/incident/classify.janet).
+        (agent-log/append dir "error" "coding-agent.daemon-supervisor"
+                          (string "Daemon pid " pid " "
+                                  (if (rec :signal) (string "was killed by signal " (rec :signal)) (string "exited with code " code))
+                                  (if (verdict :give-up)
+                                    (string "; giving up after " (verdict :consecutive) " deaths in a row")
+                                    (string "; restarting (death " (verdict :consecutive) "/" (pol :give-up-after) " in a row)"))))
         (set consecutive (verdict :consecutive))
         (set pending rec)
         (if (verdict :give-up)

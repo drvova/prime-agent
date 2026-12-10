@@ -75,6 +75,9 @@
 (import ./tui/attention :as attention)
 (import ./tui/screens :as screens)
 (import ./tui/reconnect :as reconnect)
+(import ./tui/incident_notices :as incident-notices)
+(import ./tui/update_command :as update-command)
+(import ./agent_log :as agent-log)
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
@@ -154,9 +157,9 @@
              (when (= status :error) (ev/give inbox [:task-failed (fiber/last-value f)]))))
          nil (ev/chan 1))
   (var client nil)
-  # Whether the daemon announced its stop (`system/closing`): then the
-  # connection's end is the window's, not a death to recover from.
-  (var announced false)
+  # The daemon's announced stop (`system/closing`'s data), if any: the
+  # connection's end then follows its rules (src/tui/reconnect.janet).
+  (var announced nil)
   (defn follow
     "Hand connection `c`'s events to the run loop until it ends."
     [c]
@@ -198,23 +201,31 @@
                      (ev/give inbox [:notice row]))
                    (follow c))))))
          nil tasks)
-  # A connection that ended unannounced (src/tui/reconnect.janet): the
-  # daemon is polled for at the recovery's pace, started once if the first
-  # attempt finds none, and the session reattached on the new connection.
-  (defn recover []
+  # A connection that ended (src/tui/reconnect.janet; `kind` :lost, or
+  # :shutdown or :update when announced): the daemon is polled for at the
+  # recovery's pace, started once if a lost connection's first attempt finds
+  # none, and the session reattached on the new connection.
+  (defn recover [kind]
     (def sid (a :sid))
-    (def r (reconnect/start (os/clock :monotonic) (os/time)))
+    (def r (reconnect/start (os/clock :monotonic) (os/time) kind))
     (ev/go (fn []
              (forever
                (ev/sleep (max 0 (- (r :next) (os/clock :monotonic))))
-               (when (reconnect/expired? r (os/clock :monotonic)) (ev/give inbox [:reconnect-expired]) (break))
+               (when (reconnect/expired? r (os/clock :monotonic)) (ev/give inbox [:reconnect-expired (reconnect/expiry r)]) (break))
                (def [ok c] (protect ((info :reconnect))))
                (if ok
                  (let [[ok2 snap] (protect (do ((c :call) "session.open" {:id sid :env (info :env)})
                                                 ((c :call) "subscribe" {:topic (string "agent/" sid "/stream")})
                                                 ((c :call) "session.snapshot" {:id sid :shape "attach"})))]
-                   (if ok2
-                     (do (ev/give inbox [:reattached c sid snap (r :lost-at)]) (follow c) (break))
+                   (cond
+                     ok2 (do (ev/give inbox [:reattached c sid snap (r :lost-at)]) (follow c) (break))
+                     # An update's reattach that fails detaches the window.
+                     (= kind :update)
+                     (do ((c :close))
+                       (ev/give inbox [:reconnect-expired [(string "reattach after the update failed: " snap
+                                                                   " — run `prime-agent attach` to resume")
+                                                           "update_reattach_failed"]])
+                       (break))
                      (do ((c :close))
                        (ev/give inbox [:notice [(string "reattach failed: " snap " — retrying…") :warning]])
                        (reconnect/back-off r (os/clock :monotonic)))))
@@ -233,6 +244,26 @@
              (unless bytes (ev/give inbox [:eof]) (break))
              (ev/give inbox [:keys (keys/decode d bytes)])))
          nil tasks)
+  # The daemon log's incident notice (src/tui/incident_notices.janet): read
+  # and classified on a thread of its own every 30 s, after the first paint.
+  (when-let [dir (info :agent-dir)]
+    (put a :incident (incident-notices/make-state))
+    (ev/go (fn []
+             (forever
+               (def ch (ev/thread-chan 1))
+               (def state (a :incident))
+               # The thread's function closes over nothing of this one: its
+               # arguments come as the thread's value (a closure would carry
+               # this frame's fibers, which cannot cross threads).
+               (ev/thread (fn [[ch state path]]
+                            (ev/give ch (protect (incident-notices/refresh state path (math/floor (* 1000 (os/clock :realtime))))
+                                                 state)))
+                          [ch state (agent-log/path dir)])
+               (def [ok r] (ev/take ch))
+               (ev/give inbox (if ok [:incident r] [:notice [(string "incident notices stopped: " r) :warning]]))
+               (unless ok (break))
+               (ev/sleep incident-notices/poll-seconds)))
+           nil tasks))
   # A second's tick while a question counts down: its frame changes with the clock.
   (ev/go (fn [] (forever (ev/sleep 1) (when (get-in a [:question :timeout]) (ev/give inbox [:tick])))) nil tasks)
   # Resizes.
@@ -308,6 +339,13 @@
                (ev/thread (fn [] (ev/give ch (autocomplete/file-index cwd))))
                (ev/give inbox [:file-index (ev/take ch)]))
              nil tasks)
+      # /update's run (src/tui/update_command.janet), off the paint path.
+      [:self-update]
+      (if-let [command (info :update-command)]
+        (ev/go (fn [] (ev/give inbox [:update-done (protect (update-command/run command (or (info :env) {})))]))
+               nil tasks)
+        (do (put a :update-running nil)
+          (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
@@ -315,7 +353,11 @@
   (defn handle [msg]
     (match msg
       [:keys ks] (each k ks (app/key a k))
-      [:event e] (do (when (= (e :event) "system/closing") (set announced true))
+      [:event e] (do (when (= (e :event) "system/closing")
+                       (set announced (or (e :data) {}))
+                       # An update says so as it is announced.
+                       (when (= "update" (announced :reason))
+                         (show (first (reconnect/update-notes (announced :payload))))))
                    (app/stream-event a e))
       [:reply tag ok r] (app/reply a tag ok r)
       [:aborted] (put a :running false)
@@ -337,20 +379,34 @@
       [:task-failed err] (do (set failure err) (set quit "daemon_closed"))
       [:closed c]
       (when (= c client)
-        (if (or announced (nil? (info :reconnect)) (nil? (a :sid)))
+        (if (or (nil? (info :reconnect)) (nil? (a :sid)))
           (do (set failure notices/shutdown-text) (set quit "daemon_closed"))
-          (do ((c :close))
+          (let [kind (cond (nil? announced) :lost (= "update" (announced :reason)) :update :shutdown)]
+            ((c :close))
             (set client nil)
-            (app/lose-connection a)
-            (recover))))
+            (app/lose-connection a (case kind
+                                     :update (last (reconnect/update-notes (announced :payload)))
+                                     :shutdown [reconnect/shutdown-note :warning]
+                                     [reconnect/lost-note :warning]))
+            (set announced nil)
+            (recover kind))))
       [:reattached c sid snap lost-at]
       (do (set client c)
         (app/reattach a sid snap (c :welcome) platform/version lost-at (os/time)))
-      [:reconnect-expired] (do (set failure reconnect/expiry-note) (set quit reconnect/expiry-reason))
+      [:reconnect-expired [note reason]] (do (set failure note) (set quit reason))
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
       [:tick] nil
-      [:file-index entries] (app/file-index a entries))
+      [:file-index entries] (app/file-index a entries)
+      [:update-done [ok r]] (do (put a :update-running nil)
+                              (show (if ok (update-command/outcome r) [(string "could not start the update: " r) :error])))
+      # A refreshed notice state: the dismissals made meanwhile hold.
+      [:incident state]
+      (let [horizons (get-in a [:incident :horizons])]
+        (put state :horizons horizons)
+        (when (and (state :notice) (incident-notices/dismissed? (state :notice) horizons))
+          (put state :notice nil))
+        (put a :incident state)))
     (each e (app/take-effects a) (perform e)))
   (defer (do (write leave-modes) (when raw? ((tty-lib "restore") 0)))
     (while (not quit)

@@ -25,8 +25,22 @@
 (import ./keeper :as keeper)
 (import ../telemetry :as tm)
 (import ../telemetry/platform :as platform)
+(import ../agent_log :as agent-log)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
+
+(defn- closing-of
+  ```The `system/closing` data a `daemon.shutdown` with `params` announces:
+  {:reason "shutdown"}, or for an update's restart ({"reason":"update"})
+  {:reason "update" :payload {:resume true :updateId :estSeconds
+  :sessions}}, the old `daemon_closing` update payload a window reads to
+  wait for the successor (src/tui/reconnect.janet).```
+  [params]
+  (if (= "update" (get params :reason))
+    {:reason "update"
+     :payload {:resume true :updateId (get params :updateId "") :estSeconds (get params :estSeconds 10)
+               :sessions (get params :sessions [])}}
+    {:reason "shutdown"}))
 
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
@@ -36,9 +50,17 @@
   this daemon after a death (src/runtime/keeper.janet).```
   [dir &named port launch-env]
   (unless (os/stat dir) (os/mkdir dir))
+  # The daemon's lines in <dir>/logs/agent.jsonl, as the old supervisor
+  # wrote them: what `prime-agent incident` and the window's incident
+  # notices read (src/incident/).
+  (defn note [level msg]
+    (agent-log/append dir level "coding-agent.daemon-supervisor" msg {:socketPath (string dir "/daemon.port")}))
   (def lease (try (lease/acquire dir (string dir "/daemon") "daemon")
-               ([err] (errorf "a runtime daemon is already running on %s: %s" dir err))))
+               ([err]
+                 (note "warn" (string "Daemon supervisor startup failed: lock file is already being held (" err ")"))
+                 (errorf "a runtime daemon is already running on %s: %s" dir err))))
   (def rt (runtime/make-runtime dir :launch-env launch-env))
+  (put rt :note note)
   # A store mostly of overwritten keys and trimmed bus events is rewritten
   # once at boot, before anything is served.
   (when (> ((rt :store) :records) (+ 1000 (* 2 (log/live-records (rt :store)))))
@@ -64,7 +86,7 @@
         (rpc/serve-lines rt next-line send
                          (fn [conn req]
                            (when (= (req :method) "daemon.shutdown")
-                             (ev/go (fn [] (ev/sleep 0.05) ((d :stop))))
+                             (ev/go (fn [] (ev/sleep 0.05) ((d :stop) (closing-of (req :params)))))
                              {:id (req :id) :result true}))
                          (get-in hello [:params :name] "client")))
       (send {:id nil :error "unauthorized"}))
@@ -78,6 +100,7 @@
   (os/chmod token-path 8r600)
   (spit token-path secret)
   (spit (string dir "/daemon.port") (string (d :port)))
+  (note "info" (string "Prime Agent daemon supervisor " platform/version " listening on 127.0.0.1:" (d :port)))
   (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
   # Scheduled jobs run before revival, so a revived session's jobs are served.
   (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
@@ -97,7 +120,8 @@
                                           ([err] {:error (string err)}))))
                         nil (ev/chan 1)))
   (put d :stop
-       (fn []
+       (fn [&opt closing]
+         (def closing (or closing {:reason "shutdown"}))
          (unless (d :stopping)
            (put d :stopping true)
            # :finished once everything is let go: the process may end then.
@@ -105,11 +129,12 @@
              # A deliberate stop: the keeper restarts nothing, even should
              # the stop end in a kill.
              (keeper/record-stop-intent dir)
+             (note "info" (string "Daemon stopping (" (closing :reason) "); closing " (length (rt :sessions)) " active session(s)"))
              (unless (index-of (fiber/status (d :import)) [:dead :error])
                (ev/cancel (d :import) "daemon stopping"))
              # Every client hears the stop, then its connection ends.
              (each [stream send] (pairs conns)
-               (send {:event "system/closing" :sub "system/closing" :seq 0 :data {:reason "shutdown"}})
+               (send {:event "system/closing" :sub "system/closing" :seq 0 :data closing})
                (try (ev/close stream) ([_] nil)))
              (:close server)
              (schedules/stop (d :schedules))

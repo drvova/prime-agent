@@ -183,6 +183,8 @@
                   # A connection the daemon's death ended: polled for, and a
                   # daemon started once when none comes back (src/tui/reconnect.janet).
                   :reconnect (fn [] (daemon/connect dir))
+                  # /update runs this program's `update` (src/tui/update_command.janet).
+                  :update-command [;(launch-command) "update"]
                   # A daemon whose keeper still owns the dir is its keeper's to restart.
                   :ensure-daemon (fn [] (unless (os/stat (string dir "/" keeper/owner-file)) (ensure-daemon dir env)))
                   # A bare --resume (and `agents`) opens the sessions picker.

@@ -1195,13 +1195,10 @@ module under `src/tui/` where it is new:
   `test/test-picker-commands.janet` (`session.label`) and
   `test/test-tui-goldens.janet`.
 
-Remains (W10): an announced stop (`system/closing`, a deliberate
-shutdown or an update) still leaves the window at once, where pa-tui waits
-up to 60 s for the successor; a session revived by the restarted daemon has
+Remains (W10): a session revived by the restarted daemon has
 no faux script (W9: the script is not kept), so the reconnect test sends a
 `!` command rather than a prompt; the `@` index reads no `.gitignore` and
-lists no image attachments; the update notices, the first-run login flow,
-incident notices from the daemon's log, the half-block and sixel image
+lists no image attachments; the first-run login flow, the half-block and sixel image
 fallbacks, the terminal's pixel cell size, click targets inside a picker, a
 clipboard helper program beside OSC 52, and the keybinding ids of screens not
 yet ported. Pickers: a forked session of a faux launch has no script (the
@@ -1271,10 +1268,7 @@ while dragging past its edge.
   owner's process by its start identity) and removes its files; `list`'s
   clients column counts the connections attached to the session; `status`
   shows the daemon's version (from its welcome).
-- Remains: `incident` is refused by name (the Rust classifier,
-  `pa_types::incident` and `pa-cli/src/incident/`, reconstructs a timeline
-  from the old supervisor's `logs/agent.jsonl` messages; the Janet daemon
-  writes no such log, so a port needs the daemon's log first); the flags
+- Remains: the flags
   `--daemon-socket`, `--credential`, `--models`, `--session-dir`,
   `--theme`, `--no-themes` are accepted by the parser and refused by name
   with what to use instead; `--no-session` in the interactive TUI (print
@@ -1486,7 +1480,7 @@ Remains:
   steps of `install-rust.sh`; the old `prime-agent-rust` layout's
   migration; `--source`; `--archive` for a managed root; the opaque
   build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK`
-  knobs; the TUI's `/update`.
+  knobs.
 - Open bug seen once in a full `make janet-test` run and not reproduced
   since (40 parallel print runs, CPU load): a one-turn print run exited 0
   without printing its answer (`print-run` prints nothing when the settled
@@ -1514,6 +1508,47 @@ Verifiers that still stand between the port and retiring `crates/`:
    faux providers only).
 9. A Janet release candidate published to the channel and run as the
    daily driver.
+
+### port/incident: the daemon's log and what reads it
+
+Ported (pa_types::incident, pa-cli `incident/`, pa-tui `incident_notices.rs`,
+`interactive/reconnect.rs`, the `/update` of `session_ui/`):
+
+- `src/agent_log.janet`: `<agent dir>/logs/agent.jsonl` as the Rust build
+  writes it (one JSON record a line, reserved `ts`/`level`/`component`/
+  `msg`/`pid`, 0600, rotated to `agent.jsonl.old` past 20 MiB). The daemon
+  writes its start, a start the lease refuses, every failed command, its
+  stop, a session's crash, recovery and give-up, and provider stream
+  failures (`ai.provider`, with kind and status); the keeper writes each
+  daemon death. Its messages are the old supervisor's shapes, plus the
+  Janet daemon's own session and death lines, which the classifier reads.
+- `src/incident/`: the classifier (entries, events, the cross-component
+  duplicate drop, stalls, bursts and gaps) and the timeline report;
+  `src/cli/incident.janet` replaces the refusal (options, window, the
+  per-daemon log fallback). Tests: `test/test-incident.janet`.
+- The agents view's incident notice (`src/tui/incident_notices.janet`:
+  rotation-safe incremental read, dismissal horizons, read on a thread every
+  30 s); Esc dismisses it.
+- The announced stop: `system/closing` carries the reason, an update's with
+  the old `daemon_closing` payload; the window waits 60 s at a 0.1 s poll for
+  a daemon after a shutdown and 10 minutes after an update's restart, then
+  reattaches. `prime-agent update` stops the agent dir's daemon as an
+  update's restart and starts the new build's. `/update` confirms, runs the
+  update as a child and lands its outcome as a row. Tests:
+  `test/test-tui-incident-notices.janet`, `test/test-tui-incident-tmux.janet`.
+
+Review (port/incident-review): a daemon session's provider failure is now
+tested end to end (faux 429 to an `ai.provider` line the classifier reads);
+`/update`'s run closed none of its /dev/null and pipe descriptors (three
+leaked per run; fixed, with a test counting them).
+
+Remains (port/incident): no test drives a real session crash through to
+its `Session <id> crashed` line (no seam crashes a kernel on demand); the request-timing records (`PI_REQUEST_TIMING`)
+of `RequestTimingLog`; the old supervisor's worker lines (the Janet daemon has
+no worker processes, so those classes appear only in an earlier release's
+log); an update restart's session list in its closing payload (the window
+says "Your session"); `/update`'s Homebrew refusal; every repeated daemon start
+in the window reads as "daemon restarted for update", as in the Rust rule.
 
 ## Rough sequencing
 

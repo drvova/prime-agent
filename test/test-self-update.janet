@@ -7,6 +7,7 @@
 (import ./release_fixtures :as rf)
 (import ../src/cli/self_update :as self-update)
 (import ../src/cli/registry :as registry)
+(import ../src/runtime/daemon :as daemon)
 
 (defn- update [exe channel & args]
   (def out @"")
@@ -59,7 +60,39 @@
   (def older (rf/channel "0.0.1" releases))
   (defer (:close (older :server))
     (is= {:code 0 :out (string "Already up to date (" registry/version ").\n") :err ""} (update exe older))
+    # A window's /update hears "nothing to install" as not attempted (75).
+    (is= 75 (with-dyns [*out* @""]
+              (self-update/run [] :executable exe
+                               :env {"PRIME_AGENT_DOWNLOAD_BASE_URL" (older :base) "PRIME_AGENT_ALLOW_HTTP" "1"
+                                     self-update/interactive-env "1"})))
     (is= "99.0.0" (version-of exe))))
+
+(deftest an-update-restarts-the-agent-dirs-daemon-as-an-update-onto-the-new-build
+  (def home (rf/tmpdir "update-daemon"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
+  (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
+  (def agent (string home "/agent"))
+  (def d (daemon/start agent))
+  (def watcher (daemon/connect agent))
+  (def c (rf/channel "99.0.0" releases))
+  (defer (:close (c :server))
+    (def out @"")
+    (is= 0 (with-dyns [*out* out]
+             (self-update/run [] :executable exe :agent-dir agent
+                              :env {"PRIME_AGENT_DOWNLOAD_BASE_URL" (c :base) "PRIME_AGENT_ALLOW_HTTP" "1"})))
+    (is (string/find "Restarted the background service on the new build" out) out))
+  # The window's daemon announced an update's restart, then stopped.
+  (var closing nil)
+  (ev/with-deadline 20
+    (while (def f (ev/take (watcher :events))) (when (= (f :event) "system/closing") (set closing (f :data)))))
+  (is= "update" (closing :reason))
+  (ev/with-deadline 20 (while (not (d :finished)) (ev/sleep 0.01)))
+  # The successor is the new build's, a kept launch on the same agent dir; the
+  # replaced version was not asked to stop anything.
+  (def daemons (string home "/daemons"))
+  (ev/with-deadline 20 (while (not (os/stat daemons)) (ev/sleep 0.01)))
+  (is= (string "99.0.0 --mode daemon --agent-dir " agent "\n") (string (slurp daemons)))
+  (is= nil (os/stat (string home "/shutdowns"))))
 
 (deftest a-download-the-channel-does-not-vouch-for-is-refused-and-the-install-kept
   (def home (rf/tmpdir "update-refused"))
