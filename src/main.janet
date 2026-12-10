@@ -188,6 +188,7 @@
                   # A bare --resume (and `agents`) opens the sessions picker.
                   :open-screen (when (p :resume-bare) "sessions")
                   :theme (settings/get-setting conf "theme")
+                  :enable-skill-commands (settings/get-setting conf "enableSkillCommands")
                   :telemetry (tm/build-client dir env "interactive")
                   :terminal (tabseq [k :in [:showImages :fullscreenMouse :notifyOnTurnEnd :showTerminalProgress]]
                               k (settings/get-setting conf (string "terminal." k)))

@@ -191,6 +191,18 @@
   (is= [:splash :user :notice :assistant] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
   (is= ["copied" "now in s2" "after more"] (tuple/slice (map |($ :text) (array/slice (get-in a [:chat :entries]) 1)))))
 
+(deftest skill-commands-complete-only-while-enable-skill-commands-is-on
+  (defn labels [info]
+    (def a (app/make info))
+    (app/reply a :commands true {:commands [{:name "skill:go" :source "skill"} {:name "summarize" :source "prompt"}]})
+    (press a "/" "s")
+    (map |($ :label) (get-in a [:complete :items] [])))
+  (def on (labels {:cwd tmp :model "faux" :env {}}))
+  (def off (labels {:cwd tmp :model "faux" :env {} :enable-skill-commands false}))
+  (is= [true true false true]
+       [(truthy? (index-of "/skill:go" on)) (truthy? (index-of "/summarize" on))
+        (truthy? (index-of "/skill:go" off)) (truthy? (index-of "/summarize" off))]))
+
 (deftest ctrl-c-aborts-a-turn-clears-the-draft-then-exits-on-a-second-press
   (def a (app/make {:cwd tmp :model "faux" :env {}}))
   (app/attach a "s1" {:model "faux" :isStreaming true})
