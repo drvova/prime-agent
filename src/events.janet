@@ -326,6 +326,55 @@
         (log/delete-key (reg :store) (string "events/sub/" (sub :id))))
       {:removed (src :name) :subscriptions-removed (length gone)})))
 
+(defn import-rust-bus
+  ```Bring a Rust event bus's sources and subscriptions (agent.db's
+  `event-bus:` partition: each row's spec is pa-types' EventSourceRecord or
+  EventSubscriptionRecord as JSON) into the registry keys of the agent
+  `store` that hold none, and into the running `registry` when one is given
+  (its timers, watches and webhooks start). A webhook's secret is already
+  where its record names it (auth.json's `webhook:<name>`, the shape both
+  builds write). A watch's relative path is its owner's working directory's.
+  Returns what is left out, each as "<what>: <why>": a watch with a glob or
+  whose owner the store does not hold, a worker subscription (the Janet bus
+  runs no event workers), and a subscription whose source is not here.```
+  [store sources subscriptions &named registry]
+  (def kept @[])
+  (each spec sources
+    (def name (spec :name))
+    (def key (string "events/source/" (string name)))
+    (def watch (spec :watch))
+    (def cwd (get (log/get-key store (string "session/" (spec :ownerSessionId))) :cwd))
+    (def path (when watch (if (string/has-prefix? "/" (watch :path)) (watch :path) (when cwd (string cwd "/" (watch :path))))))
+    (cond
+      (not (and (string? name) (peg/match name-peg name))) (array/push kept (string "source " name ": not a source record"))
+      (log/get-key store key) nil
+      (and watch (watch :glob)) (array/push kept (string "source " name ": a watch with a glob (the Janet watch takes none)"))
+      (and watch (nil? path)) (array/push kept (string "source " name ": a watch of a session this store does not hold"))
+      (let [hook (spec :webhook)
+            rec {:name name :description (get spec :description "") :schema (unless (or (spec :timer) watch hook) (spec :schema))
+                 :owner (spec :ownerSessionId) :defined-at (spec :definedAt) :published-count (get spec :publishedCount 0)
+                 :timer (spec :timer) :schedule (when (spec :timer) (timer-schedule (spec :timer)))
+                 :watch (when watch {:path (watch :path)}) :path path
+                 :webhook (when hook {:path (hook :path) :port (hook :port) :url (hook :url) :auth (hook :auth)
+                                      :body-limit (hook :maxBodyBytes) :secret (secret-entry name)})}]
+        (log/put-key store key rec)
+        (when registry
+          (put (registry :sources) name rec)
+          (start-source registry rec)))))
+  (each spec subscriptions
+    (def key (string "events/sub/" (spec :id)))
+    (cond
+      (log/get-key store key) nil
+      (spec :worker) (array/push kept (string "subscription " (spec :id) ": a worker subscription (the Janet bus runs no event workers)"))
+      (nil? (log/get-key store (string "events/source/" (spec :source))))
+      (array/push kept (string "subscription " (spec :id) ": its source " (spec :source) " is not here"))
+      (let [rec {:id (spec :id) :source (spec :source) :filter (unless (empty? (get spec :filter {})) (spec :filter))
+                 :prompt (spec :prompt) :delivery-mode (get spec :deliveryMode "follow_up") :label (spec :label)
+                 :session (spec :sessionId) :created-at (spec :createdAt) :delivered-count (get spec :deliveredCount 0)}]
+        (log/put-key store key rec)
+        (when registry (put (registry :subs) (rec :id) rec)))))
+  kept)
+
 (defn handle
   ```Serve a kernel's event host call for session `sid` (whose scope is
   `scope`); :unhandled for a call that is not an event call.```

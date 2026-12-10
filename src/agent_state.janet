@@ -21,10 +21,11 @@
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
 #                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
-#   event-bus, context-windows, mcp-catalog
-#                stay in the Rust store: the Janet event registry keeps its
-#                own sources, and the windows and the MCP catalog are caches
-#                that refill
+#   event-bus    its sources and subscriptions, into the Janet event
+#                registry (events/import-rust-bus: what it cannot run is
+#                reported as kept)
+#   context-windows, mcp-catalog
+#                stay in the Rust store: caches that refill
 #
 # Each partition or file is marked by name once it came in (or was kept),
 # so it is never imported twice; the database and the files are left as
@@ -37,6 +38,7 @@
 (import ./transcript :as transcript)
 (import ./agent_db :as agent-db)
 (import ./cron/store :as cron-store)
+(import ./events :as events)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
 
@@ -81,9 +83,10 @@
   store `store` does not have: agent.db's partitions through sqlite3 (found
   on `env`'s PATH), then the files whose partition the database does not
   hold. `cron-store` is the scheduled-jobs store to fill (default: one over
-  `store`). Returns {:imported [names] :kept [[name reason]] :skipped [names]
+  `store`); `registry` the running event registry an event bus's sources
+  and subscriptions join (events/import-rust-bus). Returns {:imported [names] :kept [[name reason]] :skipped [names]
   :failed [[name reason]]}, each name a partition's scope or a file's path.```
-  [store agent-dir &named env cron-store]
+  [store agent-dir &named env cron-store registry]
   (def cron (or cron-store (cron-store/make-store store)))
   (def report @{:imported @[] :kept @[] :skipped @[] :failed @[]})
   (def global-harness (lease/canonical-session-path (string agent-dir "/harness/harness_state.json")))
@@ -124,7 +127,12 @@
                "harness" (harness path (document))
                "reuse" (reuse/import-ledger store (document) :over-file true)
                "crashes" (import-crashes store (map json/decode (part :crashes)))
-               "the Janet build keeps its own (event sources, or a cache that refills)"))))
+               "event-bus" (let [kept (events/import-rust-bus store (map |(json/decode ($ :spec)) (part :sources))
+                                                             (map |(json/decode ($ :spec)) (part :subscriptions))
+                                                             :registry registry)]
+                             (unless (empty? kept)
+                               (array/push (report :kept) [scope (string "not Janet: " (string/join kept "; "))])))
+               "a cache that refills"))))
   # The files whose partition the database does not hold.
   (def files @[[:harness (string agent-dir "/harness/harness_state.json")]
                [:crashes (string agent-dir "/session-crashes.jsonl")]

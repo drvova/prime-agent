@@ -163,19 +163,27 @@
 (def crashes-query "The query that reads every partition's crash records, oldest first."
   "SELECT scope, record FROM crashes ORDER BY seq;")
 
+(def subscriptions-query "The query that reads every partition's subscriptions (an event bus's), in order."
+  "SELECT scope, id, source, spec FROM subscriptions ORDER BY scope, position;")
+
 (defn partitions
   ```The agent state `db` holds by partition: @{scope @{:sources [{:id :kind
-  :spec :claim}] :values @{key text} :crashes [record-text]}}, every
-  partition listed (empty ones too); empty for a database without them.```
+  :spec :claim}] :subscriptions [{:id :source :spec}] :values @{key text}
+  :crashes [record-text]}}, every partition listed (empty ones too); empty
+  for a database without them.```
   [program db]
   (def found @{})
-  (when ((tables program db) "partitions")
+  (def have (tables program db))
+  (when (have "partitions")
     (each row (query program db partitions-query)
-      (put found (row :scope) @{:sources @[] :values @{} :crashes @[]}))
+      (put found (row :scope) @{:sources @[] :subscriptions @[] :values @{} :crashes @[]}))
     (defn part [scope] (or (found scope) (errorf "agent.db: a row of partition %s, which is not listed" scope)))
     (each row (query program db sources-query)
       (array/push ((part (row :scope)) :sources)
                   {:id (row :id) :kind (row :kind) :spec (row :spec) :claim (row :claim)}))
+    (when (have "subscriptions")
+      (each row (query program db subscriptions-query)
+        (array/push ((part (row :scope)) :subscriptions) {:id (row :id) :source (row :source) :spec (row :spec)})))
     (each row (query program db kv-query)
       (put ((part (row :scope)) :values) (row :key) (row :value)))
     (each row (query program db crashes-query)

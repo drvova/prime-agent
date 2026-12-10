@@ -49,6 +49,22 @@
   (def again (events/make-registry store nil (fn [&] true)))
   (is= [@["deploy.done"] 2] [(map |($ :name) (values (again :sources))) (length (again :subs))]))
 
+(deftest a-rust-buss-subscription-joins-the-running-registry
+  # The boot imports agent.db's event bus after the runtime's registry
+  # started: an imported subscription is delivered to at once.
+  (def st (log/open (string tmp "/rust-bus.wal")))
+  (def got @[])
+  (def running (events/make-registry st nil (fn [sid text mode &] (array/push got [sid mode]) true)))
+  (is= @[] (events/import-rust-bus st [{:name "deploys" :description "" :schema {:type "object"} :ownerSessionId "r1"
+                                         :ownerName "r1" :definedAt 1 :publishedCount 0}]
+                                   [{:id "sub-1" :source "deploys" :filter {} :prompt "check" :deliveryMode "steer"
+                                     :sessionId "r2" :cwd "/w" :createdAt 2 :deliveredCount 0}]
+                                   :registry running))
+  (is= 1 ((events/handle running "r1" scope "event.publish" {:source "deploys" :payload {}}) :matched))
+  (ev/with-deadline 5 (while (empty? got) (ev/sleep 0.005)))
+  (is= @[["r2" "steer"]] got)
+  (log/close st))
+
 (deftest names-ownership-and-removal
   (throws (call "a" "event.define" {:name "Bad Name" :schema deploy-schema}) "a source name is 1 to 64 lowercase")
   (throws (call "b" "event.define" {:name "deploy.done" :schema deploy-schema}) "belongs to another session")

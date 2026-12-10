@@ -134,7 +134,8 @@
                 (def report
                   (try (merge (session-files/import-all (rt :store) dir :env (or launch-env {}))
                               {:state (agent-state/import-all (rt :store) dir :env (or launch-env {})
-                                                              :cron-store (get-in d [:schedules :store]))})
+                                                              :cron-store (get-in d [:schedules :store])
+                                                              :registry (rt :events))})
                     ([err] {:error (string err)})))
                 (def state (report :state))
                 (cond

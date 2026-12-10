@@ -31,6 +31,14 @@
                :failures 1 :reapedPrograms 0})
 (def crash-file {:sessionId "s2" :kind "stuck" :message "stuck cell" :location "" :thread "t" :at "2026-10-01T00:00:20.000Z"})
 
+# An event bus as pa-core's store_event_bus_in keeps it (agent_state tests'
+# the_event_bus_imports_its_sources_and_subscriptions), with a worker
+# subscription the Janet bus cannot run.
+(def bus-source {:name "deploys" :description "Finished deploys" :schema {:type "object"} :ownerSessionId "s-owner"
+                 :ownerName "owner" :definedAt 1 :publishedCount 3})
+(def bus-subscription {:id "sub-1" :source "deploys" :filter {} :prompt "Check the deploy" :deliveryMode "follow_up"
+                       :sessionId "s-listener" :cwd "/w" :createdAt 2 :deliveredCount 1})
+
 (defn- install
   "An agent dir as a Rust install leaves it once its state moved into agent.db."
   [name]
@@ -44,7 +52,7 @@
   (def jobs-path (string dir "/scheduled-jobs.json"))
   (standin/install
     (string dir "/bin")
-    [[agent-db/tables-query (standin/json-output ["name"] (map tuple ["crashes" "kv" "partitions" "sources" "transcripts"]))]
+    [[agent-db/tables-query (standin/json-output ["name"] (map tuple ["crashes" "kv" "partitions" "sources" "subscriptions" "transcripts"]))]
      [agent-db/partitions-query
       (standin/json-output ["scope"] (map tuple [(string "cron:" jobs-path)
                                                  (string "crashes:" dir "/runtime-daemon/session-crashes.jsonl")
@@ -57,7 +65,12 @@
                            [[(string "cron:" jobs-path) "job-1" "timer" (json/encode-string (job "job-1" "2026-10-02T00:00:00.000Z" "newer"))
                              (json/encode-string {:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z" :scheduledFor "2026-10-02T00:00:00.000Z"})]
                             [(string "cron:" jobs-path) "job-2" "timer" (json/encode-string (job "job-2" "2026-10-02T00:00:00.000Z")) nil]
-                            [(string "event-bus:" dir "/event-bus.json") "bus" "bus" "{}" nil]])]
+                            [(string "event-bus:" dir "/event-bus.json") "deploys" "bus" (json/encode-string bus-source) nil]])]
+     [agent-db/subscriptions-query
+      (standin/json-output ["scope" "id" "source" "spec"]
+                           [[(string "event-bus:" dir "/event-bus.json") "sub-1" "deploys" (json/encode-string bus-subscription)]
+                            [(string "event-bus:" dir "/event-bus.json") "sub-2" "deploys"
+                             (json/encode-string (merge bus-subscription {:id "sub-2" :worker {:brief "triage" :reach "local"}}))]])]
      [agent-db/kv-query
       (standin/json-output ["scope" "key" "value"]
                            [[(string "harness:" dir "/harness/harness_state.json") "document" (json/encode-string harness-doc)]
@@ -77,9 +90,11 @@
   (cron-store/import-state cron {:jobs [(job "job-1" "2026-10-01T00:00:00.000Z" "older")]})
   (def scope |(string $0 ":" dir $1))
   (is= {:imported @[(scope "crashes" "/runtime-daemon/session-crashes.jsonl") (scope "cron" "/scheduled-jobs.json")
+                    (scope "event-bus" "/event-bus.json")
                     (scope "harness" "/harness/harness_state.json") (scope "reuse" "/reuse/ledger.json")
                     (string dir "/session-crashes.jsonl")]
-        :kept @[[(scope "event-bus" "/event-bus.json") "the Janet build keeps its own (event sources, or a cache that refills)"]
+        :kept @[[(scope "event-bus" "/event-bus.json")
+                 "not Janet: subscription sub-2: a worker subscription (the Janet bus runs no event workers)"]
                 [(string dir "/harness/harness_state.json") "not Janet: harness/skill/s1"]
                 [(scope "harness" "/session-artifacts/s1/harness/harness_state.json")
                  "a session's own harness store (the Janet harness is the agent dir's)"]]
@@ -97,6 +112,13 @@
   (is= @[(merge crash-db {:session "s1" :error "boom" :at 1790812810})
         (merge crash-file {:session "s2" :error "stuck cell" :at 1790812820})]
        (map |(merge $) (log/read-stream st "crashes")))
+  # The event bus's source and subscription are the Janet registry's.
+  (is= [{:name "deploys" :description "Finished deploys" :schema {:type "object"} :owner "s-owner" :defined-at 1
+         :published-count 3}
+        {:id "sub-1" :source "deploys" :prompt "Check the deploy" :delivery-mode "follow_up" :session "s-listener"
+         :created-at 2 :delivered-count 1}]
+       [(log/get-key st "events/source/deploys") (log/get-key st "events/sub/sub-1")])
+  (is= nil (log/get-key st "events/sub/sub-2"))
   # Once: everything is marked.
   (def again (agent-state/import-all st dir :env env :cron-store cron))
   (is= [@[] @[] @[]] [(again :imported) (again :kept) (again :failed)])
