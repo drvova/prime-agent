@@ -4,6 +4,9 @@
 # around the cut-off turn's `turn_end`), and the session heals from its
 # transcript while another session runs on; a session that keeps crashing
 # is given up on after the sixth crash in a row and its client is told.
+# With leases.rs: a given-up session's lease went with it and an open makes
+# it a session of its own; a session the next daemon revived is supervised
+# in that daemon's lifetime, and an open answers with it.
 # The crashes use the test seam a daemon launched with
 # PRIME_AGENT_TEST_SEAMS gives its kernels: a cell's `(test-crash)`.
 (use ./harness)
@@ -79,7 +82,43 @@
     (is= ["session_failed" 6] (last (fault-frames c |(= "session_failed" (stream-type $)))))
     # Given up on: its next input fails at once, naming why.
     (def after (settled call (publish call sid "anyone?")))
-    (is= ["failed" true] [(after :status) (truthy? (string/find "failed after repeated crashes" (after :error)))])))
+    (is= ["failed" true] [(after :status) (truthy? (string/find "failed after repeated crashes" (after :error)))])
+    # leases.rs: its lease went with it, and an open makes it a session of
+    # its own again.
+    (call "session.open" {:id sid :script [{:text "reopened"}]})
+    (def again (settled call (publish call sid "back?")))
+    (is= ["done" "reopened"] [(again :status) (get-in again [:result :text])])))
+
+(deftest a-revived-session-stays-supervised-and-an-open-answers-with-it
+  (def dir (fresh-dir "revived"))
+  (def work (fresh-dir "revived-work"))
+  (def sid
+    (let [d (daemon/start dir)
+          c (daemon/connect dir)
+          call (c :call)]
+      (def sid (create call work [{:code hold} {:text "continued"} {:code crash-cell} {:text "healed"}]))
+      (call "subscribe" {:topic (string "agent/" sid "/stream")})
+      (publish call sid "run the cell")
+      (frames-until c |(= "call" (stream-type $)))
+      (call "daemon.shutdown" {})
+      (wait-for |(d :stopped) "the daemon to stop")
+      ((c :close))
+      sid))
+  # The next daemon revives the session (its continuation answered); an
+  # open answers with that session, and a crash there is the first of the
+  # lifetime this daemon watches.
+  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1"}))
+  (put (d :runtime) :crash-backoff 0.01)
+  (defer ((d :stop))
+    (def c (daemon/connect dir))
+    (def call (c :call))
+    (call "subscribe" {:topic (string "agent/" sid "/*") :since {:after 0}})
+    (frames-until c |(= "continued" (get-in $ [:data :result :text])))
+    (is= {:id sid} (call "session.open" {:id sid}))
+    (is= "failed" ((settled call (publish call sid "crash now")) :status))
+    (is= ["session_recovered" 1] (last (fault-frames c |(= "session_recovered" (stream-type $)))))
+    (is= ["done" "healed"] (let [t (settled call (publish call sid "again"))] [(t :status) (get-in t [:result :text])]))
+    ((c :close))))
 
 (remove-root)
 (report)

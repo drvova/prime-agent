@@ -109,7 +109,12 @@
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
   :env (the client's launch environment) :script (faux turns) :create.```
   [rt id opts]
-  (when (get-in rt [:sessions id]) (break (get-in rt [:sessions id])))
+  # A session given up on after repeated crashes is closed (its lease went
+  # with it); an open makes it a session of its own again.
+  (when-let [e (get-in rt [:sessions id])]
+    (unless (e :failed) (break e))
+    (lanes/stop (e :lane))
+    (put-in rt [:sessions id] nil))
   # Opens of one session overlap (a client's, a revival's, a scheduled job's
   # wake): a later one waits for the open under way, then answers what it
   # opened (or tries again after its failure), so the lease is taken once.
