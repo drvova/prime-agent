@@ -1482,7 +1482,13 @@ Ported (pa_types::incident, pa-cli `incident/`, pa-tui `incident_notices.rs`,
   update as a child and lands its outcome as a row. Tests:
   `test/test-tui-incident-notices.janet`, `test/test-tui-incident-tmux.janet`.
 
-Remains (port/incident): the request-timing records (`PI_REQUEST_TIMING`)
+Review (port/incident-review): a daemon session's provider failure is now
+tested end to end (faux 429 to an `ai.provider` line the classifier reads);
+`/update`'s run closed none of its /dev/null and pipe descriptors (three
+leaked per run; fixed, with a test counting them).
+
+Remains (port/incident): no test drives a real session crash through to
+its `Session <id> crashed` line (no seam crashes a kernel on demand); the request-timing records (`PI_REQUEST_TIMING`)
 of `RequestTimingLog`; the old supervisor's worker lines (the Janet daemon has
 no worker processes, so those classes appear only in an earlier release's
 log); an update restart's session list in its closing payload (the window
