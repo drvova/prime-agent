@@ -7,6 +7,7 @@
 (import ../src/log :as log)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/rpc :as rpc)
+(import ../src/runtime/bus :as bus)
 (import ../src/runtime/schedules :as schedules)
 (import ../src/cron/store :as store)
 (import ../src/std/json :as json)
@@ -137,6 +138,23 @@
     (is= {:cancelled false :files {:restored 2 :removed [] :conflicts ["c.txt"]}}
          (call "session.navigate_tree" {:id sid :targetId u2 :restoreFiles true :filesOnly true}))
     (is= [(summary :id) "v2"] [((call "session.tree" {:id sid}) :leaf) (string (slurp (file "a.txt")))])))
+
+(deftest a-move-whose-summary-fails-leaves-the-lane-running
+  (def dir (fresh-dir "summary-fails"))
+  (def rt (runtime/make-runtime dir))
+  (def conn (rpc/make-conn (fn [_] nil)))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    # The second turn waits on a question; nothing is left in the script for the summary.
+    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:code "(ask \"Go?\")"}]}) :id))
+    (prompt call rt sid "first")
+    (rpc/dispatch rt conn {:id 1 :method "session.attach" :params {:id sid :userQuestions true}})
+    (def sub (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (call "session.prompt" {:id sid :text "second"})
+    (ev/with-deadline 10 (while (not= "question_open" (get-in (ev/take (sub :chan)) [:data :type]))))
+    (def a1 (get-in (call "session.tree" {:id sid}) [:nodes 1 :id]))
+    (throws (call "session.navigate_tree" {:id sid :targetId a1 :summarize true}) "faux script is exhausted")
+    (is= false ((runtime/queue-view rt sid) :parked))))
 
 (deftest a-fork-at-an-entry-replaces-the-session-under-its-id
   (def dir (fresh-dir "fork-entry"))

@@ -107,28 +107,29 @@
   (def files-only (and (p :restoreFiles) (p :filesOnly)))
   (def running (truthy? (get-in entry [:lane :running])))
   (when running (runtime/abort rt id))
-  (session/save-new-messages (rt :store) s)
-  (def r (if (or files-only (= target (s :leaf)))
-           {:cancelled false}
-           (let [point (session/navigate (rt :store) s target :summarize (p :summarize)
-                                         :custom (p :customInstructions))]
-             {:cancelled false :editorText (point :text)
-              :summaryEntry (when (point :summary) (point :leaf))})))
-  # The files go back once the conversation moved: to the workspace as the
-  # target's turn found it (a re-entered prompt) or settled it, else as the
-  # nearest recorded entry before it.
-  (def files
-    (when (p :restoreFiles)
-      (if-let [dir (s :checkpoints)]
-        (try
-          (let [rows (session/transcript-rows (rt :store) id)
-                path (reverse (map |($ :id) (transcript/branch rows target)))]
-            (when-let [w (checkpoints/rewind dir (s :scope) id path)]
-              {:restored (w :restored) :removed (w :removed) :conflicts (w :kept)}))
-          ([err] {:error (string err)}))
-        {:error "workspace checkpoints are off for this session (the checkpoints setting)"})))
-  (when running (runtime/resume rt id))
-  (if files (struct ;(kvs r) :files files) r))
+  # The lane resumes however the move ends (a summary's model call can fail).
+  (defer (when running (runtime/resume rt id))
+    (session/save-new-messages (rt :store) s)
+    (def r (if (or files-only (= target (s :leaf)))
+             {:cancelled false}
+             (let [point (session/navigate (rt :store) s target :summarize (p :summarize)
+                                           :custom (p :customInstructions))]
+               {:cancelled false :editorText (point :text)
+                :summaryEntry (when (point :summary) (point :leaf))})))
+    # The files go back once the conversation moved: to the workspace as the
+    # target's turn found it (a re-entered prompt) or settled it, else as the
+    # nearest recorded entry before it.
+    (def files
+      (when (p :restoreFiles)
+        (if-let [dir (s :checkpoints)]
+          (try
+            (let [rows (session/transcript-rows (rt :store) id)
+                  path (reverse (map |($ :id) (transcript/branch rows target)))]
+              (when-let [w (checkpoints/rewind dir (s :scope) id path)]
+                {:restored (w :restored) :removed (w :removed) :conflicts (w :kept)}))
+            ([err] {:error (string err)}))
+          {:error "workspace checkpoints are off for this session (the checkpoints setting)"})))
+    (if files (struct ;(kvs r) :files files) r)))
 
 (defn fork-entry
   "session.fork_entry (see above)."
