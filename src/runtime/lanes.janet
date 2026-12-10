@@ -65,9 +65,14 @@
 (defn- queue-changed [lane] ((lane :on-queue) (view lane)))
 
 (defn- place [lane task]
+  # A continuation (the daemon's own, of a turn a stop or a death cut off)
+  # goes ahead of everything, steers included (behind earlier ones); a
+  # steer ahead of every queued prompt.
   (def q (lane :queue))
-  (if (= (task :kind) "steer")
-    (array/insert q (or (find-index |(not= ($ :kind) "steer") q) (length q)) task)
+  (cond
+    (task :continuation) (array/insert q (or (find-index |(not ($ :continuation)) q) (length q)) task)
+    (= (task :kind) "steer")
+    (array/insert q (or (find-index |(not (or ($ :continuation) (= ($ :kind) "steer"))) q) (length q)) task)
     (array/push q task)))
 
 (defn submit

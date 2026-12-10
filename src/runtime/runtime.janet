@@ -534,7 +534,7 @@
           (def next-id (types/new-id "task"))
           (log/put-key (rt :store) (string "task/" next-id)
                        {:id next-id :session id :kind "prompt" :text continuation-prompt :status "queued"
-                        :attempts 0 :at 0 :trust (task :trust) :source "daemon"})))))
+                        :attempts 0 :at 0 :trust (task :trust) :source "daemon" :continuation true})))))
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
   (bus/close-all (rt :bus))

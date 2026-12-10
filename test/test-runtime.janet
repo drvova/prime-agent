@@ -52,6 +52,17 @@
   (is= ["x" "y"] (tuple/slice (map |($ :id) (lanes/pending st "s9"))))
   (lanes/stop lane))
 
+(deftest a-continuation-goes-ahead-of-the-steers
+  # A revived session's continuation (Rust queues it at the front) runs
+  # before the steers its lane holds; a later steer queues behind it.
+  (def st (log/open (string tmp "/continuation.wal")))
+  (def lane (lanes/make-lane st "s1" (fn [_] :ok)))
+  (lanes/submit lane "prompt" "p")
+  (lanes/submit lane "steer" "s1")
+  (lanes/submit lane "prompt" "continue" :continuation true)
+  (lanes/submit lane "steer" "s2")
+  (is= ["continue" "s1" "s2" "p"] (tuple/slice (map |($ :text) (lane :queue)))))
+
 (deftest the-daemon-serves-authenticated-clients
   (def dir (fresh-dir "d1"))
   (def d (daemon/start dir))
