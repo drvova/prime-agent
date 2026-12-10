@@ -6,6 +6,7 @@
 (import ../ai/models :as models)
 (import ../auth :as auth)
 (import ../ai/providers :as providers)
+(import ../ai/billing :as billing)
 (import ../kernel/worker :as worker)
 (import ../compaction :as compaction)
 (import ./compaction-carry :as compaction-carry)
@@ -33,7 +34,7 @@
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
   [s]
   (if-let [path (s :auth-file)]
-    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides))
+    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
     (models/target (s :scope) (s :model-id))))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
@@ -303,8 +304,9 @@
   items are open, or while the goal is active, goes on behind a reminder or
   the goal's continuation. While the session's autonomous run is on, each
   settled reply is followed by the driver's continuation until a gate passes
-  or a limit stops it; the stop is the result's :autonomous {:reason :status}.```
-  [s user-text]
+  or a limit stops it; the stop is the result's :autonomous {:reason :status}.
+  `images` ride the user message ({:data :mime}).```
+  [s user-text &opt images]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
   (when-let [state (s :harness-state)]
@@ -316,6 +318,7 @@
   (better/arm s user-text)
   (array/push (s :messages)
               {:role :user
+               :images (unless (empty? (or images [])) images)
                :text (if (<= (length user-text) inline-prompt-bytes)
                        user-text
                        (string "(Your " (length user-text) "-byte message is bound to `prompt`.)\n"
@@ -365,8 +368,16 @@
       (update (s :usage) :input + (get-in turn [:usage :input] 0))
       (update (s :usage) :output + (get-in turn [:usage :output] 0))
       (def budget-note (goals/charge (s :goal) (get turn :usage {}) (models/cost (target :model) (get turn :usage {}))))
-      # The saved transcript keeps each model message's usage and model.
-      (def msg (struct ;(kvs (turn :message)) :usage (turn :usage) :model (s :model-id)))
+      # The saved transcript keeps each model message's usage and model, the
+      # usage stamped with how the call is paid for once the session knows its
+      # agent dir's credentials (unarmed, it stays unclassified).
+      (def billed (when-let [path (s :auth-file)]
+                    (def m (target :model))
+                    (billing/stamp m (target :base)
+                                   (billing/credential-kind (get (auth/load path) (string (m :provider))) (target :key))
+                                   (models/cost m (get turn :usage {})))))
+      (def msg (struct ;(kvs (turn :message)) :model (s :model-id)
+                       :usage (if billed (merge (get turn :usage {}) {:billing billed}) (turn :usage))))
       (array/push (s :messages) msg)
       (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
       ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))

@@ -43,6 +43,7 @@
 (import ./context_view :as context-view)
 (import ./bash_view :as bash-view)
 (import ./agents_view :as agents-view)
+(import ./usage_view :as usage-view)
 (import ./images :as images)
 (import ./attention :as attention)
 (import ./mouse :as mouse)

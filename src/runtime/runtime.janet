@@ -47,8 +47,10 @@
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
   product's, see telemetry/build-client); :store-path (the store's file in
   place of <dir>/agent.wal: a run that keeps no session writes a scratch
-  one). A launch environment with PI_OFFLINE set starts no catalog refresh.```
-  [dir &named telemetry-sinks launch-env execution-mode store-path]
+  one); :kept-nowhere (a --no-session run's runtime: its sessions record no
+  workspace checkpoints). A launch environment with PI_OFFLINE set starts
+  no catalog refresh.```
+  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere]
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
@@ -57,7 +59,7 @@
              url (get (settings/load dir) :catalogUrl)]
     (ev/go (fn [] (try (models/refresh url env) ([_] nil))) nil (ev/chan 1)))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
-            :launch-env env
+            :launch-env env :kept-nowhere kept-nowhere
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   # A print run keeps nothing, so it listens for no webhook (no :dir).
@@ -149,6 +151,7 @@
       (put-in rt [:faux id] script)
       (log/put-key store (string "faux/" id) script))
     (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id)
+                            :kept-nowhere (or (opts :kept-nowhere) (rt :kept-nowhere))
                             # A daemon launched with PRIME_AGENT_TEST_SEAMS gives its kernels
                             # the fault-injection seams (worker's `test-crash`).
                             :kernel-extra (if (get (rt :launch-env) "PRIME_AGENT_TEST_SEAMS")
@@ -194,6 +197,8 @@
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
                  :run-totals (run-metrics/totals)
+                 # The --models scope the session's launch resolved (session.cycle_model's list).
+                 :scoped-models (get-in (session/record store id) [:launch :scoped-models] [])
                  # A rebuild reopens the saved session, never creates it.
                  :opts (put (merge sopts) :create nil)})
     (def runner
@@ -214,7 +219,7 @@
         # Follow-ups batched into this turn (follow-up mode "all"): each is
         # its own user row, the newest the turn's prompt.
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
-        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
+        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted) :images (task :images))))
         (when script (log/put-key store (string "faux/" id) script))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
@@ -265,9 +270,10 @@
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
   task. Options: :trust (:untrusted runs its turn behind the trust gate,
-  its text wrapped as an <untrusted-event>) and :source.```
-  [rt id text &opt kind &named trust source]
-  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source))
+  its text wrapped as an <untrusted-event>), :source and :images (the
+  prompt's attachments, {:data :mime}).```
+  [rt id text &opt kind &named trust source images]
+  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images))
 
 (defn submit-input
   ```An input on agent/<id>/input: stored as a durable event, then queued as a

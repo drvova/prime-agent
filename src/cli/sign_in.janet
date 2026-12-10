@@ -1,11 +1,42 @@
 # `prime-agent login <provider>` and `logout <provider>` (pa-cli
-# `descriptor_login.rs`). The port's one sign-in flow is the Claude
-# subscription's (src/auth.janet `login-anthropic`): the authorization URL
-# is printed, and the browser's redirect or a pasted redirect URL finishes
-# it. Other providers have no sign-in here and are refused naming the
-# provider. `logout` removes a provider's stored credential of any kind.
+# `descriptor_login.rs`). `login` signs in a models.json provider whose
+# `auth` block declares the `oauth` strategy (src/ai/descriptor_oauth.janet):
+# in the browser, or with a device code when the provider has a device
+# endpoint and no browser can open here; the URL or the code is always
+# printed. `login anthropic`, when models.json does not describe it, is the
+# Claude subscription's sign-in (src/auth.janet `login-anthropic`): the
+# authorization URL is printed, and the browser's redirect or a pasted
+# redirect URL finishes it. `logout` removes a provider's stored credential
+# of any kind.
 
 (import ../auth :as auth)
+(import ../types :as types)
+(import ../ai/descriptor_oauth :as descriptor)
+
+(defn- open-in-browser
+  # Fire-and-forget like the Rust opener: the URL is printed beside it, so a
+  # failed launch never fails the sign-in. Only where a browser can reach the
+  # user (a display), so a headless host starts no opener at all.
+  [url env]
+  (when (and (not= :windows (os/which)) (descriptor/can-open-browser? env))
+    (def null (file/open "/dev/null" :rw))
+    (def [ok proc] (protect (os/spawn ["xdg-open" url] :p {:in null :out null :err null})))
+    (when ok (ev/spawn (os/proc-wait proc)))))
+
+(defn- terminal-ui
+  # The terminal as the sign-in's surface: the URL (or the device code) is
+  # always printed, and the browser opens beside it.
+  [env]
+  {:show-url (fn [url]
+               (print "Open this URL to sign in (opening your browser):\n\n  " url "\n")
+               (flush)
+               (open-in-browser url env))
+   :show-device-code (fn [url code]
+                       (print "Open " url " on any device and enter the code:\n\n  " code "\n")
+                       (flush))
+   :progress (fn [text] (print text) (flush))
+   # Ctrl-C ends the command, and the credential write with it.
+   :cancelled? (fn [] false)})
 
 (defn login
   ```Run `login <args>` for agent dir `dir`; `paste` is a channel of lines the
@@ -20,13 +51,19 @@
     (break 2))
   (def path (auth/auth-path dir))
   (def [ok err]
-    (protect
-      (if (= provider "anthropic")
-        (auth/login-anthropic path {:on-auth (fn [url message] (print message "\n" url) (flush))
-                                    :on-progress (fn [text] (print text) (flush))
-                                    :manual paste}
-                              :env env)
-        (errorf "%s has no sign-in in this build; store its API key in %s or its environment variable" provider path))))
+    (if (and (= provider "anthropic") (not (index-of provider (descriptor/oauth-providers dir))))
+      (protect (auth/login-anthropic path {:on-auth (fn [url message] (print message "\n" url) (flush))
+                                           :on-progress (fn [text] (print text) (flush))
+                                           :manual paste}
+                                     :env env))
+      (match ((descriptor/sign-in dir provider (if (= 2 (length args)) :device-code :auto) (terminal-ui env)
+                                  :scope (types/make-scope :cwd (os/cwd) :env env)
+                                  :resolve-config-value auth/resolve-config-value
+                                  :store |(auth/set-credential path provider $))
+               :result)
+        :ok [true nil]
+        :cancelled [false "the sign-in was cancelled"]
+        [:failed reason] [false reason])))
   (if ok
     (do (print "Signed in to " provider ". Credentials saved to " path) 0)
     (do (eprint "Error: could not sign in to " provider ": " err) 1)))

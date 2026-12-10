@@ -69,7 +69,7 @@
       (runtime/open-session rt (need p :id) {:env (get p :env {})
                                              :script (when (p :script) (array ;(p :script)))})
       {:id (p :id)})
-    "session.prompt" (fn [rt conn p] (runtime/prompt rt (need p :id) (need p :text) (p :kind)))
+    "session.prompt" (fn [rt conn p] (runtime/prompt rt (need p :id) (need p :text) (p :kind) :images (p :images)))
     "session.abort" (fn [rt conn p] (runtime/abort rt (need p :id)) true)
     "session.resume" (fn [rt conn p] (runtime/resume rt (need p :id)))
     "session.abort_and_send_queued" (fn [rt conn p] (runtime/abort-and-send-queued rt (need p :id)))

@@ -1,0 +1,169 @@
+# The models.json `oauth` descriptor's sign-in (pa-core
+# tests/descriptor_oauth_auth.rs): the browser flow through the loopback
+# callback and the device-code flow, against a loopback authorization server.
+(use ./harness)
+(import ../src/types :as types)
+(import ../src/auth :as auth)
+(import ../src/ai/oauth :as oauth)
+(import ../src/ai/descriptor_oauth :as descriptor)
+(import ../src/std/http :as http)
+(import ../src/std/json :as json)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-descriptor-oauth-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
+(os/mkdir tmp)
+(var n 0)
+(defn now-ms [] (math/floor (* 1000 (os/time))))
+
+(defn server
+  ```An authorization server answering (handler request earlier) on loopback;
+  records each request as {:path :query :form :at}. Returns [stream url-fn log].```
+  [handler]
+  (def log @[])
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (def target (req :target))
+                       (def qi (string/find "?" target))
+                       (def r {:path (if qi (string/slice target 0 qi) target)
+                               :query (table/to-struct (oauth/query-params (if qi (string/slice target (inc qi)) "")))
+                               :form (table/to-struct (oauth/query-params (string (req :body))))
+                               :at (os/clock :monotonic)})
+                       (def earlier (array/slice log))
+                       (array/push log r)
+                       (handler r earlier))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  [s |(string base $) log])
+
+(defn json-response [status body]
+  {:status status :headers {"Content-Type" "application/json"} :body (json/encode-string body)})
+
+(defn tokens [i]
+  (json-response 200 {:access_token (string "at-" i) :refresh_token (string "rt-" i)
+                      :expires_in 3600 :token_type "Bearer"}))
+
+(defn agent-dir [url]
+  (++ n)
+  (def dir (string tmp "/a" n))
+  (os/mkdir dir)
+  (spit (string dir "/models.json")
+        (json/encode-string
+          {"providers" {"acme" {"baseUrl" (url "/v1") "api" "openai-completions"
+                                "auth" {"strategy" "oauth" "authorizationUrl" (url "/authorize")
+                                        "deviceAuthorizationUrl" (url "/device") "tokenUrl" (url "/token")
+                                        "clientId" "cli" "clientSecret" "cs-literal-1"
+                                        "scopes" ["openid" "offline_access"] "audience" "https://api.acme.test"
+                                        "extraAuthParams" {"prompt" "consent"}
+                                        "redirect" {"path" "/oauth/done"}}
+                                "models" [{"id" "acme-chat"}]}}}))
+  dir)
+
+(defn sign-in [dir flow ui timing]
+  (def path (auth/auth-path dir))
+  (descriptor/sign-in dir "acme" flow ui :timing timing
+                      :scope (types/make-scope :cwd dir :env {})
+                      :resolve-config-value auth/resolve-config-value
+                      :store |(auth/set-credential path "acme" $)))
+
+(defn stored-with-expiry-checked
+  "The stored credential, its expiry replaced by whether it is an hour from `before`."
+  [dir before]
+  (def c ((auth/load (auth/auth-path dir)) "acme"))
+  (merge c {"expires" (<= (+ before 3600000) (c "expires") (+ (now-ms) 3600000))}))
+
+(defn ui-recording [shown &opt on-url]
+  {:show-url (fn [url] (when on-url (ev/spawn (on-url url))))
+   :show-device-code (fn [url code] (array/push shown [url code]))
+   :progress (fn [_])
+   :cancelled? (fn [] false)})
+
+(deftest the-browser-sign-in-exchanges-a-pkce-code-through-the-loopback-callback
+  (var challenge nil)
+  (def [s url log]
+    (server (fn [r _]
+              (case (r :path)
+                "/authorize" (do (set challenge ((r :query) "code_challenge"))
+                               {:status 302 :headers {"Location" (string ((r :query) "redirect_uri") "?code=code-1&state="
+                                                                         (oauth/url-encode ((r :query) "state")))}})
+                "/token" (if (= challenge (oauth/base64url (oauth/sha256 (get (r :form) "code_verifier" ""))))
+                           (tokens 1)
+                           (json-response 400 {:error "invalid_grant"}))
+                (json-response 404 {})))))
+  (defer (:close s)
+    (def dir (agent-dir url))
+    (def statuses @[])
+    # The browser: a forged callback with the wrong state first, then the real redirect.
+    (defn browse [authorize]
+      (def q (oauth/query-params (string/slice authorize (inc (string/find "?" authorize)))))
+      (array/push statuses ((http/request "GET" (string (q "redirect_uri") "?code=forged&state=wrong")) :status))
+      (def r (http/request "GET" authorize))
+      (array/push statuses (r :status))
+      (array/push statuses ((http/request "GET" (get-in r [:headers "location"])) :status)))
+    (def before (now-ms))
+    (is= {:method :browser :result :ok}
+         (sign-in dir :browser (ui-recording @[] browse) {:callback-timeout 20 :poll-unit 1}))
+    (def authorize (find |(= "/authorize" ($ :path)) log))
+    (def redirect-uri ((authorize :query) "redirect_uri"))
+    (is (string/has-prefix? "http://127.0.0.1:" redirect-uri))
+    (is (string/has-suffix? "/oauth/done" redirect-uri))
+    (def state ((authorize :query) "state"))
+    (is= {"response_type" "code" "client_id" "cli" "redirect_uri" redirect-uri "code_challenge" challenge
+          "code_challenge_method" "S256" "state" state "scope" "openid offline_access"
+          "audience" "https://api.acme.test" "prompt" "consent"}
+         (authorize :query))
+    (is= {"grant_type" "authorization_code" "code" "code-1" "redirect_uri" redirect-uri
+          "client_id" "cli" "client_secret" "cs-literal-1"}
+         (table/to-struct (put (merge ((find |(= "/token" ($ :path)) log) :form)) "code_verifier" nil)))
+    (is= @[400 302 200] statuses)
+    (is= @{"type" "oauth" "access" "at-1" "refresh" "rt-1" "expires" true
+           "tokenEndpoint" (url "/token") "clientId" "cli"}
+         (stored-with-expiry-checked dir before))))
+
+(deftest the-device-sign-in-polls-through-pending-and-slow-down
+  (def [s url log]
+    (server (fn [r earlier]
+              (case (r :path)
+                "/device" (json-response 200 {:device_code "dc-1" :user_code "ABCD-EFGH"
+                                              :verification_uri "https://acme.test/activate"
+                                              :interval 1 :expires_in 600})
+                "/token" (case (count |(= "/token" ($ :path)) earlier)
+                           0 (json-response 400 {:error "authorization_pending"})
+                           1 (json-response 400 {:error "slow_down"})
+                           (tokens 1))
+                (json-response 404 {})))))
+  (defer (:close s)
+    (def dir (agent-dir url))
+    (def shown @[])
+    (def unit 0.01)
+    (def before (now-ms))
+    (is= {:method :device-code :result :ok}
+         (sign-in dir :device-code (ui-recording shown) {:callback-timeout 5 :poll-unit unit}))
+    (is= @[["https://acme.test/activate" "ABCD-EFGH"]] shown)
+    (is= {"client_id" "cli" "client_secret" "cs-literal-1" "scope" "openid offline_access"
+          "audience" "https://api.acme.test" "prompt" "consent"}
+         ((find |(= "/device" ($ :path)) log) :form))
+    (def polls (filter |(= "/token" ($ :path)) log))
+    (def grant {"grant_type" "urn:ietf:params:oauth:grant-type:device_code" "device_code" "dc-1"
+                "client_id" "cli" "client_secret" "cs-literal-1"})
+    (is= @[grant grant grant] (map |($ :form) polls))
+    # `slow_down` adds five seconds (here: units) to the one-unit interval.
+    (is (>= (- ((polls 2) :at) ((polls 1) :at)) (* 6 unit)))
+    (is= @{"type" "oauth" "access" "at-1" "refresh" "rt-1" "expires" true
+           "tokenEndpoint" (url "/token") "clientId" "cli"}
+         (stored-with-expiry-checked dir before))))
+
+(deftest a-descriptor-without-the-oauth-strategy-or-with-a-bad-field-is-refused
+  (++ n)
+  (def dir (string tmp "/a" n))
+  (os/mkdir dir)
+  (spit (string dir "/models.json")
+        (json/encode-string {"providers" {"keyed" {"auth" {"strategy" "api-key"}}
+                                          "plain" {"auth" {"strategy" "oauth" "tokenUrl" "http://auth.example.test/token"
+                                                           "authorizationUrl" "https://auth.example.test/a" "clientId" "c"}}}}))
+  (def ui (ui-recording @[]))
+  (is= @[{:method nil :result [:failed "Provider \"keyed\" does not declare the \"oauth\" auth strategy in models.json"]}
+        {:method nil :result [:failed "Provider plain: invalid \"auth\": \"tokenUrl\" must use https (plain http only for loopback hosts)"]}
+        {:method nil :result [:failed "Provider \"none\" has no \"auth\" block in models.json"]}]
+       (map |(descriptor/sign-in dir $ :auto ui :store (fn [_] (error "never stored"))) ["keyed" "plain" "none"]))
+  (is= @[] (descriptor/oauth-providers dir)))
+
+(os/execute ["rm" "-rf" tmp] :p)
+(report)

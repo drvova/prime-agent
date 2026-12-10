@@ -365,7 +365,14 @@
   (is= ["mine" @[[:text "38;5;7"] [:accent "38;2;255;0;0"]]]
        [used2 (sort (filter |(index-of ($ 0) [:text :accent :error]) mine) |(> (string ($ 0)) (string ($1 0))))])
   # An unknown theme falls back to prime.
-  (is= "prime" ((theme/load "nope" dir truecolor) 1)))
+  (is= "prime" ((theme/load "nope" dir truecolor) 1))
+  # A --theme file answers its name; --no-themes leaves the agent dir's out.
+  (def given (string tmp "/given.json"))
+  (spit given `{"name": "given", "colors": {"accent": "#00ff00"}}`)
+  (is= [["prime" "dark" "light" "given"] "given" "prime"]
+       [(theme/available dir :paths [given] :no-discovery true)
+        ((theme/load "given" dir truecolor :paths [given]) 1)
+        ((theme/load "mine" dir truecolor :no-discovery true) 1)]))
 
 (deftest the-settings-theme-row-saves-the-theme-and-repaints-in-it
   (def a (attached))

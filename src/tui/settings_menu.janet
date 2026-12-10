@@ -130,7 +130,8 @@
     (screens/call app "session.settings" {}
                   (fn [app ok r]
                     (if ok
-                      (put s :menu (make (merge r {:availableThemes (theme/available (get-in app [:info :agent-dir]))})))
+                      (put s :menu (make (merge r {:availableThemes (theme/available (get-in app [:info :agent-dir]) :paths (get-in app [:info :theme-paths])
+                                                                                                       :no-discovery (get-in app [:info :no-themes]))})))
                       (put s :error (string r)))))
     (merge-into s
       {:render (fn [self app w h]

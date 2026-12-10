@@ -14,6 +14,7 @@
 (import ./std/json :as json)
 (import ./ai/models :as models)
 (import ./ai/oauth :as oauth)
+(import ./profiles :as profiles)
 
 (defn auth-path "The credentials file of an agent dir." [agent-dir]
   (string agent-dir "/auth.json"))
@@ -118,6 +119,91 @@
     (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s"
             provider fresh provider)))
 
+# ------------------------------------------------------------------
+# Named credentials (`auth::accounts`): `<agent dir>/auth-accounts.json`
+# beside auth.json's default slots,
+#   {"version": 1, "providers": {"<provider>": [
+#     {"id": "c_<16 hex>", "label": "work", "addedAt": ms, "credential": {...}}]}}
+# A session pinned to one resolves its provider through exactly that
+# credential, never the default slot.
+
+(def accounts-version "The accounts document version this build reads and writes." 1)
+
+(defn accounts-path "The named-credential document of an agent dir." [agent-dir]
+  (string agent-dir "/auth-accounts.json"))
+
+(defn load-accounts
+  ```Every provider's named credentials: a table of provider -> array of
+  {"id" "label" "addedAt" "credential"} (string keys). A missing file is
+  empty; raises for invalid JSON or a document a newer build wrote.```
+  [path]
+  (def d (load path))
+  (when (> (get d "version" 0) accounts-version)
+    (errorf "auth: %s was written by a newer Prime Agent (version %v)" path (d "version")))
+  (tabseq [[p xs] :pairs (get d "providers" {}) :when (indexed? xs)] p (array ;xs)))
+
+(defn select-credential
+  ```The pin a `--credential <label|id>` selector names: {:provider :id
+  :label} of the one stored credential whose id, or label (without case),
+  matches across every provider. Raises otherwise.```
+  [agent-dir selector]
+  (def selector (string/trim selector))
+  (def matches (seq [[p xs] :pairs (load-accounts (accounts-path agent-dir)) a :in xs
+                     :when (or (= (a "id") selector)
+                               (= (string/ascii-lower (string (a "label"))) (string/ascii-lower selector)))]
+                 {:provider p :id (a "id") :label (a "label")}))
+  (case (length matches)
+    1 (first matches)
+    0 (errorf "no stored credential is named '%s'; /login and choose Add another to store one" selector)
+    (errorf "the label '%s' names credentials of several providers; pass the credential id instead" selector)))
+
+(defn new-session-pin
+  ```The named credential a new session is pinned to: the profile's mapping
+  for `provider` (src/profiles.janet `credential-for`), else the
+  `credential` selector; nil pins nothing. Raises for a profile that does
+  not exist or a selector no stored credential answers.```
+  [agent-dir &named profile provider credential]
+  (def p (when profile
+           (or (profiles/load-profile agent-dir profile)
+               (errorf "profile '%s' does not exist; /profile new %s saves one" profile profile))))
+  (when-let [selector (or (when p (profiles/credential-for p provider)) credential)]
+    (select-credential agent-dir selector)))
+
+(defn- pinned-key
+  # The key the pinned credential serves: an API key as stored, a sign-in's
+  # token (refreshed once it expired and written back under the document's
+  # lock, unless a peer refreshed it first).
+  [path pin refresh env]
+  (def provider (pin :provider))
+  (defn stored-in [document]
+    (find |(= ($ "id") (pin :id)) (get-in document ["providers" provider] [])))
+  (def account (stored-in (load path)))
+  (unless account
+    (errorf "credential '%s' for %s is no longer stored; /login or choose another" (pin :label) provider))
+  (def c (account "credential"))
+  (case (c "type")
+    "api_key" {:key (c "key") :type "api_key"}
+    "oauth" (if (< (now-ms) (get c "expires" 0))
+              {:key (c "access") :type "oauth"}
+              (let [fresh (try (refresh provider (c "refresh") env)
+                            ([err] (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s"
+                                           provider err provider)))
+                    written (update-file
+                              path
+                              (fn [document]
+                                (def accounts (array ;(get-in document ["providers" provider] [])))
+                                (def i (find-index |(= ($ "id") (pin :id)) accounts))
+                                # Only while it is still the credential refreshed: a peer's refresh stands.
+                                (when (and i (= (get-in accounts [i "credential" "refresh"]) (c "refresh")))
+                                  (put accounts i (merge (accounts i)
+                                                         {"credential" (merge c {"access" (fresh :access) "refresh" (fresh :refresh)
+                                                                                 "expires" (fresh :expires)})}))
+                                  (put document "providers" (merge (document "providers") {provider accounts})))
+                                document))]
+                {:key (get-in (stored-in written) ["credential" "access"]) :type "oauth"}))
+    (errorf "credential '%s' for %s is a %s credential; a session pins only an API key or a subscription sign-in"
+            (pin :id) provider (c "type"))))
+
 (defn api-key
   ```The key a provider's requests use, or nil, in the Rust release's order:
   a runtime override (`overrides`, e.g. `--api-key`); for prime-inference
@@ -126,13 +212,17 @@
   {:key :type} where type is "api_key", "oauth", "mcp_static_token",
   "token_exchange" or "env". `refresh` replaces `default-refresh`; when a
   refresh fails the environment's key serves, and without one the failure
-  is the error.```
-  [scope path provider &named overrides refresh]
+  is the error. A `pin` ({:provider :id :label}, see `new-session-pin`) of
+  this provider resolves through that named credential only.```
+  [scope path provider &named overrides refresh pin]
   (def pid (string provider))
   (def env-key (models/env-key scope (keyword pid)))
   (def stored ((load path) pid))
   (cond
     (get overrides pid) {:key (get overrides pid) :type "api_key"}
+    (and pin (= (pin :provider) pid))
+    (pinned-key (string (string/slice path 0 (last (string/find-all "/" path))) "/auth-accounts.json")
+                pin (or refresh default-refresh) (scope :env))
     (and (= pid "prime-inference") env-key) {:key env-key :type "env"}
     stored
     (case (stored "type")
@@ -159,7 +249,7 @@
 (defn target
   ```How a scope reaches a model with its stored credentials: models/target
   with the key `api-key` resolves (when one does).```
-  [scope path model-id &named overrides]
+  [scope path model-id &named overrides pin]
   (def m (models/find-model model-id))
-  (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides)))
+  (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides :pin pin)))
   (models/target scope model-id :key (get resolved :key)))

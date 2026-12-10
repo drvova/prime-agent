@@ -2,8 +2,10 @@
 #
 # Janet 1.37 cannot listen on a Unix socket here (it sets SO_REUSEPORT, which
 # Unix sockets refuse), so the daemon listens on 127.0.0.1 and writes its
-# port to <dir>/daemon.port and a random token to <dir>/daemon.token (mode
-# 0600): a client's first line must be {"method":"hello","params":{"token"}}.
+# port to <endpoint>.port and a random token to <endpoint>.token (mode
+# 0600), the endpoint <dir>/daemon unless --daemon-socket (or
+# PRIME_AGENT_DAEMON_SOCKET) names another: a client's first line must be
+# {"method":"hello","params":{"token"}}.
 # One daemon holds an agent dir (its lease on <dir>/daemon, src/lease.janet). At
 # boot it revives the sessions with unfinished work.
 #
@@ -42,13 +44,25 @@
                :sessions (get params :sessions [])}}
     {:reason "shutdown"}))
 
+(def socket-var "The variable that names the daemon endpoint when no --daemon-socket does." "PRIME_AGENT_DAEMON_SOCKET")
+
+(defn endpoint-files
+  ```The daemon's [port-file token-file] for agent dir `dir`: under
+  `endpoint` (a path the files take as their stem) when given, else under
+  <dir>/daemon.```
+  [dir &opt endpoint]
+  (def stem (or endpoint (string dir "/daemon")))
+  [(string stem ".port") (string stem ".token")])
+
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
   :stop}; :stopping is set when a stop starts, :stopped when it is done, and :finished once everything is let go. Options: :port (0 picks one), :launch-env. A client's hello
   {"method":"hello","params":{"token","name"}} is answered by the welcome
   {:daemon :version :protocol :lastSeq}, with :lastDeath when the keeper started
-  this daemon after a death (src/runtime/keeper.janet).```
-  [dir &named port launch-env]
+  this daemon after a death (src/runtime/keeper.janet). :endpoint names
+  where its port and token files go (`endpoint-files`).```
+  [dir &named port launch-env endpoint]
+  (def [port-file token-path] (endpoint-files dir endpoint))
   (unless (os/stat dir) (os/mkdir dir))
   # The daemon's lines in <dir>/logs/agent.jsonl, as the old supervisor
   # wrote them: what `prime-agent incident` and the window's incident
@@ -95,11 +109,10 @@
   (def server (net/listen "127.0.0.1" (string (or port 0))))
   (put d :server server)
   (put d :port (in (net/localname server) 1))
-  (def token-path (string dir "/daemon.token"))
   (spit token-path "")
   (os/chmod token-path 8r600)
   (spit token-path secret)
-  (spit (string dir "/daemon.port") (string (d :port)))
+  (spit port-file (string (d :port)))
   (note "info" (string "Prime Agent daemon supervisor " platform/version " listening on 127.0.0.1:" (d :port)))
   (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
   # Scheduled jobs run before revival, so a revived session's jobs are served.
@@ -139,8 +152,7 @@
              (:close server)
              (schedules/stop (d :schedules))
              (runtime/shutdown rt :continue-turns true)
-             (each f ["daemon.port" "daemon.token"]
-               (def p (string dir "/" f))
+             (each p [port-file token-path]
                (when (os/stat p) (os/rm p)))
              (lease/release lease)
              (put d :stopped true)))))
@@ -150,10 +162,11 @@
 # Client
 
 (defn connect
-  ```Connect to the daemon of agent dir `dir`. Returns a client:
+  ```Connect to the daemon of agent dir `dir` (at `endpoint`, see
+  `endpoint-files`). Returns a client:
   @{:call (fn [method params] result) :events <chan of events> :close f}.```
-  [dir]
-  (def port-path (string dir "/daemon.port"))
+  [dir &opt endpoint]
+  (def [port-path token-path] (endpoint-files dir endpoint))
   (unless (os/stat port-path) (errorf "no daemon is running for %s" dir))
   (def stream (net/connect "127.0.0.1" (string/trim (slurp port-path))))
   (def next-line (rpc/line-reader stream))
@@ -163,7 +176,7 @@
   (def lock (ev/lock))
   (defn send [msg] (ev/with-lock lock (rpc/write-json stream msg)))
   (def c @{:events events})
-  (send {:id 0 :method "hello" :params {:token (string/trim (slurp (string dir "/daemon.token"))) :name "client"}})
+  (send {:id 0 :method "hello" :params {:token (string/trim (slurp token-path)) :name "client"}})
   (def hello (json/decode (or (next-line) (error "daemon closed the connection"))))
   (when (hello :error) (errorf "daemon refused: %s" (hello :error)))
   (put c :welcome (hello :result))

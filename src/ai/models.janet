@@ -53,6 +53,16 @@
   (array/push catalog (complete entry))
   entry)
 
+(defn adopt
+  ```Register `entry` (a custom model a launch built, possibly back from JSON,
+  its provider a string) unless the catalog has its provider and id; returns
+  its "<provider>/<id>" reference.```
+  [entry]
+  (def provider (keyword (entry :provider)))
+  (unless (find |(and (= ($ :provider) provider) (= ($ :id) (entry :id))) catalog)
+    (register (merge entry {:provider provider})))
+  (string provider "/" (entry :id)))
+
 (defn find-model
   ```A catalog entry by id (the first that has it), or by "<provider>/<id>"
   for a provider's own entry; raises naming the id when unknown.```

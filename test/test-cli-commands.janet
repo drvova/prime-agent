@@ -7,6 +7,7 @@
 (import ../src/cli/registry :as registry)
 (import ../src/cli/args :as args)
 (import ../src/cli/launch :as launch)
+(import ../src/attach :as attach)
 (import ../src/cli/reuse_command :as reuse-command)
 (import ../src/cli/commands :as commands)
 (import ../src/cli/agents :as agents)
@@ -88,13 +89,8 @@
                             ((registry/command-spec ["import-sessions"]) :summary)))
        (ours :outside))
   (is= (map first (rust :groups)) (map first (ours :groups)))
-  # Each group lists the Rust flags in the Rust words and order, less those
-  # this build refuses by name.
-  (def refused (map first (values launch/unsupported-flags)))
-  (map (fn [[heading rust-rows] [_ our-rows]]
-         (is= (filter |(not (index-of (first (string/split " " (last (string/split ", " ($ 0))))) refused)) rust-rows)
-              our-rows))
-       (rust :groups) (ours :groups)))
+  # Each group lists the Rust flags in the Rust words and order.
+  (is= (rust :groups) (ours :groups)))
 
 (deftest suggestions-use-the-rust-thresholds
   (is= "schedule" (registry/find-suggestion "schedul" ["schedule" "list"]))
@@ -153,15 +149,28 @@
   (is= "--resume without a session selector requires an interactive terminal" (refusal ["-r"] "print"))
   (is= "@file arguments are not supported in RPC, daemon, or ACP mode" (refusal ["@a.txt"] "rpc"))
   (is= "profile 'nope' does not exist; /profile new nope saves one" (refusal ["--profile" "nope"] "print"))
-  (is= "--credential is not supported by this build; a profile pins credentials per provider (--profile)"
-       (refusal ["--credential" "work"] "print"))
   (is= nil (refusal ["-p" "--thinking" "high" "hi"] "print")))
 
 (deftest provider-and-model-name-one-model
-  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "anthropic" "--model" "claude-x"])))
-  (is= "faux" (launch/model-ref (args/parse ["--model" "faux"])))
-  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "Anthropic" "--model" "claude-x"])))
-  (throws (launch/model-ref (args/parse ["--provider" "nowhere"]))
+  (def warnings @[])
+  (defn selected [argv &named continuing]
+    ((launch/model-selection (args/parse argv) :continuing continuing :warn |(array/push warnings $)) :model))
+  # A model the provider does not list is built on its default, with the warning.
+  (is= "anthropic/claude-x" (selected ["--provider" "anthropic" "--model" "claude-x"]))
+  (is= @["Warning: Model \"claude-x\" not found for provider \"anthropic\". Using custom model id."] warnings)
+  (is= "faux" (selected ["--model" "faux"]))
+  (is= "anthropic/claude-x" (selected ["--provider" "Anthropic" "--model" "claude-x"]))
+  (is= {:model "anthropic/claude-sonnet-5-5" :thinking "high"}
+       (launch/model-selection (args/parse ["--model" "sonnet-5-5:high"])))
+  # --models: the scope's first entry, unless the run continues a session.
+  (is= {:model "faux/faux" :thinking "low" :scoped [{:model {:provider "faux" :id "faux"} :thinkingLevel "low"}]}
+       (launch/model-selection (args/parse ["--models" "faux:low"])))
+  (is= nil (selected ["--models" "faux" "-c"] :continuing true))
+  # A pattern that matches nothing is warned of as Rust's eprintln does.
+  (array/clear warnings)
+  (is= nil (selected ["--models" "nothing-like-it"]))
+  (is= @["Warning: No models match pattern \"nothing-like-it\""] warnings)
+  (throws (launch/model-selection (args/parse ["--provider" "nowhere"]))
           "Unknown provider \"nowhere\". Use \"prime-agent model list\" to see available providers/models.")
   (is= {"anthropic" "k"} (launch/key-overrides (args/parse ["--provider" "anthropic" "--api-key" "k"]) nil)))
 
@@ -170,8 +179,16 @@
   (is= [] (launch/prompts [] "" nil))
   (def f (string tmp "/notes.md"))
   (spit f "the content")
-  (is= (string "<file name=\"" f "\">\nthe content\n</file>\n") (launch/file-text ["notes.md"] tmp))
-  (throws (launch/file-text ["missing.md"] tmp) "Error: File not found:"))
+  (is= {:text (string "<file name=\"" f "\">\nthe content\n</file>\n") :images @[]} (launch/files ["notes.md"] tmp))
+  (throws (launch/files ["missing.md"] tmp) "Error: File not found:"))
+
+(deftest an-image-file-argument-attaches-as-base64
+  # A 1x1 PNG: its header is enough for the sniff.
+  (def png (string "\x89PNG\r\n\x1a\n" "\0\0\0\x0dIHDR" "\0\0\0\x01\0\0\0\x01" "\x08\x06\0\0\0"))
+  (def f (string tmp "/dot.png"))
+  (spit f png)
+  (is= {:text (string "<file name=\"" f "\"></file>\n") :images @[{:data (attach/base64 png) :mime "image/png"}]}
+       (launch/files ["dot.png"] tmp)))
 
 (deftest a-session-is-found-by-path-id-or-prefix
   (def rows [{:id "session_aa11" :path "/x/a.jsonl"} {:id "session_aa22" :path "/x/b.jsonl"}])
@@ -351,9 +368,8 @@
   (is= {:code 0 :out "openai is not signed in.\n" :err ""} (run-cli ["logout" "openai"] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent logout <provider>\n"} (run-cli ["logout"] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent login <provider> [--device]\n"} (run-cli ["login" "--device"] dir))
-  (def other (run-cli ["login" "mistral"] dir))
-  (is= 1 (other :code))
-  (is (string/has-prefix? "Error: could not sign in to mistral: mistral has no sign-in in this build" (other :err))))
+  (is= {:code 1 :out "" :err (string "Error: could not sign in to mistral: " dir "/models.json could not be read\n")}
+       (run-cli ["login" "mistral"] dir)))
 
 (deftest packages-install-list-and-remove-from-user-settings
   (def dir (string tmp "/pkg"))
@@ -476,9 +492,9 @@
   (is= {:code 0 :out "one\n" :err ""} (run-cli ["-p" "--no-session" "--model" "faux" "--script" script "hi"] dir))
   (is= 1 (length (os/dir (string out "/sessions"))))
   (is (string/has-prefix? "Exported 1 " ((run-cli ["export-jsonl" "--all" "--out" (string tmp "/print-out2")] dir) :out)))
-  # json: the session header, then each stream event's data.
+  # json: the session header, then the run's TS session events.
   (def lines (map json/decode (string/split "\n" (string/trim ((run-cli ["--mode" "json" "--model" "faux" "--script" script "hi"] dir) :out)))))
-  (is= ["session" "turn_end"] [((first lines) :type) ((find |(= ($ :type) "turn_end") lines) :type)]))
+  (is= ["session" "agent_start" "agent_end"] [((first lines) :type) ((lines 1) :type) ((last lines) :type)]))
 
 
 (deftest reuse-lists-and-prunes-skills-and-harness-entries
@@ -642,4 +658,5 @@
   (is= "light" (export-html/default-theme-name {"COLORFGBG" "0;15"}))
   (is= [false "Theme not found: missing"] (protect (export-html/resolve-theme "missing" dir {}))))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -131,7 +131,8 @@
          # cache section reads them); the pricing has no cache rates.
          :usage {:input input :output output :cacheRead cache-read :cacheWrite cache-write
                  :totalTokens (+ input output cache-read cache-write)
-                 :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}}
+                 :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}
+                 :billing (usage :billing)}
          :stopReason (cond (m :error) "error" (empty? (get m :calls [])) "stop" "toolUse")
          :errorMessage (m :error)
          :timestamp ms})
