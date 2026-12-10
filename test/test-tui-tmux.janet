@@ -76,9 +76,12 @@
         (is (string/find "› hello" s1) s1)
         # The tray names the model and its effort.
         (is (string/find "faux:off" s1) s1)
+        # /usage opens the quotas and spend page over the editor.
         (type-in t "/usage" "Enter")
-        (def s2 ((t :wait-for) "0 in, 0 out on faux"))
-        (is (string/find "0 in, 0 out on faux" s2) s2)
+        (def s2 ((t :wait-for) "Spend · local sessions"))
+        (is (string/find "Provider quotas" s2) s2)
+        (type-in t "Escape")
+        ((t :wait-gone) "Spend · local sessions")
         (type-in t "/nope" "Enter")
         (is (string/find "unknown command /nope" ((t :wait-for) "unknown command")))
         # A space after the slash still names the command it runs; /help

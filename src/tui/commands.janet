@@ -31,9 +31,8 @@
 (define "clone" {:usage "/clone" :doc "continue in a copy of this whole session"
                  :to (fn [_ _] {:method "session.fork" :params {}})
                  :render |(string "now in " ($ :id))})
-(define "usage" {:usage "/usage" :doc "tokens used and their cost"
-                 :to (fn [_ _] {:method "session.usage" :params {}})
-                 :render |(string/format "%d in, %d out on %s ($%.4f)" (get $ :input 0) (get $ :output 0) ($ :model) (get $ :cost 0))})
+(define "usage" {:usage "/usage" :doc "Show provider quotas, when each limit resets, and local spend history"
+                 :to (fn [_ _] {:screen "usage"})})
 (define "compact" {:usage "/compact [focus]" :doc "summarize the older conversation now"
                    :to (fn [args rest] {:method "session.compact" :params (if (empty? args) {} {:focus rest})})
                    :render |(string "compacted " (get $ :replaced 0) " messages")})

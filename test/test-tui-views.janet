@@ -12,6 +12,7 @@
 (import ../src/tui/context_view :as context-view)
 (import ../src/tui/bash_view :as bash-view)
 (import ../src/tui/agents_view :as agents-view)
+(import ../src/tui/usage_view :as usage-view)
 (import ../src/tui/chat :as chat)
 (import ../src/tui/editor :as editor)
 
@@ -244,6 +245,55 @@
   (is= "Agents  0 running · messages paused" ((shown a 60 12) 0))
   (press a "escape")
   (is= nil (screens/top a)))
+
+(deftest the-usage-page-shows-the-quota-cards-over-the-spend-and-refreshes
+  (def a (attached))
+  (press a "/" "u" "s" "a" "g" "e" "enter")
+  (is= [:call "usage" {} {:screen "usage"}] (last (app/take-effects a)))
+  (is= @["Usage  loading…" "    Loading provider quotas…" "↑↓ scroll · r refresh · Esc close"] (shown a 70 12))
+  (def now (math/floor (* 1000 (os/time))))
+  (defn totals [cost tokens requests]
+    {:inputTokens tokens :outputTokens 0 :cacheReadTokens 0 :cacheWriteTokens 0 :cost cost :requests requests})
+  (app/reply a {:screen "usage"} true
+             {:quotas {:providers [{:provider "anthropic" :plan "max" :source "provider" :fetchedAtMs now
+                                    :state {:kind "windows"
+                                            :windows [{:label "5-hour" :used 37 :limit 100 :unit "percent"
+                                                       :resets-at-ms (+ now (* 2 3600000) (* 13 60000) 30000)}
+                                                      {:label "Weekly" :used 95 :limit 100 :unit "percent"}]}}
+                                   {:provider "github-copilot" :source "provider" :fetchedAtMs now
+                                    :state {:kind "failed" :error "the usage endpoint did not answer in time"}}]}
+              :spend {:today (totals 0.42 12300 3) :last7Days (totals 1234.4 950 1)
+                      :last30Days (totals 0.001 4500000 2) :allTime (totals 1234.92 4513250 6)}})
+  (is= @["Usage  checked 0s ago"
+         "  Provider quotas"
+         "  ● Anthropic · max · from provider"
+         (string "    5-hour " (string/repeat "━" 9) (string/repeat "─" 15) " 37% used  resets in 2h 13m")
+         (string "    Weekly " (string/repeat "━" 23) "─" " 95% used")
+         ""
+         "  ● GitHub Copilot · from provider"
+         "    the usage endpoint did not answer in time"
+         ""
+         "  Spend · local sessions"
+         "    Today      $0.42  12.3k tokens  3 calls"
+         "    7 days    $1,234    950 tokens  1 call"
+         "    30 days   <$0.01   4.5M tokens  2 calls"
+         "    All time  $1,235   4.5M tokens  6 calls"
+         "↑↓ scroll · r refresh · Esc close"]
+       (shown a 70 20))
+  (press a "r")
+  (is= @[[:call "usage" {:refresh true} {:screen "usage"}]] (app/take-effects a))
+  (is= "Usage  refreshing…" ((shown a 70 20) 0))
+  (app/reply a {:screen "usage"} false "daemon gone")
+  (is= "Usage  refresh failed: daemon gone" ((shown a 70 20) 0))
+  (press a "escape")
+  (is= nil (screens/top a)))
+
+(deftest the-usage-page-formats-like-pa-tui
+  (is= @["45s" "13m" "2h" "2h 13m" "3d" "3d 4h"]
+       (map usage-view/countdown [45999 (* 13 60000) 7200000 (+ 7200000 (* 13 60000)) (* 3 86400000) (+ (* 3 86400000) (* 4 3600000))]))
+  (is= @["<$0.01" "$0.00" "$0.42" "$12.30" "$1,234" "$1,234,568"]
+       (map usage-view/money [0.004 0 0.42 12.3 1234.4 1234567.8]))
+  (is= @["950" "12.3k" "4.5M" "1.2B"] (map usage-view/tokens [950 12300 4500000 1200000000])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

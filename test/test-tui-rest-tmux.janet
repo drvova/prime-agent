@@ -71,6 +71,8 @@
         (type-in t "half a thought" "C-s")
         ((t :wait-for) "draft stashed")
         (type-in t "/usage" "Enter")
+        ((t :wait-for) "Spend · local sessions")
+        (type-in t "Escape")
         ((t :wait-for) "> half a thought")
         # Ctrl+R finds an earlier prompt by its words.
         (type-in t "C-u" "C-r" "lat")
