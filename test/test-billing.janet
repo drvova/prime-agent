@@ -36,6 +36,10 @@
          (call "anthropic" anthropic :metered-key priced 0.1)
          # 6. No price known.
          (call "acme" "https://api.acme.example/v1" :metered-key unpriced 0)])
+  # Only 0.0.0.0 is the unspecified address; the rest of 0/8 is not local.
+  (is= [{:mode "free"} {:mode "unknown"}]
+       [(call "acme" "http://0.0.0.0:8000/v1" :metered-key unpriced 0)
+        (call "acme" "http://0.1.2.3/v1" :metered-key unpriced 0)])
   # The stored sign-in names the kind; a key alone names its shape.
   (is= @[:oauth :token-exchange :subscription-token-key :metered-key :none]
        @[(billing/credential-kind {"type" "oauth"} "sk-env")

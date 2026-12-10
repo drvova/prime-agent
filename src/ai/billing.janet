@@ -31,10 +31,10 @@
 
 (defn- private-host? [host]
   (def h (string/ascii-lower host))
-  (if-let [[a b] (ipv4 h)]
-    # Loopback, private, link-local and unspecified.
+  (if-let [octets (ipv4 h) [a b] octets]
+    # Loopback, private, link-local and unspecified (0.0.0.0).
     (or (= a 127) (= a 10) (and (= a 172) (<= 16 b 31)) (and (= a 192) (= b 168))
-        (and (= a 169) (= b 254)) (= a 0))
+        (and (= a 169) (= b 254)) (all zero? octets))
     (if (string/has-prefix? "[" h)
       (let [v6 (string/slice h 1 -2)
             head (scan-number (or (first (string/split ":" v6)) "") 16)]
