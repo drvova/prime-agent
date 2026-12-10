@@ -119,6 +119,7 @@
       :assistant
       (let [usage (get m :usage {})
             [input output] [(get usage :input 0) (get usage :output 0)]
+            [cache-read cache-write] [(get usage :cache-read 0) (get usage :cache-write 0)]
             cost-in (/ (* input (get pricing :input-price 0)) 1e6)
             cost-out (/ (* output (get pricing :output-price 0)) 1e6)]
         {:role "assistant"
@@ -126,7 +127,10 @@
                    ;(map |{:type "toolCall" :id ($ :id) :name "eval" :arguments {:code ($ :code)}}
                          (get m :calls []))]
          :provider (get m :provider "janet") :model (get m :model "unknown")
-         :usage {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)
+         # The prompt cache's reads and writes are kept (the context window's
+         # cache section reads them); the pricing has no cache rates.
+         :usage {:input input :output output :cacheRead cache-read :cacheWrite cache-write
+                 :totalTokens (+ input output cache-read cache-write)
                  :cost {:input cost-in :output cost-out :cacheRead 0 :cacheWrite 0 :total (+ cost-in cost-out)}}
          :stopReason (if (empty? (get m :calls [])) "stop" "toolUse")
          :timestamp ms})

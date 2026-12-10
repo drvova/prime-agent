@@ -284,6 +284,36 @@
   (is= @[[:call "session.compact" {} {:command "compact"}]] (app/take-effects a))
   (is= nil (screens/top a)))
 
+(deftest the-context-window-shows-the-cache-the-compactions-and-the-sub-agents
+  (def a (attached))
+  (press a "alt+x")
+  (app/take-effects a)
+  (app/reply a {:screen "context"} true
+             {:model "faux" :window 200000 :tokens 2400 :messages 4 :autoCompact false
+              :categories {:system 2000 :user 100 :assistant 100 :results 200}
+              :edits {:enabled false}
+              :cache {:input 120 :output 8 :cacheRead 300 :cacheWrite 300
+                      :lastRequest {:input 20 :cacheRead 300 :cacheWrite 0}}
+              :compaction {:count 2 :last {:tokensBefore 5000 :atMs (- (* 1000 (os/time)) 125000)}}
+              :agents [{:label "waiter" :depth 1 :status "running" :contextTokens 1200 :contextWindow 200000 :cost 0.5}
+                       {:label "helper" :depth 2 :status "done" :cost 0}]})
+  (is= @["  Prompt cache"
+         "    read 300 · write 300 · fresh 120 · hit 42% (last 94%)"
+         "  Compaction"
+         "    2 so far · the last replaced 5.0k, 2m ago"
+         "  Subagents"
+         "    waiter            1.2k/200k 1%  $0.50  running"
+         "      helper          —  $0.00  done"]
+       (array/slice (shown a 70 30) 9 16))
+  # Nothing billed and nothing compacted yet.
+  (is= @["No prompt tokens billed yet." "No compactions yet." "45s" "2h 13m" "3d 4h"]
+       @[(string/trim ((texts (context-view/render {:categories {:system 1 :user 0 :assistant 0 :results 0} :messages 0
+                                            :edits {:enabled false} :cache {:input 0 :output 0 :cacheRead 0 :cacheWrite 0}
+                                            :compaction {:count 0}} {} 60 0)) 9))
+        (string/trim ((texts (context-view/render {:categories {:system 1 :user 0 :assistant 0 :results 0} :messages 0
+                                            :edits {:enabled false} :compaction {:count 0}} {} 60 0)) 9))
+        (context-view/ago 45999) (context-view/ago (* 1000 (+ 7200 780))) (context-view/ago (* 1000 (+ 273600 3540)))]))
+
 (deftest the-bash-view-lists-tails-and-stops-jobs-and-shells
   (def a (attached))
   (press a ;(map string/from-bytes "/bash") "enter")

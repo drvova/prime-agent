@@ -105,13 +105,26 @@
         (has s3 `:note "pin 16"`)))
 
     (deftest btw-and-bang-commands-stay-beside-the-conversation
-      (def t (launch "btw-bang" [{:text "it is blue because of scattering"} {:text "main answer"}]))
+      (def t (launch "btw-bang" [{:text "it is blue because of scattering"} {:text "the sun is lower"}
+                                 {:text "main answer"}]))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "/btw why is the sky blue?" "Enter")
         (def s1 ((t :wait-for) "it is blue because of scattering" "Esc close"))
         (has s1 "/btw why is the sky blue?")
+        # A `!` in the pane runs there; a follow-up is asked in the same thread.
+        (type-in t "!echo pane-$((2*3))" "Enter")
+        ((t :wait-for) "│ pane-6" "✓ exit 0")
+        (type-in t "and at sunset?" "Enter")
+        (has ((t :wait-for) "the sun is lower" "Esc close") "› and at sunset?")
         (type-in t "Escape")
+        # The pane's command never reached the conversation.
+        (var s ((t :screen)))
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (string/find "Esc close" s) (< (os/clock :monotonic) deadline))
+          (ev/sleep 0.05)
+          (set s ((t :screen))))
+        (is (not (string/find "pane-6" s)) s)
         (type-in t "!echo bang-$((6*7))" "Enter")
         (def s2 ((t :wait-for) "✓ exit 0"))
         (has s2 "$ echo bang-$((6*7))")
@@ -172,9 +185,12 @@
         (type-in t "/agents" "Enter")
         (has ((t :wait-for) "Saved  this folder · 1") "hello")
         (type-in t "Down" "C-r")
-        (type-in t "-l" "greeting" "Enter")
+        (type-in t "-l" "greeting")
+        (type-in t "Enter")
         (has ((t :wait-for) "renamed to greeting") "› ● greeting")
-        (type-in t "Space" "-l" "again please" "Enter")
+        (type-in t "Space")
+        (type-in t "-l" "again please")
+        (type-in t "Enter")
         ((t :wait-for) "sent to greeting")
         # The reply ran in the saved session: its transcript has it.
         (type-in t "Enter")
