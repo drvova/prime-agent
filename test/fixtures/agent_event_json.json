@@ -1,0 +1,22 @@
+{
+  "source": "pa-core session_engine/session_events.rs tests (assistant_message_event_wire_shapes_match_ts, tool_execution_end_json_carries_the_error_flag, message_update_event_json_wraps_the_partial_and_delta) and pa-cli tests/print_runtime_e2e.rs print_mode_json_streams_ts_shaped_events; the tool is named eval, as this build's kernel tool is",
+  "assistantMessageEvents": [
+    {"type": "text_start", "contentIndex": 0},
+    {"type": "text_delta", "contentIndex": 0, "delta": "answer"},
+    {"type": "text_end", "contentIndex": 0, "content": "answer"},
+    {"type": "thinking_start", "contentIndex": 1},
+    {"type": "thinking_delta", "contentIndex": 1, "delta": "the reasoning"},
+    {"type": "thinking_end", "contentIndex": 1, "content": "the reasoning"},
+    {"type": "toolcall_start", "contentIndex": 2},
+    {"type": "toolcall_end", "contentIndex": 2,
+     "toolCall": {"type": "toolCall", "id": "call-1", "name": "eval", "arguments": {"code": "1 + 1"}}}
+  ],
+  "toolExecutionEnds": [
+    {"type": "tool_execution_end", "toolCallId": "call-1", "toolName": "eval",
+     "result": {"content": [{"type": "text", "text": "ok"}], "details": null}, "isError": false},
+    {"type": "tool_execution_end", "toolCallId": "call-1", "toolName": "eval",
+     "result": {"content": [{"type": "text", "text": "synthetic failure"}], "details": {}}, "isError": true}
+  ],
+  "eventTypesWithoutUpdates": ["agent_start", "turn_start", "message_start", "message_end", "message_start",
+                 "message_end", "turn_end", "agent_end"]
+}

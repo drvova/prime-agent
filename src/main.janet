@@ -7,6 +7,7 @@
 (import ./runtime/rpc :as rpc)
 (import ./runtime/daemon :as daemon)
 (import ./runtime/local_client :as local-client)
+(import ./engine/agent_events :as agent-events)
 (import ./runtime/keeper :as keeper)
 (import ./runtime/bus :as bus)
 (import ./std/natives :as natives)
@@ -117,21 +118,29 @@
     (if (not opened)
       1
       (do
-        (def ch (when json-mode
-                  (print (json/encode (first (session/transcript-rows (rt :store) id))))
-                  ((bus/subscribe (rt :bus) (string "agent/" id "/stream")) :chan)))
-        (def printer (when ch (ev/go (fn [] (forever (print (json/encode ((ev/take ch) :data))))) nil (ev/chan 1))))
+        # json: the session's header, then each prompt's run as the TS
+        # session events (src/engine/agent_events.janet), written as the
+        # engine's events come.
+        (var stream nil)
+        (when json-mode
+          (print (json/encode (first (session/transcript-rows (rt :store) id))))
+          (def s (entry :session))
+          (def emit (s :on-event))
+          (put s :on-event (fn [e] (when stream ((stream :event) e)) (emit e))))
         (var code 0)
         (var last-text nil)
         (eachp [i text] prompts
           (when (zero? code)
+            (when json-mode
+              (def s (entry :session))
+              (set stream (agent-events/make-stream |(s :messages) (models/find-model (s :model-id))
+                                                    |(print (json/encode $))))
+              ((stream :begin)))
             (def done (runtime/wait-task rt ((runtime/prompt rt id text nil :images (when (zero? i) images)) :id) 3600))
+            (when stream ((stream :finish)) (flush))
             (if (= (done :status) "done")
               (set last-text (get-in done [:result :text]))
               (do (eprint "prime-agent: " (or (done :error) (done :status))) (set code 1)))))
-        (when printer
-          (ev/cancel printer "done")
-          (while (pos? (ev/count ch)) (print (json/encode ((ev/take ch) :data)))))
         (when (and (zero? code) last-text (not json-mode)) (print last-text))
         # The autonomous contract holds in both output modes.
         (when-let [run (get-in entry [:session :autonomous])

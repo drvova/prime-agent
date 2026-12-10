@@ -489,9 +489,9 @@
   (is= {:code 0 :out "one\n" :err ""} (run-cli ["-p" "--no-session" "--model" "faux" "--script" script "hi"] dir))
   (is= 1 (length (os/dir (string out "/sessions"))))
   (is (string/has-prefix? "Exported 1 " ((run-cli ["export-jsonl" "--all" "--out" (string tmp "/print-out2")] dir) :out)))
-  # json: the session header, then each stream event's data.
+  # json: the session header, then the run's TS session events.
   (def lines (map json/decode (string/split "\n" (string/trim ((run-cli ["--mode" "json" "--model" "faux" "--script" script "hi"] dir) :out)))))
-  (is= ["session" "turn_end"] [((first lines) :type) ((find |(= ($ :type) "turn_end") lines) :type)]))
+  (is= ["session" "agent_start" "agent_end"] [((first lines) :type) ((lines 1) :type) ((last lines) :type)]))
 
 
 (deftest reuse-lists-and-prunes-skills-and-harness-entries
