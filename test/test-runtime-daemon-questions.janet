@@ -1,7 +1,7 @@
 # runtime_daemon_e2e's questions.rs against the Janet daemon: a turn's `ask`
 # while no client that answers is attached settles as "no_user" at once;
 # with one attached (`session.attach {:userQuestions true}`), the turn's
-# notice and question reach the stream (its todo once the cell ends), the question waits, a client
+# todo list, notice and question reach the stream as the cell sends them, the question waits, a client
 # attaching meanwhile is told it is open, and `session.answer_question`
 # settles it; answering it again is refused.
 (use ./harness)
@@ -28,9 +28,9 @@
     (def t2 (publish call sid "second"))
     (def frames (frames-until c |(= "question_open" (stream-type $))))
     (def kinds (filter |(index-of $ ["todo_update" "notify" "question_open"]) (map stream-type frames)))
-    # The notice goes out as it is sent; the todo list rides the cell's
-    # reply (src/kernel/worker.janet), so its update follows the answer.
-    (is= @["notify" "question_open"] kinds)
+    # Each goes out as the cell sends it, in questions.rs's order.
+    (is= @["todo_update" "notify" "question_open"] kinds)
+    (is= @["ship"] (map |($ :text) (get-in (find |(= "todo_update" (stream-type $)) frames) [:data :items])))
     (def q (get (last frames) :data))
     (is= ["Proceed?" ["yes" "no"]] [(q :question) (q :choices)])
     # A client attaching meanwhile is told the question is open.
@@ -41,7 +41,6 @@
     ((late :close))
     (is= true (call "session.answer_question" {:id sid :questionId (q :questionId) :answer "yes"}))
     (def closed (get (last (frames-until c |(= "question_closed" (stream-type $)))) :data))
-    (is= @["ship"] (map |($ :text) (get-in (last (frames-until c |(= "todo_update" (stream-type $)))) [:data :items])))
     (is= [(q :questionId) "answered"] [(closed :questionId) (closed :status)])
     (is= "done" ((call "task.wait" {:id (t2 :task) :timeout 10}) :status))
     (is (string/find `"yes"` (get (last (filter |(= ($ :role) "tool") (call "session.messages" {:id sid}))) :text "")))
