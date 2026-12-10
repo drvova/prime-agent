@@ -132,6 +132,8 @@
   (def K (ctx :kernel))
   (when set (put K :todo (parse-list set)))
   (when merge (put K :todo (patch (get K :todo []) (if (dictionary? merge) [merge] merge))))
+  # The user sees the list as it is set, not when the cell ends.
+  (when-let [f (and (or set merge) (ctx :todo-changed))] (f (get K :todo [])))
   (get K :todo []))
 
 # ------------------------------------------------------------------

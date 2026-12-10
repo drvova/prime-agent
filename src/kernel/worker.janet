@@ -78,6 +78,8 @@
             :persistent-home (msg :persistent-home) :shell (msg :shell)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
+            # The todo list as a cell sets it, never waited on.
+            :todo-changed (fn [items] (ev/give out-ch {:op :todo :items items}))
             :policy (fn [call] ((gates (if (= (current-trust K) :untrusted) :untrusted :owner)) call))})
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
@@ -198,13 +200,13 @@
   host calls, :output-store (the host answers "output.keep" with a spill
   handle), :orphan-journal (where its commands' programs are journaled),
   :persistent-home (where its persistent shells are recorded), :shell (which
-  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
+  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts), :on-todo (fn [items], the todo list as a cell sets it) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
   [opts]
   (def in-ch (ev/thread-chan 1024))
   (def out-ch (ev/thread-chan 1024))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
   (def k @{:in in-ch :out out-ch :pending @{} :seq 0 :open true
-           :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact)
+           :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact) :on-todo (opts :on-todo)
            :before-cell (opts :before-cell)})
   (ev/thread thread-main
              {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
@@ -227,6 +229,7 @@
                              (ev/give ch m))
                     :log ((k :log) (m :level) (m :text) (m :data))
                     :fact (when-let [f (k :on-fact)] (f (m :fact) (m :props)))
+                    :todo (when-let [f (k :on-todo)] (f (m :items)))
                     :host (ev/go (fn []
                                    (def handler (or (k :host-handler)
                                                     (fn [call _] (errorf "no host handler for %s" call))))

@@ -86,6 +86,24 @@
                          (truthy? (string/find "needs ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_API_KEY" (get-in end [:data :error])))])
     (is= "failed" ((call "task.wait" {:id (t :task) :timeout 10}) :status))))
 
+(deftest the-todo-list-reaches-the-stream-as-a-cell-sets-it
+  (with-daemon [c call dir "todo"]
+    (def work (fresh-dir "todo-work"))
+    # (Settled, so no reminder follows the answer.)
+    (def sid (create call [{:code (string `(todo :set [{:text "read the logs" :status "done"}]) ` hold)} {:text "listed"}] work))
+    (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (def t (publish call sid "plan it"))
+    # The list arrives while the cell still holds its turn.
+    (def frames (stream-of (session-frames c |(= "todo_update" (stream-type $)))))
+    (is= @[{:text "read the logs" :status "done"}]
+         (map |{:text ($ :text) :status ($ :status)} (get-in (last frames) [:data :items])))
+    (is= nil (find |(= "result" (stream-type $)) frames))
+    (spit (string work "/go") "")
+    (def rest (stream-of (session-frames c |(= "turn_end" (stream-type $)))))
+    # Set once, announced once.
+    (is= nil (find |(= "todo_update" (stream-type $)) rest))
+    (is= "done" ((call "task.wait" {:id (t :task) :timeout 10}) :status))))
+
 (deftest the-roster-lists-a-session-from-its-open-to-its-stop
   (with-daemon [c call dir "roster"]
     (call "subscribe" {:topic "runtime/roster"})

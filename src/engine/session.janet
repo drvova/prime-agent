@@ -149,6 +149,11 @@
                    (errorf "unknown host call %s" call)))))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
+                              # The list reaches the user as a cell sets it (engine/turn checks the cell's copy too).
+                              :on-todo (fn [items]
+                                         (unless (deep= items (s :todos))
+                                           (put s :todos items)
+                                           ((s :on-event) {:type :todo-update :items items})))
                               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
                               :shell (opts :shell) :model model-id :before-cell (opts :before-cell)
                               :host-handler (fn [call payload]
