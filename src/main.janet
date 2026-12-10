@@ -6,6 +6,7 @@
 (import ./runtime/runtime :as runtime)
 (import ./runtime/rpc :as rpc)
 (import ./runtime/daemon :as daemon)
+(import ./runtime/local_client :as local-client)
 (import ./runtime/keeper :as keeper)
 (import ./runtime/bus :as bus)
 (import ./std/natives :as natives)
@@ -40,18 +41,38 @@
     (let [f (dyn :current-file)]
       [(or (dyn *executable*) "janet") (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))])))
 
+(defn- scratch-dir
+  ```A directory for a --no-session run's store (removed by `remove-scratch`),
+  under the launch's TMPDIR.```
+  [env]
+  (def d (string (get env "TMPDIR" "/tmp") "/prime-agent-no-session-"
+                 (string/join (map |(string/format "%02x" $) (os/cryptorand 6)))))
+  (os/mkdir d)
+  d)
+
+(defn- remove-scratch [d]
+  (each f (os/dir d) (os/rm (string d "/" f)))
+  (os/rmdir d))
+
+(defn- in-session-dir
+  "The session rows ({:path}) addressed under `session-dir` (all of them when nil)."
+  [rows session-dir]
+  (if session-dir (filter |(string/has-prefix? (string session-dir "/") (or ($ :path) "")) rows) rows))
+
 (defn- load-script [opts]
   (when-let [p (opts :script)] (array ;(json/decode (slurp p)))))
 
 (defn- ensure-daemon
-  "Connect to the agent dir's daemon, starting one (detached) if none answers."
-  [dir env]
-  (def attempt (fn [] (try (daemon/connect dir) ([_] nil))))
+  ```Connect to the agent dir's daemon (at `endpoint`, see
+  daemon/endpoint-files), starting one (detached) if none answers.```
+  [dir env endpoint]
+  (def attempt (fn [] (try (daemon/connect dir endpoint) ([_] nil))))
   (or (attempt)
       (do
         # A kept launch: the process started is the daemon's keeper (the
         # environment reaches it only with the :e flag).
-        (os/spawn [;(launch-command) "--mode" "daemon" "--agent-dir" dir] :pde
+        (os/spawn [;(launch-command) "--mode" "daemon" "--agent-dir" dir
+                   ;(if endpoint ["--daemon-socket" endpoint] [])] :pde
                   (merge env {keeper/keeper-env "1"}))
         # Wait for the daemon's port file and a successful hello.
         (var c nil)
@@ -67,31 +88,30 @@
   prompt a turn in order, then the last answer on stdout (json: every
   stream event as a JSON line as it comes, after the session's header).
   --no-session keeps the run's store in a scratch directory, removed after.
-  Returns the exit code.```
-  [p &named dir env cwd json-mode prompts model]
-  (def scratch (when (p :no-session)
-                 (string (get env "TMPDIR" "/tmp") "/prime-agent-no-session-"
-                         (string/join (map |(string/format "%02x" $) (os/cryptorand 6))))))
-  (when scratch (os/mkdir scratch))
+  `launch` is the new session's launch options, `images` the first
+  prompt's attachments and `session-dir` the directory --continue and
+  --resume look in. Returns the exit code.```
+  [p &named dir env cwd json-mode prompts images model launch session-dir]
+  (def scratch (when (p :no-session) (scratch-dir env)))
   (def rt (runtime/make-runtime dir :launch-env env :execution-mode (if json-mode "json" "print")
                                 :store-path (when scratch (string scratch "/agent.wal"))))
-  (defer (do (runtime/shutdown rt)
-           (when scratch (each f (os/dir scratch) (os/rm (string scratch "/" f))) (os/rmdir scratch)))
+  (defer (do (runtime/shutdown rt) (when scratch (remove-scratch scratch)))
     # A session the flags cannot name or open is the run's error, as in the
     # Rust release: one line on stderr, exit 1.
     (def [opened id entry]
       (try
-        (let [rows (map |{:id ($ :id) :path ($ :locator) :cwd ($ :cwd)} (session/list-sessions (rt :store)))
+        (let [rows (in-session-dir (map |{:id ($ :id) :path ($ :locator) :cwd ($ :cwd)} (session/list-sessions (rt :store)))
+                                   session-dir)
               chosen (when-let [sel (or (p :session) (p :resume) (p :fork))]
                        (if (p :session) sel (launch/find-session rows sel cwd)))
               id (cond
                    (p :fork) ((runtime/fork rt chosen) :id)
                    chosen chosen
-                   (or (when (p :continue) (previous-session ((catalog/page (rt :store)) :rows) cwd))
+                   (or (when (p :continue) (previous-session (in-session-dir ((catalog/page (rt :store)) :rows) session-dir) cwd))
                        (new-session-id)))]
           [true id (runtime/open-session rt id {:create true :cwd cwd :model model :env env :script (load-script p)
                                                  :kept-nowhere (p :no-session)
-                                                 :launch (launch/launch-options p cwd env)
+                                                 :launch launch
                                                  :key-overrides (launch/key-overrides p model)})])
         ([err] (eprint "Error: " err) [false])))
     (if (not opened)
@@ -103,9 +123,9 @@
         (def printer (when ch (ev/go (fn [] (forever (print (json/encode ((ev/take ch) :data))))) nil (ev/chan 1))))
         (var code 0)
         (var last-text nil)
-        (each text prompts
+        (eachp [i text] prompts
           (when (zero? code)
-            (def done (runtime/wait-task rt ((runtime/prompt rt id text) :id) 3600))
+            (def done (runtime/wait-task rt ((runtime/prompt rt id text nil :images (when (zero? i) images)) :id) 3600))
             (if (= (done :status) "done")
               (set last-text (get-in done [:result :text]))
               (do (eprint "prime-agent: " (or (done :error) (done :status))) (set code 1)))))
@@ -148,13 +168,33 @@
     (break 1))
   # --offline holds for everything this run starts.
   (def env (if (p :offline) (merge env {"PI_OFFLINE" "1"}) env))
-  (def [model-ok model] (protect (launch/model-ref p)))
-  (unless model-ok (eprint "Error: " model) (break 1))
+  (def conf (settings/open dir :cwd session-cwd :profile (p :profile)))
+  (defn expand-path [path]
+    (def home (get env "HOME" ""))
+    (def expanded (cond (= path "~") home (string/has-prefix? "~/" path) (string home (string/slice path 1)) path))
+    (if (string/has-prefix? "/" expanded) expanded (string cwd "/" expanded)))
+  # --daemon-socket, else PRIME_AGENT_DAEMON_SOCKET: where the daemon's
+  # endpoint files are (daemon/endpoint-files).
+  (def endpoint (when-let [e (or (p :daemon-socket) (let [v (get env daemon/socket-var "")] (unless (empty? v) v)))]
+                  (expand-path e)))
+  (def continuing (or (p :continue) (p :resume) (p :resume-bare) (p :fork) (p :session)))
+  (def default-model (when-let [m (settings/get-setting conf "defaultModel")]
+                       (if-let [provider (settings/get-setting conf "defaultProvider")] (string provider "/" m) m)))
+  (def [model-ok selection] (protect (launch/model-selection p :continuing continuing :default-model default-model)))
+  (unless model-ok (eprint "Error: " selection) (break 1))
+  (def model (selection :model))
+  (def session-dir (launch/session-dir p cwd env (settings/get-setting conf "sessionDir")))
+  (def unpinned (launch/launch-options p session-cwd env :selection selection :session-dir session-dir))
+  # The named credential a new session is pinned to (its profile's, else --credential).
+  (def [pin-ok pin] (protect (auth/new-session-pin dir :profile (unpinned :profile) :credential (p :credential)
+                                                   :provider (or (when model (string ((models/find-model model) :provider))) (p :provider)))))
+  (unless pin-ok (eprint "Error: " pin) (break 1))
+  (def launch-opts (table/to-struct (merge unpinned {:credential-pin pin})))
   (case mode
     "daemon"
     (if (get env keeper/keeper-env)
-      (keeper/run dir [;(launch-command) "--mode" "daemon" "--agent-dir" dir] env)
-      (let [d (daemon/start dir :launch-env env)]
+      (keeper/run dir [;(launch-command) "--mode" "daemon" "--agent-dir" dir ;(if endpoint ["--daemon-socket" endpoint] [])] env)
+      (let [d (daemon/start dir :launch-env env :endpoint endpoint)]
         (os/sigaction :term (fn [] ((d :stop))) true)
         (os/sigaction :int (fn [] ((d :stop))) true)
         (while (not (d :finished)) (ev/sleep 0.05))
@@ -171,20 +211,28 @@
       0)
     "interactive"
     (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))
-          [files-ok files] (protect (launch/file-text (p :file-args) session-cwd))]
+          [files-ok files] (protect (launch/files (p :file-args) session-cwd
+                                                  :auto-resize (settings/get-setting conf "images.autoResize")))]
       (unless files-ok (eprint files) (break 1))
+      # --no-session: the TUI drives a runtime of its own over a scratch
+      # store, never the daemon, and keeps nothing.
+      (def scratch (when (p :no-session) (scratch-dir env)))
+      (def own-rt (when scratch (runtime/make-runtime dir :launch-env env :execution-mode "interactive"
+                                                      :store-path (string scratch "/agent.wal"))))
       # The TUI reads :session once connected, so --continue and --resume
       # resolve the session after the first paint, on the connecting fiber.
-      (def conf (settings/open dir :cwd session-cwd))
       (def info @{:cwd session-cwd :model model :session (p :session) :env env :script (load-script p) :agent-dir dir
-                  :launch (launch/launch-options p session-cwd env)
+                  :launch launch-opts
                   :key-overrides (launch/key-overrides p model)
-                  :initial-prompts (launch/prompts (p :messages) files nil)
+                  :initial-prompts (launch/prompts (p :messages) (files :text) nil)
+                  :initial-images (files :images)
+                  :theme-paths (map expand-path (p :themes)) :no-themes (p :no-themes)
                   # A connection the daemon's death ended: polled for, and a
                   # daemon started once when none comes back (src/tui/reconnect.janet).
-                  :reconnect (fn [] (daemon/connect dir))
+                  :reconnect (unless own-rt (fn [] (daemon/connect dir endpoint)))
                   # A daemon whose keeper still owns the dir is its keeper's to restart.
-                  :ensure-daemon (fn [] (unless (os/stat (string dir "/" keeper/owner-file)) (ensure-daemon dir env)))
+                  :ensure-daemon (unless own-rt
+                                   (fn [] (unless (os/stat (string dir "/" keeper/owner-file)) (ensure-daemon dir env endpoint))))
                   # A bare --resume (and `agents`) opens the sessions picker.
                   :open-screen (when (p :resume-bare) "sessions")
                   :theme (settings/get-setting conf "theme")
@@ -202,20 +250,23 @@
                                   (and m (not (empty? vars)) (nil? (get stored (string (m :provider))))
                                        (nil? (models/env-key {:env env} (m :provider))))
                                   (notices/onboarding-row model-id (string (m :provider)) vars)))})
+      (defer (when own-rt (runtime/shutdown own-rt) (remove-scratch scratch))
       (tui/run (fn []
-                 (def c (ensure-daemon dir env))
+                 (def c (if own-rt (local-client/connect own-rt) (ensure-daemon dir env endpoint)))
                  (when-let [_ (or (p :continue) (p :resume) (p :fork))
                             _ (nil? (p :session))
-                            rows (((c :call) "sessions.summaries" {}) :sessions)]
+                            rows (in-session-dir (((c :call) "sessions.summaries" {}) :sessions) session-dir)]
                    (def picked (cond
                                  (p :continue) (previous-session rows session-cwd)
                                  (launch/find-session rows (or (p :resume) (p :fork)) session-cwd)))
                    (put info :session (if (p :fork) (((c :call) "session.fork" {:id picked}) :id) picked)))
                  c)
                info
-               :tty-lib (when tty-env (fn [name] (get-in tty-env [(symbol name) :value])))))
+               :tty-lib (when tty-env (fn [name] (get-in tty-env [(symbol name) :value]))))))
     # print and json
-    (let [[files-ok files] (protect (launch/file-text (p :file-args) session-cwd))]
+    (let [[files-ok files] (protect (launch/files (p :file-args) session-cwd
+                                                  :auto-resize (settings/get-setting conf "images.autoResize")))]
       (unless files-ok (eprint files) (break 1))
       (print-run p :dir dir :env env :cwd session-cwd :json-mode (= mode "json") :model model
-                 :prompts (launch/prompts (p :messages) files (launch/read-piped-stdin env))))))
+                 :launch launch-opts :session-dir session-dir :images (files :images)
+                 :prompts (launch/prompts (p :messages) (files :text) (launch/read-piped-stdin env))))))

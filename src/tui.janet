@@ -85,11 +85,14 @@
   ```Run the TUI. `connect` returns a daemon client (called on a background
   fiber after first paint); `info` is {:cwd :model :session :env :script
   :agent-dir :telemetry :launch :key-overrides :initial-prompts
-  :open-screen :theme}, :theme the `theme` setting, :telemetry the
+  :open-screen :theme :theme-paths :no-themes :initial-images}, :theme the
+  `theme` setting (:theme-paths the --theme files, :no-themes no
+  discovery in the agent dir's themes/), :telemetry the
   launch's telemetry client (never waited on while the TUI starts or runs;
   given a bounded last delivery at exit),
   :launch and :key-overrides what a created session is given (the CLI's
-  flags), :initial-prompts the prompts sent once attached and :open-screen
+  flags), :initial-prompts the prompts sent once attached (the first with
+  :initial-images, the @file images) and :open-screen
   a screen opened then (a bare --resume's sessions picker).```
   [connect info &named tty-lib]
   (def started (os/clock :monotonic))
@@ -104,8 +107,12 @@
   (def km (kb/keymap (overrides :overrides)))
   (def a (app/make info km))
   # The theme the `theme` setting names, read before the first paint.
-  (theme/use! ((theme/load (info :theme) (info :agent-dir) (or (info :env) {})) 0))
+  (theme/use! ((theme/load (info :theme) (info :agent-dir) (or (info :env) {})
+                           :paths (info :theme-paths) :no-discovery (info :no-themes)) 0))
   (array/concat (a :pending) (get info :initial-prompts []))
+  # The @file images ride the first prompt sent.
+  (var images (unless (empty? (get info :initial-images [])) (info :initial-images)))
+  (defn take-images [] (def xs images) (set images nil) xs)
   (unless (empty? (overrides :dropped))
     (chat/notice (a :chat) (string "keybindings.json: ignored " (string/join (overrides :dropped) ", ")) :warning))
   (when-let [t (kb/takeover-notice km)]
@@ -253,8 +260,8 @@
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text kind] (call-async "session.prompt" {:text text :kind kind} :silent)
-      [:prompt text] (call-async "session.prompt" {:text text} :silent)
+      [:prompt text kind] (call-async "session.prompt" {:text text :kind kind :images (take-images)} :silent)
+      [:prompt text] (call-async "session.prompt" {:text text :images (take-images)} :silent)
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))
@@ -290,7 +297,8 @@
       # Ctrl+Z (pa-tui `suspend.rs`): the terminal goes back to the shell as
       # it was, the process stops itself; SIGCONT continues it here, and the
       # modes and the whole frame come back.
-      [:theme name] (theme/use! ((theme/load name (info :agent-dir) (or (info :env) {})) 0))
+      [:theme name] (theme/use! ((theme/load name (info :agent-dir) (or (info :env) {})
+                                             :paths (info :theme-paths) :no-discovery (info :no-themes)) 0))
       [:suspend]
       (do
         (write leave-modes)

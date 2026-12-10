@@ -117,24 +117,27 @@
 
 (def option-groups
   ```The top-level options, grouped and worded as the Rust release's help
-  shows them: the flags this build takes. The Rust flags it does not
-  (src/cli/args.janet `unsupported-flags`) are left out.```
+  shows them.```
   [["Run options"
     [["-p, --print" "Print a response and exit"]
      ["--mode <text|json|rpc|acp|daemon>" "Select the output mode (default: text)"]
      ["--cwd <dir>" "Use a specific working directory"]
      ["--offline" "Disable startup network operations"]
-     ["--verbose" "Force verbose startup"]]]
+     ["--verbose" "Force verbose startup"]
+     ["--daemon-socket <path>" "Use a specific daemon socket"]]]
    ["Model options"
     [["--provider <name>" "Select a model provider"]
      ["--model <id>" "Select a model"]
      ["--api-key <key>" "Use an API key for this run"]
+     ["--credential <label|id>" "Pin a new session to a stored credential"]
      ["--profile <name>" "Use a stored profile for new sessions"]
+     ["--models <patterns>" "Set comma-separated models for cycling"]
      ["--thinking <level>" "Set reasoning: off, minimal, low, medium, high, xhigh, max"]]]
    ["Session options"
     [["-c, --continue" "Continue the previous session"]
      ["-r, --resume [path|id]" "Open the agents view, or resume a saved session"]
      ["--fork <path|id>" "Fork a saved session into a new session"]
+     ["--session-dir <dir>" "Use a custom session directory"]
      ["--no-session" "Do not save the session"]
      ["--goal <objective>" "Seed a persistent goal for a new root session"]
      ["--goal-token-budget <n>" "Set a positive token budget for --goal"]]]
@@ -143,6 +146,8 @@
      ["-ns, --no-skills" "Disable skill discovery"]
      ["--prompt-template <path>" "Load a prompt template (repeatable)"]
      ["-np, --no-prompt-templates" "Disable prompt template discovery"]
+     ["--theme <path>" "Load a theme (repeatable)"]
+     ["--no-themes" "Disable theme discovery"]
      ["-nc, --no-context-files" "Disable AGENTS.md and CLAUDE.md discovery"]]]
    ["Prompt options"
     [["--system-prompt <text>" "Replace the default system prompt"]

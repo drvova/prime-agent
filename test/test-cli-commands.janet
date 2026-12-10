@@ -7,6 +7,7 @@
 (import ../src/cli/registry :as registry)
 (import ../src/cli/args :as args)
 (import ../src/cli/launch :as launch)
+(import ../src/attach :as attach)
 (import ../src/cli/reuse_command :as reuse-command)
 (import ../src/cli/commands :as commands)
 (import ../src/cli/agents :as agents)
@@ -88,13 +89,8 @@
                             ((registry/command-spec ["import-sessions"]) :summary)))
        (ours :outside))
   (is= (map first (rust :groups)) (map first (ours :groups)))
-  # Each group lists the Rust flags in the Rust words and order, less those
-  # this build refuses by name.
-  (def refused (map first (values launch/unsupported-flags)))
-  (map (fn [[heading rust-rows] [_ our-rows]]
-         (is= (filter |(not (index-of (first (string/split " " (last (string/split ", " ($ 0))))) refused)) rust-rows)
-              our-rows))
-       (rust :groups) (ours :groups)))
+  # Each group lists the Rust flags in the Rust words and order.
+  (is= (rust :groups) (ours :groups)))
 
 (deftest suggestions-use-the-rust-thresholds
   (is= "schedule" (registry/find-suggestion "schedul" ["schedule" "list"]))
@@ -153,15 +149,24 @@
   (is= "--resume without a session selector requires an interactive terminal" (refusal ["-r"] "print"))
   (is= "@file arguments are not supported in RPC, daemon, or ACP mode" (refusal ["@a.txt"] "rpc"))
   (is= "profile 'nope' does not exist; /profile new nope saves one" (refusal ["--profile" "nope"] "print"))
-  (is= "--credential is not supported by this build; a profile pins credentials per provider (--profile)"
-       (refusal ["--credential" "work"] "print"))
   (is= nil (refusal ["-p" "--thinking" "high" "hi"] "print")))
 
 (deftest provider-and-model-name-one-model
-  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "anthropic" "--model" "claude-x"])))
-  (is= "faux" (launch/model-ref (args/parse ["--model" "faux"])))
-  (is= "anthropic/claude-x" (launch/model-ref (args/parse ["--provider" "Anthropic" "--model" "claude-x"])))
-  (throws (launch/model-ref (args/parse ["--provider" "nowhere"]))
+  (def warnings @[])
+  (defn selected [argv &named continuing]
+    ((launch/model-selection (args/parse argv) :continuing continuing :warn |(array/push warnings $)) :model))
+  # A model the provider does not list is built on its default, with the warning.
+  (is= "anthropic/claude-x" (selected ["--provider" "anthropic" "--model" "claude-x"]))
+  (is= @["Warning: Model \"claude-x\" not found for provider \"anthropic\". Using custom model id."] warnings)
+  (is= "faux" (selected ["--model" "faux"]))
+  (is= "anthropic/claude-x" (selected ["--provider" "Anthropic" "--model" "claude-x"]))
+  (is= {:model "anthropic/claude-sonnet-5-5" :thinking "high"}
+       (launch/model-selection (args/parse ["--model" "sonnet-5-5:high"])))
+  # --models: the scope's first entry, unless the run continues a session.
+  (is= {:model "faux/faux" :thinking "low" :scoped [{:model {:provider "faux" :id "faux"} :thinkingLevel "low"}]}
+       (launch/model-selection (args/parse ["--models" "faux:low"])))
+  (is= nil (selected ["--models" "faux" "-c"] :continuing true))
+  (throws (launch/model-selection (args/parse ["--provider" "nowhere"]))
           "Unknown provider \"nowhere\". Use \"prime-agent model list\" to see available providers/models.")
   (is= {"anthropic" "k"} (launch/key-overrides (args/parse ["--provider" "anthropic" "--api-key" "k"]) nil)))
 
@@ -170,8 +175,16 @@
   (is= [] (launch/prompts [] "" nil))
   (def f (string tmp "/notes.md"))
   (spit f "the content")
-  (is= (string "<file name=\"" f "\">\nthe content\n</file>\n") (launch/file-text ["notes.md"] tmp))
-  (throws (launch/file-text ["missing.md"] tmp) "Error: File not found:"))
+  (is= {:text (string "<file name=\"" f "\">\nthe content\n</file>\n") :images @[]} (launch/files ["notes.md"] tmp))
+  (throws (launch/files ["missing.md"] tmp) "Error: File not found:"))
+
+(deftest an-image-file-argument-attaches-as-base64
+  # A 1x1 PNG: its header is enough for the sniff.
+  (def png (string "\x89PNG\r\n\x1a\n" "\0\0\0\x0dIHDR" "\0\0\0\x01\0\0\0\x01" "\x08\x06\0\0\0"))
+  (def f (string tmp "/dot.png"))
+  (spit f png)
+  (is= {:text (string "<file name=\"" f "\"></file>\n") :images @[{:data (attach/base64 png) :mime "image/png"}]}
+       (launch/files ["dot.png"] tmp)))
 
 (deftest a-session-is-found-by-path-id-or-prefix
   (def rows [{:id "session_aa11" :path "/x/a.jsonl"} {:id "session_aa22" :path "/x/b.jsonl"}])

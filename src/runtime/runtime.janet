@@ -156,6 +156,8 @@
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
                  :run-totals (run-metrics/totals)
+                 # The --models scope the session's launch resolved (session.cycle_model's list).
+                 :scoped-models (get-in (session/record store id) [:launch :scoped-models] [])
                  # A rebuild reopens the saved session, never creates it.
                  :opts (put (merge sopts) :create nil)})
     (def runner
@@ -171,7 +173,7 @@
         # Follow-ups batched into this turn (follow-up mode "all"): each is
         # its own user row, the newest the turn's prompt.
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
-        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
+        (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted) :images (task :images))))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
                                            :final-text (get result :text) :error (unless ok r)))
@@ -221,9 +223,10 @@
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
   task. Options: :trust (:untrusted runs its turn behind the trust gate,
-  its text wrapped as an <untrusted-event>) and :source.```
-  [rt id text &opt kind &named trust source]
-  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source))
+  its text wrapped as an <untrusted-event>), :source and :images (the
+  prompt's attachments, {:data :mime}).```
+  [rt id text &opt kind &named trust source images]
+  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images))
 
 (defn submit-input
   ```An input on agent/<id>/input: stored as a durable event, then queued as a

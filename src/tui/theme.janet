@@ -150,27 +150,34 @@
         (= mode :256) (string base ";5;" (rgb->256 ;digits))
         (string base ";2;" (string/join (map string digits) ";"))))))
 
+(defn- stem [path] (string/slice (last (string/split "/" path)) 0 (if (string/has-suffix? ".json" path) -6 -1)))
+
 (defn available
-  "The theme names the setting can take: the built-ins, then the agent dir's themes/*.json, sorted."
-  [agent-dir]
-  (def dir (when agent-dir (string agent-dir "/themes")))
+  ```The theme names the setting can take: the built-ins, then the agent
+  dir's themes/*.json and the --theme files (`paths`), sorted; `no-discovery`
+  (--no-themes) leaves the agent dir's out.```
+  [agent-dir &named paths no-discovery]
+  (def dir (when (and agent-dir (not no-discovery)) (string agent-dir "/themes")))
   (def own (if (and dir (= :directory (os/stat dir :mode)))
              (sort (seq [f :in (os/dir dir) :when (string/has-suffix? ".json" f)
                          :let [n (string/slice f 0 -6)] :unless (index-of n builtins)] n))
              @[]))
-  [;builtins ;own])
+  [;builtins ;(sort (distinct [;own ;(filter |(not (index-of $ builtins)) (map stem (or paths [])))]))])
 
 (defn load
   ```The roles of theme `name` (nil: prime) for a terminal with environment
   `env`: [[role sgr-or-nil] ...], only the roles the file colors (nil:
   the terminal's default). An unknown name, an
   unreadable or invalid file falls back to prime, as pa-tui's loader does;
-  returns [roles name-used].```
-  [name agent-dir env]
+  returns [roles name-used]. A --theme file (`paths`) answers its name;
+  `no-discovery` (--no-themes) does not look in the agent dir's themes/.```
+  [name agent-dir env &named paths no-discovery]
+  (def given (when name (find |(= (stem $) name) (or paths []))))
   (def path (cond
               (nil? name) nil
               (index-of name builtins) (string themes-dir "/" name ".json")
-              (and agent-dir (not (string/find "/" name))) (string agent-dir "/themes/" name ".json")))
+              given given
+              (and agent-dir (not no-discovery) (not (string/find "/" name))) (string agent-dir "/themes/" name ".json")))
   (def file (when (and path (os/stat path))
              (def [ok d] (protect (json/decode (slurp path) :string)))
              (when (and ok (dictionary? d) (dictionary? (get d "colors"))) d)))

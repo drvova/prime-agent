@@ -247,16 +247,21 @@
   :append-prompt (texts or files), :skill-paths, :prompt-paths, :no-skills,
   :no-prompt-templates, :no-context-files, and for its first open
   :thinking, :autonomous (src/autonomous.janet's configuration), :goal and
-  :goal-token-budget. :kept-nowhere marks a session a run keeps no trace of
+  :goal-token-budget; :model-entry (a custom model the launch built, added
+  to the catalog at each open), :scoped-models (the runtime's cycle list),
+  :credential-pin (the named credential its provider's requests use) and
+  :session-dir (its transcript's locator directory). :kept-nowhere marks a session a run keeps no trace of
   (--no-session): it records no workspace checkpoints.```
   [store id opts]
   (def known (record store id))
   (def launch (or (get known :launch) (opts :launch) {}))
   (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd)) :profile (launch :profile)))
   (settings/register-models conf)
+  (when-let [entry (launch :model-entry)] (models/adopt entry))
   (def rec (or known
                (if (opts :create)
                  (create store :cwd (opts :cwd) :id id :launch (opts :launch)
+                         :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
   (def held (lease/acquire (opts :dir) (rec :locator) id))
@@ -372,6 +377,7 @@
   (put s :lease held)
   # A launch's --api-key (provider -> key): held in memory, never stored.
   (put s :key-overrides (when-let [o (opts :key-overrides)] (tabseq [[p k] :pairs o] (string p) k)))
+  (put s :credential-pin (launch :credential-pin))
   (put s :mcp servers)
   (put s :mcp-prompt-docs mcp-docs)
   # The configured servers open and list in the background: nothing waits on
@@ -442,8 +448,9 @@
 (defn turn
   ```Run a user turn and save the transcript (also when the turn fails).
   With :trust :untrusted the turn's calls pass the trust gate's untrusted
-  set (src/kernel/policy.janet); the session's own policy returns after it.```
-  [store s given &named trust]
+  set (src/kernel/policy.janet); the session's own policy returns after it.
+  :images are the prompt's attachments ({:data :mime}).```
+  [store s given &named trust images]
   # A `/skill:name` input becomes the skill's block (a use of it), then a
   # `/template` input its template's text; an untrusted event's text is
   # wrapped already, so it never expands.
@@ -463,8 +470,8 @@
         (put s :turn-trust :untrusted)
         (defer (do (put s :turn-trust nil)
                  (when (get-in s [:kernel :open]) (worker/kernel-set-trust (s :kernel) nil)))
-          (agent/run-turn s text)))
-      (agent/run-turn s text))))
+          (agent/run-turn s text images)))
+      (agent/run-turn s text images))))
 
 (defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
   (agent/close-session s)

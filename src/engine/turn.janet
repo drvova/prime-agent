@@ -32,7 +32,7 @@
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
   [s]
   (if-let [path (s :auth-file)]
-    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides))
+    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
     (models/target (s :scope) (s :model-id))))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
@@ -292,8 +292,9 @@
   items are open, or while the goal is active, goes on behind a reminder or
   the goal's continuation. While the session's autonomous run is on, each
   settled reply is followed by the driver's continuation until a gate passes
-  or a limit stops it; the stop is the result's :autonomous {:reason :status}.```
-  [s user-text]
+  or a limit stops it; the stop is the result's :autonomous {:reason :status}.
+  `images` ride the user message ({:data :mime}).```
+  [s user-text &opt images]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
   (when-let [state (s :harness-state)]
@@ -305,6 +306,7 @@
   (better/arm s user-text)
   (array/push (s :messages)
               {:role :user
+               :images (unless (empty? (or images [])) images)
                :text (if (<= (length user-text) inline-prompt-bytes)
                        user-text
                        (string "(Your " (length user-text) "-byte message is bound to `prompt`.)\n"
