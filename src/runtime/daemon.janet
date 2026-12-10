@@ -23,6 +23,7 @@
 (import ./schedules :as schedules)
 (import ./bus :as bus)
 (import ./keeper :as keeper)
+(import ./daemon_log :as daemon-log)
 (import ../telemetry :as tm)
 (import ../telemetry/platform :as platform)
 
@@ -90,12 +91,33 @@
   # their own fiber: nothing the daemon serves waits on the copy. Its report
   # arrives on (d :imported), the state's under :state.
   (put d :imported (ev/chan 1))
-  (put d :import (ev/go (fn [] (ev/give (d :imported)
-                                        (try (merge (session-files/import-all (rt :store) dir :env (or launch-env {}))
-                                                    {:state (agent-state/import-all (rt :store) dir :env (or launch-env {})
-                                                                                    :cron-store (get-in d [:schedules :store]))})
-                                          ([err] {:error (string err)}))))
-                        nil (ev/chan 1)))
+  # The report also reaches the daemon log, as the Rust daemon writes it: a
+  # transcript summary line when anything was found, one per failure.
+  (put d :import
+       (ev/go (fn []
+                (def report
+                  (try (merge (session-files/import-all (rt :store) dir :env (or launch-env {}))
+                              {:state (agent-state/import-all (rt :store) dir :env (or launch-env {})
+                                                              :cron-store (get-in d [:schedules :store]))})
+                    ([err] {:error (string err)})))
+                (def state (report :state))
+                (cond
+                  (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error)))
+                  (do
+                    (unless (and (empty? (report :imported)) (empty? (report :failed)))
+                      (daemon-log/append dir (string/format "transcript import: %d session file(s) imported (%d bytes), %d already stored, %d failed"
+                                                            (length (report :imported)) (report :bytes)
+                                                            (length (report :skipped)) (length (report :failed)))))
+                    (each [locator reason] (report :failed)
+                      (daemon-log/append dir (string "transcript import skipped " locator " (retried on the next boot): " reason)))
+                    (unless (and (empty? (state :imported)) (empty? (state :failed)))
+                      (daemon-log/append dir (string/format "agent state import: %d file(s) imported, %d already held, %d failed"
+                                                            (length (state :imported)) (length (state :skipped))
+                                                            (length (state :failed)))))
+                    (each [name reason] (state :failed)
+                      (daemon-log/append dir (string "agent state import skipped " name ": " reason)))))
+                (ev/give (d :imported) report))
+              nil (ev/chan 1)))
   (put d :stop
        (fn []
          (unless (d :stopping)

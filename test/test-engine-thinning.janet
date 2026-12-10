@@ -5,6 +5,7 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/spill :as spill)
+(import ../src/spill_preview :as preview)
 (import ../src/ai/models :as models)
 (import ../src/engine/context-thinning :as thinning)
 
@@ -30,7 +31,9 @@
   m)
 
 (defn thinned-text [text]
-  (string (string/slice text 0 240) "\n" (spill/thinned-marker text (length text)) "\n" (string/slice text (- (length text) 120))))
+  # Its surprise-weighted preview (pinned by test-spill-preview.janet) within
+  # the 360-char budget, then its handle.
+  (string (preview/build text 360) "\n" (spill/thinned-marker text (length text))))
 
 (def on (merge thinning/defaults {:enabled true}))
 

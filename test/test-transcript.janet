@@ -7,6 +7,7 @@
 (import ../src/transcript :as transcript)
 (import ../src/navigation :as navigation)
 (import ../src/display_transcript :as display)
+(import ../src/attach :as attach)
 (import ../src/usage_scan :as usage-scan)
 (import ../src/catalog :as catalog)
 (import ../src/compaction :as compaction)
@@ -107,6 +108,20 @@
        (tuple/slice (display/elide-image-payloads
                       [{:role "toolResult" :content [{:type "image" :mimeType "image/png" :data png} {:type "text" :text "t"}]}
                        {:role "user" :content [{:type "image" :mimeType "image/png" :data png}]}]))))
+
+(deftest a-jpeg-or-gif-payload-is-elided-with-its-size
+  # A JPEG whose frame header (SOF0, 3x2) follows an APP0 segment, and a 5x4 GIF.
+  (def jpeg (attach/base64 (string "\xff\xd8" "\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+                                   "\xff\xc0\x00\x11\x08\x00\x02\x00\x03\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+                                   "\xff\xd9")))
+  (def gif (attach/base64 "GIF89a\x05\x00\x04\x00\x80\x00\x00"))
+  (is= [{:role "toolResult" :content [{:type "image" :mimeType "image/jpeg" :data "" :elidedBytes (length jpeg)
+                                       :widthPx 3 :heightPx 2}
+                                      {:type "image" :mimeType "image/gif" :data "" :elidedBytes (length gif)
+                                       :widthPx 5 :heightPx 4}]}]
+       (tuple/slice (display/elide-image-payloads
+                      [{:role "toolResult" :content [{:type "image" :mimeType "image/jpeg" :data jpeg}
+                                                     {:type "image" :mimeType "image/gif" :data gif}]}]))))
 
 (defn- usage [input output total]
   {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)

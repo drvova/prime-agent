@@ -1,7 +1,8 @@
 # Request-view thinning of aged cell results (pa-core
 # session_engine/context_thinning): under context pressure the request
-# replays old, large `eval` results as a short head and tail and a one-line
-# pointer to the whole text in the session's spill store. The conversation
+# replays old, large `eval` results as a short preview of their most
+# informative lines (src/spill_preview.janet, within a 240+120-character
+# head and tail's budget) and a one-line pointer to the whole text in the session's spill store. The conversation
 # keeps every result whole; only the copy sent to the provider thins.
 #
 # - Append-only between crossings. A provider's prompt cache reuses a prefix
@@ -21,6 +22,7 @@
 #   `output-read`; the store's write is queued off the request path.
 
 (import ../spill :as spill)
+(import ../spill_preview :as spill-preview)
 (import ./compaction-files :as compaction-files)
 
 (def defaults
@@ -46,16 +48,6 @@
   "The UTF-8 characters of `text`."
   [text]
   (count |(not= 0x80 (band $ 0xC0)) text))
-
-(defn- char-offset
-  "The byte offset of `text`'s `n`th character (its length when past the end)."
-  [text n]
-  (var seen 0)
-  (var at 0)
-  (while (and (< at (length text)) (or (< seen n) (= 0x80 (band (text at) 0xC0))))
-    (when (not= 0x80 (band (text at) 0xC0)) (++ seen))
-    (++ at))
-  at)
 
 (defn- message-chars [m]
   (+ (chars (get m :text ""))
@@ -128,9 +120,11 @@
                    (def total (chars text))
                    (if (and (= (m :role) :tool) (> total floor)
                             (or (superseded (m :id)) (< (get round-of (m :id) math/inf) boundary)))
-                     (let [head (string/slice text 0 (char-offset text head-chars))
-                           tail (string/slice text (char-offset text (- total tail-chars)))
-                           out (string head "\n" (spill/thinned-marker text total) "\n" tail)
+                     # The result's most informative lines, within the head
+                     # and tail's budget, then its handle (a result over the
+                     # floor never fits that budget whole).
+                     (let [out (string (spill-preview/build text (+ head-chars tail-chars)) "\n"
+                                       (spill/thinned-marker text total))
                            kept (chars out)]
                        (if (>= kept total)
                          m

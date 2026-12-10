@@ -10,6 +10,7 @@
 (import ../src/transcript :as transcript)
 (import ../src/runtime/daemon :as daemon)
 (import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/daemon_log :as daemon-log)
 (import ../src/agent_db :as agent-db)
 (import ./sqlite3_standin :as standin)
 
@@ -39,10 +40,12 @@
   (spit (string dir "/sessions/--tmp--/" fixture-id ".jsonl") fixture)
   (spit (string dir "/agent.db") "SQLite format 3\0")
   (def lines (transcript/split-lines db-transcript))
+  (def locator (string dir "/sessions/--tmp--/db-session.jsonl"))
   (standin/install (string dir "/bin")
                    [[agent-db/tables-query (standin/json-output ["name"] [["sessions"] ["transcript_lines"] ["transcripts"]])]
-                    [agent-db/transcripts-query
-                     (standin/json-output ["locator" "hex"] (map |[(string dir "/sessions/--tmp--/db-session.jsonl") (hex $)] lines))]])
+                    [agent-db/locators-query (standin/json-output ["locator"] [[locator]])]
+                    [(agent-db/transcripts-query [locator])
+                     (standin/json-output ["locator" "hex"] (map |[locator (hex $)] lines))]])
   dir)
 
 (deftest a-rust-install-is-imported-once
@@ -51,19 +54,26 @@
   (def env {"PATH" (string dir "/bin:/usr/bin:/bin")})
   (def file (string dir "/sessions/--tmp--/" fixture-id ".jsonl"))
   (def db-locator (string dir "/sessions/--tmp--/db-session.jsonl"))
-  (is= {:imported @[file db-locator] :skipped @[] :failed @[]} (files/import-all st dir :env env))
-  (is= (string/join (map |(string/format "-batch\n-init\n/dev/null\n-readonly\n-json\n%s/agent.db\n%s\n" dir $)
-                         [agent-db/tables-query agent-db/transcripts-query]))
+  (defn args-of [queries]
+    (string/join (map |(string/format "-batch\n-init\n/dev/null\n-readonly\n-json\n%s/agent.db\n%s\n" dir $) queries)))
+  (is= {:imported @[file db-locator] :skipped @[] :failed @[] :bytes (+ (length fixture) (length db-transcript))}
+       (files/import-all st dir :env env))
+  (is= (args-of [agent-db/tables-query agent-db/locators-query (agent-db/transcripts-query [db-locator])])
        (string (slurp (string dir "/bin/args"))))
-  (is= {:imported @[] :skipped @[file db-locator] :failed @[]} (files/import-all st dir :env env))
+  # Imported once: the next boot reads the names alone, no transcript's lines.
+  (os/rm (string dir "/bin/args"))
+  (is= {:imported @[] :skipped @[file db-locator] :failed @[] :bytes 0} (files/import-all st dir :env env))
+  (is= (args-of [agent-db/tables-query agent-db/locators-query]) (string (slurp (string dir "/bin/args"))))
   # Without the sqlite3 program only the files are read.
   (def st2 (log/open (string dir "/other.wal")))
-  (is= {:imported @[file] :skipped @[] :failed @[]} (files/import-all st2 dir :env {"PATH" "/nonexistent"}))
+  (is= {:imported @[file] :skipped @[] :failed @[] :bytes (length fixture)}
+       (files/import-all st2 dir :env {"PATH" "/nonexistent"}))
   (log/close st2)
   # A sqlite3 that fails is reported, and the files still come in.
   (spit (string dir "/bin/sqlite3") "#!/bin/sh\necho 'Error: file is not a database' >&2\nexit 1\n")
   (def st3 (log/open (string dir "/third.wal")))
-  (is= {:imported @[file] :skipped @[] :failed @[[(string dir "/agent.db") "sqlite3: Error: file is not a database"]]}
+  (is= {:imported @[file] :skipped @[] :failed @[[(string dir "/agent.db") "sqlite3: Error: file is not a database"]]
+        :bytes (length fixture)}
        (files/import-all st3 dir :env env))
   (log/close st3)
   (log/close st))
@@ -80,12 +90,15 @@
   (def written-header `{"type":"session","id":"written","timestamp":"2026-10-03T09:00:00.000Z","cwd":"/tmp","version":3}`)
   (standin/install (string dir "/bin")
                    [[agent-db/tables-query (standin/json-output ["name"] [["entries"] ["events"] ["sessions"]])]
-                    [agent-db/entries-only-query
-                     (standin/json-output ["id" "source" "trailing" "hex"]
-                                          [;(map |["db-session" source 1 (hex (string/trimr $ "\n"))] lines)
-                                           ["written" nil 0 (hex written-header)]])]])
+                    [agent-db/sessions-only-query
+                     (standin/json-output ["id" "source" "trailing"] [["db-session" source 1] ["written" nil 0]])]
+                    [(agent-db/entries-query ["db-session" "written"])
+                     (standin/json-output ["id" "hex"]
+                                          [;(map |["db-session" (hex (string/trimr $ "\n"))] lines)
+                                           ["written" (hex written-header)]])]])
   (def st (log/open (string dir "/agent.wal")))
-  (is= {:imported @[source (string dir "/sessions/written.jsonl")] :skipped @[] :failed @[]}
+  (is= {:imported @[source (string dir "/sessions/written.jsonl")] :skipped @[] :failed @[]
+        :bytes (+ (length db-transcript) (length written-header))}
        (files/import-all st dir :env {"PATH" (string dir "/bin")}))
   (is= db-transcript (string/join (session/lines st "db-session")))
   (def out (string tmp "/entries-out"))
@@ -222,7 +235,12 @@
   (defer ((d :stop))
     (def report (ev/with-deadline 30 (ev/take (d :imported))))
     (is= 2 (length (report :imported)))
-    (is= [fixture-id "db-session"] (tuple/slice (sort (map |($ :id) (runtime/list-sessions (d :runtime))))))))
+    (is= [fixture-id "db-session"] (tuple/slice (sort (map |($ :id) (runtime/list-sessions (d :runtime))))))
+    # The report reaches the daemon log.
+    (is= @[(string/format "runtime daemon: transcript import: 2 session file(s) imported (%d bytes), 0 already stored, 0 failed"
+                          (+ (length fixture) (length db-transcript)))]
+         (map |(string/slice $ 25) (filter |(string/find "transcript import" $)
+                                           (string/split "\n" (slurp (daemon-log/path dir))))))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

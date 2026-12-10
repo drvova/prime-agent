@@ -63,23 +63,58 @@
   [program db]
   (tabseq [row :in (query program db tables-query)] (row :name) true))
 
-(def transcripts-query
-  "The query that reads every transcript's lines (migration 2), in order."
+(def locators-query
+  "The query that names every transcript the transcripts table holds (migration 2)."
+  "SELECT locator FROM transcripts ORDER BY locator;")
+
+(def sessions-query
+  ```The query that names the sessions migration 1 kept as `entries` rows,
+  leaving out a session the transcripts table also holds.```
+  (string "SELECT id, imported_from AS source, trailing_newline AS trailing FROM sessions "
+          "WHERE id NOT IN (SELECT session FROM transcripts WHERE session IS NOT NULL) ORDER BY id;"))
+
+(def sessions-only-query
+  "sessions-query for a database without the transcripts table (one migration 2 never ran on)."
+  "SELECT id, imported_from AS source, trailing_newline AS trailing FROM sessions ORDER BY id;")
+
+(defn- sql-list
+  "An SQL list of `texts` as string literals: ('a','b''s')."
+  [texts]
+  (string "(" (string/join (map |(string "'" (string/replace-all "'" "''" $) "'") texts) ",") ")"))
+
+(defn transcripts-query
+  "The query that reads the lines of the transcripts at `locators` (migration 2), in order."
+  [locators]
   (string "SELECT t.locator AS locator, hex(l.bytes) AS hex FROM transcripts t "
-          "JOIN transcript_lines l ON l.transcript = t.id ORDER BY t.locator, l.seq;"))
+          "JOIN transcript_lines l ON l.transcript = t.id WHERE t.locator IN " (sql-list locators)
+          " ORDER BY t.locator, l.seq;"))
 
-(def entries-query
-  ```The query that reads the sessions migration 1 kept as `entries` rows,
-  in order, leaving out a session the transcripts table also holds.```
-  (string "SELECT s.id AS id, s.imported_from AS source, s.trailing_newline AS trailing, hex(e.line) AS hex "
-          "FROM sessions s JOIN entries e ON e.session = s.id "
-          "WHERE s.id NOT IN (SELECT session FROM transcripts WHERE session IS NOT NULL) "
-          "ORDER BY s.id, e.seq;"))
+(defn entries-query
+  "The query that reads the `entries` rows of the sessions `ids` (migration 1), in order."
+  [ids]
+  (string "SELECT session AS id, hex(line) AS hex FROM entries WHERE session IN " (sql-list ids)
+          " ORDER BY session, seq;"))
 
-(def entries-only-query
-  "entries-query for a database without the transcripts table (one migration 2 never ran on)."
-  (string "SELECT s.id AS id, s.imported_from AS source, s.trailing_newline AS trailing, hex(e.line) AS hex "
-          "FROM sessions s JOIN entries e ON e.session = s.id ORDER BY s.id, e.seq;"))
+(def- batch-bytes
+  ```How much of a query's text one run's list of names takes: an argument
+  longer than Linux's 128 KiB MAX_ARG_STRLEN cannot be passed at all.```
+  65536)
+
+(defn- batches
+  "`names` cut into runs whose SQL list stays under batch-bytes."
+  [names]
+  (def out @[])
+  (var cur @[])
+  (var size 0)
+  (each n names
+    (when (and (not (empty? cur)) (> (+ size (length n) 3) batch-bytes))
+      (array/push out cur)
+      (set cur @[])
+      (set size 0))
+    (array/push cur n)
+    (+= size (+ (length n) 3)))
+  (unless (empty? cur) (array/push out cur))
+  out)
 
 (defn- push-hex [buf text]
   (loop [i :range [0 (length text) 2]]
@@ -87,29 +122,35 @@
   buf)
 
 (defn transcripts
-  ```The transcripts the database `db` of agent dir `agent-dir` holds:
-  @{locator bytes}. Those of the transcripts table by their locator; a
+  ```The transcripts the database `db` of agent dir `agent-dir` holds that
+  `wanted?` (a predicate on a locator; every one by default) asks for:
+  @{locator bytes}. The names are read first and only the wanted
+  transcripts' lines after, so a boot that finds every transcript imported
+  reads no lines. Those of the transcripts table by their locator; a
   session only the entries table holds (migration 1) as its lines joined by
   newlines, with its file's final newline when it had one, under the file it
   was imported from, else <agent-dir>/sessions/<id>.jsonl.```
-  [program db agent-dir]
+  [program db agent-dir &named wanted?]
+  (def wanted? (or wanted? (fn [_] true)))
   (def have (tables program db))
   (def found @{})
   (when (have "transcript_lines")
-    (each row (query program db transcripts-query)
-      (unless (found (row :locator)) (put found (row :locator) @""))
-      (push-hex (found (row :locator)) (row :hex))))
+    (def chosen (filter wanted? (map |($ :locator) (query program db locators-query))))
+    (each batch (batches chosen)
+      (each row (query program db (transcripts-query batch))
+        (unless (found (row :locator)) (put found (row :locator) @""))
+        (push-hex (found (row :locator)) (row :hex)))))
   (when (and (have "entries") (have "sessions"))
     (def by-session @{})
-    (each row (query program db (if (have "transcripts") entries-query entries-only-query))
-      (def s (or (by-session (row :id))
-                 (let [locator (if (string? (row :source)) (row :source) (string agent-dir "/sessions/" (row :id) ".jsonl"))
-                       s @{:locator locator :lines @[] :trailing (= 1 (row :trailing))}]
-                   (put by-session (row :id) s)
-                   s)))
-      (array/push (s :lines) (push-hex @"" (row :hex))))
+    (each row (query program db (if (have "transcripts") sessions-query sessions-only-query))
+      (def locator (if (string? (row :source)) (row :source) (string agent-dir "/sessions/" (row :id) ".jsonl")))
+      (when (and (not (found locator)) (wanted? locator))
+        (put by-session (row :id) @{:locator locator :lines @[] :trailing (= 1 (row :trailing))})))
+    (each batch (batches (sort (keys by-session)))
+      (each row (query program db (entries-query batch))
+        (array/push ((by-session (row :id)) :lines) (push-hex @"" (row :hex)))))
     (eachp [_ s] by-session
-      (unless (found (s :locator))
+      (unless (or (found (s :locator)) (empty? (s :lines)))
         (put found (s :locator) (buffer (string/join (s :lines) "\n") (if (s :trailing) "\n" ""))))))
   found)
 
