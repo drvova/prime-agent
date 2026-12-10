@@ -153,6 +153,27 @@
   (throws (snapshot/snapshot rt "s1" "bogus") "unknown shape")
   (runtime/shutdown rt))
 
+(deftest the-saved-catalog-pages-and-streams-its-rows
+  # saved.rs: sessions.list {shape "saved"} answers the catalog's page and
+  # streams each row, then its progress, on runtime/session_list/<stream>.
+  (def rt (runtime/make-runtime (fresh-dir "saved")))
+  (def other (fresh-dir "saved-other"))
+  (each [id cwd] [["a" tmp] ["b" other] ["c" tmp]]
+    (runtime/open-session rt id {:create true :cwd cwd :model "faux" :script @[]}))
+  (def sub (bus/subscribe (rt :bus) "runtime/session_list/req1"))
+  (defn call [p] ((rpc/dispatch rt (test-conn) {:id 1 :method "sessions.list" :params (merge {:shape "saved"} p)}) :result))
+  (def first-page (call {:limit 2 :stream "req1"}))
+  (def walked (map |($ :data) (frames-until (sub :chan) |(= 2 (get-in $ [:data :loaded])))))
+  (is= [2 1 true] [(length (first-page :sessions)) (first-page :remaining) (string? (first-page :nextCursor))])
+  (is= (map |($ :id) (first-page :sessions)) (keep |(get-in $ [:session :id]) walked))
+  (is= @[[1 2] [2 2]] (keep |(when ($ :loaded) [($ :loaded) ($ :total)]) walked))
+  (def rest (call {:cursor (first-page :nextCursor)}))
+  (is= [0 nil] [(rest :remaining) (rest :nextCursor)])
+  (is= @["a" "b" "c"] (sort (map |($ :id) (array/concat @[] (first-page :sessions) (rest :sessions)))))
+  # Scope "current": the rows of one working directory.
+  (is= @["a" "c"] (sort (map |($ :id) ((call {:scope "current" :cwd tmp}) :sessions))))
+  (runtime/shutdown rt))
+
 (deftest the-queue-view-edits-and-steers
   (def st (log/open (string tmp "/q.wal")))
   (def gate (ev/chan))
