@@ -244,13 +244,24 @@ that closes it. Sizes are the Rust non-test lines it covers.
   `previousTurns`, tools off in a side thread and its transient retries.
   Tests: `test/test-engine-{compaction,thinning,images,better,loop-guard,stalled,revival}.janet`
   and additions to `test-engine-{retry,goals}` and `test-side-runs`.
-- Remains: cache warming; the digest's relevance ranking by query terms
-  (it lists every entry) and reuse counting; the Rust wire's
+- Done (`port/core-rest`): a delivered digest offers the reuse ledger the
+  harness entries it lists (`digest/shown`, `:offered` off the turn's
+  path; the digest's ranking by query terms was already
+  `harness_ranking`); the compaction estimate sizes each image the request
+  sends as its provider does (`image-budget/image-tokens`: Anthropic's
+  pixel area, OpenAI's tiles, Gemini's tiles, a flat estimate without a
+  provider, an evicted image as its placeholder) from its PNG, JPEG, GIF
+  or WebP header; a thinned result keeps a preview of its informative
+  lines (`src/spill_preview.janet`, preview.rs without the learned noise
+  shapes: anchors, failure lines by severity, rare tokens, gap markers and
+  the tail with repeated runs folded). Tests:
+  `test/test-spill-preview.janet` (Rust's fixtures, exact outputs, a
+  seeded property test), additions to `test-engine-{images,digest,thinning}`.
+- Remains: cache warming; the Rust wire's
   `message_start`/`message_update` coalescing shape (the Janet wire keeps
   its own event names); `better`'s brief depth rule for a child's
-  delegation levels and its telemetry facts; the compaction estimate's
-  per-provider image sizing (an image counts a flat estimate); a thinned
-  result's informative-lines preview (it keeps head and tail).
+  delegation levels and its telemetry facts; the preview's learned noise
+  shapes (`NoiseSet`).
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -431,18 +442,23 @@ Status (branch `port/w5-state`):
   `agent_db/transcripts`, `agent_db/partitions` and `agent_state/import-all`
   through the real `sqlite3` 3.45: every transcript byte for byte, every
   partition imported; a migration-1-only database likewise.
-- Remains. The import reads every transcript's lines from `agent.db` at
-  each boot before it checks the markers (read the locators first, then
-  only the unmarked transcripts); its report (failures included) reaches
-  no log, only `(d :imported)`; the reuse ledger file a session open
+- Done (`port/core-rest`): the boot import reads `agent.db`'s locators
+  first and fetches lines only for unmarked transcripts (in batches under
+  the argument limit), and skips marked JSONL files unread; its report
+  (counts, bytes, each failure) goes to the daemon log
+  (`src/runtime/daemon_log.janet`, `logs/daemon.log`); the context fold
+  keeps only the newest harness digest, and a compaction's digest snapshot
+  rides its summary until a later digest; an interrupted `eval` call whose
+  cell only calls `fs-read`/`fs-grep`/`fs-find` with literal arguments is
+  run again through the session's call policy (`revival/read-only-rerun`,
+  `[rerun]`, outcome `rerun`); the attach's image elision sizes JPEG, GIF
+  and WebP as PNG. The deliberate stop's continuation prompt queued at the
+  front was already W9's (`runtime/shutdown`).
+- Remains. The reuse ledger file a session open
   imports can win over a newer `reuse:` partition the boot imports later;
   the event-bus
   partition into the Janet event registry; a session's own harness store
-  and Scheme skills (no Janet form); the read-only rerun of an interrupted
-  call whose cell only reads files (every call is answered as of unknown
-  outcome); the deliberate stop's `UPDATE_RESTART_CONTINUATION_PROMPT`
-  queued at the front (W9's daemon stop); hosted-session lease owners; the
-  harness-digest dedupe in the context fold; JPEG/GIF image dimensions;
+  and Scheme skills (no Janet form); hosted-session lease owners;
   `session.navigate_tree`/`fork {entryId}`/`transcript.page`/saved-shape
   `sessions.list` on the wire (W9/W11 wire them to these functions).
 
@@ -604,12 +620,13 @@ Status (branch `port/w6-mcp`):
     Scheme kernel's API, so no session passes a `:bundled` directory yet;
     Janet versions of those texts (and the packaged `skills/` beside the
     release binary) turn them on.
-  - The project card's learned commands are not yet fed from the session's
-    bash commands (`project-card/observe` exists).
   - Project-scope npm packages (`--prefix .prime/agent/npm`) and a CLI for
     `install`/`remove`/`list`/`update` of packages (the functions exist);
     the startup update check.
-  - The TUI does not gate `/skill:` completion on `enableSkillCommands`.
+  - Done (`port/core-rest`): the project card learns from the session's
+    `bash` commands (a `bash.command` host notice, `project-card/learn`,
+    saved off the cell's path); the TUI completes `/skill:` commands only
+    while `enableSkillCommands` is on.
   - The settings switches are rules only: W9 wires them to the daemon's
     `session.*` switch commands.
   - Review (`port/w7-settings3-review`): a manager opened without a cwd no
@@ -726,9 +743,10 @@ Status (branch `port/w6-mcp`):
     refinement).
   - Traces: a browser login flow (`/traces login` takes a key), and the
     outbox's mutation locks (the daemon is the one writer).
-  - The reuse ledger's skill tracking for file skills (`note_read` on
-    `fs-read` of a SKILL.md, `note_write`, `/skill:` expansion): the kernel's
-    file tools need a host notice for it (W4).
+  - The reuse ledger's `/skill:` expansion tracking. Done
+    (`port/core-rest`): `fs-read` of a tracked skill's file counts a use
+    and `fs-write` of `skills/<name>/SKILL.md` records it, through the
+    file tools' `fs.read`/`fs.write` host notices (`:on-notice`).
   - The stopped-on-purpose no-wake rule, subagent heartbeats, the CLI
     `schedule` commands (W11).
   - Not ported by design: the Rust per-session artifact partitions and the
