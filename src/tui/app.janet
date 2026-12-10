@@ -59,8 +59,8 @@
 (import ./update_command)
 
 (defn make
-  ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal},
-  :terminal the terminal.* settings) with keymap `km` (default: the
+  ```A fresh app for launch `info` ({:cwd :model :env :agent-dir :terminal
+  :enable-skill-commands}, :terminal the terminal.* settings) with keymap `km` (default: the
   table's defaults).```
   [info &opt km]
   (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol (or (info :env) {}))))
@@ -99,7 +99,12 @@
     (effect app :index-files (get-in app [:info :cwd])))
   (def items (cond
                mention (when-let [idx (app :file-index)] (autocomplete/mentions word idx))
-               (and (= 1 (length (ed :lines))) (zero? start)) (autocomplete/slash word (app :session-commands))))
+               # The session's `skill:` commands complete only while
+               # enableSkillCommands is on (default on).
+               (and (= 1 (length (ed :lines))) (zero? start))
+               (autocomplete/slash word (if (= false (get-in app [:info :enable-skill-commands]))
+                                          (filter |(not= "skill" ($ :source)) (or (app :session-commands) []))
+                                          (app :session-commands)))))
   (cond
     (and items (not (empty? items)))
     (put app :complete {:kind (if mention :mention :slash) :start start :items items

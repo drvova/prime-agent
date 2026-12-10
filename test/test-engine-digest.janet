@@ -47,4 +47,18 @@
     (is= @["harness_digest" nil nil nil nil "harness_digest" nil nil]
          (map |($ :custom) (s :messages)))))
 
+(deftest a-delivered-digest-offers-the-entries-it-lists
+  # Five memories: the digest lists three (the prompt's terms rank "deploy"
+  # first), and the reuse ledger hears those three offered, no others.
+  (def entries (map |{:kind "memory" :name (string "m" $) :text (string "note " $)} (range 4)))
+  (def entries [;entries {:kind "memory" :name "m9" :text "the deploy runbook"}])
+  (def offered (ev/chan 1))
+  (def s (agent/open-session {:scope (types/make-scope :cwd tmp) :harness-state (fn [] entries)
+                              :script @[{:text "done"}]}))
+  (put s :note-reuse (fn [event keys] (ev/give offered [event keys])))
+  (defer (agent/close-session s)
+    (agent/run-turn s "check the deploy")
+    (is= [:offered @["harness/memory/m9" "harness/memory/m0" "harness/memory/m1"]]
+         (ev/with-deadline 10 (ev/take offered)))))
+
 (report)

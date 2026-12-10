@@ -71,6 +71,8 @@
     (when (or timeout stdin) (error "bash: a persistent shell takes no :timeout or :stdin"))
     (break (persistent/start (or (ctx :persistent-home) (error "bash: this session keeps no persistent shells"))
                              (scope :session-id) (scope :cwd) (scope :env) command)))
+  # The session's project card learns the build and test commands its cells run.
+  (when-let [n (ctx :notice)] (n "bash.command" {:command command}))
   (def c (command-cache ctx))
   (def plan (when (nil? stdin) (cache/plan command)))
   (def stamps (when plan (cache/fingerprint (scope :cwd) plan)))

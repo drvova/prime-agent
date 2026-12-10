@@ -7,6 +7,8 @@
 # or a custom row, and never separates a tool call from its result.
 
 (import ./transcript :as transcript)
+(import ./attach :as attach)
+(import ./ai/oauth :as oauth)
 
 (def- envelope-keys [:type :id :parentId :timestamp])
 
@@ -79,30 +81,21 @@
 # ------------------------------------------------------------------
 # Image payloads
 
-(def- b64-alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-
 (defn elide-image-payloads
   ```The attach snapshot's image elision: a tool result's image block travels
   with its data replaced by "" plus :elidedBytes (and :widthPx/:heightPx
-  when it is a PNG whose header names them); the store keeps the payload.```
+  when the header of a PNG, JPEG, GIF or WebP names them, read from the
+  payload's first 1024 bytes); the store keeps the payload.```
   [messages]
   (defn elide [b]
     (def data (get b :data))
     (if (and (= (get b :type) "image") (string? data) (not (empty? data)) (string? (get b :mimeType)))
-      (do
-        # A PNG's size is in its IHDR chunk: bytes 16-23, within the first
-        # 32 base64 digits.
-        (def digits (map |(string/find (string/from-bytes $) b64-alphabet) (string/slice data 0 (min 32 (length data)))))
-        (def bytes @[])
-        (when (and (= (b :mimeType) "image/png") (= 32 (length digits)) (all number? digits))
-          (loop [i :range [0 32 4]]
-            (def n (+ (* 262144 (digits i)) (* 4096 (digits (+ i 1))) (* 64 (digits (+ i 2))) (digits (+ i 3))))
-            (array/push bytes (band 0xFF (brshift n 16)) (band 0xFF (brshift n 8)) (band 0xFF n))))
-        (def be32 |(+ (* 16777216 (bytes $)) (* 65536 (bytes (+ $ 1))) (* 256 (bytes (+ $ 2))) (bytes (+ $ 3))))
+      (let [bytes (oauth/base64url-decode (string/slice data 0 (min 1368 (length data))))
+            info (when bytes (attach/image-info bytes))]
         (table/to-struct
           (merge b {:data "" :elidedBytes (length data)}
-                 (if (and (= 24 (length bytes)) (= "IHDR" (string/from-bytes ;(slice bytes 12 16))))
-                   {:widthPx (be32 16) :heightPx (be32 20)}
+                 (if (and info (= (info :mime) (b :mimeType)))
+                   {:widthPx (info :width) :heightPx (info :height)}
                    {}))))
       b))
   (map |(if (and (= (get $ :role) "toolResult") (indexed? (get $ :content)))

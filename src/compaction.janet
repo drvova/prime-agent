@@ -9,6 +9,7 @@
 (import ./ai/providers :as providers)
 (import ./engine/compaction-carry :as carry)
 (import ./engine/compaction-files :as files)
+(import ./engine/image-budget :as image-budget)
 
 (def summary-prefix
   "How a compaction summary opens, as the model sees it."
@@ -26,9 +27,14 @@ concise; use headings and bullets. Do not invent anything.```)
           (string/join (map |(string "\n(eval)\n" ($ :code)) (get m :calls [])))))
 
 (defn estimate-tokens
-  "A token estimate for messages (and an optional system text): bytes / 4."
-  [messages &opt system]
-  (math/ceil (/ (+ (length (or system "")) (sum (map |(length (message-text $)) messages))) 4)))
+  ```A token estimate for messages (and an optional system text): bytes / 4,
+  plus their images. With :request {:api :max-in-context} the images are
+  sized as that request's provider sizes them (src/engine/image-budget.janet:
+  the formula by pixel size, an evicted image as its placeholder); without,
+  each counts a flat estimate.```
+  [messages &opt system &named request]
+  (+ (math/ceil (/ (+ (length (or system "")) (sum (map |(length (message-text $)) messages))) 4))
+     (image-budget/tokens messages (when request (get request :api "")) (get request :max-in-context))))
 
 # ------------------------------------------------------------------
 # When a compaction is due (pa-core session_engine/compaction)

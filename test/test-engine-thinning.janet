@@ -5,6 +5,7 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/spill :as spill)
+(import ../src/spill_preview :as preview)
 (import ../src/ai/models :as models)
 (import ../src/engine/context-thinning :as thinning)
 
@@ -30,7 +31,9 @@
   m)
 
 (defn thinned-text [text]
-  (string (string/slice text 0 240) "\n" (spill/thinned-marker text (length text)) "\n" (string/slice text (- (length text) 120))))
+  # Its surprise-weighted preview (pinned by test-spill-preview.janet) within
+  # the 360-char budget, then its handle.
+  (string (preview/build text 360) "\n" (spill/thinned-marker text (length text))))
 
 (def on (merge thinning/defaults {:enabled true}))
 
@@ -71,6 +74,15 @@
     (def code (case i 12 "(fs-read \"/w/src/a.rs\")" 15 "(fs-read \"/w/src/a.rs\")" 13 "(fs-read \"/w/src/b.rs\")"))
     (array/push messages (call i code) (result i (cell-output i 4000))))
   (is= (expected messages [0 1 2 3 4 5 6 7 8 9 12]) (thinning/thin messages 20000 on tmp)))
+
+(deftest a-result-past-two-mib-thins-to-its-head-and-tail
+  # A preview's selection reads the whole text: past 2 MiB the plain cut.
+  (def messages (history 20 4000))
+  (def big (cell-output 0 (+ 1 (* 2 1024 1024))))
+  (put messages 2 (result 0 big))
+  (is= (string (string/slice big 0 240) "\n" (spill/thinned-marker big (length big)) "\n"
+               (string/slice big (- (length big) 120)))
+       (get-in (thinning/thin messages 20000 on tmp) [:messages 2 :text])))
 
 (deftest on-a-large-window-the-ceiling-thins-before-the-percentage
   (def messages (history 50 16000))

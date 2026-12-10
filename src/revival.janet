@@ -14,19 +14,21 @@
 #   turn settles it as failed instead (the lanes' attempt count).
 # - The calls it left without a result (`interrupted-call-results`): the
 #   next lifetime answers each once, before the session adopts the
-#   transcript, with a result that says its outcome is unknown and lists
-#   what is known: what the kernel functions its code names can have done
-#   outside the kernel, and the programs stopped with the session. A call
-#   the session has moved on from (a later prompt the model was shown) is
-#   left alone.
+#   transcript. A call whose cell provably only reads files (`read-only-rerun`)
+#   is run again outside the kernel and answered with what it read; any other
+#   with a result that says its outcome is unknown and lists what is known:
+#   what the kernel functions its code names can have done outside the
+#   kernel, and the programs stopped with the session. A call the session has
+#   moved on from (a later prompt the model was shown) is left alone.
 
 (import ./transcript :as transcript)
+(import ./dsl :as dsl)
+(import ./tools :as tools)
+(import ./kernel/policy :as policy)
 
 (def turn-interrupted-notice
-  ```The notice a continued turn opens with. The Rust text says a call that
-  only read files was run again; no call is run again here (each is
-  answered as of unknown outcome), so the notice says so.```
-  "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: it was not run again, and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
+  "The notice a continued turn opens with."
+  "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: one that only read files was run again, any other was not and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
 
 (defn transcript-evidence
   ```How far the turn picked up at `picked-up-ms` got in the transcript
@@ -91,6 +93,42 @@
     :subagent "it spawns subagents: one it spawned may exist and may still be running; see `(rlm-list-subagents)`"
     :network "it calls an MCP tool or the web: a request it sent may have reached the other side; check there before you send it again"))
 
+(def- reads {'fs-read tools/fs-read 'fs-grep tools/fs-grep 'fs-find tools/fs-find})
+
+(defn read-only-rerun
+  ```The re-run of interrupted `eval` calls for a session in `scope` under the
+  call policy `policy-spec` (src/kernel/policy.janet): a function of a
+  cell's code that answers [:ok text] with what it read, [:failed text]
+  ending in the error of the read that failed (where the cell would have
+  stopped: nothing after it runs), or nil when the code is not proven
+  read-only or the policy refused one of its reads. The cell is read as
+  data, never evaluated, and accepted only when every form is a call of
+  `fs-read`, `fs-grep` or `fs-find` with literal arguments; the reads run
+  through the kernel's own tools without a kernel, so nothing of the ended
+  lifetime is needed.```
+  [scope policy-spec]
+  (def admit (policy/policy-fn (or policy-spec {})))
+  (fn [code]
+    (def [parsed forms] (if (string? code) (protect (parse-all code)) [false nil]))
+    (var refused false)
+    (when (and parsed (not (empty? forms))
+               (all |(and (= :tuple (type $)) (= :parens (tuple/type $)) (reads (first $))
+                          (all (fn [a] (or (string? a) (buffer? a) (number? a) (keyword? a) (boolean? a) (nil? a))) (slice $ 1)))
+                    forms))
+      (def ctx {:scope scope :kernel @{}
+                :policy (fn [call] (def v (admit call)) (unless (= v true) (set refused true)) v)})
+      (def sections @[])
+      (var failed false)
+      (each form forms
+        (unless failed
+          (def [ok v] (protect ((dsl/bind-tool (reads (first form)) ctx) ;(slice form 1))))
+          (cond
+            refused (break)
+            ok (array/push sections (if (bytes? v) (string v) (string/format "%q" v)))
+            (do (array/push sections (string (first form) " failed: " v)) (set failed true)))))
+      (unless refused
+        [(if failed :failed :ok) (string/join sections "\n\n")]))))
+
 (defn interrupted-call-results
   ```The results to save for each tool call of the branch's last assistant
   turn that has none: [messages counts], one toolResult message each, in call
@@ -99,8 +137,9 @@
   `branch` is the active branch's rows, oldest first; `end` how the previous
   lifetime ended (:daemon-restart, :crashed or :stopped); `reaped` how many
   programs its commands left running were stopped after it ended; `ms` the
-  results' time.```
-  [branch end reaped ms]
+  results' time; `rerun` (from `read-only-rerun`) runs a read-only `eval`
+  call again, counted as rerun.```
+  [branch end reaped ms &named rerun]
   (def counts @{})
   (def last-at (last (filter |(and (= (get-in branch [$ :type]) "message") (= (get-in branch [$ :message :role]) "assistant"))
                              (range (length branch)))))
@@ -122,19 +161,30 @@
         (when (and (= (block :type) "toolCall") (not (answered (block :id))))
           (def name (get block :name ""))
           (def code (get-in block [:arguments :code] ""))
-          (def named (tabseq [n :in (peg/match name-grammar (if (string? code) code ""))
-                              :when (effect-names n)]
-                       (effect-names n) true))
-          (def effects (filter named effect-order))
-          (each e effects (update counts (string e) |(inc (or $ 0))))
-          (def known (if (empty? effects)
-                       ["its code names no kernel function that acts outside the kernel (`bash`, file writes, subagents, MCP or web)"]
-                       (map |(effect-line $ reaped) effects)))
-          (update counts "outcome_unknown" |(inc (or $ 0)))
-          (array/push results
-                      {:role "toolResult" :toolCallId (block :id) :toolName name
-                       :content [{:type "text"
-                                  :text (string "[outcome-unknown] " cause " while this `" name "` call ran, so its outcome is unknown: it may have run in part, in full or not at all, and its result was lost. It was not run again: check its effects before you run it again.\n\nWhat is known:\n- "
-                                                (string/join known "\n- "))}]
-                       :details {:outcome "unknown"} :isError true :timestamp ms})))
+          (def read (when (and rerun (= name "eval")) (rerun code)))
+          (if read
+            (do
+              (update counts "rerun" |(inc (or $ 0)))
+              (array/push results
+                          {:role "toolResult" :toolCallId (block :id) :toolName name
+                           :content [{:type "text"
+                                      :text (string "[rerun] " cause " while this `" name "` call ran and its result was lost. Its code only reads files, so it was run again after the restart, outside the kernel (whose definitions are gone); what it read:\n\n"
+                                                    (read 1))}]
+                           :details {:outcome "rerun"} :isError (= (read 0) :failed) :timestamp ms}))
+            (do
+              (def named (tabseq [n :in (peg/match name-grammar (if (string? code) code ""))
+                                  :when (effect-names n)]
+                           (effect-names n) true))
+              (def effects (filter named effect-order))
+              (each e effects (update counts (string e) |(inc (or $ 0))))
+              (def known (if (empty? effects)
+                           ["its code names no kernel function that acts outside the kernel (`bash`, file writes, subagents, MCP or web)"]
+                           (map |(effect-line $ reaped) effects)))
+              (update counts "outcome_unknown" |(inc (or $ 0)))
+              (array/push results
+                          {:role "toolResult" :toolCallId (block :id) :toolName name
+                           :content [{:type "text"
+                                      :text (string "[outcome-unknown] " cause " while this `" name "` call ran, so its outcome is unknown: it may have run in part, in full or not at all, and its result was lost. It was not run again: check its effects before you run it again.\n\nWhat is known:\n- "
+                                                    (string/join known "\n- "))}]
+                           :details {:outcome "unknown"} :isError true :timestamp ms})))))
       [results counts])))

@@ -7,6 +7,7 @@
 (import ../src/session :as session)
 (import ../src/transcript :as transcript)
 (import ../src/revival :as revival)
+(import ../src/types :as types)
 (import ../src/runtime/lanes :as lanes)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/telemetry :as tm)
@@ -62,6 +63,60 @@
                    [;branch {:type "message" :message {:role "toolResult" :toolCallId "call-a"}}] :crashed 0 1000))
   (is= [@[] @{}] (revival/interrupted-call-results
                    [;branch {:type "message" :message {:role "user" :content "never mind"}}] :crashed 0 1000)))
+
+(deftest a-call-that-only-reads-files-is-run-again
+  # Literal reads run again outside the kernel (a failed one ends its cell
+  # there); code that is not only literal reads (a name as an argument too), or a read the session's
+  # policy refuses, stays of unknown outcome.
+  (def dir (string tmp "/rerun"))
+  (os/mkdir dir)
+  (spit (string dir "/notes.txt") "hello")
+  (def calls [["a" `(fs-read "notes.txt")`]
+              ["b" `(fs-read "notes.txt") (fs-read "gone.txt") (fs-read "notes.txt")`]
+              ["c" `(def x 1) (fs-read "notes.txt")`]
+              ["d" `(fs-read "/etc/hostname")`]
+              # A name is not a literal: the cell read what it was bound to.
+              ["e" `(fs-read notes)`]])
+  (def branch [{:type "message" :id "m" :timestamp "2026-01-01T00:00:06.000Z"
+                :message {:role "assistant" :stopReason "toolUse"
+                          :content (map (fn [[id code]] {:type "toolCall" :id id :name "eval" :arguments {:code code}}) calls)}}])
+  (def rerun (revival/read-only-rerun (types/make-scope :cwd dir) {:trust :untrusted :cwd dir}))
+  (def [results counts] (revival/interrupted-call-results branch :daemon-restart 0 1000 :rerun rerun))
+  (def lead "[rerun] The daemon hosting this session stopped while this `eval` call ran and its result was lost. Its code only reads files, so it was run again after the restart, outside the kernel (whose definitions are gone); what it read:\n\n")
+  (is= @[["a" "rerun" false (string lead "hello")]
+        ["b" "rerun" true (string lead "hello\n\nfs-read failed: fs-read: cannot read gone.txt")]
+        ["c" "unknown" true]
+        ["d" "unknown" true]
+        ["e" "unknown" true]]
+       (map |(if (= "rerun" (get-in $ [:details :outcome]))
+               [($ :toolCallId) "rerun" ($ :isError) (get-in $ [:content 0 :text])]
+               [($ :toolCallId) (get-in $ [:details :outcome]) ($ :isError)])
+            results))
+  (is= @{"rerun" 2 "outcome_unknown" 3} counts))
+
+(deftest a-revived-session-reruns-only-what-an-untrusted-turn-could-read
+  # The interrupted turn's trust is unknown: a read under the session's
+  # directory runs again, one outside it stays of unknown outcome.
+  (def dir (string tmp "/reopen"))
+  (def work (string dir "/work"))
+  (os/mkdir dir)
+  (os/mkdir work)
+  (spit (string work "/notes.txt") "inside")
+  (spit (string dir "/secret.txt") "outside")
+  (def st (log/open (string dir "/agent.wal")))
+  (session/close (session/open st "s" {:dir dir :create true :cwd work :model "faux" :script @[]}))
+  (session/append-line st "s" (transcript/line {:type "message" :id "m1" :parentId (transcript/leaf (session/transcript-rows st "s"))
+                                                 :timestamp "2026-01-01T00:00:06.000Z"
+                                                 :message {:role "assistant" :stopReason "toolUse"
+                                                           :content [{:type "toolCall" :id "in" :name "eval" :arguments {:code `(fs-read "notes.txt")`}}
+                                                                     {:type "toolCall" :id "out" :name "eval"
+                                                                      :arguments {:code (string/format "(fs-read %j)" (string dir "/secret.txt"))}}]}}))
+  (session/close (session/open st "s" {:dir dir :model "faux" :script @[] :interrupted-end :daemon-restart}))
+  (is= @[["in" "rerun"] ["out" "unknown"]]
+       (keep |(when (= (get-in $ [:message :role]) "toolResult")
+                [(get-in $ [:message :toolCallId]) (get-in $ [:message :details :outcome])])
+             (session/transcript-rows st "s")))
+  (log/close st))
 
 (deftest a-turn-saves-its-rows-as-it-goes
   # By the first step's end the prompt and the model's call are saved, so a

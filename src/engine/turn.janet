@@ -163,11 +163,27 @@
    :keep-recent-tokens (s :compact-keep-tokens) :reserve-tokens (s :compact-reserve-tokens)
    :background-percent (s :compact-background-percent)})
 
+(defn- deliver-digest
+  ```Deliver the harness digest (when its state changed) ahead of the prompt
+  `user-text` (nil at a compaction). The entries a delivered digest lists
+  are offered to the session's reuse ledger off the turn's path.```
+  [s user-text]
+  (when-let [state (s :harness-state)]
+    (def entries (state))
+    (def terms (digest/query-terms (s :goal) (s :messages) user-text))
+    (when (digest/deliver (s :messages) entries terms)
+      (when-let [note (s :note-reuse)]
+        (def keys (map |(string "harness/" ($ :kind) "/" ($ :name)) (digest/shown entries terms)))
+        (ev/spawn (note :offered keys))))))
+
 (defn- context-measure
   "[tokens window max-output] of the session's live context."
   [s]
   (def model (models/find-model (s :model-id)))
-  [(compaction/estimate-tokens (s :messages) (s :system)) (get model :context 0)
+  # The images the request view keeps, as its provider sizes them.
+  [(compaction/estimate-tokens (s :messages) (s :system)
+                               :request {:api (get model :api) :max-in-context (s :images-max-in-context)})
+   (get model :context 0)
    (min (get model :max-output 32000) 32000)])
 
 (defn- drop-background
@@ -250,8 +266,7 @@
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
     # A digest the summary took away is delivered again at the new head.
-    (when-let [state (s :harness-state)]
-      (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) nil)))
+    (deliver-digest s nil)
     (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
     {:replaced cut :kept (- (length msgs) cut) :summary text}))
@@ -309,8 +324,7 @@
   [s user-text &opt images]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
-  (when-let [state (s :harness-state)]
-    (digest/deliver (s :messages) (state) (digest/query-terms (s :goal) (s :messages) user-text)))
+  (deliver-digest s user-text)
   # Rows owed since the last turn (an acceptance round's record) come first.
   (when-let [owed (s :owed-rows)]
     (array/concat (s :messages) owed)
@@ -380,7 +394,7 @@
                        :usage (if billed (merge (get turn :usage {}) {:billing billed}) (turn :usage))))
       (array/push (s :messages) msg)
       (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
-      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s window)))
+      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s (target :model))))
       (if (empty? (msg :calls))
         (if budget-note
           (push-context budget-note "goal_context")

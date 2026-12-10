@@ -195,6 +195,25 @@
       (put (c :commands) (rarest 0) nil))
     true))
 
+(defn learn
+  ```Learn one command a session's cell ran (`observe`) and, when it counted,
+  store the card for the next session on a background thread: never waits.
+  A card that has not derived its part yet keeps the stored one (the
+  session's refresh may have written it meanwhile). Returns whether it
+  counted.```
+  [c command]
+  (when (observe c command)
+    (def store (c :store))
+    (def derived (c :derived))
+    (def commands (table/to-struct (c :commands)))
+    (ev/thread (fn []
+                 (def stored (try (json/decode (slurp store)) ([_] nil)))
+                 (try (save @{:store store :commands commands
+                              :derived (or derived (when (dictionary? stored) (stored :derived)))})
+                   ([_] nil)))
+               nil :n)
+    true))
+
 (defn render
   ```The card for the prompt's dynamic tail, or nil when nothing is known
   yet. Its full detail pages out to `spill-dir` (when given).```

@@ -23,8 +23,10 @@
   p)
 
 (defn context-usage
-  ```The estimated context use of session `s` on a model with `window` tokens:
-  {:tokens :context-window :percent}.```
-  [s window]
-  (def tokens (compaction/estimate-tokens (s :messages) (s :system)))
+  ```The estimated context use of session `s` on `model` (its images sized as
+  that model's provider sizes them): {:tokens :context-window :percent}.```
+  [s model]
+  (def window (model :context))
+  (def tokens (compaction/estimate-tokens (s :messages) (s :system)
+                                          :request {:api (model :api) :max-in-context (s :images-max-in-context)}))
   {:tokens tokens :context-window window :percent (* 100 (/ tokens window))})

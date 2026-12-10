@@ -28,6 +28,15 @@
             (string (string/slice first-line 0 line-chars) "...")
             first-line)))
 
+(defn- listed
+  ```The entries of one kind, `of-kind`, the digest lists: a refinement's ten
+  newest, any other kind's first three in harness_ranking's order (by
+  relevance to `terms`, {term weight}, when given).```
+  [kind of-kind terms]
+  (if (= kind "refinement")
+    (reverse (take refinement-limit (reverse (sort-by |[(get $ :at 0) ($ :name)] (array ;of-kind)))))
+    (take ranking/digest-entry-limit (ranking/ranked of-kind terms))))
+
 (defn render
   ```The digest's body for `entries` ([{:kind :name :text} ...]). Each kind
   shows its first three entries (harness_ranking's order: by relevance to
@@ -42,18 +51,22 @@
         (def of-kind (filter |(= ($ :kind) kind) entries))
         (unless (empty? of-kind)
           (array/push lines "" (string kind ": " (length of-kind)))
-          (if (= kind "refinement")
-            (let [newest (reverse (take refinement-limit (reverse (sort-by |[(get $ :at 0) ($ :name)] (array ;of-kind)))))]
-              (each e newest (array/push lines (entry-line e)))
-              (when (> (length of-kind) refinement-limit)
-                (array/push lines (string "- +" (- (length of-kind) refinement-limit) " older refinement events"))))
-            (let [limit ranking/digest-entry-limit]
-              (when (and terms (not (empty? terms)) (> (length of-kind) limit))
-                (array/push lines "(entries ranked by relevance to the current task; see (harness-query query))"))
-              (each e (take limit (ranking/ranked of-kind terms)) (array/push lines (entry-line e)))
-              (when (> (length of-kind) limit)
-                (array/push lines (string "- +" (- (length of-kind) limit) " more " kind " entries")))))))
+          (def limit (if (= kind "refinement") refinement-limit ranking/digest-entry-limit))
+          (when (and (not= kind "refinement") terms (not (empty? terms)) (> (length of-kind) limit))
+            (array/push lines "(entries ranked by relevance to the current task; see (harness-query query))"))
+          (each e (listed kind of-kind terms) (array/push lines (entry-line e)))
+          (when (> (length of-kind) limit)
+            (array/push lines (if (= kind "refinement")
+                                (string "- +" (- (length of-kind) limit) " older refinement events")
+                                (string "- +" (- (length of-kind) limit) " more " kind " entries"))))))
       (string/join lines "\n"))))
+
+(defn shown
+  ```The entries the digest of `entries` (ordered by `terms`) lists, kind by
+  kind: the ones a delivered digest offers its session (the reuse ledger's
+  "offered").```
+  [entries &opt terms]
+  (mapcat |(listed $ (filter (fn [e] (= (e :kind) $)) entries) terms) kind-order))
 
 (defn query-terms
   ```The digest's relevance terms for `messages` and the prompt `user-text`
@@ -76,10 +89,14 @@
                  "\0\0")))
 
 (defn latest-fingerprint
-  "The fingerprint of the newest digest row in `messages`, or nil."
+  ```The fingerprint of the newest digest in `messages` (a digest row's, or a
+  compaction summary's that carries the digest snapshot it was made with),
+  or nil.```
   [messages]
   (var found nil)
-  (each m messages (when (= (m :custom) custom-type) (set found (m :fingerprint))))
+  (each m messages
+    (when (or (= (m :custom) custom-type) (m :compaction))
+      (when-let [f (get-in m [:details :stateFingerprint])] (set found f))))
   found)
 
 (defn deliver
@@ -93,6 +110,6 @@
   (unless (or (= f latest) (and (nil? latest) (empty? entries)))
     (def body (render entries terms))
     (def row {:role :user :text (string prefix body suffix) :custom custom-type
-              :digest body :fingerprint f})
+              :details {:digest body :stateFingerprint f}})
     (array/push messages row)
     row))

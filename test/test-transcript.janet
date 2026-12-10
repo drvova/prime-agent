@@ -7,6 +7,8 @@
 (import ../src/transcript :as transcript)
 (import ../src/navigation :as navigation)
 (import ../src/display_transcript :as display)
+(import ../src/attach :as attach)
+(import ../src/engine/digest :as digest)
 (import ../src/usage_scan :as usage-scan)
 (import ../src/catalog :as catalog)
 (import ../src/compaction :as compaction)
@@ -52,6 +54,39 @@
 `))
   (is= @[(string compaction/summary-prefix "the story so far") "kept" "after"]
        (map |($ :text) (transcript/context rows))))
+
+(defn- digest-row [id parent body]
+  (string `{"type":"custom_message","id":"` id `","parentId":` parent `,"timestamp":"2024-01-01T00:00:00.000Z","customType":"harness_digest","content":"[harness-digest]\n\n` body `\n</harness_state>","display":false,"details":{"digest":"` body `","stateFingerprint":"fp-` body `"}}`))
+
+(defn- digests-of [messages] (keep |(get-in $ [:details :digest]) messages))
+
+(deftest only-the-newest-harness-digest-rides-the-context
+  # Two digests: the older is a regenerable copy. The same holds behind a
+  # compaction that kept both and has no snapshot of its own.
+  (def rows (rows-of (string `{"type":"session","id":"s","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/w","version":3}` "\n"
+                             `{"type":"message","id":"u1","parentId":null,"timestamp":"2024-01-01T00:00:01.000Z","message":{"role":"user","content":"hello","timestamp":0}}` "\n"
+                             (digest-row "d1" `"u1"` "digest-a") "\n"
+                             `{"type":"message","id":"m2","parentId":"d1","timestamp":"2024-01-01T00:00:03.000Z","message":{"role":"user","content":"reply","timestamp":0}}` "\n"
+                             (digest-row "d2" `"m2"` "digest-b") "\n"
+                             `{"type":"compaction","id":"c1","parentId":"d2","timestamp":"2024-01-01T00:00:04.000Z","summary":"so far","firstKeptEntryId":"d1","tokensBefore":1}` "\n")))
+  (is= [@["digest-b"] 3] [(digests-of (transcript/context rows "d2")) (length (transcript/context rows "d2"))])
+  (is= [@["digest-b"] 3] [(digests-of (transcript/context rows)) (length (transcript/context rows))]))
+
+(deftest a-compactions-digest-snapshot-yields-only-to-a-later-digest
+  (def head (string `{"type":"session","id":"s","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/w","version":3}` "\n"
+                    (digest-row "d1" "null" "retained") "\n"
+                    `{"type":"compaction","id":"c1","parentId":"d1","timestamp":"2024-01-01T00:00:03.000Z","summary":"so far","firstKeptEntryId":"d1","tokensBefore":1,"harnessDigest":"snapshot","harnessStateFingerprint":"fp-snapshot"}` "\n"))
+  # The snapshot is newest: no digest row rides, the summary opens with it
+  # and carries its fingerprint, which a delivery compares against.
+  (def context (transcript/context (rows-of head)))
+  (is= [{:role :user :compaction true :entry-id "c1" :details {:stateFingerprint "fp-snapshot"}
+         :text (string digest/prefix "snapshot" digest/suffix "\n\n" compaction/summary-prefix "so far")}]
+       (tuple/slice context))
+  (is= "fp-snapshot" (digest/latest-fingerprint context))
+  # A digest after the compaction outranks the snapshot.
+  (def later (transcript/context (rows-of (string head (digest-row "d2" `"c1"` "newest") "\n"))))
+  (is= [(string compaction/summary-prefix "so far") @["newest"]]
+       [((first later) :text) (digests-of later)]))
 
 (deftest navigation-lands-by-the-targets-kind
   (def user {:type "message" :id "u" :parentId "p"
@@ -107,6 +142,20 @@
        (tuple/slice (display/elide-image-payloads
                       [{:role "toolResult" :content [{:type "image" :mimeType "image/png" :data png} {:type "text" :text "t"}]}
                        {:role "user" :content [{:type "image" :mimeType "image/png" :data png}]}]))))
+
+(deftest a-jpeg-or-gif-payload-is-elided-with-its-size
+  # A JPEG whose frame header (SOF0, 3x2) follows an APP0 segment, and a 5x4 GIF.
+  (def jpeg (attach/base64 (string "\xff\xd8" "\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+                                   "\xff\xc0\x00\x11\x08\x00\x02\x00\x03\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+                                   "\xff\xd9")))
+  (def gif (attach/base64 "GIF89a\x05\x00\x04\x00\x80\x00\x00"))
+  (is= [{:role "toolResult" :content [{:type "image" :mimeType "image/jpeg" :data "" :elidedBytes (length jpeg)
+                                       :widthPx 3 :heightPx 2}
+                                      {:type "image" :mimeType "image/gif" :data "" :elidedBytes (length gif)
+                                       :widthPx 5 :heightPx 4}]}]
+       (tuple/slice (display/elide-image-payloads
+                      [{:role "toolResult" :content [{:type "image" :mimeType "image/jpeg" :data jpeg}
+                                                     {:type "image" :mimeType "image/gif" :data gif}]}]))))
 
 (defn- usage [input output total]
   {:input input :output output :cacheRead 0 :cacheWrite 0 :totalTokens (+ input output)

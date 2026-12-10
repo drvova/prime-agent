@@ -42,7 +42,7 @@
   ```Open a session: its kernel and conversation. Options: :scope, :model
   (catalog id), :policy, :depth, :role, :script (faux turns), :cell-timeout,
   :max-steps, :step-budget (a cell's steps), :orphan-journal, :persistent-home, :shell (the `bash` shell, settings/shell-choice), :on-fact (fn [name props], the
-  kernel's adoption facts), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
+  kernel's adoption facts), :on-notice (fn [name payload], its tools' notices: worker/open-kernel), :auth-file, :on-event (fn [event]), :tool-modules, :host-handler, :skills
   and :notes (names and texts the prompt's tail lists), :auto-compact,
   :compact-threshold (share of the context window; compaction/threshold
   floors and caps it), :compact-keep-tokens, :compact-reserve-tokens,
@@ -154,6 +154,7 @@
                                          (unless (deep= items (s :todos))
                                            (put s :todos items)
                                            ((s :on-event) {:type :todo-update :items items})))
+                              :on-notice (opts :on-notice)
                               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
                               :shell (opts :shell) :model model-id :before-cell (opts :before-cell)
                               :host-handler (fn [call payload]

@@ -322,21 +322,27 @@
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
+  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)
+                               :log (opts :log)))
   # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
   # left calls without a result: each is answered once, before the session
-  # adopts the transcript.
+  # adopts the transcript (a call that only read files by running it again).
+  # The interrupted turn's trust is not known here, so a read is run again
+  # only where an untrusted turn's would be admitted, under the session's
+  # own reach (pa-runtime's host: `TrustGate::untrusted` of its cwd).
   (when-let [end (opts :interrupted-end)]
     (def rows (transcript-rows store id))
     (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
     (var parent (transcript/leaf rows))
-    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)))
+    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)
+                                                       :rerun (revival/read-only-rerun
+                                                                scope (merge {:cwd (rec :cwd)} (or (opts :policy) {})
+                                                                             {:trust :untrusted}))))
       (def entry-id (transcript/new-entry-id taken))
       (put taken entry-id true)
       (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
                                               :timestamp (transcript/iso-time (result :timestamp)) :message result}))
       (set parent entry-id)))
-  (def scope (types/make-scope :cwd (rec :cwd) :env (get opts :env {}) :session-id id :profile (launch :profile)
-                               :log (opts :log)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)
@@ -355,14 +361,16 @@
   (def card (project-card/load (project-card/card (rec :cwd) (opts :dir))))
   (project-card/refresh card (get (get opts :env {}) "HOME"))
   (def mcp-docs (conf :mcpPromptDocs))
-  # The reuse ledger hears what this session does with the harness entries;
-  # every entry is offered to it (its prompt, digest or kernel carries it).
+  # The reuse ledger hears what this session does with the harness entries:
+  # the skills its kernel loads and the prompt notes its system prompt
+  # carries are offered now, the memories and refinements a delivered digest
+  # lists when it is delivered (src/engine/turn.janet).
   (defn note-reuse [event keys]
     (if (= event :forget)
       (reuse/forget store keys)
       (reuse/record store event keys id (rec :cwd))))
   (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
-  (note-reuse :offered (log/keys-with-prefix store "harness/"))
+  (note-reuse :offered [;(log/keys-with-prefix store "harness/skill/") ;(log/keys-with-prefix store "harness/prompt/")])
   # The disk skills the prompt lists are offered too, and marked with what
   # the ledger knows of them; a shipped skill is not tracked.
   (def tracked-skills (filter |(and (not ($ :disable-model-invocation)) (not= "builtin" ($ :source))) (res :skills)))
@@ -387,6 +395,24 @@
                    # A tier the settings name is the session's preference.
                    :service-tier (when (conf :defaultServiceTier) (settings/service-tier {:merged conf}))
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   # What the kernel's tools did, heard beside the turn: the
+                   # project card learns its commands; the reuse ledger a read
+                   # of a tracked skill's file (a use) and a new skill's
+                   # SKILL.md under a skills/ directory (its creation).
+                   :on-notice (fn [name payload]
+                                (case name
+                                  "bash.command" (project-card/learn card (payload :command))
+                                  "fs.read" (let [path (payload :path)
+                                                  real (or (try (os/realpath path) ([_] nil)) path)
+                                                  used (filter |(index-of ($ :file) [path real]) tracked-skills)]
+                                              (unless (empty? used)
+                                                (ev/spawn (note-reuse :used (map |(string "skill/" ($ :name)) used)))))
+                                  "fs.write" (let [parts (string/split "/" (payload :path))]
+                                               (when (and (>= (length parts) 3) (= "SKILL.md" (last parts))
+                                                          (= "skills" (get parts (- (length parts) 3))))
+                                                 (ev/spawn (note-reuse :created-if-unknown
+                                                                       [(string "skill/" (get parts (- (length parts) 2)))]))))
+                                  nil))
                    :shell (settings/shell-choice (opts :dir))
                    :cost-limits (settings/cost-limits (opts :dir))
                    :read-cost-limits |(settings/cost-limits (opts :dir)) :day-ledger (opts :day-ledger)

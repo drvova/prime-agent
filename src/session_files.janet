@@ -61,24 +61,35 @@
   ```Import the transcripts of a Rust install under `agent-dir` that the
   store does not have: agent.db's through sqlite3 (found on `env`'s PATH)
   when both are there, then the JSONL files under sessions/ the database did
-  not hold. Returns {:imported [locators] :skipped [...] :failed [[locator
-  reason] ...]}.```
+  not hold. A transcript already marked is skipped by its locator alone: its
+  lines are never read again. Returns {:imported [locators] :skipped [...]
+  :failed [[locator reason] ...] :bytes n}, :bytes the imported transcripts'
+  size.```
   [store agent-dir &named env]
-  (def report @{:imported @[] :skipped @[] :failed @[]})
+  (def report @{:imported @[] :skipped @[] :failed @[] :bytes 0})
+  (def skipped @{})
+  (defn wanted? [locator]
+    (if (log/get-key store (string "import/" locator))
+      (do (put skipped locator true) false)
+      true))
   (def db (string agent-dir "/agent.db"))
   (def program (agent-db/sqlite3-program (or env {})))
   (def from-db
     (if (and program (os/stat db))
-      (try (agent-db/transcripts program db agent-dir)
+      (try (agent-db/transcripts program db agent-dir :wanted? wanted?)
         ([err] (array/push (report :failed) [db (string err)]) @{}))
       @{}))
-  (def sources (merge from-db (tabseq [f :in (jsonl-files (string agent-dir "/sessions")) :unless (from-db f)]
+  (def sources (merge from-db (tabseq [f :in (jsonl-files (string agent-dir "/sessions"))
+                                       :unless (or (from-db f) (skipped f) (not (wanted? f)))]
                                 f (slurp f))))
   (each locator (sort (keys sources))
     (def [ok r] (protect (import-transcript store locator (sources locator))))
-    (if ok
-      (array/push (report r) locator)
-      (array/push (report :failed) [locator (string r)])))
+    (cond
+      (not ok) (array/push (report :failed) [locator (string r)])
+      (= r :imported) (do (array/push (report :imported) locator)
+                          (put report :bytes (+ (report :bytes) (length (sources locator)))))
+      (put skipped locator true)))
+  (put report :skipped (sort (keys skipped)))
   (table/to-struct report))
 
 # ------------------------------------------------------------------

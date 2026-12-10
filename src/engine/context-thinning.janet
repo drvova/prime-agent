@@ -1,7 +1,8 @@
 # Request-view thinning of aged cell results (pa-core
 # session_engine/context_thinning): under context pressure the request
-# replays old, large `eval` results as a short head and tail and a one-line
-# pointer to the whole text in the session's spill store. The conversation
+# replays old, large `eval` results as a short preview of their most
+# informative lines (src/spill_preview.janet, within a 240+120-character
+# head and tail's budget; past 2 MiB that head and tail) and a one-line pointer to the whole text in the session's spill store. The conversation
 # keeps every result whole; only the copy sent to the provider thins.
 #
 # - Append-only between crossings. A provider's prompt cache reuses a prefix
@@ -21,6 +22,7 @@
 #   `output-read`; the store's write is queued off the request path.
 
 (import ../spill :as spill)
+(import ../spill_preview :as spill-preview)
 (import ./compaction-files :as compaction-files)
 
 (def defaults
@@ -46,6 +48,16 @@
   "The UTF-8 characters of `text`."
   [text]
   (count |(not= 0x80 (band $ 0xC0)) text))
+
+(def- max-preview-bytes
+  "A result larger than this keeps the plain head and tail cut: a preview's selection reads the whole text."
+  (* 2 1024 1024))
+
+(def- previews
+  ```Each thinned text's preview while the text lives (weak keys): every
+  request rebuilds its view from the same old results, and a preview reads
+  its whole text.```
+  (table/weak-keys 64))
 
 (defn- char-offset
   "The byte offset of `text`'s `n`th character (its length when past the end)."
@@ -128,9 +140,17 @@
                    (def total (chars text))
                    (if (and (= (m :role) :tool) (> total floor)
                             (or (superseded (m :id)) (< (get round-of (m :id) math/inf) boundary)))
-                     (let [head (string/slice text 0 (char-offset text head-chars))
-                           tail (string/slice text (char-offset text (- total tail-chars)))
-                           out (string head "\n" (spill/thinned-marker text total) "\n" tail)
+                     # The result's most informative lines, within the head
+                     # and tail's budget, then its handle (a result over the
+                     # floor never fits that budget whole); one past
+                     # max-preview-bytes its head, its handle and its tail.
+                     (let [marker (spill/thinned-marker text total)
+                           out (if (> (length text) max-preview-bytes)
+                                 (string (string/slice text 0 (char-offset text head-chars)) "\n" marker "\n"
+                                         (string/slice text (char-offset text (- total tail-chars))))
+                                 (let [preview (or (previews text) (spill-preview/build text (+ head-chars tail-chars)))]
+                                   (put previews text preview)
+                                   (string preview "\n" marker)))
                            kept (chars out)]
                        (if (>= kept total)
                          m

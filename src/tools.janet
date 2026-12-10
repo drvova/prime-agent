@@ -16,6 +16,11 @@
 
 (defn- resolve [ctx path] (types/scope-path (ctx :scope) path))
 
+(defn- notify
+  "Tell the session's host what a file tool did (worker's :notice), when it listens."
+  [ctx name path]
+  (when-let [n (ctx :notice)] (n name {:path path})))
+
 (defn- ensure-parent [path]
   (def parts (string/split "/" path))
   (var dir "")
@@ -62,6 +67,7 @@
     (errorf "fs-read: no outline for %s (outlines read Rust, Python, JavaScript/TypeScript, Go, C/C++ and Janet)" path))
   (when (and outline (or start limit)) (error "fs-read: :outline takes no :start or :limit"))
   (def text (or (try (slurp full) ([_] nil)) (errorf "fs-read: cannot read %s" path)))
+  (notify ctx "fs.read" full)
   (when outline
     (def defs (symbols/outline full text))
     (break {:path path :total-lines (length (string/split "\n" (string/trimr text "\n")))
@@ -115,6 +121,7 @@
   (command-cache/invalidate (commands/command-cache ctx))
   (write-atomically full content)
   (seen/written (seen-of ctx) full (length (string/split "\n" content)))
+  (notify ctx "fs.write" full)
   (length content))
 
 (def-tool fs-edit
