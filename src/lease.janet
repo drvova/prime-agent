@@ -69,11 +69,28 @@
     (unless ok (errorf "Corrupt session lease owner file: %s - %s" path owner))
     owner))
 
-(defn- owner-alive? [owner]
-  (def pid (owner :pid))
-  (and (process-alive? pid)
-       (let [expected (owner :processStartId)]
-         (or (nil? expected) (= expected (process-start-id pid))))))
+(def hosted-pid-base
+  ```Where the ids of sessions hosted inside a Rust daemon start (pa-core
+  `session::hosted`): above every real pid, so one names no process.```
+  0x40000000)
+
+(defn- owner-alive?
+  ```Whether a lease's owner lives. A session hosted inside a Rust runtime
+  daemon records a hosted id as its pid and the daemon as its `host`: from
+  any other process it is alive exactly while that host is (the host
+  releases the leases of the sessions that died in it). A host that is this
+  very process (its pid with its start identity) is not looked through, and
+  a hosted id this process does not run, as a Janet process runs none, is
+  gone.```
+  [owner]
+  (def host (owner :host))
+  (def own (own-pid))
+  (def via-host (and (dictionary? host)
+                     (or (not= (host :pid) own)
+                         (and (host :processStartId) (not= (host :processStartId) (process-start-id own))))))
+  (def [pid expected] (if via-host [(host :pid) (host :processStartId)] [(owner :pid) (owner :processStartId)]))
+  (and (number? pid) (< pid hosted-pid-base) (process-alive? pid)
+       (or (nil? expected) (= expected (process-start-id pid)))))
 
 (defn live-owner
   "The live owner of the lease on `session-path` (its owner.json), or nil."

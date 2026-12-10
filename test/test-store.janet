@@ -96,6 +96,25 @@
   (is= 1 (lease/reclaim-dead-owner-leases tmp))
   (is= nil (os/stat dir)))
 
+(deftest a-session-hosted-by-a-rust-daemon-is-held-while-its-host-lives
+  # lease.rs: a hosted session's owner names a hosted id (no process) and
+  # its daemon as `host`; the lease is the host's while the host lives.
+  (def path (string tmp "/sessions/hosted.jsonl"))
+  (def dir (lease/lease-directory tmp path))
+  (defn owner-with [host]
+    (os/mkdir dir)
+    (spit (string dir "/owner.json")
+          (json/encode {:version 1 :token "t" :pid (+ lease/hosted-pid-base 7) :processStartId "hosted:1:g"
+                        :activeSessionId "s-hosted" :sessionPath path :host host})))
+  (owner-with {:pid 1 :processStartId (lease/process-start-id 1)})
+  (throws (lease/acquire tmp path) "Session is already active in s-hosted")
+  (is= 0 (lease/reclaim-dead-owner-leases tmp))
+  # A host whose pid now names another process, and no host at all: gone.
+  (owner-with {:pid 1 :processStartId "proc:0"})
+  (lease/release (lease/acquire tmp path "s1"))
+  (owner-with nil)
+  (lease/release (lease/acquire tmp path "s1")))
+
 (deftest the-open-path-outlasts-a-fresh-guard-of-a-dead-holder
   # A holder killed mid-change leaves an owner that is gone and a brand-new
   # guard: the open waits the guard out (never stealing it early) and wins.
