@@ -213,6 +213,25 @@
           "tokenEndpoint" (s :token-url) "clientId" (s :client-id)}
          (if refresh {"refresh" refresh} {})))
 
+(def refresh-margin-ms
+  "A stored token this close to its expiry is refreshed before it is sent."
+  60000)
+
+(defn refresh-grant
+  ```Refresh a descriptor sign-in: `stored`'s refresh token sent to the
+  descriptor's own token endpoint. Returns the credential to store (the
+  refresh token rotated, or kept when the answer names none); raises the
+  reason, naming no token or URL, when it holds no refresh token or the
+  endpoint refuses.```
+  [s stored scope resolve-config-value]
+  (def refresh (get stored "refresh" ""))
+  (when (empty? refresh)
+    (error "the access token expired and the sign-in holds no refresh token"))
+  (match (token-grant s [["grant_type" "refresh_token"] ["refresh_token" refresh]]
+                      scope resolve-config-value (get scope :env {}))
+    [:ok token] (credential s token refresh)
+    failure (errorf "the token refresh failed (%s)" (describe failure))))
+
 # ------------------------------------------------------------------
 # The sign-in flows
 
