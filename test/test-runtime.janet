@@ -124,7 +124,7 @@
 (deftest a-restarted-daemon-revives-unfinished-work
   (def dir (fresh-dir "d3"))
   (def rt (runtime/make-runtime dir))
-  (def e (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[]}))
+  (def e (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "redone"}]}))
   # Simulate a death mid-task: a task stored as running, the lease left behind.
   (log/put-key (rt :store) "task/t1" {:id "t1" :session "s1" :kind "prompt" :text "redo"
                                       :status "running" :attempts 1 :at (os/time)})
@@ -139,9 +139,8 @@
   (defer ((d :stop))
     (is= @["s1"] (d :revived))
     (def t (runtime/wait-task (d :runtime) "t1" 10))
-    # The revived session's faux model has no script: the rerun fails, but it ran.
-    (is= ["failed" 2] [(t :status) (t :attempts)])
-    (is (string/find "script" (t :error)) (t :error))))
+    # The revived session answers from its own faux script.
+    (is= ["done" 2 "redone"] [(t :status) (t :attempts) (get-in t [:result :text])])))
 
 (deftest stdio-rpc-and-acp
   (def [in-r in-w] (os/pipe))

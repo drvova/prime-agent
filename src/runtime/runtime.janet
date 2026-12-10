@@ -125,7 +125,15 @@
     (def revived (not (nil? (session/record store id))))
     (def stream-seq (bus/stream-counter (rt :bus) id))
     (def counts @{})
-    (def sopts (merge opts {:dir (rt :dir) :on-family (subagents/on-family rt id)
+    # The session's faux script (a test seam): one queue per session,
+    # faux/<id>, given at create or open and kept in the store as it is
+    # read, so a rebuild, a revival or a fork answers from where it was.
+    (def script (or (opts :script) (get-in rt [:faux id])
+                    (when-let [kept (log/get-key store (string "faux/" id))] (array ;kept))))
+    (when script
+      (put-in rt [:faux id] script)
+      (log/put-key store (string "faux/" id) script))
+    (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id)
                             :mcp-login-ui (mcp-commands/login-ui rt id)
                             # costLimits.perDay reads the agent dir's day from the spend history.
                             :day-ledger (usage-report/day-ledger store)
@@ -150,6 +158,9 @@
                                           # The running task's metrics (telemetry/run_metrics).
                                           (when-let [m (get-in rt [:sessions id :run-meter])]
                                             (run-metrics/note m e (os/clock :monotonic)))
+                                          # A scripted reply was read: what is left is kept.
+                                          (when (and script (= (e :type) :model-request))
+                                            (log/put-key store (string "faux/" id) script))
                                           (when-let [w (build e)] (publish-stream rt id w))))
                             # A failed acceptance-check round steers onto the session.
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
@@ -172,6 +183,7 @@
         # its own user row, the newest the turn's prompt.
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
         (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted))))
+        (when script (log/put-key store (string "faux/" id) script))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
                                            :final-text (get result :text) :error (unless ok r)))
@@ -408,6 +420,9 @@
   [rt id &opt new-id &named entry-id position]
   (def new-id (or new-id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
   (when-let [e (get-in rt [:sessions id])] (session/save-new-messages (rt :store) (e :session)))
+  # The fork answers from what is left of its source's faux script.
+  (when-let [left (or (get-in rt [:faux id]) (log/get-key (rt :store) (string "faux/" id)))]
+    (log/put-key (rt :store) (string "faux/" new-id) left))
   (session/fork-transcript (rt :store) id new-id :entry-id entry-id :position position))
 
 (defn children
