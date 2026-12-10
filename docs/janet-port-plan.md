@@ -1210,7 +1210,10 @@ pickers used` are not sent; settings rows beyond those the daemon reads
 Views: the agents view's `?` content search, Ctrl+N new session and the
 program column; `/context all`; the checkpoint index notes a turn's first
 entry by its position, so a compaction inside the turn leaves that entry
-unnoted (its leaf still is).
+unnoted (its leaf still is). `session.fork_entry` closes the session
+before it rewrites the transcript, so a write that fails there leaves the
+runtime entry holding a closed session (Rust holds the new transcript's
+lease before it lets the old one go).
 The selection keeps no selection inside screens and does not scroll the chat
 while dragging past its edge.
 
