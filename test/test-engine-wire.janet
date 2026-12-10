@@ -24,8 +24,8 @@
             :script @[{:text "on it" :code "(todo :set [{:text \"check\" :status \"done\"}])"} {:text "done"}]}))
   (defer (agent/close-session s)
     (agent/run-turn s "go")
-    (is= @["text" "call" "result" "todo_update" "text"] (map |($ :type) out))
-    (is= "done" (get-in out [3 :items 0 :status]))
+    (is= @["text" "call" "todo_update" "result" "text"] (map |($ :type) out))
+    (is= "done" (get-in out [2 :items 0 :status]))
     (is (get-in out [4 :contextUsage :tokens]))))
 
 (report)
