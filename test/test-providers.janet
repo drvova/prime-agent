@@ -356,6 +356,15 @@ data: {"type":"message_stop"}`
 # ------------------------------------------------------------------
 # OpenAI Chat Completions
 
+(deftest an-errored-assistant-turn-is-never-replayed
+  # pa-ai drops_errored_assistant_turns: every request (a side question's
+  # copy of the conversation too) leaves a failed call's error row out.
+  (is= @[{:role "system" :content "s"} {:role "user" :content "hi"} {:role "user" :content "again"}]
+       (openai-chat/convert-messages "s" [{:role :user :text "hi"}
+                                          {:role :assistant :text "" :calls [] :error "provider: boom"}
+                                          {:role :user :text "again"}]
+                                     (models/find-model "gpt-4.1"))))
+
 (deftest openai-chat-stream-is-parsed
   (def [server seen base]
     (sse-server (data-lines [`{"choices":[{"delta":{"reasoning_content":"hmm"}}]}`

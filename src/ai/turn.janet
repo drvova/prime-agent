@@ -131,7 +131,8 @@
   call no result answers before the next user or model message (or the
   end) gets a failed `no-result-text` result there, as every API requires
   (pa-ai transform_messages): a copy of a conversation taken while a cell
-  runs, `better`'s and a side question's, ends with such a call.```
+  runs, `better`'s and a side question's, ends with such a call. A failed
+  call's assistant error row is never replayed.```
   [messages model]
   (def vision (vision? model))
   (def answered @[])
@@ -141,11 +142,13 @@
     (each c pending (array/push answered {:role :tool :id (c :id) :text no-result-text :error true}))
     (set pending []))
   (each m messages
-    (if (= (m :role) :tool)
-      (set pending (filter |(not= ($ :id) (m :id)) pending))
+    (cond
+      (= (m :role) :tool) (do (set pending (filter |(not= ($ :id) (m :id)) pending))
+                            (array/push answered m))
+      (and (= (m :role) :assistant) (m :error)) (settle)
       (do (settle)
-        (when (= (m :role) :assistant) (set pending (get m :calls [])))))
-    (array/push answered m))
+        (when (= (m :role) :assistant) (set pending (get m :calls [])))
+        (array/push answered m))))
   (settle)
   (map (fn [m]
          (case (m :role)
