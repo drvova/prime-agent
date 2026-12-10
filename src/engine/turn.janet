@@ -105,7 +105,7 @@
                                                 answered)
                                         answered)
                                       (get (models/find-model (s :model-id)) :context 0)
-                                      (s :thinning) (s :spill-dir)))
+                                      (s :thinning) (s :spill-dir) (s :preview-noise)))
              # The images the request's provider takes, newest first.
              (def [edited _]
                (image-budget/view (context-edits/view (s :context-edits) (thinned :messages))

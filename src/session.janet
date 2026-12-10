@@ -25,6 +25,7 @@
 (import ./revival :as revival)
 (import ./mcp_client :as mcp)
 (import ./project_card :as project-card)
+(import ./preview_noise :as preview-noise)
 (import ./prompt :as prompt)
 (import ./checkpoints :as checkpoints)
 (import ./branch_summary :as branch-summary)
@@ -387,6 +388,8 @@
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
                    :cache-warming (conf :cacheWarming) :cache-retention (conf :cacheRetention)
+                   # The project's learned noise, read under a short budget at the start.
+                   :preview-noise (when (opts :dir) (preview-noise/load (preview-noise/for-project (opts :dir) (rec :cwd))))
                    :images-max-in-context (get-in conf [:images :maxInContext])
                    :auxiliary-model (conf :auxiliaryModel) :agent-dir (opts :dir)
                    :model-allowlist (conf :model-allowlist)

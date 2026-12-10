@@ -23,6 +23,7 @@
 
 (import ../spill :as spill)
 (import ../spill_preview :as spill-preview)
+(import ../preview_noise :as preview-noise)
 (import ./compaction-files :as compaction-files)
 
 (def defaults
@@ -78,8 +79,10 @@
 (defn thin
   ```The request view of `messages` for a `window`-token model:
   {:messages view :thinned n :chars-saved n}. `spill-dir` is the store
-  thinned texts are paged out to.```
-  [messages window settings spill-dir]
+  thinned texts are paged out to; `noise`, the session's noise learner
+  (src/preview_noise.janet), folds the project's learned noise lines of
+  `eval` results.```
+  [messages window settings spill-dir &opt noise]
   (def unchanged {:messages messages :thinned 0 :chars-saved 0})
   (def threshold-tokens
     (let [share (* window (/ (settings :threshold-percent) 100))]
@@ -148,8 +151,10 @@
                            out (if (> (length text) max-preview-bytes)
                                  (string (string/slice text 0 (char-offset text head-chars)) "\n" marker "\n"
                                          (string/slice text (char-offset text (- total tail-chars))))
-                                 (let [preview (or (previews text) (spill-preview/build text (+ head-chars tail-chars)))]
-                                   (put previews text preview)
+                                 (let [preview (if noise
+                                                 (preview-noise/preview noise text (+ head-chars tail-chars) "eval")
+                                                 (or (previews text) (spill-preview/build text (+ head-chars tail-chars))))]
+                                   (unless noise (put previews text preview))
                                    (string preview "\n" marker)))
                            kept (chars out)]
                        (if (>= kept total)

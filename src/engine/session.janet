@@ -61,6 +61,8 @@
   (seconds, engine/goals); :context-thinning is the `contextThinning`
   block (engine/context-thinning, off unless enabled);
   :images-max-in-context caps a request's images (engine/image-budget);
+  :preview-noise is the project's noise learner thinned previews fold
+  (src/preview_noise.janet, none without it);
   :cache-warming and :cache-retention are the `cacheWarming` and
   `cacheRetention` settings (engine/cache-warming; nil warms nothing);
   :auxiliary-model and :model-allowlist pick the model one-off passes run on
@@ -94,7 +96,7 @@
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
-           :depth (get opts :depth 0) :on-fact (opts :on-fact)
+           :depth (get opts :depth 0) :on-fact (opts :on-fact) :preview-noise (opts :preview-noise)
            :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)
            :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
            :on-event (get opts :on-event (fn [_] nil))
