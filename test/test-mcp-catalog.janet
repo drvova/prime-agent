@@ -69,6 +69,21 @@
        [(length (catalog/read-snapshot dir)) (catalog/read-snapshot dir "https://other.example/catalog.json") asked
         (length ((catalog/resolve dir) :services))]))
 
+(deftest the-bundled-snapshot-serves-until-a-kept-one-exists
+  # remote_source.rs remote_plugins_snapshot: the kept snapshot, then the
+  # bundled asset in the package directory, then nothing.
+  (def dir (fresh-dir))
+  (def package (fresh-dir))
+  (def env {"PI_PACKAGE_DIR" package})
+  (def none (catalog/resolve dir env))
+  (spit (string package "/" catalog/bundled-file) real)
+  (def bundled (catalog/resolve dir env))
+  (catalog/refresh (catalog/make-refresher dir :fetcher (fn [&] {:body (json/encode {:version 2 :counts {} :entries [(entry "kept")]})}))
+                   {"PI_OFFLINE" "0"})
+  (def kept (catalog/resolve dir env))
+  (is= @[[4 false] [70 true] [5 true]]
+       (map |[(length ($ :services)) ($ :remote)] [none bundled kept])))
+
 (deftest the-catalog-pages-and-searches-connected-first
   (def dir (fresh-dir))
   (catalog/refresh (catalog/make-refresher dir :fetcher (fn [&] {:body real})) {"PI_OFFLINE" "0"})
