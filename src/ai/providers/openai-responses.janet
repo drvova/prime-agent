@@ -18,6 +18,7 @@
 (import ../turn :as turn)
 (import ../../std/json :as json)
 (import ../../std/sha256 :as sha256)
+(import ../../std/http :as http)
 
 (defn- split-id [id]
   (if-let [i (string/find "|" id)]
@@ -29,16 +30,54 @@
    ;(map |{:type "input_image" :detail "auto" :image_url (string "data:" ($ :mime) ";base64," ($ :data))}
          (get m :images []))])
 
+(def native-compaction-format
+  "The format name of a stored `/responses/compact` output." "openai-responses-compact")
+
+(def- native-compaction-families
+  "The model families the compact endpoint's reference names."
+  ["gpt-5" "gpt-6" "gpt-4.1" "o3"])
+
+(defn native-compaction?
+  ```Whether the Responses compact endpoint serves `model`: its
+  `compat.supportsNativeCompaction` when set, else the documented families
+  on OpenAI's own provider (the endpoint is documented for its API only).```
+  [model]
+  (def declared (get-in model [:compat :supportsNativeCompaction]))
+  (if (boolean? declared)
+    declared
+    (and (= (model :provider) :openai) (= (model :api) "openai-responses")
+         (truthy? (some |(string/has-prefix? $ (model :id)) native-compaction-families)))))
+
+(defn- replayed
+  # The stored compact output the conversation's first message replays to
+  # `model`: only to the model that wrote it, while the endpoint serves it.
+  [messages model]
+  (def native (get (first messages) :native))
+  (when (and native (= (get (first messages) :role) :user) (native-compaction? model)
+             (= (native :format) native-compaction-format) (= (native :provider) (string (model :provider)))
+             (= (native :api) (model :api)) (= (native :model) (model :id)))
+    native))
+
 (defn convert-messages
   ```The Responses `input` items for a system prompt and a conversation; the
   system prompt is left out when `include-system` is false (Codex sends it
-  as `instructions`).```
+  as `instructions`). A compaction summary that carries the compact
+  endpoint's output (:native {:format :provider :api :model :payload
+  :companion}) is sent to the model that wrote it as those items, unpruned,
+  then its companion text (what the harness added to the summary); any
+  other model reads the summary's text.```
   [system messages model &opt include-system]
   (def out @[])
   (when (and system (not= include-system false))
     (array/push out {:role (if (model :reasoning) "developer" "system") :content system}))
   (var msg-index 0)
-  (each m (turn/transform-messages messages model)
+  (def transformed (turn/transform-messages messages model))
+  (def native (replayed transformed model))
+  (eachp [i m] transformed
+    (if (and native (zero? i))
+      (do (array/concat out (native :payload))
+        (unless (empty? (string/trim (get native :companion "")))
+          (array/push out {:role "user" :content [{:type "input_text" :text (native :companion)}]})))
     (case (m :role)
       :user (array/push out {:role "user" :content (input-content m)})
       :assistant
@@ -68,7 +107,7 @@
       (do (array/push out {:type "function_call_output" :call_id (first (split-id (m :id)))
                            :output (if (empty? (get m :text "")) "(see attached image)" (m :text))})
         (unless (empty? (get m :images []))
-          (array/push out {:role "user" :content (input-content (merge m {:text "Attached image(s) from tool result:"}))})))))
+          (array/push out {:role "user" :content (input-content (merge m {:text "Attached image(s) from tool result:"}))}))))))
   out)
 
 (def tools
@@ -222,3 +261,43 @@
                       (get model :headers {}) (get request :headers {}))
                (build-params model request) request on-event
                |(parse-stream $0 model $1)))
+
+(defn- compact-usage [u]
+  (def cached (or (turn/present (get-in u [:input_tokens_details :cached_tokens])) 0))
+  {:input (- (or (turn/present (get u :input_tokens)) 0) cached) :output (or (turn/present (get u :output_tokens)) 0)
+   :cache-read cached :cache-write 0})
+
+(defn compact
+  ```The compact endpoint's compaction of `messages` (`POST
+  /responses/compact`): the conversation as `input`, the system prompt as
+  `instructions`, the session's cache key. Returns {:native {:format
+  :provider :api :model :payload} :usage :cost}, the payload the reply's
+  output items, which must hold a `compaction` item; raises "native
+  compaction: <why>" otherwise. The items are opaque, so the caller keeps
+  a readable summary of its own beside them.```
+  [target system messages request]
+  (def model (target :model))
+  (def url (string (string/trimr (target :base) "/") "/responses/compact"))
+  (def body (table/to-struct
+              (merge @{:model (model :id) :input (convert-messages nil messages model false)}
+                     (if system {:instructions system} {})
+                     (if-let [id (and (not= (request :cache-retention) :none) (request :session-id))]
+                       {:prompt_cache_key id} {}))))
+  (def res (http/request "POST" url {:headers (turn/merge-headers {"Content-Type" "application/json"}
+                                                                  (get model :headers {}) (get request :headers {})
+                                                                  {"Authorization" (string "Bearer " (target :key))})
+                                     :body (json/encode-string body)
+                                     :proxy (http/proxy-for (target :env) (http/parse-url url))
+                                     :timeout turn/stall-timeout}))
+  (def reply (try (json/decode (res :body)) ([_] nil)))
+  (when (>= (res :status) 400)
+    (errorf "native compaction: HTTP %d: %s" (res :status)
+            (or (when (dictionary? reply) (turn/present (get-in reply [:error :message]))) "")))
+  (unless (dictionary? reply) (error "native compaction: the reply is not JSON"))
+  (def output (turn/present (reply :output)))
+  (unless (and (indexed? output) (find |(= (get $ :type) "compaction") output))
+    (error "native compaction: the reply's output holds no compaction item"))
+  (def usage (compact-usage (or (turn/present (reply :usage)) {})))
+  {:native {:format native-compaction-format :provider (string (model :provider)) :api (model :api)
+            :model (model :id) :payload (tuple/slice output)}
+   :usage usage :cost (turn/cost model usage)})

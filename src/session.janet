@@ -427,6 +427,7 @@
            (merge {:auto-compact (conf :autoCompaction) :compact-threshold (conf :compactionThreshold)
                    :compact-keep-tokens (conf :compactionKeepTokens) :cell-timeout (conf :cellTimeout)
                    :compact-reserve-tokens (get-in conf [:compaction :reserveTokens])
+                   :compact-native (get-in conf [:compaction :native])
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
                    :cache-warming (conf :cacheWarming) :cache-retention (conf :cacheRetention)

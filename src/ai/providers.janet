@@ -38,3 +38,18 @@
   (if (= api "faux")
     (run target request on-event)
     (admission/admitted target request on-event run)))
+
+(defn native-compaction?
+  ```Whether `model`'s provider serves a compaction of its own (the
+  Responses compact endpoint, `openai-responses/native-compaction?`).```
+  [model]
+  (and (= (model :api) "openai-responses") (openai-responses/native-compaction? model)))
+
+(defn compact-native
+  ```The provider's own compaction of `messages` (see
+  `openai-responses/compact`): {:native :usage :cost}, or raises why it
+  wrote nothing usable.```
+  [target system messages request]
+  (unless (native-compaction? (target :model))
+    (errorf "native compaction: %s serves none for %s" (get-in target [:model :provider]) (get-in target [:model :id])))
+  (openai-responses/compact target system messages request))
