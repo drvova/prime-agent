@@ -1021,11 +1021,13 @@ Done (branch `port/r8-runtime`):
 - A session's stop interrupts its kernel too: a cell still on the engine
   after the grace is reported (crash kind `stuck`) and the kernel let go,
   so the stop never waits on a blocked thread (it hung before), and
-  nothing is rebuilt for a stopping session.
+  nothing is rebuilt for a stopping session. Remains: a daemon's stop
+  stops its sessions one after another, so each stuck one adds its grace.
 - `session.import_jsonl {inputPath cwdOverride}`: the open session goes on
   from a transcript file under its own id (its transcript before kept as a
   saved session, `:archive`), refused with Rust's texts and errorInfo (a
-  missing file, a working directory that does not exist; `sessionFile` is
+  missing file, a file with no session header, a working directory that
+  does not exist; `sessionFile` is
   the session's own locator: the Janet store keeps no copy). A refusal with
   info answers `{error info}` on the wire and raises `{:message :info}` in
   the client. `session.last_assistant_text` serves the `/copy` text.
