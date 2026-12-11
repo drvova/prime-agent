@@ -408,6 +408,28 @@
   (is= {:code 1 :out "" :err "Error: Use \"prime-agent update\" to update Prime Agent.\n"}
        (run-cli ["package" "update" "self"] dir)))
 
+(deftest package-list-shows-the-projects-packages-after-the-users
+  # A project's entries follow the user's, a filtered one marked; `remove
+  # --local` takes one out of the project's settings.
+  (def dir (string tmp "/pkg-project"))
+  (def project (string tmp "/pkg-project-cwd"))
+  (def pkg (string tmp "/b-package"))
+  (each d [dir project pkg (string project "/.prime") (string project "/.prime/agent")] (os/mkdir d))
+  (spit (string project "/.prime/agent/settings.json")
+        (string `{"packages": ["./vendored", {"source": "` pkg `", "skills": []}]}`))
+  (run-cli ["package" "install" pkg] dir)
+  (defn sh-cli [args]
+    (def p (os/spawn ["sh" "-c" `cd "$0" && exec "$@"` project (or (dyn *executable*) "janet") bin ;args] :pe
+                     (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp} {:out :pipe :err :pipe :in :pipe})))
+    (:close (p :in))
+    (def out (ev/read (p :out) :all))
+    (def err (ev/read (p :err) :all))
+    {:code (os/proc-wait p) :out (string out) :err (string err)})
+  (is= {:code 0 :out (string "User packages:\n  " pkg "\n    " pkg "\n\nProject packages:\n  ./vendored\n  " pkg " (filtered)\n    " pkg "\n") :err ""}
+       (sh-cli ["package" "list"]))
+  (is= {:code 0 :out "Removed ./vendored\n" :err ""} (sh-cli ["package" "remove" "./vendored" "--local"]))
+  (is= @[pkg] (map |(get $ "source") ((json/decode (slurp (string project "/.prime/agent/settings.json")) :string) "packages"))))
+
 # ------------------------------------------------------------------
 # The store without a daemon, and the session flags
 
