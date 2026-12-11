@@ -83,6 +83,9 @@
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
 (import ./tui/mention_images :as mention-images)
+(import ./tui/login_view :as login-view)
+(import ./provider_sign_in :as provider-sign-in)
+(import ./settings :as settings)
 (import ./tui/theme :as theme)
 (import ./kernel/processes :as processes)
 
@@ -210,7 +213,9 @@
                    # A first run with no model signed in says how to sign in.
                    (when-let [check (info :onboarding)
                               row (check (get-in r [1 :model]))]
-                     (ev/give inbox [:notice row]))
+                     (ev/give inbox (if-let [arg (get row :onboarding)]
+                                      [:later |(screens/open $ "onboarding" arg)]
+                                      [:notice row])))
                    (follow c))))))
          nil tasks)
   # A connection that ended (src/tui/reconnect.janet; `kind` :lost, or
@@ -364,6 +369,41 @@
         (write enter-modes)
         (set shown nil)
         (update-in a [:counters :tui_suspend_count] |(inc (or $ 0))))
+      # /login and the first run (src/tui/login_view.janet): the providers
+      # list, an API key's save and an OAuth sign-in run on fibers of their
+      # own; what they show comes back through the inbox.
+      [:sign-in :providers]
+      (ev/go (fn []
+               (def [ok r] (protect (provider-sign-in/providers (info :agent-dir) (or (info :env) {}))))
+               (ev/give inbox [:later |(login-view/providers-loaded $ ok r)]))
+             nil tasks)
+      [:sign-in :api-key provider key]
+      (ev/go (fn []
+               (def [ok r] (protect (provider-sign-in/save-api-key (info :agent-dir) provider key)))
+               (ev/give inbox [:later |(login-view/finished $ provider "api_key" (if ok :ok [:failed (string r)]))]))
+             nil tasks)
+      [:sign-in :oauth provider paste cancel]
+      (ev/go (fn []
+               (def env (or (info :env) {}))
+               (defn note [text] (ev/give inbox [:later |(login-view/sign-in-note $ text)]))
+               (def [ok r] (protect
+                             (provider-sign-in/sign-in
+                               (info :agent-dir) provider
+                               {:show-url (fn [url message] (note message) (note url) (provider-sign-in/open-in-browser url env))
+                                :show-device-code (fn [url code] (note (string "Open " url " on any device and enter the code: " code)))
+                                :progress note
+                                :manual paste
+                                :prompt (fn [message] (note message) (ev/take paste))
+                                :cancelled? (fn [] (cancel :cancelled))}
+                               :env env :cwd (info :cwd))))
+               (def result (cond (cancel :cancelled) :cancelled ok (r :result) [:failed (string r)]))
+               (ev/give inbox [:later |(login-view/finished $ provider "oauth" result)]))
+             nil tasks)
+      [:sign-in :onboarded]
+      (ev/go (fn []
+               (def [ok r] (protect (settings/set-global (settings/open (info :agent-dir)) "onboardingShown" true)))
+               (unless ok (ev/give inbox [:notice [(string "the welcome could not be recorded: " r) :warning]])))
+             nil tasks)
       # The folder's `@` file index, walked on a thread of its own.
       [:index-files cwd]
       (ev/go (fn []

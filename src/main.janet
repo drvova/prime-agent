@@ -25,6 +25,7 @@
 (import ./auth :as auth)
 (import ./ai/models :as models)
 (import ./tui/notices :as notices)
+(import ./provider_sign_in :as provider-sign-in)
 
 (defn- new-session-id [] (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))
 
@@ -252,7 +253,8 @@
                   :terminal (tabseq [k :in [:showImages :fullscreenMouse :notifyOnTurnEnd :showTerminalProgress]]
                               k (settings/get-setting conf (string "terminal." k)))
                   # The first-run row for a model nothing signs in (read on the
-                  # connecting fiber, after first paint; never a refresh).
+                  # connecting fiber, after first paint; never a refresh): on the
+                  # very first run, the welcome screen in its place.
                   :onboarding (fn [model-id]
                                 (def m (try (models/find-model model-id) ([_] nil)))
                                 (def vars (if m (get models/key-env-vars (m :provider) []) []))
@@ -261,7 +263,10 @@
                                   (not ok) [(string stored) :error]
                                   (and m (not (empty? vars)) (nil? (get stored (string (m :provider))))
                                        (nil? (models/env-key {:env env} (m :provider))))
-                                  (notices/onboarding-row model-id (string (m :provider)) vars)))})
+                                  (if (settings/onboarding-shown conf)
+                                    (notices/onboarding-row model-id (string (m :provider)) vars)
+                                    {:onboarding {:model model-id :provider (string (m :provider))
+                                                  :name (get provider-sign-in/names (string (m :provider)))}})))})
       (defer (when own-rt (runtime/shutdown own-rt) (remove-scratch scratch))
       (tui/run (fn []
                  (def c (if own-rt (local-client/connect own-rt) (ensure-daemon dir env endpoint)))
