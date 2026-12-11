@@ -114,6 +114,17 @@
          ["web.capture" {:kind "pdf" :marks false :ok true :session-cookies false}]]
        facts))
 
+# A cell's par-map counts the events of its items' supervisor: the fibers
+# that read the browser must not report there, or an item ends early.
+(deftest a-captures-supervisor-hears-only-the-capture-end
+  (def read (dsl/bind-tool web/web-read with-browser))
+  (def heard (ev/chan 8))
+  (def call (ev/go (fn [] (read "https://example.test/e" :save "e.png") :saved) nil heard))
+  (def [signal fiber] (ev/take heard))
+  (is= [:ok true :saved] [signal (= fiber call) (fiber/last-value fiber)])
+  (browser-log)
+  (array/clear facts))
+
 (deftest a-pdf-prints-as-asked-and-marks-come-back-as-the-legend
   (def read (dsl/bind-tool web/web-read with-browser))
   (read "https://example.test/p" :save "p.pdf" :format "pdf" :landscape true :background true)

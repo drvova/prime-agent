@@ -9,7 +9,9 @@
 # it runs, on a fresh profile, and killed with its whole group when the work
 # ends for any reason (a deadline, an error, a stopped cell: `with-page`'s
 # cleanup runs as its fiber unwinds). It listens for DevTools on loopback
-# only, on a port it picks and prints.
+# only, on a port it picks and prints. The fibers that read it report to
+# supervisors of their own, never to the caller's (a cell's `par-map`
+# counts the events its supervisor gets as its items' ends).
 #
 # `with-page` opens one page with the user's `web.crawl` identity (its user
 # agent, headers, cookies for the page's URL, first proxy; never the Basic
@@ -129,7 +131,7 @@
   (try
     (do
       (ev/close (proc :in))
-      (ev/go (fn [] (while (ev/read (proc :out) 65536))))
+      (ev/go (fn [] (while (ev/read (proc :out) 65536))) nil (ev/chan 1))
       # Its first lines until the endpoint; the rest is read and dropped
       # so a full pipe never stalls it.
       (def printed @[])
@@ -144,7 +146,8 @@
                    (buffer/popn buf (inc i)))
                  # A line without an end is bounded too.
                  (when (> (length buf) 65536) (buffer/clear buf)))
-               (ev/give lines nil)))
+               (ev/give lines nil))
+             nil (ev/chan 1))
       (def endpoint
         (try
           (ev/with-deadline startup-wait
@@ -160,9 +163,9 @@
             (if (= err "deadline expired")
               (errorf "%s printed no DevTools endpoint within %ds: %s" program startup-wait (string/join printed " | "))
               (propagate err f)))))
-      (ev/go (fn [] (while (ev/take lines))))
+      (ev/go (fn [] (while (ev/take lines))) nil (ev/chan 1))
       (put b :ws (websocket/connect endpoint))
-      (ev/go (fn [] (dispatch b)))
+      (ev/go (fn [] (dispatch b)) nil (ev/chan 1))
       b)
     ([err f]
       (processes/signal-group (proc :pid) "KILL")

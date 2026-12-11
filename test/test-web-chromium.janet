@@ -11,6 +11,7 @@
 (import ../src/types :as types)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/kernel/processes :as processes)
 
 (def chromium "/opt/pw-browsers/chromium")
 (def key "sk-mock-0123456789abcdef")
@@ -106,13 +107,37 @@
       (def [ok err] (protect ((dsl/bind-tool web/web-automate (context "echo" (model :url))) base "place the order" :max-steps 1)))
       (is= [false false true] [ok (truthy? (string/find key err)) (truthy? (string/find "Bearer [redacted key]" err))]))))
 
+(defn- groups-running
+  "The process groups of the browsers the journal ever recorded that still run."
+  []
+  (def pids (distinct (seq [line :in (string/split "\n" (string/trimr (or (try (slurp journal) ([_] nil)) "")))
+                            :unless (empty? line)]
+                        ((json/decode line) :pid))))
+  (filter processes/group-alive? pids))
+
 (deftest an-automation-past-its-deadline-stops-with-its-browser
   (with-chromium
     (def model (endpoint (fn [_ _] nil)))
     (defer (:close (model :server))
       (def [ok err] (protect ((dsl/bind-tool web/web-automate (context "stall" (model :url))) base "place the order" :timeout 3)))
-      (is= [false (string "automating " base " timed out after 3s") 1]
-           [ok err (length (model :heads))]))))
+      (is= [false (string "automating " base " timed out after 3s") 1 @[] @[]]
+           [ok err (length (model :heads)) (browsers-left) (groups-running)]))))
+
+# A stopped cell cancels the call's fiber wherever it waits: the browser's
+# whole group is killed and its journal entry closed as the fiber unwinds.
+# The call's supervisor hears only the call's own end, never the fibers
+# reading the browser (a cell's par-map counts its supervisor's events).
+(deftest a-stopped-automation-kills-its-browser-and-its-supervisor-hears-only-its-end
+  (with-chromium
+    (def model (endpoint (fn [_ _] nil)))
+    (defer (:close (model :server))
+      (def ended (ev/chan 1))
+      (def call (ev/go (fn [] ((dsl/bind-tool web/web-automate (context "stopped" (model :url))) base "place the order"))
+                       nil ended))
+      (ev/take (model :asked))
+      (ev/cancel call "stopped")
+      (def [signal _] (ev/take ended))
+      (is= [:error @[] @[]] [signal (browsers-left) (groups-running)]))))
 
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))
