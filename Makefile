@@ -237,6 +237,8 @@ JANET_INCLUDE ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | sed
 JANET_STATIC_LIB ?= $(shell $(JANET) -e '(print (dyn *syspath*))' 2>/dev/null | sed 's|/janet$$||')/libjanet.a
 # Where the shims and the release binary are built.
 NATIVE_OUT ?= build
+# glibc keeps clock and timer calls in librt; musl and macOS have them in libc.
+JANET_RT_LIB ?= $(if $(filter Linux,$(shell uname -s)),$(if $(shell ldd --version 2>&1 | grep -i musl),,-lrt),)
 
 .PHONY: janet-native janet-test janet-dist
 janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/fs.so $(NATIVE_OUT)/prime-agent
@@ -266,9 +268,10 @@ $(NATIVE_OUT)/janet-vm.o: $(JANET_STATIC_LIB)
 
 $(NATIVE_OUT)/prime-agent: csrc/standalone.c $(NATIVE_OUT)/janet-vm.o
 	$(CC) -O2 -Wall -Wextra -Werror -I$(JANET_INCLUDE) $< $(NATIVE_OUT)/janet-vm.o -o $@ \
-	  -rdynamic -lm -ldl -lpthread -lrt
+	  -rdynamic -lm -ldl -lpthread $(JANET_RT_LIB)
 
-# The release archive for this machine's platform (linux-x64 or linux-arm64)
+# The release archive for this machine's platform (linux-x64, linux-arm64,
+# or their -musl builds on a musl system such as Alpine)
 # in build/dist/: Janet built from the pinned source (scripts/fetch-janet.sh
 # checks its tag, commit and tree SHA-256), the binary and shims built
 # against it, then assembled by scripts/package-janet.sh and checked

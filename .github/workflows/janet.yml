@@ -14,11 +14,13 @@
 #
 # On a vX.Y.Z tag the `dist` jobs build the linux-x64 and linux-arm64
 # archives (`make janet-dist`) inside the reviewed ubuntu:22.04 image, so the
-# binaries need nothing newer than glibc 2.35, install each with install.sh in
-# a temporary HOME, and upload them with a combined manifest and SHA256SUMS
-# as workflow artifacts. They are not promoted to the release channel: the
-# channel keeps serving release.yml's Rust archives until the cutover is
-# decided (docs/janet-port-plan.md, W13).
+# binaries need nothing newer than glibc 2.35, and the `dist-musl` jobs the
+# linux-x64-musl and linux-arm64-musl archives in alpine:3.20 (run with
+# docker on the runner: JavaScript actions do not run inside an arm64 Alpine
+# job container); each is installed with install.sh in a temporary HOME and
+# uploaded, with a combined manifest and SHA256SUMS, as workflow artifacts.
+# release.yml builds the same archives (scripts/build-janet-musl.sh) and
+# promotes them to the release channel.
 name: janet
 
 on:
@@ -168,9 +170,39 @@ jobs:
             build/dist/manifest.json
           if-no-files-found: error
 
+  dist-musl:
+    name: dist-${{ matrix.platform }}
+    needs: tag-check
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64-musl
+            runs-on: ubuntu-24.04
+          - platform: linux-arm64-musl
+            runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: make janet-dist in alpine:3.20, then install.sh in a temporary HOME
+        run: sh scripts/build-janet-musl.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: janet-dist-${{ matrix.platform }}
+          path: |
+            build/dist/prime-agent-*.tar.gz
+            build/dist/SHA256SUMS
+            build/dist/manifest.json
+          if-no-files-found: error
+
   combine:
     name: combined manifest and checksums
-    needs: dist
+    needs: [dist, dist-musl]
     runs-on: ubuntu-latest
     permissions:
       contents: read

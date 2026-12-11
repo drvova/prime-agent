@@ -6,7 +6,8 @@
  * sources shipped beside it, as `janet bin/prime-agent` does from a
  * checkout. Nothing of Janet needs to be installed on the user's machine.
  *
- * The payload is the directory this executable resolves into: its sources
+ * The payload is the directory this executable resolves into (Linux's
+ * /proc/self/exe, macOS's _NSGetExecutablePath): its sources
  * under src/ and the shims (tls, slice, tty) under build/, where
  * src/kernel/worker.janet looks for them. The sources stay files, not a
  * compiled image, because the kernel's threads load their modules by path
@@ -20,6 +21,9 @@
 
 #include <janet.h>
 #include <limits.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,10 +36,20 @@ static const char bootstrap[] =
 
 int main(int argc, char **argv) {
     char exe[PATH_MAX];
+#if defined(__APPLE__)
+    /* macOS has no /proc: dyld names the executable, realpath resolves it. */
+    char named[PATH_MAX];
+    uint32_t named_size = sizeof(named);
+    if (_NSGetExecutablePath(named, &named_size) != 0 || realpath(named, exe) == NULL) {
+        perror("prime-agent: cannot resolve its own executable");
+        return 1;
+    }
+#else
     if (realpath("/proc/self/exe", exe) == NULL) {
         perror("prime-agent: cannot resolve its own executable");
         return 1;
     }
+#endif
     char root[PATH_MAX];
     memcpy(root, exe, sizeof(root));
     char *slash = strrchr(root, '/');

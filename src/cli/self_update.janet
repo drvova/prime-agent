@@ -51,10 +51,13 @@
   (get-in (native (string (natives/native-dir) "/" module ".so")) [(symbol name) :value]))
 
 (defn platform
-  "This machine's release platform alias (linux-x64, linux-arm64), or nil."
+  ```This machine's release platform alias (linux-x64, linux-arm64, and
+  their -musl builds where the system's loader is musl's), or nil.```
   []
   (when (= (os/which) :linux)
-    (case (os/arch) :x64 "linux-x64" :aarch64 "linux-arm64" :arm64 "linux-arm64")))
+    (when-let [arch (case (os/arch) :x64 "x64" :aarch64 "arm64" :arm64 "arm64")]
+      (def musl (find |(string/has-prefix? "ld-musl-" $) (or (try (os/dir "/lib") ([_] nil)) [])))
+      (string "linux-" arch (if musl "-musl" "")))))
 
 # ------------------------------------------------------------------
 # Versions (pa-core update/version.rs): semver with prerelease order
