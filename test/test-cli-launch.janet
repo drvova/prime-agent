@@ -38,8 +38,9 @@
                          (length (filter |(= "user" (get-in $ [:message :role])) (session/transcript-rows st ($ :id))))]
                        (session/list-sessions st))))
   (log/close st)
-  # The continued session holds its two prompts and the kernel-reset notice between them.
-  (is= @[[sessions-a 3] [(string tmp "/sessions-b") 1]] rows))
+  # The continued session holds its two prompts (the kernel-reset notice
+  # between them is a harness row, not a user message).
+  (is= @[[sessions-a 2] [(string tmp "/sessions-b") 1]] rows))
 
 (deftest a-daemon-socket-names-the-endpoint-files
   (def dir (string tmp "/ds"))
