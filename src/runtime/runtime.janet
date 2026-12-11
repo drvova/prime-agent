@@ -41,8 +41,8 @@
 (def crash-backoff "Seconds before the first rebuild after a crash; doubled each time, at most 30." 0.25)
 (def crash-give-up "Crashes in a row after which a session is closed as failed." 5)
 (def stuck-cell-grace
-  ```Seconds an aborted session's kernel has to take its interrupt before its
-  cell is reported stuck and the session rebuilt (a launch env's
+  ```Seconds an aborted or stopping session's kernel has to take its
+  interrupt before its cell is reported stuck (a launch env's
   PRIME_AGENT_STUCK_CELL_GRACE_MS overrides it).```
   20)
 
@@ -123,6 +123,24 @@
       (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
       (publish-stream rt id {:type "session_recovered" :failures n}))))
 
+(defn- abandoned-stuck?
+  ```Wait the stuck-cell grace for session `id`'s kernel `k` to take the
+  interrupt it was sent (`taken`, worker/kernel-interrupt's channel). A
+  thread that did not holds a cell no cancellation reaches: the kernel is
+  abandoned and the crash recorded as `stuck`. Returns whether it was.```
+  [rt id k taken]
+  (def grace (if-let [ms (get (rt :launch-env) "PRIME_AGENT_STUCK_CELL_GRACE_MS")]
+               (/ (scan-number ms) 1000)
+               stuck-cell-grace))
+  (unless (try (ev/with-deadline grace (ev/take taken)) ([_] nil))
+    # Abandoned once: an abort's wait and a stop's can overlap.
+    (when (k :open)
+      (def why (string/format "a kernel cell did not stop within %d ms of its interrupt: a host call is not observing the cell's cancellation"
+                              (math/round (* 1000 grace))))
+      (worker/kernel-abandon k why)
+      (record-crash rt id why "stuck")
+      true)))
+
 (defn stop-session
   "Close a session: abort its turn, end its kernel, release its lease."
   [rt id]
@@ -133,6 +151,11 @@
     (side-runs/stop-session rt id)
     (interaction/cancel rt id)
     (lanes/stop (e :lane))
+    # A cell still on the engine after the grace is reported, and its
+    # kernel let go: the close below never waits on a blocked thread.
+    (def k (get-in e [:session :kernel]))
+    (when (and (not (e :failed)) (get k :open))
+      (abandoned-stuck? rt id k (worker/kernel-interrupt k "session stopped")))
     # The session's end: its capability events around `agent session ended`.
     (def sid (session-events/session-uuid id))
     (def ended (facts/capability-events (e :capability-counts) sid))
@@ -325,7 +348,8 @@
   ```Abort the running turn (its cells too) and park the session's lane. A
   kernel that has not taken the interrupt within the stuck-cell grace holds
   a cell no cancellation reaches: it is abandoned, the crash reported as
-  `stuck`, and the session rebuilt from its transcript.```
+  `stuck`, and the session rebuilt from its transcript (unless it is
+  stopping).```
   [rt id]
   (def e (entry-of rt id))
   (def t (lanes/abort (e :lane)))
@@ -334,17 +358,7 @@
   (def k (get-in e [:session :kernel]))
   (when (get k :open)
     (def taken (worker/kernel-interrupt k "aborted"))
-    (def grace (if-let [ms (get (rt :launch-env) "PRIME_AGENT_STUCK_CELL_GRACE_MS")]
-                 (/ (scan-number ms) 1000)
-                 stuck-cell-grace))
-    (ev/go (fn []
-             (unless (try (ev/with-deadline grace (ev/take taken)) ([_] nil))
-               (def why (string/format "a kernel cell did not stop within %d ms of its interrupt: a host call is not observing the cell's cancellation"
-                                       (math/round (* 1000 grace))))
-               (worker/kernel-abandon k why)
-               (unless (e :stopping)
-                 (record-crash rt id why "stuck")
-                 (rebuild rt e))))
+    (ev/go (fn [] (when (and (abandoned-stuck? rt id k taken) (not (e :stopping))) (rebuild rt e)))
            nil (ev/chan 1)))
   t)
 

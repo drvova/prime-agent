@@ -93,6 +93,23 @@
     (is= ["done" "after the rebuild"] [(after :status) (get-in after [:result :text])])
     (is= @[[sid "stuck"]] (map |[($ :session) ($ :kind)] (call "crashes.list" {})))))
 
+(deftest a-stop-reports-a-cell-that-ignores-its-interrupt-and-never-waits-on-it
+  (with-seamed-daemon [c call "stuck-stop"]
+    (def work (fresh-dir "stuck-stop-work"))
+    (def fifo (string work "/release"))
+    (os/execute ["mkfifo" fifo] :px)
+    (def sid (create call work [{:code (string/format "(test-block %j)" fifo)}]))
+    (call "subscribe" {:topic (string "agent/" sid "/crashed")})
+    (def wedged (publish call sid "block the kernel"))
+    (wait-for |(os/stat (string fifo ".blocked")) "the blocked cell")
+    # The stop answers after the grace, the cell reported stuck; nothing is
+    # rebuilt for a session that stops.
+    (is= true (ev/with-deadline 20 (call "session.stop" {:id sid})))
+    (is= @[[sid "stuck"]] (map |[($ :session) ($ :kind)] (call "crashes.list" {})))
+    (is= "stuck" (get-in (last (frames-until c |(string/has-suffix? "/crashed" ($ :event)))) [:data :kind]))
+    (is= false ((call "session.snapshot" {:id sid :shape "state"}) :open))
+    (file/close (file/open fifo :w))))
+
 (deftest a-session-that-keeps-crashing-is-given-up-on-and-its-client-is-told
   (with-seamed-daemon [c call "given-up"]
     (def sid (create call (fresh-dir "given-up-work") (array/new-filled 6 {:code crash-cell})))
