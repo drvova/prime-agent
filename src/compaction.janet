@@ -108,7 +108,8 @@ concise; use headings and bullets. Do not invent anything.```)
   (def ask (string "Summarize this conversation so far.\n"
                    (if instructions (string "Focus: " instructions "\n") "")
                    "\n" (render messages)))
-  (def turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096
+  # A helper call: the turn the user waits on is admitted first.
+  (def turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096 :priority :helper
                                            :messages [{:role :user :text ask}] :script script}))
   {:text (get-in turn [:message :text] "") :usage (turn :usage)})
 

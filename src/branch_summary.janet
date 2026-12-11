@@ -54,7 +54,8 @@
   nothing to summarize.```
   [target entries &named custom script]
   (if-let [text (request-text entries custom)]
-    (let [turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096
+    # A helper call: the turn the user waits on is admitted first.
+    (let [turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096 :priority :helper
                                               :messages [{:role :user :text text}] :script script})]
       {:summary (string preamble (get-in turn [:message :text] "")) :usage (turn :usage)})
     {:summary "No content to summarize" :usage nil}))

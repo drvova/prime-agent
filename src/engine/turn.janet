@@ -458,8 +458,9 @@
   (defn refiner-target []
     (or refiner (set refiner ((auxiliary/resolve s "refinement" target) :target))))
   (defn ask [system user max-tokens]
+    # A helper call: the turn the user waits on is admitted first.
     (def t (providers/stream-turn (refiner-target) {:system system :max-tokens max-tokens :script (s :script)
-                                                    :messages [{:role :user :text user}]}))
+                                                    :priority :helper :messages [{:role :user :text user}]}))
     (cost/record (s :meter) (models/cost ((refiner-target) :model) (get t :usage {})))
     {:text (get-in t [:message :text] "") :stop (t :stop)})
   (defn report-pass [ok r]

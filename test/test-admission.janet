@@ -8,6 +8,8 @@
 (import ../src/ai/providers/openai-chat :as openai-chat)
 (import ../src/ai/retry_after :as retry-after)
 (import ../src/std/http :as http)
+(import ../src/compaction :as compaction)
+(import ../src/branch_summary :as branch-summary)
 
 (deftest each-header-family-reads-into-a-limit-report
   (def now 1700000000000)
@@ -193,5 +195,29 @@
         (admission/rotation-for "p" pool "key-a" "named")
         (admission/rotation-for "p" ["key-b"] "key-b" nil)
         (admission/rotation-for "p" pool "key-b" nil)]))
+
+(deftest a-summary-is-a-helper-call-queued-behind-the-users-turn
+  # compaction_exec.rs and branch_summarization.rs send their summaries as
+  # Priority::Helper: with the key's permits all held, each summary waits
+  # with the helper's five-second aging offset, so a foreground turn that
+  # arrives meanwhile is admitted first.
+  (def target {:model {:id "m" :provider :helper-provider :api "openai-completions"} :key "k" :env {}
+               :base "http://127.0.0.1:1/v1"})
+  (def key (admission/request-key target))
+  (def now (admission/now-ms))
+  (def held (seq [_ :range [0 (admission/provider-config :initial-concurrency)]]
+              (admission/acquire admission/local-pool {:key key :priority :foreground :enqueued-at-ms now})))
+  # The cancelled summaries' ends go to this channel, not to stderr.
+  (def quiet (ev/chan 2))
+  (def summaries
+    [(ev/go (fn [] (compaction/summarize target [{:role :user :text "hi"}])) nil quiet)
+     (ev/go (fn [] (branch-summary/generate target [{:type "message" :message {:role "user" :content "hi"}}])) nil quiet)])
+  (def waiters (get-in admission/local-pool [:slots key :waiters]))
+  (while (< (length waiters) 2) (ev/sleep 0.001))
+  (def helper-offsets (map |(>= (first $) (+ now 5000)) waiters))
+  (each f summaries (ev/cancel f "done"))
+  (ev/sleep 0)
+  (each g held (admission/finish-grant g (success)))
+  (is= [@[true true] 0] [helper-offsets (length waiters)]))
 
 (report)
