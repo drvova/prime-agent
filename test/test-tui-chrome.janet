@@ -137,6 +137,33 @@
   (is= [:terminal "\e]52;c;dGhlIGFuc3dlcg==\a"] (find |(= :terminal (first $)) (app/take-effects a)))
   (is= clipboard/requested-text ((last (get-in a [:chat :entries])) :text)))
 
+(deftest a-copy-goes-to-the-machines-clipboard-program-first
+  (def xs [["xclip" "-selection" "clipboard"] ["xsel" "--clipboard" "--input"]])
+  (is= [[] [["pbcopy"]] [["wl-copy"] ;xs] [["termux-clipboard-set"]] xs [] xs]
+       (freeze (map |(clipboard/helpers ;$)
+            [["t" {} :linux] ["t" {} :macos] ["t" {"WAYLAND_DISPLAY" "w" "DISPLAY" ":0"} :linux]
+             ["t" {"TERMUX_VERSION" "1"} :linux] ["t" {"DISPLAY" ":0"} :linux]
+             # A remote session's machine is not the user's: OSC 52 carries what fits.
+             ["t" {"DISPLAY" ":0" "SSH_CONNECTION" "x"} :linux]
+             [(string/repeat "a" 75001) {"DISPLAY" ":0" "SSH_CONNECTION" "x"} :linux]])))
+  # A program that takes the text confirms the copy; one that fails, or cannot start, does not.
+  (def out (string tmp "/copied"))
+  (def ok-prog (string tmp "/take.sh"))
+  (spit ok-prog (string "#!/bin/sh\ncat > " out "\n"))
+  (os/chmod ok-prog 8r755)
+  (is= [true false false] [(clipboard/pipe-to [ok-prog] "copied text") (clipboard/pipe-to ["false"] "x")
+                           (clipboard/pipe-to [(string tmp "/missing")] "x")])
+  (is= "copied text" (string (slurp out)))
+  (def a (attached {:env {"DISPLAY" ":0"}}))
+  (app/event a {:type "text" :delta "the answer"})
+  (press a "/" "c" "o" "p" "y" " " "enter")
+  (is= [:clipboard "the answer" xs] (find |(= :clipboard (first $)) (app/take-effects a)))
+  (clipboard/done a "the answer" "xclip")
+  (is= "Copied to clipboard via xclip" ((last (get-in a [:chat :entries])) :text))
+  # No program took it: the OSC 52 request.
+  (clipboard/done a "the answer" nil)
+  (is= [:terminal "\e]52;c;dGhlIGFuc3dlcg==\a"] (find |(= :terminal (first $)) (app/take-effects a))))
+
 (deftest the-agent-stopping-signals-an-unfocused-terminal-per-the-setting
   (is= @[nil nil nil nil
          "\a" "\a" nil nil

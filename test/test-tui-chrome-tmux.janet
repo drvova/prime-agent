@@ -49,6 +49,23 @@
         (is (string/find "Clipboard request sent" ((t :wait-for) "Clipboard request sent")))
         (is= "copy me please" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))))
 
+    (deftest copy-goes-through-the-machines-clipboard-program
+      (def bin (string tmp "/clip-bin"))
+      (os/mkdir bin)
+      (def out (string tmp "/clip-bin/copied"))
+      # A stand-in xclip: what it reads is what the clipboard took.
+      (spit (string bin "/xclip") (string "#!/bin/sh\ncat > " out "\n"))
+      (os/chmod (string bin "/xclip") 8r755)
+      (def t (launch "clip" [{:text "via the program"}]
+                     :env ["DISPLAY=:9" (string "PATH=" bin ":" (os/getenv "PATH"))]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "hi" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/copy" "Enter")
+        (is (string/find "Copied to clipboard via xclip" ((t :wait-for) "Copied to clipboard")))
+        (is= "via the program" (string (slurp out)))))
+
     (deftest keys-are-listed-rebound-and-overviewed
       (def dir (agent-dir "keys"))
       (spit (string dir "/keybindings.json") `{"app.editor.external": ["ctrl+e", "ctrl+g"]}`)

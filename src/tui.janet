@@ -72,6 +72,7 @@
 
 (import ./tui/notices :as notices)
 (import ./tui/images :as images)
+(import ./tui/clipboard :as clipboard)
 (import ./tui/attention :as attention)
 (import ./tui/screens :as screens)
 (import ./tui/reconnect :as reconnect)
@@ -358,6 +359,10 @@
         (do (put a :update-running nil)
           (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
+      # A copy through the machine's clipboard programs (src/tui/clipboard.janet), tried in turn.
+      [:clipboard text programs]
+      (ev/go (fn [] (ev/give inbox [:clipboard-done text (some |(when (clipboard/pipe-to $ text) ($ 0)) programs)]))
+             nil tasks)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
   # An image's decode for the frame's half-blocks or sixel, on a thread of
@@ -424,6 +429,7 @@
       [:tick] nil
       [:file-index entries] (app/file-index a entries)
       [:image-rendered key r] (put (a :image-renders) key r)
+      [:clipboard-done text tool] (clipboard/done a text tool)
       [:update-done [ok r]] (do (put a :update-running nil)
                               (show (if ok (update-command/outcome r) [(string "could not start the update: " r) :error])))
       # A refreshed notice state: the dismissals made meanwhile hold.

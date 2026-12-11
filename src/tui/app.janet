@@ -14,6 +14,8 @@
 #   [:suspend]                 hand the terminal back to the shell, stopped (Ctrl+Z)
 #   [:index-files cwd]         build the folder's `@` file index off the paint path;
 #                              it comes back to `file-index`
+#   [:clipboard text programs] copy through the machine's clipboard programs, tried in
+#                              turn; the answer comes back to clipboard/done
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
 #
