@@ -52,6 +52,56 @@
   thinking phase that streams no deltas stays well inside it.```
   300)
 
+(defn stall-watch
+  ```The stall watch of one request: `(watch :read thunk)` runs one read
+  raced against the time left since the last progress (`(request
+  :stall-timeout)` seconds, default `stall-timeout`), cancelling the read
+  and raising "provider: the stream timed out: it sent nothing for N s and
+  was cut" when it runs out; `(watch :touch)` marks progress.```
+  [request]
+  (def timeout (get request :stall-timeout stall-timeout))
+  (var progress (os/clock :monotonic))
+  {:touch (fn [] (set progress (os/clock :monotonic)))
+   # Each read runs on its own task, raced against the time left; a stall
+   # cancels the read, which ends its wait on the socket.
+   :read (fn [thunk]
+           (def left (- (+ progress timeout) (os/clock :monotonic)))
+           (def ch (ev/chan 2))
+           # The cancelled task's end goes to this channel, not to stderr.
+           (def quiet (ev/chan 2))
+           (def reader (ev/go (fn [] (ev/give ch (protect (thunk)))) nil quiet))
+           (def timer (ev/go (fn [] (ev/sleep (max left 0)) (ev/give ch :stalled)) nil quiet))
+           (def got (ev/take ch))
+           (if (= got :stalled)
+             (do (ev/cancel reader "stalled")
+                 (errorf "provider: the stream timed out: it sent nothing for %v s and was cut" timeout))
+             (do (ev/cancel timer "read")
+                 (def [ok v] got)
+                 (if ok v (error v)))))})
+
+(defn screened-parse
+  ```Run `(parse next-event on-event)` over the events `next-raw` reads, each
+  read under the stall watch `watch` (an event other than a `ping` is
+  progress), with the loop guard (`(request :loop-guard)`: :off, :exact or
+  :semantic, by default the model family's) reading what the parser emits:
+  on a loop it raises "provider: Model output started repeating itself
+  (repetition_loop): <what repeated>; cut after N streamed bytes", in place
+  of the event that completed the loop. Every transport's events go
+  through it (`stream`'s SSE, a websocket's messages).```
+  [target request watch next-raw on-event parse]
+  (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))
+  (defn screen [event]
+    (when-let [hit (and guard (loop-guard/observe guard event))]
+      (errorf "provider: Model output started repeating itself (repetition_loop): %s; cut after %d streamed bytes"
+              hit (guard :streamed))))
+  (def result (parse (fn []
+                       (def ev ((watch :read) next-raw))
+                       (when (and ev (not= (ev :event) "ping")) ((watch :touch)))
+                       ev)
+                     (fn [event] (screen event) (on-event event))))
+  (screen {:type :done})
+  result)
+
 (defn stream
   ```POST `body` as JSON to the target's base URL plus `path`, asking for an
   event stream, and return `(parse next-event on-event)` over its SSE events
@@ -61,17 +111,12 @@
   status), or, when the server asked for a wait (`retry-after.janet`),
   "provider: <url> returned <status> (retry after <ms> ms): <body>". A caller header with the same name (any case) replaces a default.
 
-  The stall watch: a stream that goes `(request :stall-timeout)` seconds
-  (default `stall-timeout`) without an event, counting from the request,
-  is cut and raises "provider: the stream timed out: it sent nothing for N s
-  and was cut", which the retry rule re-issues. Pings carry no content and
-  are not progress, so a stream that only pings is cut too.
-
-  The loop guard (`(request :loop-guard)`: :off, :exact or :semantic, by
-  default the model family's) reads the thinking and text the stream emits;
-  on a loop it cuts the stream and raises "provider: Model output started
-  repeating itself (repetition_loop): <what repeated>; cut after N streamed
-  bytes", in place of the event that completed the loop.
+  The stall watch (`stall-watch`): a stream that goes `(request
+  :stall-timeout)` seconds (default `stall-timeout`) without an event,
+  counting from the request, is cut and raises "provider: the stream timed
+  out: it sent nothing for N s and was cut", which the retry rule re-issues.
+  Pings carry no content and are not progress, so a stream that only pings
+  is cut too. The loop guard: `screened-parse`.
 
   `error-text`, when given, turns a failed answer's (status headers body)
   into the text the error carries after the status (a provider's own
@@ -83,51 +128,22 @@
   [target path headers body request on-event parse &named error-text]
   (def url (string (string/trimr (target :base) "/") path))
   (def merged (merge-headers {"Content-Type" "application/json" "Accept" "text/event-stream"} headers))
-  (def timeout (get request :stall-timeout stall-timeout))
-  (var progress (os/clock :monotonic))
-  # Each read runs on its own task, raced against the time left; a stall
-  # cancels the read, which ends its wait on the socket.
-  (defn watched [thunk]
-    (def left (- (+ progress timeout) (os/clock :monotonic)))
-    (def ch (ev/chan 2))
-    # The cancelled task's end goes to this channel, not to stderr.
-    (def quiet (ev/chan 2))
-    (def reader (ev/go (fn [] (ev/give ch (protect (thunk)))) nil quiet))
-    (def timer (ev/go (fn [] (ev/sleep (max left 0)) (ev/give ch :stalled)) nil quiet))
-    (def got (ev/take ch))
-    (if (= got :stalled)
-      (do (ev/cancel reader "stalled")
-          (errorf "provider: the stream timed out: it sent nothing for %v s and was cut" timeout))
-      (do (ev/cancel timer "read")
-          (def [ok v] got)
-          (if ok v (error v)))))
+  (def watch (stall-watch request))
   # The cache seam reads the payload's cache markers (engine/cache-warming).
   (when-let [hook (request :on-payload)] (hook body))
-  (def res (watched |(http/open "POST" url {:headers merged
-                                            :body (json/encode-string body)
-                                            :proxy (http/proxy-for (target :env) (http/parse-url url))})))
+  (def res ((watch :read) |(http/open "POST" url {:headers merged
+                                                  :body (json/encode-string body)
+                                                  :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
     # Admission reads the status and the rate-limit headers (ai/admission).
     (when-let [hook (request :on-response)] (hook {:status (res :status) :headers (res :headers)}))
     (unless (= (res :status) 200)
-      (def text (watched |(http/read-all (res :next-chunk) (* 1024 1024))))
+      (def text ((watch :read) |(http/read-all (res :next-chunk) (* 1024 1024))))
       (def wait (retry-after/wait-ms (res :headers) (res :status) (math/floor (* 1000 (os/clock :realtime)))))
       (errorf "provider: %s returned %d%s: %s" url (res :status)
               (if wait (string " (retry after " wait " ms)") "")
               (if error-text (error-text (res :status) (res :headers) text) text)))
-    (def next-event (sse/events (res :next-chunk)))
-    (def guard (loop-guard/guard (get request :loop-guard (loop-guard/default-level ((target :model) :id)))))
-    (defn screen [event]
-      (when-let [hit (and guard (loop-guard/observe guard event))]
-        (errorf "provider: Model output started repeating itself (repetition_loop): %s; cut after %d streamed bytes"
-                hit (guard :streamed))))
-    (def result (parse (fn []
-                         (def ev (watched next-event))
-                         (when (and ev (not= (ev :event) "ping")) (set progress (os/clock :monotonic)))
-                         ev)
-                       (fn [event] (screen event) (on-event event))))
-    (screen {:type :done})
-    result))
+    (screened-parse target request watch (sse/events (res :next-chunk)) on-event parse)))
 
 # ------------------------------------------------------------------
 # Thinking levels (pa-types thinking_levels.rs)

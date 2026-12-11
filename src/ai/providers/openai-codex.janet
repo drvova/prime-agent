@@ -5,12 +5,17 @@
 # Responses stream whose terminal and error events the endpoint words its
 # own way (`map-event`). The account id the token carries goes in a header.
 #
-# Not ported: the websocket transport with its connection-anchored
-# continuation (`previous_response_id`); every turn sends its whole input
-# over SSE, which is what the Rust provider falls back to.
+# Unless the request's :transport is :sse, a turn rides the websocket mode
+# first (src/ai/responses-websocket.janet): the session's connection, its
+# follow-up requests sent as the delta after `previous_response_id`. A
+# stale continuation (`previous_response_not_found` before any output) is
+# sent again once, whole, on a fresh connection; a transport failure
+# before any output falls back to SSE for the turn and pins the session
+# to SSE; one after output is the turn's error.
 
 (import ../turn :as turn)
 (import ./openai-responses :as responses)
+(import ../responses-websocket :as ws)
 (import ../../std/json :as json)
 (import ../oauth :as oauth)
 
@@ -54,6 +59,27 @@
                        "OpenAI-Beta" "responses=experimental"
                        "accept" "text/event-stream" "content-type" "application/json"
                        "session_id" session "x-client-request-id" session}))
+
+(def websocket-beta "The websocket handshake's beta flag." "responses_websockets=2026-02-06")
+
+(defn websocket-url
+  "The Codex websocket endpoint for a base URL: the responses endpoint as ws:// or wss://."
+  [base]
+  (def url (resolve-url base))
+  (cond (string/has-prefix? "https://" url) (string "wss://" (string/slice url 8))
+        (string/has-prefix? "http://" url) (string "ws://" (string/slice url 7))
+        url))
+
+(defn websocket-headers
+  ```The websocket handshake's headers: the model's, the caller's, then the
+  endpoint's own with the websocket beta flag; `request-id` (the session's
+  id, or a fresh one) names the connection.```
+  [model request account token request-id]
+  (turn/merge-headers (get model :headers {}) (get request :headers {})
+                      {"Authorization" (string "Bearer " token) "chatgpt-account-id" account
+                       "originator" "pi" "User-Agent" (platform-user-agent)
+                       "OpenAI-Beta" websocket-beta
+                       "x-client-request-id" request-id "session_id" request-id}))
 
 (defn build-body
   "The request body for one turn."
@@ -138,23 +164,107 @@
     request-tier
     (or response-tier request-tier)))
 
+(def- terminal-events ["response.completed" "response.done" "response.incomplete"])
+
+(defn- stale-continuation?
+  # A websocket error event rejecting the request's previous_response_id.
+  [event]
+  (and (= (event :type) "error")
+       (= "previous_response_not_found"
+          (string/ascii-lower (string (or (turn/present (event :code))
+                                          (when (dictionary? (event :error)) (turn/present (get-in event [:error :code])))
+                                          ""))))))
+
+(defn- websocket-attempt
+  # One turn over the session's websocket: [result response-tier]. Marks
+  # (attempt :started) once an event the user can see arrived.
+  [target request body attempt on-event]
+  (def model (target :model))
+  (def session (request :session-id))
+  (def request-id (or session (string "codex_" (math/floor (* 1000 (os/clock :realtime))) "_"
+                                      (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))))
+  (def conn (ws/acquire (websocket-url (target :base))
+                        (websocket-headers model request (attempt :account) (target :key) request-id)
+                        session (target :env)))
+  (def cached-context (and (conn :cached) (index-of (or (request :transport) :auto) [:auto :websocket-cached])))
+  (def sent (ws/cached-body (when cached-context (ws/take-continuation session (conn :id))) body (conn :id)))
+  (var response-id nil)
+  (var response-tier nil)
+  (var settled false)
+  (defer (unless settled (ws/release conn false nil))
+    (ws/send-request conn sent session)
+    (def r (turn/screened-parse
+             target request (turn/stall-watch request) (ws/event-reader conn terminal-events) on-event
+             |(responses/parse-stream
+                $0 model $1
+                (fn [event]
+                  (when (and (not (attempt :started)) (stale-continuation? event))
+                    (error :stale-continuation))
+                  (when (ws/visible-event? event) (put attempt :started true))
+                  (when-let [id (turn/present (get-in event [:response :id]))] (set response-id id))
+                  (def mapped (map-event event))
+                  (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
+                    (set response-tier t))
+                  mapped))))
+    (set settled true)
+    # The reply's own items, as the next request's input will hold them.
+    (def items (filter |(not= ($ :type) "function_call_output")
+                       (responses/convert-messages nil [(r :message)] model false)))
+    (ws/release conn true (when (and cached-context response-id)
+                            {:body body :response-id response-id :items items :connection-id (conn :id)}))
+    [r response-tier]))
+
+(defn- over-websocket
+  # The turn over the websocket mode, or nil when it falls back to SSE.
+  [target request body account on-event]
+  (def session (request :session-id))
+  (def attempt @{:account account :started false})
+  (var outcome nil)
+  (var retried false)
+  (while (nil? outcome)
+    (def [ok v] (protect (websocket-attempt target request body attempt on-event)))
+    (cond
+      ok (set outcome v)
+      (and (= v :stale-continuation) (not retried))
+      (do (set retried true) (ws/count! session :stale-continuation-retries))
+      (= v :stale-continuation) (error "provider: Codex error: previous_response_not_found")
+      (and (dictionary? v) (v :transport))
+      (if (attempt :started)
+        (errorf "provider: the Codex websocket failed: %s" (v :transport))
+        (do (ws/demote session (v :transport)) (ws/count! session :sse-fallbacks)
+          (set outcome :fallback)))
+      (error v)))
+  (unless (= outcome :fallback) outcome))
+
 (defn stream-turn
-  "Run one turn against the Codex endpoint."
+  ```Run one turn against the Codex endpoint: over the websocket mode unless
+  the request's :transport is :sse or its session was pinned to SSE, else
+  (or after a fallback) over SSE.```
   [target request on-event]
   (def model (target :model))
   (def token (target :key))
   (def account (try (account-id token)
                  ([err] (errorf "provider: Failed to extract accountId from token: %s" err))))
-  (var response-tier nil)
-  (def r (turn/stream (merge target {:base (resolve-url (target :base))}) ""
-                      (headers model request account token) (build-body model request) request on-event
-                      |(responses/parse-stream $0 model $1
-                                               (fn [event]
-                                                 (def mapped (map-event event))
-                                                 (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
-                                                   (set response-tier t))
-                                                 mapped))
-                      :error-text error-text))
+  (def body (build-body model request))
+  (def session (request :session-id))
+  (def websocket (and (not= (request :transport) :sse) (not (ws/demoted? session))))
+  (when (and (not= (request :transport) :sse) (not websocket)) (ws/count! session :sse-fallbacks))
+  (def [r response-tier]
+    (or (when websocket
+          (when-let [hook (request :on-payload)] (hook body))
+          (over-websocket target request body account on-event))
+        (do
+          (var tier nil)
+          [(turn/stream (merge target {:base (resolve-url (target :base))}) ""
+                        (headers model request account token) body request on-event
+                        |(responses/parse-stream $0 model $1
+                                                 (fn [event]
+                                                   (def mapped (map-event event))
+                                                   (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
+                                                     (set tier t))
+                                                   mapped))
+                        :error-text error-text)
+           tier])))
   (def m (tier-multiplier (model :id) (resolve-tier response-tier (when-let [t (request :service-tier)] (string t)))))
   (if (= m 1)
     r

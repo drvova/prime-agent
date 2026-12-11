@@ -106,8 +106,9 @@
     (models/register (merge model {:id "gpt-5.1-codex-test" :base-url base}))
     (def scope (types/make-scope :cwd "/tmp"))
     (def r (providers/stream-turn (models/target scope "gpt-5.1-codex-test" :key token)
-                                  {:system "s" :service-tier "priority" :messages [{:role :user :text "x"}]}))
-    (is= {:message {:role :assistant :text "hello" :calls [] :model "gpt-5.1-codex-test" :api "openai-codex-responses"}
+                                  {:system "s" :service-tier "priority" :transport :sse :messages [{:role :user :text "x"}]}))
+    (is= {:message {:role :assistant :text "hello" :calls [] :model "gpt-5.1-codex-test" :api "openai-codex-responses"
+                    :text-id "msg_1"}
           :usage {:input 5 :output 3 :cache-read 0 :cache-write 0} :stop :stop
           # Billed at the requested priority tier: twice the standard price.
           :cost (let [c (turn/cost model {:input 5 :output 3})]
@@ -123,7 +124,7 @@
   (defer (:close server)
     (models/register (merge model {:id "gpt-5.1-codex-limit" :base-url base}))
     (throws (providers/stream-turn (models/target (types/make-scope :cwd "/tmp") "gpt-5.1-codex-limit" :key token)
-                                   {:messages [{:role :user :text "x"}]})
+                                   {:transport :sse :messages [{:role :user :text "x"}]})
             "returned 429: You have hit your ChatGPT usage limit (pro plan).")))
 
 (report)

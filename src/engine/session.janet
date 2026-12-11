@@ -18,6 +18,7 @@
 (import ./auto_refine :as auto-refine)
 (import ./cache-warming :as cache-warming)
 (import ../ai/providers :as providers)
+(import ../ai/responses-websocket :as responses-websocket)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -41,6 +42,8 @@
   # The armed cache warmer ends with it.
   (cache-warming/begin-request (s :cache-warmer))
   (family/close-children (s :family))
+  # So does its kept websocket connection (ai/responses-websocket).
+  (responses-websocket/close-session (get-in s [:scope :session-id]))
   (worker/close-kernel (s :kernel)))
 
 (defn open-session
@@ -64,6 +67,7 @@
   :images-max-in-context caps a request's images (engine/image-budget);
   :preview-noise is the project's noise learner thinned previews fold
   (src/preview_noise.janet, none without it);
+  :transport is the `transport` setting (ai/responses-websocket);
   :cache-warming and :cache-retention are the `cacheWarming` and
   `cacheRetention` settings (engine/cache-warming; nil warms nothing);
   :auxiliary-model and :model-allowlist pick the model one-off passes run on
@@ -99,6 +103,7 @@
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
            :depth (get opts :depth 0) :on-fact (opts :on-fact) :preview-noise (opts :preview-noise)
            :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)
+           :transport (responses-websocket/transport-setting (opts :transport))
            :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)

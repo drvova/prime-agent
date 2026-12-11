@@ -430,6 +430,7 @@
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
                    :cache-warming (conf :cacheWarming) :cache-retention (conf :cacheRetention)
+                   :transport (conf :transport)
                    # The project's learned noise, read under a short budget at the start.
                    :preview-noise (when (opts :dir) (preview-noise/load (preview-noise/for-project (opts :dir) (rec :cwd))))
                    :images-max-in-context (get-in conf [:images :maxInContext])

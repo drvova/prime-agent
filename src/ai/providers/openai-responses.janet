@@ -2,7 +2,10 @@
 # content replayed, store off) and the SSE stream parser.
 #
 # A call id is "<call_id>|<item_id>": the Responses API pairs a function
-# call's item id with its reasoning item, so both are kept. A reasoning
+# call's item id with its reasoning item, so both are kept. The output
+# message's item id is kept as the reply's :text-id and replayed as its id
+# (an id past 64 characters as a short hash of it), so a replayed reply
+# reads as the server sent it: a websocket continuation compares them. A reasoning
 # item is kept whole (as JSON) in the thinking block's :signature and sent
 # back unchanged on the next turn of the same model.
 #
@@ -14,6 +17,7 @@
 
 (import ../turn :as turn)
 (import ../../std/json :as json)
+(import ../../std/sha256 :as sha256)
 
 (defn- split-id [id]
   (if-let [i (string/find "|" id)]
@@ -45,7 +49,11 @@
               (array/push out (if (= (model :provider) :xai) (table/to-struct (put (merge item) :status nil)) item)))))
         (unless (empty? (get m :text ""))
           (array/push out {:type "message" :role "assistant" :status "completed"
-                           :id (string "msg_" msg-index)
+                           :id (if-let [id (and (turn/same-model? m model) (m :text-id))]
+                                 (if (> (length id) 64)
+                                   (string "msg_" (string/slice (string/join (map |(string/format "%02x" $) (sha256/digest id))) 0 16))
+                                   id)
+                                 (string "msg_" msg-index))
                            :content [{:type "output_text" :text (m :text) :annotations []}]}))
         (each c (get m :calls [])
           (def [call-id item-id] (split-id (c :id)))
@@ -136,6 +144,7 @@
   (var stop nil)
   (var raw-stop nil)
   (var terminal false)
+  (var text-id nil)
   (while (def ev (next-event))
     (unless (or (= (string/trim (ev :data)) "") (= (string/trim (ev :data)) "[DONE]"))
       (def d (let [decoded (json/decode (ev :data))] (if map-event (map-event decoded) decoded)))
@@ -166,6 +175,7 @@
                                                 (not (empty? content)) content
                                                 (string/trimr (string (s :text))))
                                     :signature (json/encode-string item)}))
+            "message" (set text-id (turn/present (item :id)))
             "function_call"
             (let [args (let [a (turn/present (item :arguments))] (if (and a (not (empty? a))) a (string (s :args))))
                   input (if (empty? args) {} (json/decode args))
@@ -199,7 +209,8 @@
   (def u (table/to-struct usage))
   {:message (table/to-struct (merge {:role :assistant :text (string text) :calls (tuple/slice calls)
                                      :model (model :id) :api (model :api)}
-                                    (if (empty? thinking) {} {:thinking (tuple/slice thinking)})))
+                                    (if (empty? thinking) {} {:thinking (tuple/slice thinking)})
+                                    (if text-id {:text-id text-id} {})))
    :usage u :stop (or stop :stop) :cost (turn/cost model u)})
 
 (defn stream-turn
