@@ -283,4 +283,5 @@
   (is (string/find "[image image/png 160×64]" (screen/text scr)) (screen/text scr))
   (is= @[] (b :placements)))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

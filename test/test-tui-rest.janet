@@ -418,4 +418,5 @@
   (app/reply a tag2 true nil)
   (is= @[[:theme "dark"]] (app/take-effects a)))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)
