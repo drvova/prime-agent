@@ -456,7 +456,8 @@ Status (branch `port/w4-tools4`):
   differently from jq 1.7 (`Unmatched '}'`, a missing separator), so a
   `--seq` resync message after one differs; bash's `$LINENO` quirks in a
   multi-line `eval` or substitution body are not all copied. `sed -z` with
-  the `M` flag treats only NUL as the line end. On the web: `web-crawl` has
+  the `M` flag still matches `^`/`$` at a newline inside a NUL-ended line,
+  where GNU sed does not. On the web: `web-crawl` has
   no rendered or smart mode, `automate:`, WARC, `format:`/`extract:` or
   robots.txt handling, so its rendered/smart/warc/transformed/extract and
   crawl-automate counters stay zero; `web-automate` speaks its own round
@@ -464,7 +465,15 @@ Status (branch `port/w4-tools4`):
   and sends no screenshot to a vision model; the rotating user agent picks
   from a short fixed list; stealth and fingerprint settings are not applied;
   a `web-crawl` read that fails is recorded as that page's error, a stopped
-  cell included (pre-existing). (`umask`, `ulimit` and `suspend` are
+  cell included (pre-existing); a plain `web-crawl` does not go through the
+  `web.crawl.proxies` (pa-core takes them in turn). Fixed in review
+  (`port/r8-shell-web-review`): `web-crawl` sent the user's headers,
+  cookies and Basic credentials to every host it reached (a link with
+  `:same-host false`, a redirect off the site); they now go to the crawled
+  site's host only, as pa-core's `RequestIdentity`. The fibers reading the
+  browser reported to the caller's supervisor, so a cell's `par-map` took
+  their ends for its items'; they have their own now. Tests that a stopped
+  or timed-out automation leaves no browser group running. (`umask`, `ulimit` and `suspend` are
   refused with pa-shell's words, as they would change the shared process.)
 
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
