@@ -1,6 +1,7 @@
 # Opening and closing an engine session: its kernel, system prompt,
 # conversation and the host calls its cells make.
 
+(import ../web_identity :as web-identity)
 (import ../prompt :as prompt)
 (import ../kernel/worker :as worker)
 (import ../spill :as spill)
@@ -139,6 +140,7 @@
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
                  "refine.status" {:pending (truthy? (s :pending-refine))}
+                 "web.crawl" (web-identity/serve (opts :agent-dir) scope payload)
                  "better.run" (better/run s (turn/session-target s) payload)
                  "better.checks" (better/checks-status s)
                  "refine.run" (if (s :harness-store)

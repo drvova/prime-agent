@@ -10,7 +10,7 @@
 # the first proxy, never the Basic credentials, which it would send to
 # every host. Unset, nothing changes: the tools say they are Prime Agent.
 #
-# The session's host serves it as the host call "web.crawl" (`handle`):
+# The session's host serves it as the host call "web.crawl" (`serve`):
 # the kernel asks with {:ai true} when it needs the model, whose key is the
 # credential the user configured for the provider `keyFrom` names, read
 # from the session's auth storage at that call and held only for it.
@@ -100,16 +100,14 @@
           (or (read-key provider)
               (errorf "web.crawl.ai keyFrom %j: no credential is configured for that provider (/login or its API key setting)" provider)))})
 
-(defn handle
-  ```Serve the host call "web.crawl" for the session of agent dir `dir` and
-  `scope`: {:identity ...} from the global settings, and with payload :ai
-  the model too ({:model ...}, raising as `model` does). :unhandled for any
-  other call.```
-  [dir scope call payload]
-  (if (= call "web.crawl")
-    (let [crawl (get-in (settings/open dir) [:global :web :crawl])]
-      {:identity (identity crawl)
-       :model (when (payload :ai)
-                (model (get crawl :ai)
-                       |(get (auth/api-key scope (string dir "/auth.json") $) :key)))})
-    :unhandled))
+(defn serve
+  ```Serve the host call "web.crawl" for a session of agent dir `dir` (nil:
+  none, so no settings and no stored keys) and `scope`: {:identity ...}
+  from the global settings, and with payload :ai the model too ({:model
+  ...}, raising as `model` does).```
+  [dir scope payload]
+  (def crawl (when dir (get-in (settings/open dir) [:global :web :crawl])))
+  {:identity (identity crawl)
+   :model (when (payload :ai)
+            (model (get crawl :ai)
+                   |(when dir (get (auth/api-key scope (string dir "/auth.json") $) :key))))})

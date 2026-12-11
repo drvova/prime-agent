@@ -39,11 +39,11 @@
 
 (def asked @[])
 (def facts @[])
-(defn- context [env &named policy host]
+(defn- context [env &named policy]
   (def scope (types/make-scope :cwd work :env env))
   {:scope scope :kernel @{}
    :orphan-journal journal
-   :host-call (or host (fn [call payload] (web-identity/handle agent-dir scope call payload)))
+   :host-call (fn [_ payload] (web-identity/serve agent-dir scope payload))
    :fact (fn [name props] (array/push facts [name props]))
    :policy (or policy (fn [call] (array/push asked (call :tool)) true))})
 (def with-browser (context {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file}))

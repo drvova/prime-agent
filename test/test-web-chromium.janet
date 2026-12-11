@@ -52,7 +52,7 @@
   (spit (string dir "/auth.json") (json/encode {:mockai {:type "api_key" :key key}}))
   (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
   {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
-   :host-call (fn [call payload] (web-identity/handle dir scope call payload))})
+   :host-call (fn [_ payload] (web-identity/serve dir scope payload))})
 
 (defn- browsers-left
   "The browsers the journal still records as running."
