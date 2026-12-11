@@ -96,15 +96,28 @@
 
 (var- apply-changes nil)
 
+(defn unprinted
+  ```The [mcp] lines of `told` ({:lines :lines-base}, mcp_client's line log)
+  a kernel that has printed `seen` of them has not: {:notice :lines-seen}.
+  Lines the log no longer keeps are counted in one line.```
+  [told seen]
+  (def {:lines lines :lines-base base} told)
+  (def missed (- base seen))
+  (def shown [;(if (pos? missed) [(string/format "[mcp] %d earlier lines were not kept\n" missed)] [])
+              ;(slice lines (max 0 (- seen base)))])
+  {:notice (unless (empty? shown) (string/join shown)) :lines-seen (+ base (length lines))})
+
 (defn- operate
   ```Send one operation to the session's MCP client: apply the namespace
   changes and print the lines its reply carries, then return its value or
   raise its error as `who`'s.```
   [ctx who operation payload]
   (def k (ctx :kernel))
-  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)}))
+  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)
+                                  :lines-seen (get k :mcp-lines-seen 0)}))
   (apply-changes ctx (get r :namespaces []))
   (put k :mcp-seen (r :seen))
+  (put k :mcp-lines-seen (r :lines-seen))
   (when-let [n (r :notice)] (prin n))
   (if-let [e (r :error)] (errorf "%s: %s" who e) (r :value)))
 
@@ -154,20 +167,24 @@
   [ctx]
   (def kept (get-in ctx [:extra :mcp-kept] []))
   (apply-changes ctx kept)
-  (put (ctx :kernel) :mcp-seen (length kept)))
+  (put (ctx :kernel) :mcp-seen (length kept))
+  # A child's kernel prints the lines from its own start.
+  (put (ctx :kernel) :mcp-lines-seen (get-in ctx [:extra :mcp-lines-from] 0)))
 
 (defn before-cell
   ```Apply what the MCP client says changed since this kernel's last cell
   (`pre`'s :mcp, mcp_client's between-cells: a server a background listing
   mounted or relisted, a resource that changed) and answer the `[mcp]` lines
-  the cell prints first.```
+  this kernel has not printed, which the cell prints first.```
   [ctx pre]
   (when-let [m (pre :mcp)]
     (def k (ctx :kernel))
     (def changes (m :changes))
     (apply-changes ctx (tuple/slice changes (min (get k :mcp-seen 0) (length changes))))
     (put k :mcp-seen (length changes))
-    (m :notice)))
+    (def {:notice notice :lines-seen seen} (unprinted m (get k :mcp-lines-seen 0)))
+    (put k :mcp-lines-seen seen)
+    notice))
 
 # ------------------------------------------------------------------
 # Kernel tools

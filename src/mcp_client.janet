@@ -28,7 +28,10 @@
 # the calling kernel has not seen and the `[mcp]` lines waiting for the cell.
 # The changes are one log for the session, and each kernel (the session's
 # and its children's, which share this client) says how much of it it has
-# applied, so a server one kernel mounts is defined in every kernel.
+# applied, so a server one kernel mounts is defined in every kernel. The
+# `[mcp]` lines are one log too, and each kernel says how many of them it has
+# printed, so each kernel's cells show every line once and no kernel takes a
+# line from another (a child's cell does not swallow its parent's notice).
 
 (import ./std/json :as json)
 (import ./std/http :as http)
@@ -54,6 +57,7 @@
 (def max-pages "Pages of one listing that are followed." 25)
 (def max-searched "Servers a search without a named server opens at most." 8)
 (def max-waiting "Resource changes kept for the next cell." 64)
+(def max-kept-lines "The [mcp] lines the log keeps for kernels that have not printed them." 256)
 (def expiry-skew-ms "A stored token this close to its expiry is refreshed first." 30000)
 (def instructions-shown "The most characters of a server's instructions the prompt shows." 2000)
 (def catalog-file "mcp-tool-catalog.json")
@@ -411,12 +415,14 @@
   login's authorization URL; without it a login is unavailable) and
   :refresh (fn [server config stored] -> credential, refreshing a stored
   OAuth credential; mcp_oauth's by default), :read-servers (fn [] ->
-  the settings' map now: a reload reads it again).```
-  [scope servers &named agent-dir open login-ui refresh read-servers]
+  the settings' map now: a reload reads it again), :pool (the shared stdio
+  servers' table its embedder gives every session's manager; without one
+  the manager shares with no other).```
+  [scope servers &named agent-dir open login-ui refresh read-servers pool]
   (def open (or open (fn [method url opts]
                        (http/open method url (merge opts {:proxy (http/proxy-for (scope :env) (http/parse-url url))})))))
   (def kept (if agent-dir (read-catalog agent-dir) @{}))
-  @{:scope scope :specs (named-servers servers) :client-specs @{} :client-owner nil
+  @{:scope scope :specs (named-servers servers) :client-specs @{} :client-owner nil :pool (or pool @{})
     :agent-dir agent-dir :open open :login-ui login-ui :read-servers read-servers
     :refresh (or refresh (fn [server config stored]
                            (mcp-oauth/refresh open {:server server :label server :url (config :url)
@@ -430,7 +436,8 @@
     :kept kept
     # Every namespace change, in order: [server :define tools] or [server :remove].
     :changes @[]
-    :lines @[]
+    # The [mcp] lines; :lines-base counts the ones dropped from its front.
+    :lines @[] :lines-base 0
     :updates @{:subscribed @{} :waiting @{} :queued 0 :dropped 0 :stale @{}}})
 
 
@@ -629,7 +636,7 @@
   (unless done (fail :protocol "MCP server '" server "' paginated beyond the pages that are followed for " method))
   entries)
 
-(defn- open-connection [m name settings]
+(defn- open-connection [m name settings on-notice]
   (def config (settings :config))
   (defn seconds [key default]
     (def v (config key))
@@ -641,7 +648,6 @@
   (def call-timeout (seconds :callTimeoutMs default-call-timeout))
   (def [valid result-transforms] (protect (transforms/configured name config)))
   (unless valid (fail :invalid result-transforms))
-  (def on-notice |(hear m name $))
   (def t (if (= (config :type) "http")
            (http-transport name config (settings :bearer) on-notice (m :open) |(log m $0 $1 $2))
            (stdio-transport name config (settings :launch) on-notice)))
@@ -672,10 +678,69 @@
       ((t :close))
       (error failure))))
 
+# --- The process's shared stdio servers (pool.rs)
+#
+# Sessions that resolve a stdio server to the same configuration and launch
+# (its environment and directory) hold one running server between them. A
+# shared connection keeps its holders (managers) and each one's notice
+# handler: what the server says reaches every holder, and each keeps what
+# concerns it (a resource update only a manager subscribed to it). A resource
+# subscription reaches the server from its first subscriber and ends with its
+# last. The server is closed when its last holder lets it go; one that died
+# is held by no new session, whose open starts a fresh one. An HTTP server, a
+# client's (ACP) server and an entry with `"shared": false` are never shared.
+
+#
+# The pool is the manager's :pool, a table its embedder (the runtime) gives
+# every session's manager: per key, @{:lock (one-slot channel) :conn the
+# open shared connection}. It is never module state: a kernel thread's start
+# copies what the module cache reaches, and a live server's fibers cannot be.
+
+(defn- one-slot-lock [] (def l (ev/chan 1)) (ev/give l true) l)
+
+(defn- hold-connection
+  ```Manager `m`'s connection to `name` as `settings` resolve it: its own,
+  or a hold on the shared server of the same configuration and launch
+  (joined while it runs, else started).```
+  [m name settings]
+  (def config (settings :config))
+  (def on-notice |(hear m name $))
+  (if (or (nil? (settings :launch)) (= (config :credentialSource) "acp") (= (config :shared) false))
+    (open-connection m name settings on-notice)
+    (let [key (sha256/digest (json/encode {:server name :config config :launch (settings :launch)}))
+          pool (m :pool)
+          entry (or (pool key) (let [e @{:lock (one-slot-lock)}] (put pool key e) e))]
+      (ev/take (entry :lock))
+      (defer (ev/give (entry :lock) true)
+        (def running (entry :conn))
+        (if (and running (not (((running :transport) :closed?))))
+          (do (put (running :holders) m on-notice) running)
+          (let [holders @{m on-notice}
+                c (open-connection m name settings (fn [msg] (each heard (values holders) (heard msg))))]
+            (put c :holders holders)
+            (put c :subscribers @{})
+            (put c :pool-key key)
+            (put entry :conn c)
+            c))))))
+
+(defn- release-connection
+  "Manager `m` lets `conn` go: its own is closed; a shared one ends with its last holder."
+  [m conn]
+  (if-let [holders (conn :holders)]
+    (do
+      (put holders m nil)
+      (eachp [uri subscribed] (conn :subscribers)
+        (put subscribed m nil)
+        (when (empty? subscribed) (put (conn :subscribers) uri nil)))
+      (when (empty? holders)
+        (when (= conn (get-in m [:pool (conn :pool-key) :conn])) (put (m :pool) (conn :pool-key) nil))
+        (((conn :transport) :close))))
+    (((conn :transport) :close))))
+
 (defn- close-server [m name]
   (when-let [conn (get-in m [:conns name])]
     (put (m :conns) name nil)
-    (((conn :transport) :close))))
+    (release-connection m conn)))
 
 (defn- connect
   ```The open connection to `name`: reused while the server resolves to the
@@ -703,11 +768,11 @@
         (put (get-in m [:updates :subscribed]) name nil)
         (put (get-in m [:updates :stale]) name nil)
         (when (m :closed) (fail :host "the session's MCP client is closed"))
-        (def [ok c] (protect (open-connection m name settings)))
+        (def [ok c] (protect (hold-connection m name settings)))
         (put (m :errors) name (unless ok (failure-message c)))
         (unless ok (error c))
         # A session closed while the server started does not keep it.
-        (when (m :closed) (((c :transport) :close)) (fail :host "the session's MCP client is closed"))
+        (when (m :closed) (release-connection m c) (fail :host "the session's MCP client is closed"))
         (put (m :conns) name c)
         (tools-of c))))
   (def conn (get-in m [:conns name]))
@@ -854,7 +919,15 @@
       (with-server m server
                    (fn [conn]
                      (unless (conn :subscribable) (fail :invalid "MCP server '" server "' offers no resource subscriptions"))
-                     (request conn "resources/subscribe" {:uri uri})
+                     # A shared server is asked once, by the resource's first subscriber.
+                     (if-let [shared (conn :subscribers)]
+                       (let [holders (or (shared uri) (let [t @{}] (put shared uri t) t))
+                             first-one (empty? holders)]
+                         (put holders m true)
+                         (when first-one
+                           (def [ok err] (protect (request conn "resources/subscribe" {:uri uri})))
+                           (unless ok (put holders m nil) (error err))))
+                       (request conn "resources/subscribe" {:uri uri}))
                      (def subscribed (get-in m [:updates :subscribed]))
                      (unless (subscribed server) (put subscribed server @{}))
                      (put (subscribed server) uri true)
@@ -865,7 +938,14 @@
       (with-server m server
                    (fn [conn]
                      (unless (conn :subscribable) (fail :invalid "MCP server '" server "' offers no resource subscriptions"))
-                     (request conn "resources/unsubscribe" {:uri uri})
+                     # A shared server's subscription ends with its last subscriber.
+                     (if-let [holders (get-in conn [:subscribers uri])]
+                       (do
+                         (put holders m nil)
+                         (when (empty? holders)
+                           (put (conn :subscribers) uri nil)
+                           (request conn "resources/unsubscribe" {:uri uri})))
+                       (unless (conn :subscribers) (request conn "resources/unsubscribe" {:uri uri})))
                      nil)))
     "get_prompt"
     (let [name (named payload :name)]
@@ -897,14 +977,27 @@
           :status (cond (= false (get spec :enabled)) "disabled" (get-in m [:conns server]) "connected" "not_connected")
           :source (if (get-in m [:client-specs server]) "client" "settings")
           :error (get-in m [:errors server])}))
+    # The servers are opened and listed at once. Without :timeout-ms each is
+    # bounded by its own startup timeout (the background listing's case).
     "status"
-    (let [limit (/ (bounded payload :timeout-ms 600000) 1000)]
-      (seq [server :in (get payload :servers [])
-            :let [[ok r] (protect (within limit (fn [] (with-server m server tools-of))))]]
-        (cond
-          (not ok) {:server server :error (string (get kind-names (failure-kind r) "HostError") ": " (failure-message r))}
-          (= r :timed-out) {:server server :error (string "Timeout: no tool listing within " (ms limit) " ms")}
-          {:server server :tools (map |{:name ($ :name) :description ($ :description)} r)})))
+    (let [limit (when (payload :timeout-ms) (/ (bounded payload :timeout-ms 600000) 1000))
+          servers (get payload :servers [])
+          rows (array/new-filled (length servers))
+          done (ev/chan (length servers))]
+      (eachp [i server] servers
+        (ev/go (fn []
+                 (def [ok r] (protect (if limit
+                                        (within limit (fn [] (with-server m server tools-of)))
+                                        (with-server m server tools-of))))
+                 (put rows i
+                      (cond
+                        (not ok) {:server server :error (string (get kind-names (failure-kind r) "HostError") ": " (failure-message r))}
+                        (= r :timed-out) {:server server :error (string "Timeout: no tool listing within " (ms limit) " ms")}
+                        {:server server :tools (map |{:name ($ :name) :description ($ :description)} r)}))
+                 (ev/give done true))
+               nil (ev/chan 1)))
+      (repeat (length servers) (ev/take done))
+      rows)
     "login"
     (let [server (named payload :server)
           outcome (fn [status message] {:server server :status status :message message})
@@ -928,19 +1021,32 @@
       nil)
     (fail :invalid "unknown MCP operation: " operation)))
 
+(defn- told
+  ```Bring the waiting resource lines into the log (bounded: the oldest go
+  first) and answer {:lines the log :lines-base its first line's number}.```
+  [m]
+  (array/concat (m :lines) (update-lines m))
+  (def over (- (length (m :lines)) max-kept-lines))
+  (when (pos? over)
+    (array/remove (m :lines) 0 over)
+    (update m :lines-base + over))
+  {:lines (tuple/slice (m :lines)) :lines-base (m :lines-base)})
+
+(defn lines-end "The number the next [mcp] line gets: where a new kernel starts printing." [m]
+  (+ (m :lines-base) (length (m :lines))))
+
 (defn handle
   ```Serve a kernel host call; :unhandled when it is not "mcp". The payload's
   :seen is how many of the log's namespace changes the calling kernel has
-  applied. The reply: {:value} or {:error}, with the :namespaces changes it
-  has not, :seen the log's length, and the :notice lines waiting for the cell.```
+  applied, :lines-seen how many [mcp] lines it has printed. The reply:
+  {:value} or {:error}, with the :namespaces changes it has not, :seen the
+  log's length, the :notice lines it has not printed and :lines-seen.```
   [m call payload]
   (if (= call "mcp")
     (let [[ok v] (protect (dispatch m (get payload :operation) (get payload :payload {})))
-          lines [;(m :lines) ;(update-lines m)]
           log (m :changes)
-          r @{:namespaces (tuple/slice log (min (get payload :seen 0) (length log))) :seen (length log)
-              :notice (unless (empty? lines) (string/join lines))}]
-      (array/clear (m :lines))
+          r @{:namespaces (tuple/slice log (min (get payload :seen 0) (length log))) :seen (length log)}]
+      (merge-into r (mcp/unprinted (told m) (get payload :lines-seen 0)))
       (if ok (put r :value v) (put r :error (failure-message v)))
       (table/to-struct r))
     :unhandled))
@@ -1058,20 +1164,18 @@
 
 (defn between-cells
   ```What a kernel's next cell is sent with (src/mcp.janet's before-cell):
-  {:changes the whole namespace log :notice the [mcp] lines waiting}; the
-  lines then count as told.```
+  {:changes the whole namespace log :lines the [mcp] line log :lines-base}.
+  Each kernel prints the lines past its own count.```
   [m]
-  (def lines [;(m :lines) ;(update-lines m)])
-  (array/clear (m :lines))
-  {:changes (tuple/slice (m :changes)) :notice (unless (empty? lines) (string/join lines))})
+  (merge {:changes (tuple/slice (m :changes))} (told m)))
 
 (defn settle
-  ```Open and list every enabled server, each within `secs` (the background
-  listing a session starts with, so tool discovery is warm by its first
-  turn; a cell that reaches a server first joins its open): the status rows,
-  [{:server :tools} or {:server :error}].```
-  [m secs]
-  (dispatch m "status" {:servers (enabled-servers m) :timeout-ms (math/round (* 1000 secs))}))
+  ```Open and list every enabled server at once, each within its own startup
+  timeout (the background listing a session starts with, so tool discovery
+  is warm by its first turn; a cell that reaches a server first joins its
+  open): the status rows, [{:server :tools} or {:server :error}].```
+  [m]
+  (dispatch m "status" {:servers (enabled-servers m)}))
 
 (defn close
   "Stop every server; nothing opens one afterwards."
