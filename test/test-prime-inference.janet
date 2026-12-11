@@ -9,6 +9,7 @@
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/bus :as bus)
 (import ../src/runtime/rpc :as rpc)
+(import ../src/types :as types)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-prime-inference-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
 (os/mkdir tmp)
@@ -167,6 +168,27 @@
     (is= ["Bearer k1" 9] [(get-in seen [0 :headers "authorization"]) (price (call "session.model_catalog" {:id sid}))])
     (while ((rt :catalog-gate) :in-flight) (ev/sleep 0.01))
     (is= 1 (length seen))))
+
+(deftest a-sign-in-forces-the-refresh-the-hour-would-skip
+  (def [server seen url] (models-server (fn [_ _] {:status 200 :body (json/encode (payload live-ids 9))})))
+  (def public (http/serve "127.0.0.1" 0 (fn [_] {:status 404 :body "no"})))
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:catalogUrl (string "http://127.0.0.1:" (in (net/localname public) 1) "/c")}))
+  (def rt (runtime/make-runtime dir :launch-env online))
+  (put rt :prime-inference (pi/make dir :url url))
+  (def auth-file (string dir "/auth.json"))
+  (def scope (types/make-scope :cwd dir :env online))
+  (defn cycle [auth]
+    (spit auth-file (json/encode auth))
+    (runtime/arm-catalog rt scope auth-file)
+    (while ((rt :catalog-gate) :in-flight) (ev/sleep 0.01))
+    (length seen))
+  (defer (do (runtime/shutdown rt) (:close server) (:close public) (models/set-prime-inference nil))
+    (while ((rt :catalog-gate) :in-flight) (ev/sleep 0.01))
+    (def signed-in {"prime-inference" {"type" "api_key" "key" "k1"}})
+    # Signed in, again within the hour, signed out, signed in again.
+    (is= [1 1 1 2] [(cycle signed-in) (cycle signed-in) (cycle {}) (cycle signed-in)])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
