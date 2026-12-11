@@ -394,6 +394,9 @@
   (app/reply a tag true {:theme "prime" :autoCompaction true})
   (press a "down" "down" "down" "down" "down" "down" "down")
   (is (string/find "› Theme" (frame-text a 80 24)))
+  # The theme list: moving previews, Enter keeps.
+  (press a "enter" "down")
+  (is= @[[:theme "dark"]] (app/take-effects a))
   (press a "enter")
   (def [[_ method params tag2]] (app/take-effects a))
   (is= ["session.set_setting" {:path "theme" :value "dark"}] [method params])
