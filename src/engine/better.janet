@@ -427,64 +427,6 @@
 # ------------------------------------------------------------------
 # One run
 
-(defn- run-counted [s target request mode progress cancelled]
-  (def task (request :task))
-  (def cwd (if (request :cwd) (types/scope-path (s :scope) (request :cwd)) ((s :scope) :cwd)))
-  (def scope (merge (s :scope) {:cwd cwd}))
-  (def deadline (+ (os/clock :monotonic) wall-clock))
-  (def learning (when (s :agent-dir) (learning-path (s :agent-dir) ((s :scope) :cwd))))
-  # A delegation brief's subagent may delegate `levels` more levels below
-  # itself (the family's bound less the child's depth).
-  (def levels (when (and (= mode "brief") (s :family)) (max 0 (- family/max-depth (inc (get s :depth 0))))))
-  (when levels (when-let [f (s :on-fact)] (f "rlm.depth_scaled_brief" {})))
-  (def learned (first-pass-budget (if learning (estimate learning) cold-estimate)))
-  (def budget @{:used 0 :limit (if levels (max growth-step (min read-ceiling (div (* learned (inc levels)) 2))) learned)})
-  (def messages (if (= mode "deepen") (array ;(s :messages)) @[]))
-  (defn ask []
-    (when (and cancelled (cancelled)) (error "cancelled"))
-    (def r (providers/stream-turn target {:system (s :system) :messages messages :script (s :script)
-                                          :thinking (s :thinking-level)}))
-    (def usage (get r :usage {}))
-    (update (s :usage) :input + (get usage :input 0))
-    (update (s :usage) :output + (get usage :output 0))
-    (cost/record (s :meter) (models/cost (target :model) usage))
-    (r :message))
-  (defn pass [text]
-    (array/push messages {:role :user :text text})
-    (var past 0)
-    (var reply nil)
-    (while (nil? reply)
-      (def m (ask))
-      (array/push messages {:role :assistant :text (get m :text "") :calls (get m :calls [])})
-      (when (>= (budget :used) (budget :limit)) (++ past))
-      (if (or (empty? (get m :calls [])) (> past grace-turns) (> (os/clock :monotonic) deadline))
-        (set reply (get m :text ""))
-        (each c (m :calls)
-          (array/push messages {:role :tool :id (c :id) :text (read-cell (c :code) scope budget progress)}))))
-    (parse-reply reply))
-  (defn grow [] (put budget :limit (min read-ceiling (+ (budget :limit) growth-step))))
-  (var parsed (pass (first-pass mode task cwd (budget :limit) levels)))
-  (while (and (not (empty? (parsed :unresolved))) (< (budget :limit) read-ceiling)
-              (> (- deadline (os/clock :monotonic)) pass-reserve))
-    (def before (budget :limit))
-    (grow)
-    (set parsed (pass (grounding-pass (parsed :unresolved) (- (budget :limit) before)))))
-  (defn unverified [] (if-let [r (parsed :rewrite)]
-                        (seq [ref :in (cited-references r) :unless (resolves? ref scope)] (ref :text))
-                        @[]))
-  (var missing (unverified))
-  (when (and (not (empty? missing)) (> (- deadline (os/clock :monotonic)) pass-reserve))
-    (def before (budget :limit))
-    (grow)
-    (note-fact s "verification_pass")
-    (set parsed (pass (refine-pass missing (- (budget :limit) before))))
-    (set missing (unverified)))
-  (def rewrite (or (parsed :rewrite) task))
-  {:rewrite (if (empty? missing)
-              rewrite
-              (string rewrite "\n\n(Not found in the repository: " (string/join (map |(string "`" $ "`") missing) ", ") ")"))
-   :unchanged (nil? (parsed :rewrite)) :unverified missing})
-
 (defn run
   ```Run `better` for session `s` on model `target`: request {:task :mode :cwd}. Returns
   {:rewrite text :unchanged bool :unverified [...]}; raises when the reply
@@ -495,10 +437,68 @@
   (unless (index-of mode ["deepen" "brief"]) (errorf "better: mode must be deepen or brief, not %s" mode))
   (note-fact s "run")
   (when (= mode "brief") (note-fact s "brief_run"))
-  (def r (try (run-counted s target request mode progress cancelled)
-           ([err fib]
-             (note-fact s (if (or (and cancelled (cancelled)) (= err "cancelled")) "cancelled" "failed"))
-             (propagate err fib))))
+  (def r
+    (try
+      (do
+        (def task (request :task))
+        (def cwd (if (request :cwd) (types/scope-path (s :scope) (request :cwd)) ((s :scope) :cwd)))
+        (def scope (merge (s :scope) {:cwd cwd}))
+        (def deadline (+ (os/clock :monotonic) wall-clock))
+        (def learning (when (s :agent-dir) (learning-path (s :agent-dir) ((s :scope) :cwd))))
+        # A delegation brief's subagent may delegate `levels` more levels below
+        # itself (the family's bound less the child's depth).
+        (def levels (when (and (= mode "brief") (s :family)) (max 0 (- family/max-depth (inc (get s :depth 0))))))
+        (when levels (when-let [f (s :on-fact)] (f "rlm.depth_scaled_brief" {})))
+        (def learned (first-pass-budget (if learning (estimate learning) cold-estimate)))
+        (def budget @{:used 0 :limit (if levels (max growth-step (min read-ceiling (div (* learned (inc levels)) 2))) learned)})
+        (def messages (if (= mode "deepen") (array ;(s :messages)) @[]))
+        (defn ask []
+          (when (and cancelled (cancelled)) (error "cancelled"))
+          (def r (providers/stream-turn target {:system (s :system) :messages messages :script (s :script)
+                                                :thinking (s :thinking-level)}))
+          (def usage (get r :usage {}))
+          (update (s :usage) :input + (get usage :input 0))
+          (update (s :usage) :output + (get usage :output 0))
+          (cost/record (s :meter) (models/cost (target :model) usage))
+          (r :message))
+        (defn pass [text]
+          (array/push messages {:role :user :text text})
+          (var past 0)
+          (var reply nil)
+          (while (nil? reply)
+            (def m (ask))
+            (array/push messages {:role :assistant :text (get m :text "") :calls (get m :calls [])})
+            (when (>= (budget :used) (budget :limit)) (++ past))
+            (if (or (empty? (get m :calls [])) (> past grace-turns) (> (os/clock :monotonic) deadline))
+              (set reply (get m :text ""))
+              (each c (m :calls)
+                (array/push messages {:role :tool :id (c :id) :text (read-cell (c :code) scope budget progress)}))))
+          (parse-reply reply))
+        (defn grow [] (put budget :limit (min read-ceiling (+ (budget :limit) growth-step))))
+        (var parsed (pass (first-pass mode task cwd (budget :limit) levels)))
+        (while (and (not (empty? (parsed :unresolved))) (< (budget :limit) read-ceiling)
+                    (> (- deadline (os/clock :monotonic)) pass-reserve))
+          (def before (budget :limit))
+          (grow)
+          (set parsed (pass (grounding-pass (parsed :unresolved) (- (budget :limit) before)))))
+        (defn unverified [] (if-let [r (parsed :rewrite)]
+                              (seq [ref :in (cited-references r) :unless (resolves? ref scope)] (ref :text))
+                              @[]))
+        (var missing (unverified))
+        (when (and (not (empty? missing)) (> (- deadline (os/clock :monotonic)) pass-reserve))
+          (def before (budget :limit))
+          (grow)
+          (note-fact s "verification_pass")
+          (set parsed (pass (refine-pass missing (- (budget :limit) before))))
+          (set missing (unverified)))
+        (def rewrite (or (parsed :rewrite) task))
+        {:rewrite (if (empty? missing)
+                    rewrite
+                    (string rewrite "\n\n(Not found in the repository: " (string/join (map |(string "`" $ "`") missing) ", ") ")"))
+         :unchanged (nil? (parsed :rewrite)) :unverified missing})
+      ([err fib]
+        (note-fact s (if (or (and cancelled (cancelled)) (= err "cancelled")) "cancelled" "failed"))
+        (propagate err fib))))
   (note-fact s "completed")
   (when (and (= mode "brief") (r :unchanged)) (note-fact s "brief_unchanged"))
   r)
