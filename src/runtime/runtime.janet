@@ -6,6 +6,7 @@
 #   agent/<id>/stream   live: {:type "text" :delta} {:type "call" :id :code} {:type "result" ...}
 #   agent/<id>/tasks    durable: each task status change
 #   runtime/sessions    durable: session created / stopped
+#   runtime/models      live: the model catalog changed (see arm-catalog)
 # A client's launch environment becomes the session scope's environment; it
 # is held in memory only, never stored.
 
@@ -28,6 +29,7 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
+(import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
 (import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
@@ -51,6 +53,29 @@
 
 (var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
 
+(defn arm-catalog
+  ```The model catalog's background refresh for a session scope and its
+  auth file (the startup's and the `/model` picker's): the public catalog
+  and the prime-inference list, coalesced (live-catalog/arm). A cycle is
+  forced when the prime-inference credential scope differs from the last
+  one seen (a sign-in or out since), and one that changes the catalog
+  publishes `runtime/models`. Returns at once; the credentials resolve on
+  the background fiber.```
+  [rt scope auth-file &named force]
+  (live-catalog/arm
+    (rt :catalog-gate)
+    (fn [forced]
+      (def [ok creds] (protect (prime-inference/credentials scope auth-file)))
+      (def pi (rt :prime-inference))
+      (def key (when (and ok creds) (prime-inference/scope-key (creds :api-key) (creds :team-id))))
+      (when (= :unseen (rt :catalog-scope)) (put rt :catalog-scope (prime-inference/stored-scope pi)))
+      (def forced (or forced (not= key (rt :catalog-scope))))
+      (put rt :catalog-scope key)
+      (protect (live-catalog/refresh (rt :catalog) (rt :launch-env) :force forced))
+      (prime-inference/refresh pi (when ok creds) (rt :launch-env) :force forced))
+    (fn [] (bus/publish (rt :bus) "runtime/models" {}))
+    :force force))
+
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
@@ -66,13 +91,16 @@
   # The live catalog loads and refreshes in the background (`catalogUrl`
   # names another catalog); nothing waits on it.
   (def catalog-stop (ev/chan 1))
-  (live-catalog/start (live-catalog/make dir :url (get (settings/load dir) :catalogUrl)) env catalog-stop)
+  (def live (live-catalog/make dir :url (get (settings/load dir) :catalogUrl)))
+  (live-catalog/start live env catalog-stop (live-catalog/package-dir env))
   # So is the MCP service catalog's remote snapshot, for a daemon (a print
   # run never lists it).
   (unless (= execution-mode "print")
     (mcp-catalog/start (mcp-catalog/make-refresher dir) env catalog-stop))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
             :launch-env env :kept-nowhere kept-nowhere :catalog-stop catalog-stop
+            # The model catalog's refreshes (see arm-catalog).
+            :catalog live :prime-inference (prime-inference/make dir) :catalog-gate @{} :catalog-scope :unseen
             # The stdio MCP servers its sessions share (mcp_client's pool).
             :mcp-pool @{}
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
@@ -82,6 +110,7 @@
                                         (fn [sid text mode trust source] (deliver-event rt sid text mode trust source))
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
+  (arm-catalog rt (types/make-scope :cwd (os/realpath dir) :env env) (string dir "/auth.json") :force true)
   rt)
 
 (defn- stream-topic [id] (string "agent/" id "/stream"))

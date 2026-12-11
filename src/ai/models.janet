@@ -52,9 +52,24 @@
 (def catalog
   ```Built-in models: the port's own short list first, then the live
   catalog's models (src/ai/live-catalog.janet) once one is served, then
-  every compiled fallback entry of a provider the live catalog does not
-  carry, then what settings added with `register`.```
+  the live prime-inference list (src/ai/prime-inference.janet) once one is
+  served, then every compiled fallback entry of a provider neither live
+  list carries, then what settings added with `register`.```
   @[;own ;compiled])
+
+(def- served
+  # The live lists `catalog` is built from.
+  @{:live [] :prime-inference nil})
+
+(defn- rebuild []
+  (def prime (served :prime-inference))
+  # The live list's prime-inference rows (a bundled snapshot's) give way
+  # to the live prime-inference list.
+  (def live (if prime (filter |(not= ($ :provider) :prime-inference) (served :live)) (served :live)))
+  (def carried (tabseq [e :in live] (e :provider) true))
+  (when prime (put carried :prime-inference true))
+  (array/clear catalog)
+  (array/concat catalog own live (or prime []) (filter |(not (carried ($ :provider))) compiled) registered))
 
 (defn register
   "Add a model to the catalog (validated)."
@@ -78,11 +93,17 @@
   ```Serve `entries` (the live catalog's, pinned) in place of the compiled
   rows of the providers they carry. Returns how many models it holds.```
   [entries]
-  (def live (map complete entries))
-  (def carried (tabseq [e :in live] (e :provider) true))
-  (array/clear catalog)
-  (array/concat catalog own live (filter |(not (carried ($ :provider))) compiled) registered)
-  (length live))
+  (put served :live (map complete entries))
+  (rebuild)
+  (length (served :live)))
+
+(defn set-prime-inference
+  ```Serve `entries` (the live prime-inference list) in place of the
+  compiled prime-inference rows; nil serves the compiled rows again.```
+  [entries]
+  (put served :prime-inference (when entries (map complete entries)))
+  (rebuild)
+  (length (or (served :prime-inference) [])))
 
 (defn find-model
   ```A catalog entry by id (the first that has it), or by "<provider>/<id>"

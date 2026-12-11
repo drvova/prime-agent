@@ -43,7 +43,10 @@
 #     stored sign-in (an OAuth credential), "free" for the faux provider,
 #     else "pay_as_you_go" when the catalog prices it, else "unknown";
 #     :accounts names each provider's named credentials (auth-accounts.json:
-#     provider -> [label], never a credential)
+#     provider -> [label], never a credential); the answer never waits on
+#     the network: it arms the catalog's background refresh
+#     (runtime/arm-catalog), and a refresh that changes the catalog
+#     publishes `runtime/models` (the old model_catalog_changed)
 #   settings.set_default_model {provider model}  the default for new sessions
 #   settings.set_favorite_models {favorites}     the favorites (provider/id keys)
 #   session.settings {id}  the values the /settings menu's rows show (and the
@@ -167,6 +170,9 @@
   [rt id]
   (def entry (entry-of rt id))
   (def s (entry :session))
+  # The answer is the catalog in memory; opening the picker refreshes it
+  # in the background (runtime/models announces a change).
+  (runtime/arm-catalog rt (s :scope) (s :auth-file))
   (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
   (def running (models/find-model (s :model-id)))
   (def default-provider (settings/get-setting m "defaultProvider"))
