@@ -11,6 +11,8 @@
 (import ../src/tui/app :as app)
 (import ../src/tui/layout :as layout)
 (import ../src/tui/screen :as screen)
+(import ../src/tui/mention_images :as mention-images)
+(import ../src/tui/editor :as editor)
 
 (def squares (string ;(seq [i :range [0 40]] (string i " squared is " (* i i) "; "))))
 (def- text-z "eAEBUQCu/2FiY2FiY2FiYyBoZWxsbyBoZWxsbyBoZWxsb2FiY2FiY2FiYyBoZWxsbyBoZWxsbyBoZWxsb2FiY2FiY2FiYyBoZWxsbyBoZWxsbyBoZWxsb9G6His=")
@@ -115,5 +117,25 @@
   (is= @[] (a :image-wanted))
   (put (a :image-renders) [img cols rows] {:error "invalid deflate code"})
   (is (string/find "[image image/png 3×2]" (screen/text (layout/frame a 60 30)))))
+
+(deftest an-at-mention-of-an-image-file-attaches-it-and-counts-the-pill
+  (def dir (string (os/getenv "TMPDIR" "/tmp") "/pa-mention-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
+  (os/mkdir dir)
+  (defer (os/execute ["rm" "-rf" dir] :p)
+    (def gif "GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+    (spit (string dir "/dot.gif") gif)
+    (spit (string dir "/notes.txt") "not an image")
+    (os/mkdir (string dir "/sub"))
+    # Images only, each once, a relative path from the folder or an absolute one;
+    # an address, a folder, a text file and a missing file attach nothing.
+    (is= @[{:data "R0lGODlhAQABAAAAADs=" :mime "image/gif"}]
+         (mention-images/read-images (string "see @dot.gif and @notes.txt, mail a@dot.gif, @sub/ @gone.png @" dir "/dot.gif")
+                                     dir))
+    (def a (app/make {:cwd dir :model "faux" :env {}}))
+    (app/attach a "s1" {:model "faux"})
+    (app/take-effects a)
+    (editor/set-text (a :editor) "look at @dot.gif")
+    (app/key a "enter")
+    (is= [[:prompt "look at @dot.gif"] 1] [(last (app/take-effects a)) (get-in a [:counters :tui_mention_pill_count])])))
 
 (report)

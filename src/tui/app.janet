@@ -30,6 +30,7 @@
 (import ./commands :as commands)
 (import ./screens :as screens)
 (import ./autocomplete :as autocomplete)
+(import ./mention_images :as mention-images)
 (import ./width :as width)
 # The pickers and settings screens: each registers its screens, slash
 # commands and chat-context key actions as it loads.
@@ -168,6 +169,8 @@
                  (put app :todos nil))
                (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
                (put app :running true)
+               # A prompt carrying an `@` mention (its images ride it: src/tui/mention_images.janet).
+               (unless (empty? (mention-images/paths text)) (screens/count-use app :tui_mention_pill_count))
                (effect app :prompt text ;(if kind [kind] [])))
     (c :error) (chat/notice (app :chat) (c :error) :error)
     (= (c :local) :quit) (effect app :quit "session_request")

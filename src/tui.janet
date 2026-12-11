@@ -82,6 +82,7 @@
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
+(import ./tui/mention_images :as mention-images)
 (import ./tui/theme :as theme)
 (import ./kernel/processes :as processes)
 
@@ -292,11 +293,30 @@
              (def [ok r] (protect ((c :call) method (merge {:id sid} params))))
              (ev/give inbox [:reply tag ok r]))
            nil tasks))
+  # A prompt: the @file images ride the first, and the images its `@`
+  # mentions are read on a thread of their own before it is sent.
+  (defn send-prompt [text kind]
+    (def c client)
+    (def sid (a :sid))
+    (def given (or (take-images) []))
+    (def cwd (info :cwd))
+    (ev/go (fn []
+             (def mentioned
+               (if (empty? (mention-images/paths text))
+                 []
+                 (let [ch (ev/thread-chan 1)]
+                   (ev/thread (fn [[ch text cwd]] (ev/give ch (protect (mention-images/read-images text cwd)))) [ch text cwd])
+                   (def [ok r] (ev/take ch))
+                   (if ok r (do (ev/give inbox [:notice [(string "@ mention images not attached: " r) :warning]]) [])))))
+             (def all [;given ;mentioned])
+             (def [ok r] (protect ((c :call) "session.prompt" {:id sid :text text :kind kind
+                                                                :images (unless (empty? all) all)})))
+             (ev/give inbox [:reply :silent ok r]))
+           nil tasks))
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text kind] (call-async "session.prompt" {:text text :kind kind :images (take-images)} :silent)
-      [:prompt text] (call-async "session.prompt" {:text text :images (take-images)} :silent)
+      [:prompt text & kind] (send-prompt text (first kind))
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))
