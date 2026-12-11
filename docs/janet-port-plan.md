@@ -607,9 +607,16 @@ Status (branch `port/w5-state`):
   pages and streams the catalog on `runtime/session_list/<stream>`
   (`runtime/saved_list`); `session.navigate_tree`, `session.fork_entry`,
   `session.fork {entryId}` and `transcript.page` were already on the wire.
-- Remains: a session's own harness store and Scheme skills (no Janet form);
-  the saved list's spawn-ledger merge, `deletedDescendantUsage` and
-  `persistentShells`.
+- Done (branch `port/r9-runtime`): the saved list merges the sub-agents
+  only the spawn ledger keeps (`subagents/passive-rows`: descendants of the
+  page's rows and of open roots, each a catalog row with
+  `parentSessionPath` and `rlmDepth`), each row carries
+  `deletedDescendantUsage` (a deleted child's spend with its own deleted
+  descendants', kept as `rlm-deleted/<id>`) and `persistentShells` (the
+  session's running persistent shells).
+- Remains: a session's own harness store (Rust's per-directory
+  `harness/harness_state.json`; the Janet harness is the agent dir's, so
+  the importer keeps it) and Scheme skills (no Janet form).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1069,14 +1076,43 @@ Done (branch `port/w9-rest`):
   read stdout under a 30 s deadline and worded an expired read as a run
   that printed nothing; it now says which. Left open until it recurs.
 
-Remains:
-- `runId`/`transient` on the user bash events.
-- Subagent heartbeats of their own: a Janet child is a family session of
-  its parent, not a runtime session a fire can prompt, so a child's
-  `event-define :kind "heartbeat"` binds to its parent (W8). Rust's
-  children are runtime sessions with their own lanes; making the Janet
-  children runtime sessions is the change this needs.
-- keeper.rs's open scenarios (below).
+Remains: (closed on `port/r9-runtime`, below.)
+
+Done (branch `port/r9-runtime`):
+- The user bash events echo the client's `runId` whether or not the run is
+  `transient`.
+- Sub-agents are runtime sessions of their own (family.rs): the runtime
+  hands the family its `:family-ops`, so a spawned child is opened as a
+  session with its own lane, kernel and transcript (under
+  `session-artifacts/<parent>/<child>/`, its record `subagentOf` its
+  parent, its open options kept in its launch), its run a task in its
+  lane; it stays open, settled, so an RLM heartbeat of its own prompts it;
+  it is recorded in the spawn ledger (with depth and model), reopened as a
+  settled child when it is opened on its own (its parent opened first),
+  and stopped with its root. A cancel aborts its turn; a delete stops it.
+  Children are left out of `list-sessions` and of the session-changed
+  feed; a revival fails a child's interrupted tasks.
+- keeper.rs's open scenarios: a daemon stopped while it boots drains and
+  exits 0 and is not restarted (main installs its stop handler before the
+  boot; a failed boot exits 1); one that dies at every start is given up on
+  and the next daemon's welcome names the give-up; a wedged runtime
+  daemon holding the agent dir's lease (a live `--mode daemon` holder on
+  the same endpoint that does not answer) is reaped by the next daemon,
+  TERM then KILL, through `processes.janet` only.
+- A session the restarted daemon revived answers a prompt from its kept
+  faux script (`test-tui-rest-tmux`'s reconnect test prompts it).
+- Spare kernels (`src/kernel/spares.janet`): the daemon builds them after
+  it serves, off the boot path, and refills them in the background; a
+  session takes a built one (its layout loaded, nothing of a session) or
+  waits for the one in progress, one session per build; a failed build or
+  other tool modules leave it to build its own. `perf/kernel.janet`'s
+  `kernel-warm-first-eval` measures it (about 0.004 s against 0.3 s cold).
+
+Remains (port/r9-runtime): a daemon's stop stops its sessions one after
+another; a child's spend is not written into its parent's transcript (the
+saved list sums it); `test-runtime-daemon-goldens` fails three recordings
+on its context estimate (`~4.2k/100k` against `~4.1k/100k`) on the base
+branch too, an environment-dependent text.
 
 Done (branch `port/r8-runtime`):
 - Stuck cells: an abort sends the kernel its interrupt without waiting
@@ -1158,7 +1194,8 @@ never-signalled scenario is ported (`shutdown --force` leaves a pid the
 lease names without a start identity alone). Still open from keeper.rs: a
 daemon stopped while it boots, one that dies at every start given up on
 over the wire, and a wedged lock holder reaped by the next daemon. (The
-continuation's place ahead of the steers is closed on `port/r8-runtime`.)
+continuation's place ahead of the steers is closed on `port/r8-runtime`;
+the keeper scenarios on `port/r9-runtime`.)
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
