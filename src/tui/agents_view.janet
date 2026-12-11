@@ -360,7 +360,9 @@
                 (screens/call app "session.create" {:id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
                                                     :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
                                                     :env (get-in app [:info :env] {})
-                                                    :parent (last (self :scopes))}
+                                                    :parent (last (self :scopes))
+                                                    # The account the model picker chose for new sessions.
+                                                    :credential (app :new-session-credential)}
                               (fn [app ok r]
                                 (if ok
                                   (do (screens/switch-to app (r :id))

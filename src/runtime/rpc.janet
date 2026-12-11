@@ -32,6 +32,7 @@
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../session :as session)
+(import ../auth :as auth)
 (import ../types :as types)
 (import ../events :as events)
 
@@ -66,7 +67,12 @@
       # session's transcript as its parent (the agents view's scoped new key).
       (def parent-session (when-let [pid (p :parent)]
                             (get (or (session/record (rt :store) pid) (errorf "no session %s" pid)) :locator)))
-      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch (p :launch)
+      # `credential` (a named credential's id or label, the model picker's
+      # account for new sessions) pins the new session to it.
+      (def launch (if-let [selector (p :credential)]
+                    (merge (or (p :launch) {}) {:credential-pin (auth/select-credential (rt :dir) selector)})
+                    (p :launch)))
+      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch launch
                                    :parent-session parent-session
                                    :key-overrides (p :keyOverrides)
                                    :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})

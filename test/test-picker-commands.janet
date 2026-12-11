@@ -50,6 +50,11 @@
           (sonnet :billing) (sonnet :api)])
     (is= "free" ((find |(= ($ :provider) "faux") (c :models)) :billing))
     (is= @{"anthropic" @["work"]} (c :accounts))
+    (is= [@{"anthropic" @[{:id "a1" :label "work"}]} {}] [(c :accountChoices) (c :sessionAccounts)])
+    # A session created with the account the picker chose is pinned to it.
+    (def pinned ((call "session.create" {:cwd work :model "faux" :script [] :credential "a1"}) :id))
+    (is= {"anthropic" "work"} ((call "session.model_catalog" {:id pinned}) :sessionAccounts))
+    (throws (call "session.create" {:cwd work :model "faux" :credential "nope"}) "no stored credential is named 'nope'")
     (is= "high" (last (sonnet :thinkingLevels)))
     (call "settings.set_favorite_models" {:favorites ["anthropic/claude-sonnet-5-5"]})
     (call "settings.set_default_model" {:provider "anthropic" :model "claude-haiku-5-5"})
