@@ -1092,6 +1092,9 @@ Done (branch `port/r9-runtime`):
   and stopped with its root. A cancel aborts its turn; a delete stops it.
   Children are left out of `list-sessions` and of the session-changed
   feed; a revival fails a child's interrupted tasks.
+  A child whose own session stops mid-turn (`session.stop` on it) settles
+  as failed: its stopped lane keeps the task running for a revival, so the
+  family's wait ends on the stop (review, `port/r9-runtime-review`).
 - keeper.rs's open scenarios: a daemon stopped while it boots drains and
   exits 0 and is not restarted (main installs its stop handler before the
   boot; a failed boot exits 1); one that dies at every start is given up on
