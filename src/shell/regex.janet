@@ -149,6 +149,9 @@
           (and perl (= e 65)) [:start]
           (and perl (= e 122)) [:end]
           (and perl (= e 90)) [:end-or-final-newline]
+          # GNU's buffer anchors.
+          (and (not perl) (= e 96)) [:start]
+          (and (not perl) (= e 39)) [:end]
           [:char e]))
       (do (++ i) [:char c])))
   (defn parse-quant [atom]
@@ -208,10 +211,12 @@
 
 (defn compile
   ```Compile a POSIX regular expression: :extended for ERE (else BRE), :icase
-  to ignore case, :multiline for `^` and `$` at every line, :perl for jq's
+  to ignore case, :multiline for `^` and `$` at every line (and, POSIX's
+  REG_NEWLINE, `.` and `[^...]` never matching a newline), :perl for jq's
   additions to ERE. Raises "regex: ..." for a malformed pattern.```
   [pat &named extended icase multiline perl]
-  (merge (parse pat (or extended perl) perl icase multiline) {:icase icase :multiline multiline}))
+  (merge (parse pat (or extended perl) perl icase multiline) {:icase icase :multiline multiline :perl perl
+                                                        :newline-lists (and multiline (not perl))}))
 
 (defn compile-all
   ```One matcher for any of `patterns`: :extended or :fixed syntax (else
@@ -234,15 +239,16 @@
 
 (defn- single-test
   ```A test for one character when `node` matches exactly one, else nil;
-  with `dotall` `.` matches a newline too.```
-  [node icase dotall]
+  with `dotall` `.` matches a newline too, with `hat-newline` a `[^...]`
+  list never does.```
+  [node icase dotall hat-newline]
   (case (node 0)
     :char (let [c (node 1)] (if icase (fn [x] (= (lower x) (lower c))) (fn [x] (= x c))))
     :any (if dotall (fn [x] true) (fn [x] (not= x 10)))
     :class (let [[_ neg tests] node]
              (fn [x] (def hit (or (some |($ x) tests) (and icase (some |($ (lower x)) tests))
                                   (and icase (<= 97 x 122) (some |($ (- x 32)) tests))))
-               (if neg (not hit) (truthy? hit))))
+               (if neg (not (or hit (and hat-newline (= x 10)))) (truthy? hit))))
     nil))
 
 (defn- match-at
@@ -250,7 +256,11 @@
   [re s i caps]
   (var icase (re :icase))
   (var multiline (re :multiline))
-  (var dotall false)
+  # POSIX's `.` matches a newline (sed's pattern space holds them) unless
+  # sed's M flag says otherwise, which also keeps `[^...]` off newlines;
+  # jq's `.` matches one only under (?s).
+  (def newline-lists (re :newline-lists))
+  (var dotall (and (not (re :perl)) (not newline-lists)))
   (defn set-options [[c l d]] (set icase c) (set multiline l) (set dotall d))
   (var m nil)
   (set m
@@ -302,7 +312,7 @@
                                  (= sub (string/slice s i e)))
                                (k e)))))
            :repeat (let [[_ inner lo hi lazy] node]
-                     (if-let [t (single-test inner icase dotall)]
+                     (if-let [t (single-test inner icase dotall newline-lists)]
                        # Count how far one character repeats, then back off
                        # (or, lazy, go forward from the fewest).
                        (do (var n 0)
@@ -319,7 +329,7 @@
                            (defn enough [] (and (>= count lo) (k at)))
                            (if lazy (or (enough) (more)) (or (more) (enough))))
                          (rep 0 i))))
-           (let [t (single-test node icase dotall)]
+           (let [t (single-test node icase dotall newline-lists)]
              (and (< i (length s)) (t (s i)) (k (inc i)))))))
   (var end nil)
   (when (m (re :tree) i (fn [e] (set end e) true)) end))

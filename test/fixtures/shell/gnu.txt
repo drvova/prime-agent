@@ -752,3 +752,71 @@ n
 deep
 paren
 
+### sed's M flag: . and [^...] off newlines, buffer anchors, and -z matching each NUL-separated piece
+printf 'a\nb\0c\nd\0' | sed -z 's/^/X/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 's/$/Y/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/^/X/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/$/Y/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/b.c/Q/M' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/b$/Q/M' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z '/^b/Mp' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;/^c/Ms/^/Z/' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/`/A/Mg;s/a\x27/E/M' | tr '\0' '|'; echo
+printf 'ab\0cd\0' | sed -z 'N;s/.\x27/E/Mg;s/\`./S/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/a.b/W/M;s/b.c/V/' | tr '\0' '|'; echo
+printf 'a\nb\n' | sed 'N;s/a.b/X/'
+printf 'a\nb\n' | sed 'N;s/a.b/X/M'
+printf 'a\0b\n' | sed 's/a.b/X/' | tr "\0\n" "@~"; echo
+printf 'a\nb\0' | sed -z 's/a.b/X/' | tr "\0\n" "@~"; echo
+printf 'a\nb\0' | sed -z 's/a[^x]b/X/M' | tr "\0\n" "@~"; echo
+printf 'a\nb\0c\0' | sed -z 'N;s/b\nc/X/M' | tr "\0\n" "@~"; echo
+printf 'a\nb\0c\0' | sed -z 'N;s/b\x00c/X/' | tr "\0\n" "@~"; echo
+printf 'ab\ncd\n' | sed 'N;s/\`./S/Mg;s/.\'"'"'/E/Mg'
+printf 'ab\ncd\n' | sed 'N;s/^./S/Mg;s/.$/E/Mg'
+printf 'ab\ncd\n' | grep -c 'b\'"'"''
+--- 0
+Xa
+b|Xc
+d|
+a
+bY|c
+dY|
+Xa
+b|Xc
+d|
+a
+bY|c
+dY|
+a
+b|c
+d|
+a
+Q|c
+d|
+a
+b|c
+d|
+Za
+b|c
+d|
+a
+b|c
+d|
+Sb|Sd|
+a
+V
+d|
+X
+a
+b
+X~
+X@
+a~b@
+a~b@c@
+a~X@
+Sb
+cE
+SE
+SE
+1
+
