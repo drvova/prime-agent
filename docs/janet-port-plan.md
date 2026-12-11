@@ -213,24 +213,6 @@ that closes it. Sizes are the Rust non-test lines it covers.
     cancelled instead of waiting forever; the tmux tests, which clear
     `PI_OFFLINE` for telemetry, point their daemons' `catalogUrl` at a
     loopback server, so no test fetches the published catalog.
-- Remains:
-  - Providers: Codex Responses (and its websocket transport), Azure OpenAI
-    Responses, Google and Vertex (with the context cache), Bedrock (Connect
-    protocol), Mistral, the Responses compaction endpoint, xAI and Copilot
-    request variants beyond the headers Anthropic already sends.
-  - OAuth flows other than Claude and the models.json `oauth` descriptor:
-    Codex, GitHub Copilot device flow, xAI; the descriptor credential's
-    refresh on the request path (the sign-in stores it bound to its token
-    endpoint; an expired one is not refreshed yet); `admission` (permits
-    per provider, credential and model, AIMD from outcomes and rate-limit
-    headers, `providerLimits` caps, key rotation); the `pa-models` live
-    catalog transport and refresh (only the compiled fallback catalog is
-    ported).
-  - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
-    retry a `repetition_loop` once with the nudge; today the error is not
-    retried).
-  - The Rust detector's linear-work test (the Janet guard is linear by
-    construction but unmeasured).
 - Done (branch `port/cli-rest`): `billing` (`src/ai/billing.janet`, the
   classifier's rules and its test; each reply's usage is stamped with its
   mode, saved as the transcript's `usage.billing`, which the spend history
@@ -244,27 +226,42 @@ that closes it. Sizes are the Rust non-test lines it covers.
   host cancels the kernel's host calls when it closes or crashes.
   Review (`port/cli-rest-review`): the classifier's unspecified IPv4
   address is 0.0.0.0 only (any 0/8 address was free).
+- Done (branch `port/r8-ai`):
+  - `admission` (`src/ai/admission.janet` over the IO-free controller and
+    pacing bucket of `src/ai/control.janet`, pa-types `control`): every
+    network provider's request waits for a permit from the process's pool,
+    keyed by provider, credential (a pinned named credential's stable
+    identity, else the key's short hash) and model, served in
+    service-deadline order; the controller learns from the rate-limit
+    header families `turn/stream` reports and by AIMD from outcomes
+    (throttled, overloaded, latency rise); `providerLimits.<provider>.maxConcurrent`
+    caps a provider's requests in flight; a pooled key throttled or
+    rejected before any output is rotated (cooldown until its reset, a bad
+    key skipped for the process's life); the `agent provider admission`
+    telemetry counts at session close. Tests: `test/test-control.janet`,
+    `test/test-admission.janet`.
+  - The models.json `oauth` descriptor credential is refreshed on the
+    request path (`src/ai/descriptor_oauth.janet`, `auth/api-key`): within
+    a minute of expiry it is refreshed once at the descriptor's token
+    endpoint for every waiting request, the rotated refresh token written
+    back; a failed refresh is the request's sign-in-again error
+    (`test/test-descriptor-oauth.janet`).
+  - The Rust detector's linear-work test (`test/test-loop-guard.janet`: a
+    4x stream costs under 8x the CPU time at both levels). The session side
+    of the loop guard was already done in `port/w3-compaction`.
+- Remains:
   - Providers: the Codex websocket transport (`previous_response_id`
     continuation), the Gemini context cache, Bedrock (SigV4 or the bearer
     token, and the AWS event-stream framing), the Responses compaction
     endpoint.
-  - `admission` and `billing`; the catalog's refresh on picker open and on
-    an auth change, the bundled catalog asset and the prime-inference live
-    model list; a cancel key for the device flows in the TUI (the CLI login
-    ends on interrupt).
-  - The session side of the loop guard (`pa-core` `session_engine/loop_guard`:
-    retry a `repetition_loop` once with the nudge; today the error is not
-    retried) and wiring the quota fetchers into a `/usage` view.
+  - The live catalog's refresh on picker open and on an auth change, the
+    bundled catalog asset and the prime-inference live model list; a
+    cancel key for the device flows in the TUI (the CLI login ends on
+    interrupt).
   - The xAI and Copilot device flows count their deadline in the waits
     they make (so a scripted sleep runs a whole flow), not in wall time as
     the Rust flows do: a slow token endpoint stretches the poll past the
     code's lifetime until the endpoint answers `expired_token`.
-  - The live per-provider tests behind an env flag; the Rust detector's
-    linear-work test (the Janet guard is linear by construction but
-    unmeasured).
-  - `test/test-phase8.janet` leaves a task running after its last test (a
-    leak already in the base); `test/harness.janet`'s `report` now exits
-    explicitly, so the file ends, but the leaked task is still to be found.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
@@ -339,11 +336,28 @@ that closes it. Sizes are the Rust non-test lines it covers.
   cut, and each text's preview kept while it lives). Tests:
   `test/test-spill-preview.janet` (Rust's fixtures, exact outputs, a
   seeded property test), additions to `test-engine-{images,digest,thinning}`.
-- Remains: cache warming; the Rust wire's
-  `message_start`/`message_update` coalescing shape (the Janet wire keeps
-  its own event names); `better`'s brief depth rule for a child's
-  delegation levels and its telemetry facts; the preview's learned noise
-  shapes (`NoiseSet`).
+- Done (branch `port/r8-ai`): cache warming (`engine/cache-warming`:
+  requests ask for the `cacheRetention` setting unless `PI_CACHE_RETENTION`
+  is set, each settled round folds its cache saving, and a round whose
+  payload carried cache markers arms a warmer that repeats it with one
+  output token near the entry's expiry while the expected saving clears
+  five cents; the next real request cancels it and never waits on it; the
+  counters reach `agent session ended`); `better`'s brief depth rule (a
+  brief on a session that runs children reads half the learned first-pass
+  budget per delegation level its subagent may still use, plus one, and
+  its first pass says whether the brief must finish in one session or name
+  its parts) and its telemetry facts (runs, ends, refine passes, verdicts
+  and check rounds into `agent better prompt`, a scaled brief into `agent
+  rlm delegation depth`); the preview's learned noise shapes
+  (`src/preview_noise.janet`, `NoiseSet`: a line shape three runs of a
+  family printed and that never sat beside a failure folds into one noise
+  marker; each session previews with the set read at its start under a
+  50 ms budget, the project's sessions share one estimator, saved in the
+  Rust store's format). Tests: `test/test-engine-cache-warming.janet`,
+  `test/test-preview-noise.janet`, additions to
+  `test-engine-better` and `test-spill-preview`.
+- Remains: the Rust wire's `message_start`/`message_update` coalescing
+  shape (the Janet wire keeps its own event names).
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
