@@ -63,13 +63,20 @@
   :enable-skill-commands}, :terminal the terminal.* settings) with keymap `km` (default: the
   table's defaults).```
   [info &opt km]
-  (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol (or (info :env) {}))))
+  # The image protocol, and the cell size its pictures are scaled to: a
+  # sixel terminal that reported no size draws the half-blocks until its
+  # answer to the size query arrives (`key`).
+  (def env (or (info :env) {}))
+  (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol env)))
+  (def cell (when image-protocol (images/cell-size image-protocol env (info :cell-pixels))))
   (def c (chat/make image-protocol))
   (chat/add c @{:kind :splash :cwd (info :cwd) :model (info :model)})
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
     :connected false :running false :sid nil :attach-seq 0 :switching nil :held @[] :queue nil :todos nil :question nil
-    :effects @[] :counters @{} :replaying @{} :exit-armed false :pending @[] :image-protocol image-protocol :focused true})
+    :effects @[] :counters @{} :replaying @{} :exit-armed false :pending @[]
+    :image-protocol (if (and image-protocol (nil? cell)) :half-block image-protocol) :cell-pixels cell
+    :cell-size-wanted (and image-protocol (nil? cell)) :image-renders @{} :focused true})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
 
@@ -393,7 +400,15 @@
   (cond
     # A mouse or focus report reaches the chrome even under a screen; a key
     # the screen passes on (:pass) goes on to the chat's handling.
-    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus)))) (screens/key app k)) nil
+    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus) (k :cell-pixels))))
+         (screens/key app k)) nil
+    # The terminal's cell size: a sixel terminal draws its pictures from now on.
+    (and (dictionary? k) (k :cell-pixels))
+    (when (app :cell-size-wanted)
+      (put app :cell-size-wanted nil)
+      (put app :cell-pixels (k :cell-pixels))
+      (put app :image-protocol :sixel)
+      (put app :image-renders @{}))
     (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))

@@ -108,7 +108,8 @@
   (defn size [] (or (and tty-lib ((tty-lib "isatty") 1) ((tty-lib "size") 1)) [80 24]))
   (def overrides (if (info :agent-dir) (kb/load-user (info :agent-dir)) {:overrides {} :dropped []}))
   (def km (kb/keymap (overrides :overrides)))
-  (def a (app/make info km))
+  # The terminal's cell size in pixels, where its pty reports one.
+  (def a (app/make (merge info {:cell-pixels (when raw? ((tty-lib "cell-pixels") 1))}) km))
   # The theme the `theme` setting names, read before the first paint.
   (theme/use! ((theme/load (info :theme) (info :agent-dir) (or (info :env) {})
                            :paths (info :theme-paths) :no-discovery (info :no-themes)) 0))
@@ -153,6 +154,8 @@
   # First paint: before raw mode settles and before any connection.
   (when raw? ((tty-lib "raw") 0))
   (write enter-modes)
+  # A sixel terminal whose pty has no pixel size is asked for its cell's.
+  (when (and raw? (a :cell-size-wanted)) (write images/cell-size-query))
   (paint)
   (def inbox (ev/chan 256))
   # Every fiber the TUI starts reports its end here: an error in one ends the
@@ -357,6 +360,20 @@
       [:terminal bytes] (buffer/push extra bytes)
       [:quit reason] (set quit reason)
       [:track name props] (track name props)))
+  # An image's decode for the frame's half-blocks or sixel, on a thread of
+  # its own; the thread's function closes over nothing of this one.
+  (defn decode-image [key]
+    (def [img cols rows] key)
+    (put (a :image-renders) key {:pending true})
+    (def args [(img :data) cols rows (a :image-protocol) (a :cell-pixels) (theme/color-mode (or (info :env) {}))])
+    (ev/go (fn []
+             (def ch (ev/thread-chan 1))
+             (ev/thread (fn [[ch [data cols rows proto cell mode]]]
+                          (ev/give ch (protect (images/render data cols rows proto cell mode theme/rgb->256))))
+                        [ch args])
+             (def [ok r] (ev/take ch))
+             (ev/give inbox [:image-rendered key (if ok r {:error r})]))
+           nil tasks))
   (defn show [[text role]] (chat/notice (a :chat) text role))
   (defn handle [msg]
     (match msg
@@ -406,6 +423,7 @@
       [:resize] (set shown nil)
       [:tick] nil
       [:file-index entries] (app/file-index a entries)
+      [:image-rendered key r] (put (a :image-renders) key r)
       [:update-done [ok r]] (do (put a :update-running nil)
                               (show (if ok (update-command/outcome r) [(string "could not start the update: " r) :error])))
       # A refreshed notice state: the dismissals made meanwhile hold.
@@ -421,17 +439,22 @@
       (handle (ev/take inbox))
       # Everything already waiting is handled before the next frame.
       (while (and (not quit) (pos? (ev/count inbox))) (handle (ev/take inbox)))
-      (paint)))
+      (paint)
+      (each key (or (a :image-wanted) []) (decode-image key))))
   (when client ((client :close)))
   (when failure (eprint "error: " failure))
   # The counters of what this run used ride its exit event.
   (track "tui exit" (table/to-struct (merge (a :counters) {:exit_reason quit :turn_active (a :running)})))
-  (def drawn (length (image-state :drawn)))
+  (def proto (a :image-protocol))
+  (def drawn (if (= proto :half-block)
+               (count |(get $ :lines) (values (a :image-renders)))
+               (length (image-state :drawn))))
   (when (pos? drawn)
-    (def proto (a :image-protocol))
-    (track "tui inline images rendered" {:protocol (string proto) :kitty_count (if (= proto :kitty) drawn 0)
-                                         :iterm2_count (if (= proto :iterm2) drawn 0) :sixel_count 0
-                                         :half_block_count 0}))
+    (track "tui inline images rendered" {:protocol (if (= proto :half-block) "half_block" (string proto))
+                                         :kitty_count (if (= proto :kitty) drawn 0)
+                                         :iterm2_count (if (= proto :iterm2) drawn 0)
+                                         :sixel_count (if (= proto :sixel) drawn 0)
+                                         :half_block_count (if (= proto :half-block) drawn 0)}))
   # The todo tray and the question panel's counts (src/tui/question.janet).
   (when-let [c (a :question-counts)]
     (track "tui todos and questions"

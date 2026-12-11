@@ -4,6 +4,7 @@
  *   (tty/raw fd)      -> nil     ; saves the current mode first
  *   (tty/restore fd)  -> nil     ; restores the saved mode
  *   (tty/size fd)     -> [cols rows] or nil
+ *   (tty/cell-pixels fd) -> [width height] of one cell in pixels, or nil
  *   (tty/on-resize w) -> nil     ; SIGWINCH writes one byte to stream w
  */
 #include <janet.h>
@@ -53,6 +54,16 @@ static Janet cfun_size(int32_t argc, Janet *argv) {
     return janet_wrap_tuple(janet_tuple_n(pair, 2));
 }
 
+/* The pty's pixel size over its cell count (many ptys leave it 0: nil). */
+static Janet cfun_cell_pixels(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    struct winsize w;
+    if (ioctl(janet_getinteger(argv, 0), TIOCGWINSZ, &w) != 0 || w.ws_col == 0 || w.ws_row == 0
+        || w.ws_xpixel < w.ws_col || w.ws_ypixel < w.ws_row) return janet_wrap_nil();
+    Janet pair[2] = {janet_wrap_integer(w.ws_xpixel / w.ws_col), janet_wrap_integer(w.ws_ypixel / w.ws_row)};
+    return janet_wrap_tuple(janet_tuple_n(pair, 2));
+}
+
 /* The write end of the pipe the resize handler signals; -1 until set. The
  * stream is a GC root while it is registered: collected, it would close the
  * fd under the handler, which would then write into whatever reused it. */
@@ -95,6 +106,7 @@ static const JanetReg cfuns[] = {
     {"raw", cfun_raw, "(tty/raw fd)\n\nPut the terminal in raw mode, saving its mode."},
     {"restore", cfun_restore, "(tty/restore fd)\n\nRestore the saved terminal mode."},
     {"size", cfun_size, "(tty/size fd)\n\nThe terminal's [cols rows], or nil."},
+    {"cell-pixels", cfun_cell_pixels, "(tty/cell-pixels fd)\n\nOne cell's [width height] in pixels from the pty's size, or nil when it reports none."},
     {"on-resize", cfun_on_resize, "(tty/on-resize stream)\n\nWrite one byte to stream (a pipe's write end) on every SIGWINCH."},
     {NULL, NULL, NULL}
 };

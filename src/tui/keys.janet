@@ -11,6 +11,7 @@
 #     :x :y :button} (0-based cell; :button the base SGR code; :shift :alt
 #     :ctrl when held)
 #   - a focus report: {:focus true|false}
+#   - the terminal's cell size, its answer to `CSI 16 t`: {:cell-pixels [w h]}
 #
 # Decoding is incremental: a sequence cut between two reads waits for the
 # rest, except a lone ESC at the end of a read, which is the escape key.
@@ -105,6 +106,10 @@
                         (each [bit name] [[4 :shift] [8 :alt] [16 :ctrl]]
                           (when (pos? (band raw bit)) (put m name true)))
                         (array/push out (table/to-struct m)))
+                      (and (= final "t") (string/has-prefix? "6;" params))
+                      (when-let [[h w] (let [n (map scan-number (string/split ";" (string/slice params 2)))]
+                                         (when (and (= 2 (length n)) (all |(and $ (pos? $)) n)) n))]
+                        (array/push out {:cell-pixels [w h]}))
                       (let [nums (map |(or (scan-number $) 1) (string/split ";" (if (empty? params) "1" params)))
                             k (case final
                                 "~" (if (= (nums 0) 27)

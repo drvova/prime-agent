@@ -203,10 +203,12 @@
 (def png (clipboard/base64 (string "\x89PNG\r\n\x1a\n" (be32 13) "IHDR" (be32 160) (be32 64) "\x08\x06\0\0\0" "rest")))
 
 (deftest images-draw-with-the-terminals-protocol-or-as-a-placeholder
-  (is= @[:kitty :kitty :iterm2 nil nil :iterm2]
+  (is= @[:kitty :kitty :iterm2 :half-block :half-block :iterm2 :sixel :sixel :half-block :kitty :half-block]
        (map images/protocol [{"KITTY_WINDOW_ID" "1"} {"TERM" "xterm-ghostty"} {"LC_TERMINAL" "iTerm2"}
                              {"KITTY_WINDOW_ID" "1" "TMUX" "/tmp/t,1,0"} {}
-                             {"TMUX" "x" "PRIME_AGENT_IMAGE_PROTOCOL" "iterm2"}]))
+                             {"TMUX" "x" "PRIME_AGENT_IMAGE_PROTOCOL" "iterm2"}
+                             {"TERM" "foot"} {"WT_SESSION" "1"} {"PRIME_AGENT_IMAGE_PROTOCOL" "none"}
+                             {"TERM_PROGRAM" "WarpTerminal"} {"TERM_PROGRAM" "WarpTerminal" "WSL_DISTRO_NAME" "u"}]))
   (is= [160 64] (images/dimensions png))
   (is= [3 5] (images/dimensions (clipboard/base64 "GIF89a\x03\0\x05\0rest")))
   (is= [640 480] (images/dimensions (clipboard/base64 (string "\xFF\xD8\xFF\xE0\0\x04ab\xFF\xC0\0\x11\x08"
@@ -216,6 +218,8 @@
   (is= [3 16] (images/cells 100 1000 40))
   (def img @{:mimeType "image/png" :data png})
   (is= [@[["[image image/png 160×64]" :dim]]] (images/lines img 80 nil))
+  (is= [@[["[image image/gif 3×5]" :dim]]]
+       (images/lines @{:mimeType "image/gif" :data (clipboard/base64 "GIF89a\x03\0\x05\0rest")} 80 :half-block))
   (is= [@[["[image image/jpeg]" :dim]]] (images/lines @{:mimeType "image/jpeg" :data ""} 80 :kitty))
   (is= [@[["[image image/png 1024×768]" :dim]]]
        (images/lines @{:mimeType "image/png" :data "" :widthPx 1024 :heightPx 768} 80 :kitty))

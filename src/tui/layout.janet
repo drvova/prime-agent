@@ -88,15 +88,35 @@
       (def cells ((scr :cells) r))
       (for c (if (= r r0) c0 0) (min cols (if (= r r1) (inc c1) cols))
         (put cells c [((cells c) 0) (theme/style :selected)]))))
-  # Where things are, for a click (src/tui/mouse.janet), and the images whose
-  # rows the window shows whole, for the run loop to draw (src/tui/images.janet).
+  # Where things are, for a click (src/tui/mouse.janet).
   (put app :regions {:chat-top 1 :owners (window :owners) :chat-lines (window :lines)
                      :over-top over-top :over-rows (length over-lines)
                      :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
-  (put app :placements (seq [[i l] :pairs (window :lines)
-                             :let [p (images/placement l)]
-                             :when (and p (<= (+ i (p :rows)) chat-h))]
-                         (merge p {:row (+ 1 i) :col 2})))
+  # A decoded image's half-block cells paint its reserved rows (a sixel
+  # draws over them); one not decoded yet is wanted by the run loop, one
+  # that does not decode names itself.
+  (def proto (app :image-protocol))
+  (def renders (app :image-renders))
+  (def wanted @[])
+  (put app :placements @[])
+  (eachp [i l] (window :lines)
+    (when-let [r (images/reserved l)]
+      (def key [(r :image) (r :cols) (r :rows)])
+      (def done (renders key))
+      (if (index-of proto [:half-block :sixel])
+        (cond
+          (nil? done) (unless (index-of key wanted) (array/push wanted key))
+          (done :error) (unless (r :row) (screen/put-line scr (+ 1 i) [[(images/placeholder (r :image)) :dim]] 2))
+          (done :lines) (screen/put-line scr (+ 1 i) ((done :lines) (get r :row 0)) 2)))
+      # The images whose rows the window shows whole, for the run loop to draw.
+      (when-let [_ (nil? (r :row))
+                 _ (<= (+ i (r :rows)) chat-h)
+                 p (case proto
+                     :half-block nil
+                     :sixel (when-let [s (get done :sixel)] (merge r {:sixel s}))
+                     r)]
+        (array/push (app :placements) (merge p {:row (+ 1 i) :col 2})))))
+  (put app :image-wanted wanted)
   (eachp [i l] todo-lines (screen/put-line scr (+ (- over-top (length todo-lines)) i) l))
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
   # The editor's rule, the editor, the tray.
