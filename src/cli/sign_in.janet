@@ -21,8 +21,9 @@
   # user (a display), so a headless host starts no opener at all.
   [url env]
   (when (and (not= :windows (os/which)) (descriptor/can-open-browser? env))
-    (def null (file/open "/dev/null" :rw))
+    (def null (os/open "/dev/null" :rw))
     (def [ok proc] (protect (os/spawn ["xdg-open" url] :p {:in null :out null :err null})))
+    (:close null)
     (when ok (ev/spawn (os/proc-wait proc)))))
 
 (defn- terminal-ui
