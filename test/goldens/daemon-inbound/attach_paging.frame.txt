@@ -1,0 +1,30 @@
+                                              project  $0.00
+Prime Agent  /tmp/pa-golden/project · faux-1
+Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits
+
+› q001 asked
+
+answer 001
+
+› q002 asked
+
+answer 002
+
+› q003 asked
+
+answer 003
+
+› q004 asked
+
+answer 004
+
+› q005 asked
+
+answer 005
+
+› q006 asked
+
+answer 006
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+scrolled back · Ctrl+Shift+Down to follow                                                 ○ faux:off

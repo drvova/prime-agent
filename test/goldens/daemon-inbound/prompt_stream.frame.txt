@@ -1,0 +1,30 @@
+                                              project  $0.00
+Prime Agent  /tmp/pa-golden/project · faux-1
+Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits
+
+› hello
+
+Hello! I stream this answer in small pieces so the client sees several message updates before the
+turn ends.
+
+— answered
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+                                                                                          ○ faux:off

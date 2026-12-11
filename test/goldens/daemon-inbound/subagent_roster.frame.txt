@@ -1,0 +1,30 @@
+                                              project  $0.00
+Prime Agent  /tmp/pa-golden/project · faux-1
+Enter sends · /help lists commands · Ctrl-C aborts a turn · Ctrl-D quits
+
+› spawn a helper
+
+▸ eval
+  (rlm-spawn "say hello" :name "alpha")
+  "hello from alpha"
+
+alpha reported back.
+
+— answered
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+ ━━────────────────────────────────────────────────────────────────────── ~2.6k/100k 3% · ○ faux:off
