@@ -84,14 +84,6 @@
 (defn- entry-of [rt id]
   (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
 
-(defn- session-levels
-  "The thinking levels session `s` takes: its model's, and the unlisted ones applied to it since it was built."
-  [s]
-  (def listed (supported-levels (models/find-model (s :model-id))))
-  (if-let [extra (s :unlisted-levels)]
-    (filter |(or (index-of $ listed) (extra $)) settings/thinking-levels)
-    listed))
-
 (defn- level-of [s] (if-let [l (s :thinking-level)] (string l) "off"))
 
 (defn- announce [rt id s]
@@ -213,7 +205,11 @@
    :followUpMode (settings/get-setting m "followUpMode")
    :transport (settings/get-setting m "transport")
    :thinkingLevel (level-of s)
-   :availableThinkingLevels (session-levels s)
+   # The model's levels, and the unlisted ones applied since the session was built.
+   :availableThinkingLevels (let [listed (supported-levels (models/find-model (s :model-id)))]
+                              (if-let [extra (s :unlisted-levels)]
+                                (filter |(or (index-of $ listed) (extra $)) settings/thinking-levels)
+                                listed))
    :compactionThreshold (settings/compaction-threshold-percent m)
    :compactionStrategy (settings/get-setting m "compaction.strategy")
    :treeFilterMode (settings/tree-filter-mode m)
