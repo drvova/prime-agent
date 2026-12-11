@@ -13,7 +13,7 @@
 #     keeps it out); while a turn runs, the output is steered into it.
 #     A `transient` run (a `!` typed in the `/btw` pane, pa-tui's side bash)
 #     saves no row, joins no context and steers nothing: its events carry
-#     `transient` and the client's `runId`, for the pane that shows it.
+#     `transient`. Any run's events echo the client's `runId` when given.
 #   session.abort_bash {id}  {:aborted}: kills the running command's group;
 #     its bash_end carries what it printed before.
 #
@@ -48,8 +48,9 @@
       (def entry (entry-of rt p))
       (def transient (truthy? (p :transient)))
       (def excluded (or transient (truthy? (p :excludeFromContext))))
-      # A transient run's events name it for the client's pane.
-      (def tag (if transient {:transient true :runId (p :runId)} {}))
+      # A run's events carry the client's `runId` when it gave one, and a
+      # transient run's say so, for the pane that shows it (bash_identity).
+      (def tag {:transient (if transient true) :runId (p :runId)})
       (when (entry :stopping) (errorf "Active session %s is closing" (entry :id)))
       (when (entry :user-bash) (error "A bash command is already running in this session"))
       (def id (entry :id))

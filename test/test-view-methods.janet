@@ -65,6 +65,16 @@
   (is= @[] (get-in rt [:sessions "s1" :session :messages]))
   (runtime/shutdown rt))
 
+(deftest a-bang-commands-run-id-is-echoed-on-its-events-when-it-is-not-transient
+  (def rt (runtime/make-runtime (string tmp "/r")))
+  (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
+  (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
+  (call rt "session.bash" {:id "s1" :command "echo chat" :runId "bang-1"})
+  (is= @{:type "bash_start" :command "echo chat" :excluded false :runId "bang-1" :sequence 1}
+       (next-of sub "bash_start"))
+  (is= ["bang-1" nil] (let [e (next-of sub "bash_end")] [(e :runId) (e :transient)]))
+  (runtime/shutdown rt))
+
 (deftest a-running-bang-commands-output-streams-before-it-ends
   (def rt (runtime/make-runtime (string tmp "/g")))
   (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[{:text "ok"}]})
