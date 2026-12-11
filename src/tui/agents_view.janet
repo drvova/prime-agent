@@ -33,7 +33,10 @@
 # runtime (it stays resumable); the rename key renames in place; the delete
 # key cancels a sub-agent or, after a y/n, deletes a saved session (never the
 # one this window follows); the pause key pauses or resumes the agent
-# messages delivered to the session (`agent_messages.pause`/`.resume`).
+# messages delivered to the session (`agent_messages.pause`/`.resume`); the
+# new key (Ctrl+N) starts a session in this window's folder on its model and
+# follows it (a root session, also in a scope: the Janet daemon has no
+# create under a parent).
 # The traffic shown is the selected agent's (every agent's on the root row),
 # newest last.
 #
@@ -61,6 +64,7 @@
 (kb/define "app.agents.delete" ["ctrl+x"] "Agents view: stop the selected agent or delete a saved session")
 (kb/define "app.agents.folderScope" ["tab"] "Agents view: this folder's saved sessions or every folder's")
 (kb/define "app.agents.pauseMessages" ["alt+p"] "Agents view: pause or resume agent messages")
+(kb/define "app.agents.new" ["ctrl+n"] "Agents view: start a new session")
 
 (commands/define "agents" {:usage "/agents" :doc "this session's sub-agents and the saved sessions: open, reply, rename, delete"
                            :to (fn [_ _] {:screen "agents"})})
@@ -329,6 +333,18 @@
                 (and (app :incident) (incident-notices/dismiss (app :incident))) (put self :message "Incident notice dismissed")
                 (empty? (self :query)) :close
                 (do (put self :query "") (put self :selected 0) (search-content self app)))
+              # Before the list's down key, which Ctrl+N also is.
+              (kb/bound? km "app.agents.new" k)
+              (do (put self :message "starting a new session…")
+                # The id is the client's (a call names this window's session otherwise).
+                (screens/call app "session.create" {:id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
+                                                    :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
+                                                    :env (get-in app [:info :env] {})}
+                              (fn [app ok r]
+                                (if ok
+                                  (do (screens/switch-to app (r :id))
+                                    (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
+                                  (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r)))))))
               (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
               (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
               (kb/bound? km "tui.select.confirm" k)

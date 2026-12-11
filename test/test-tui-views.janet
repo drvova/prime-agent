@@ -409,6 +409,18 @@
   (is (string/find "2 matches" (string/join (shown a 70 12) "\n")))
   (is= 1 (get-in a [:counters :tui_agents_action_count])))
 
+(deftest ctrl-n-in-the-agents-view-starts-a-session-and-follows-it
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (press a "ctrl+n")
+  (def [kind method params tag] (last (app/take-effects a)))
+  (is= [:call "session.create" tmp "faux" true]
+       [kind method (params :cwd) (params :model) (truthy? (peg/match (peg/compile ~(* "session_" (16 (range "09" "af")) -1)) (params :id)))])
+  ((tag :on-reply) a true {:id (params :id)})
+  (is= [[:switch (params :id)] (string "started " (params :id))]
+       [(last (app/take-effects a)) ((screens/named a "agents") :message)]))
+
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))
   (press a "alt+a")
