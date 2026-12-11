@@ -227,7 +227,9 @@
                     (set lines @{:count 0})
                     (set current (if (o :raw-input)
                                    (fn [] (when-let [[line] (io/read-line-raw in)] line))
-                                   (v/reader |(io/read-chunk in) :seq (o :seq) :lines lines))))
+                                   (if (o :seq)
+                                     (v/seq-reader |(io/read-chunk in) |(inv/err u "jq: ignoring parse error: " $ "\n") :lines lines)
+                                     (v/reader |(io/read-chunk in) :lines lines)))))
                   (def got (try (current) ([e f] (set broken true) (propagate e f))))
                   (cond
                     (nil? got) (set current nil)
@@ -275,10 +277,15 @@
                   ([e f]
                     (cond
                       (v/jq-error e)
-                      (let [m (v/jq-error e)]
+                      # jq names where in the input it was: the file
+                      # and the newlines read of it, `<unknown>` before
+                      # any input was opened (-n).
+                      (let [m (v/jq-error e)
+                            where (if (= at 0) "<unknown>"
+                                    (string (if (= (ctx :filename) :null) "<stdin>" (ctx :filename)) ":" (lines :count)))]
                         (if (string? m)
-                          (inv/err u "jq: error: " m "\n")
-                          (inv/err u "jq: error (not a string): " (v/to-json m) "\n"))
+                          (inv/err u "jq: error (at " where "): " m "\n")
+                          (inv/err u "jq: error (at " where ") (not a string): " (v/to-json m) "\n"))
                         (set failure 5))
                       (and (table? e) (not= nil (e :jq/halt)))
                       (do (set failure (e :jq/halt)) (set halted true))

@@ -41,13 +41,33 @@
                                   "check_passed" "check_failed"])
        (errorf "better fact %v is not counted" (p :fact)))
      [[(string "better_" (p :fact) "_count") 1]])
-   "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])})
+   "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])
+   # The web tools' (pa-core's note_web_crawl, note_web_capture and
+   # note_web_automate). This build's crawl reads plain HTTP only.
+   "web.crawl"
+   (fn [p] [["web_crawl_count" 1] ["web_crawl_plain_count" 1]
+            (if (p :pages) ["web_crawl_page_count" (p :pages)] ["web_crawl_failed_count" 1])
+            ["web_crawl_identity_count" (if (p :identity) 1 0)]
+            ["web_crawl_max_ms" (p :ms) :max]])
+   "web.capture"
+   (fn [p] [(if (= (p :kind) "pdf") ["web_pdf_count" 1] ["web_screenshot_count" 1])
+            ["web_screenshot_marked_count" (if (and (not= (p :kind) "pdf") (p :marks)) 1 0)]
+            ["web_capture_failed_count" (if (p :ok) 0 1)]
+            ["web_capture_session_cookie_count" (if (p :session-cookies) 1 0)]])
+   "web.automate"
+   (fn [p] (if (p :refused)
+             [["web_automate_refused_count" 1]]
+             [["web_automate_count" 1] ["web_automate_failed_count" (if (p :ok) 0 1)]
+              ["web_automate_step_count" (p :steps)] ["web_automate_model_call_count" (p :calls)]]))})
 
 (defn note
-  "Fold kernel fact `name` (with `props`) into a session's `counts`; a fact with no properties is an error naming it."
+  ```Fold kernel fact `name` (with `props`) into a session's `counts`: each
+  property adds, or with `:max` keeps the largest; a fact with no
+  properties is an error naming it.```
   [counts name props]
   (def f (or (fact-properties name) (errorf "kernel fact %s has no telemetry properties" name)))
-  (each [k n] (f props) (put counts k (+ (get counts k 0) n))))
+  (each [k n how] (f props)
+    (put counts k (if (= how :max) (max (get counts k 0) n) (+ (get counts k 0) n)))))
 
 (defn- event-properties
   "Rule `r`'s properties from `counts`, or nil when every count is zero."

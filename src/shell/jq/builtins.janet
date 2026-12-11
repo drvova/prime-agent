@@ -151,7 +151,7 @@
           len (if chars (dec (length chars)) (length t))
           [s e] (slice-bounds len (v/obj-get k "start") (v/obj-get k "end"))]
       (if chars (string/slice t (chars s) (chars e)) (tuple ;(slice t s e))))
-    (= tk "string") (fail (string "Cannot index " tt " with \"" k "\""))
+    (= tk "string") (fail (string "Cannot index " tt " with string \"" k "\""))
     (fail (string "Cannot index " tt " with " tk))))
 
 (defn slice-key "The path key of `.[from:to]`." [from to] (v/make-obj [["start" from] ["end" to]]))
@@ -186,7 +186,7 @@
               new (setpath (tuple ;(slice a s e)) rest x)]
           (unless (tuple? new) (fail "A slice of an array can only be assigned another array"))
           (tuple ;(slice a 0 s) ;new ;(slice a e)))
-        (= tk "string") (fail (string "Cannot index " tt " with \"" k "\""))
+        (= tk "string") (fail (string "Cannot index " tt " with string \"" k "\""))
         (fail (string "Cannot index " tt " with " tk))))))
 
 (defn- delpath [t path]

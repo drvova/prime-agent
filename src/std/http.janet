@@ -244,7 +244,9 @@
     (def p (if (= (u :scheme) "https") (ev "HTTPS_PROXY") (ev "HTTP_PROXY")))
     (when (and p (not= p "")) p)))
 
-(defn- base64 [s]
+(defn base64
+  "Standard base64 (RFC 4648) with padding."
+  [s]
   (def alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
   (def out @"")
   (var i 0)
@@ -260,7 +262,30 @@
     (+= i 3))
   (string out))
 
-(defn- open-conn [u opts]
+(defn base64-decode
+  "The bytes of standard base64 (RFC 4648) text; padding and line breaks are skipped, any other stray character raises."
+  [text]
+  (def out @"")
+  (var acc 0)
+  (var bits 0)
+  (each c text
+    (def v (cond (<= 65 c 90) (- c 65) (<= 97 c 122) (- c 71) (<= 48 c 57) (+ c 4)
+                 (= c 43) 62 (= c 47) 63 (index-of c [61 10 13]) nil
+                 (errorf "base64: %v is not a base64 character" (string/from-bytes c))))
+    (when v
+      (set acc (bor (blshift (band acc 0xffff) 6) v))
+      (+= bits 6)
+      (when (>= bits 8)
+        (-= bits 8)
+        (buffer/push-byte out (band (brushift acc bits) 0xff)))))
+  out)
+
+(defn open-conn
+  ```A connection to the parsed URL `u` (parse-url): plain or TLS, through
+  the HTTP proxy `opts` :proxy names (HTTPS tunnelled with CONNECT), with
+  :verify for TLS. Returns [conn absolute], `absolute` when requests go to
+  a plain-HTTP proxy with the whole URL as their target.```
+  [u opts]
   (def proxy (opts :proxy))
   (if proxy
     (let [pu (parse-url proxy)

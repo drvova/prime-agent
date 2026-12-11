@@ -1,56 +1,139 @@
 # `web-read :save` and `web-automate` (pa-core's web_crawl/capture.rs,
-# browser.rs and kernel/scheme/host_api/web.scm's refusals): a capture runs
-# the browser it finds with the session's environment and copies what the
-# browser saved to the path under the session's directory; the options it
-# cannot honour are refused before anything starts; a write is asked of the
-# call policy; and a missing browser is refused with pa-core's words. The
-# browser here is a program standing in for Chrome that saves what it was
-# asked to load, so no network or real browser is involved.
+# browser.rs, automate.rs and kernel/scheme/host_api/web.scm's refusals)
+# against a program standing in for Chrome (./fake_browser.janet): it
+# prints a DevTools endpoint and answers the protocol over a loopback
+# websocket, recording what it was asked, so no network or real browser is
+# involved. A capture drives the page with the user's `web.crawl` identity
+# and the session's cookie jar, saves what the browser handed over under the
+# session's directory, and kills the browser; the options it cannot take are
+# refused before anything starts; a write is asked of the call policy; a
+# missing browser and an automation the user did not turn on are refused
+# with pa-core's words; and each capture is a telemetry fact of counts.
 
 (use ./harness)
 (import ../src/web :as web)
-(import ../src/web_capture :as capture)
+(import ../src/web_browser :as browser)
+(import ../src/web_identity :as web-identity)
 (import ../src/dsl :as dsl)
 (import ../src/types :as types)
+(import ../src/std/json :as json)
+(import ../src/kernel/facts :as facts)
+(import ../src/std/http :as http)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-capture-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
-(def bin (string tmp "/bin"))
-(os/mkdir bin)
 (def work (string tmp "/work"))
 (os/mkdir work)
-(def args-file (string tmp "/args"))
-(spit (string bin "/chromium")
-      (string "#!/bin/sh\nprintf '%s\\n' \"$@\" > " args-file "\n"
-              "for a in \"$@\"; do case \"$a\" in --screenshot=*) out=\"${a#--screenshot=}\";; "
-              "--print-to-pdf=*) out=\"${a#--print-to-pdf=}\";; esac; url=\"$a\"; done\n"
-              "printf 'saved %s' \"$url\" > \"$out\"\n"))
-(os/chmod (string bin "/chromium") 8r755)
+(def agent-dir (string tmp "/agent"))
+(os/mkdir agent-dir)
+(spit (string agent-dir "/settings.json")
+      (json/encode {:web {:crawl {:userAgent "Custom UA" :headers {"X-Team" "blue"} :cookies "pref=dark"
+                                  :auth {:username "u" :password "p"}}}}))
+(def log-file (string tmp "/browser.jsonl"))
+(def journal (string tmp "/orphans.jsonl"))
+(def program (string tmp "/chromium"))
+(spit program (string "#!/bin/sh\nexec " (dyn *executable*) " "
+                      (os/realpath (string (string/slice (dyn :current-file) 0 (last (string/find-all "/" (dyn :current-file))))
+                                           "/fake_browser.janet"))
+                      " \"$@\"\n"))
+(os/chmod program 8r755)
 
 (def asked @[])
-(defn- context [env &opt policy]
-  {:scope (types/make-scope :cwd work :env env) :kernel @{}
+(def facts @[])
+(defn- context [env &named policy]
+  (def scope (types/make-scope :cwd work :env env))
+  {:scope scope :kernel @{}
+   :orphan-journal journal
+   :host-call (fn [_ payload] (web-identity/serve agent-dir scope payload))
+   :fact (fn [name props] (array/push facts [name props]))
    :policy (or policy (fn [call] (array/push asked (call :tool)) true))})
-(def with-browser (context {"PATH" bin}))
+(def with-browser (context {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file}))
 
-(deftest a-capture-saves-what-the-browser-saved-under-the-sessions-directory
-  (def got ((dsl/bind-tool web/web-read with-browser) "https://example.test/a" :save "shots/a.png"
-            :viewport [320 200] :wait 2))
-  (is= {:url "https://example.test/a" :final-url "https://example.test/a" :path (string work "/shots/a.png")
-        :bytes (length "saved https://example.test/a")}
+(defn- browser-log []
+  (def lines (string/split "\n" (string/trimr (slurp log-file))))
+  (os/rm log-file)
+  (map json/decode lines))
+
+(deftest a-capture-drives-the-page-with-the-users-identity-and-saves-what-the-browser-handed-over
+  (def read (dsl/bind-tool web/web-read with-browser))
+  (def got (read "https://example.test/a" :save "shots/a.png" :viewport [320 200] :full-page true
+                 :init-script "window.x = 1"))
+  (is= {:url "https://example.test/a" :final-url "https://example.test/a" :title "Fake page"
+        :path (string work "/shots/a.png") :bytes (length "png bytes")}
        got)
-  (is= "saved https://example.test/a" (string (slurp (string work "/shots/a.png"))))
+  (is= "png bytes" (string (slurp (string work "/shots/a.png"))))
   (is= @["web-read" "web-read save"] asked)
-  # The browser ran headless on a profile of its own, which is gone.
-  (def argv (string/split "\n" (string/trimr (slurp args-file))))
+  (def sent (browser-log))
+  # Headless on a profile of its own, which is gone, and on loopback.
+  (def argv ((first sent) :argv))
   (def profile (string/slice (find |(string/has-prefix? "--user-data-dir=" $) argv) (length "--user-data-dir=")))
   (is= nil (os/stat profile))
-  (is= @["--headless=new" "--hide-scrollbars" "--window-size=320,200" "--virtual-time-budget=2000"
-         (string "--screenshot=" profile "/capture.png") "https://example.test/a"]
-       (filter |(index-of $ ["--headless=new" "--hide-scrollbars" "--window-size=320,200"
-                              "--virtual-time-budget=2000" (string "--screenshot=" profile "/capture.png")
-                              "https://example.test/a"])
-               argv)))
+  (is= ["--headless=new" "--remote-debugging-address=127.0.0.1" "--remote-debugging-port=0" "about:blank"]
+       (tuple/slice (filter |(index-of $ ["--headless=new" "--remote-debugging-address=127.0.0.1" "--remote-debugging-port=0" "about:blank"]) argv)))
+  # What the page was set up with, in order: the identity's user agent,
+  # cookies for the page's URL and headers (never the Basic credentials),
+  # the viewport and the init script before the load; then the whole page.
+  (is= [["Target.createTarget" {:url "about:blank"} :null]
+        ["Target.attachToTarget" {:targetId "T1" :flatten true} :null]
+        ["Page.enable" {} "S1"]
+        ["Network.enable" {} "S1"]
+        ["Network.setUserAgentOverride" {:userAgent "Custom UA"} "S1"]
+        ["Network.setCookies" {:cookies [{:name "pref" :value "dark" :url "https://example.test/a" :path "/"}]} "S1"]
+        ["Network.setExtraHTTPHeaders" {:headers {:X-Team "blue"}} "S1"]
+        ["Emulation.setDeviceMetricsOverride" {:width 320 :height 200 :deviceScaleFactor 1 :mobile false} "S1"]
+        ["Page.addScriptToEvaluateOnNewDocument" {:source "window.x = 1"} "S1"]
+        ["Page.navigate" {:url "https://example.test/a"} "S1"]
+        ["Page.getLayoutMetrics" {} "S1"]
+        ["Page.captureScreenshot" {:format "png" :captureBeyondViewport true
+                                   :clip {:x 0 :y 0 :width 800 :height 2400 :scale 1}} "S1"]
+        ["Runtime.evaluate" "document.title" "S1"]
+        ["Runtime.evaluate" "location.href" "S1"]
+        ["Network.getCookies" {} "S1"]]
+       (tuple/slice (map |[($ :method) (if (= ($ :method) "Runtime.evaluate") (get-in $ [:params :expression]) ($ :params)) ($ :session)]
+                         (slice sent 1))))
+  # The browser was journaled while it ran, and its end too.
+  (is= [true false] (tuple/slice (map |((json/decode $) :active) (string/split "\n" (string/trimr (slurp journal))))))
+  (os/rm journal))
+
+(deftest the-next-capture-starts-with-the-cookies-the-last-left-unless-told-not-to
+  (def read (dsl/bind-tool web/web-read with-browser))
+  (array/clear facts)
+  (read "https://example.test/b" :save "b.pdf" :format "pdf" :landscape true :background true)
+  (browser-log)
+  (read "https://example.test/c" :save "c.pdf" :format "pdf")
+  (def jarred (find |(= ($ :method) "Network.setCookies") (browser-log)))
+  (read "https://example.test/d" :save "d.pdf" :format "pdf" :cookies false)
+  (def fresh (find |(= ($ :method) "Network.setCookies") (browser-log)))
+  (is= [{:cookies [{:name "sid" :value "s1" :path "/" :secure false :httpOnly true :url "https://example.test/c" :sameSite "Lax"}
+                   {:name "pref" :value "dark" :url "https://example.test/c" :path "/"}]}
+        {:cookies [{:name "pref" :value "dark" :url "https://example.test/d" :path "/"}]}]
+       [(jarred :params) (fresh :params)])
+  # The jar holds the cookie the first test's page left.
+  (is= @[["web.capture" {:kind "pdf" :marks false :ok true :session-cookies true}]
+         ["web.capture" {:kind "pdf" :marks false :ok true :session-cookies true}]
+         ["web.capture" {:kind "pdf" :marks false :ok true :session-cookies false}]]
+       facts))
+
+# A cell's par-map counts the events of its items' supervisor: the fibers
+# that read the browser must not report there, or an item ends early.
+(deftest a-captures-supervisor-hears-only-the-capture-end
+  (def read (dsl/bind-tool web/web-read with-browser))
+  (def heard (ev/chan 8))
+  (def call (ev/go (fn [] (read "https://example.test/e" :save "e.png") :saved) nil heard))
+  (def [signal fiber] (ev/take heard))
+  (is= [:ok true :saved] [signal (= fiber call) (fiber/last-value fiber)])
+  (browser-log)
+  (array/clear facts))
+
+(deftest a-pdf-prints-as-asked-and-marks-come-back-as-the-legend
+  (def read (dsl/bind-tool web/web-read with-browser))
+  (read "https://example.test/p" :save "p.pdf" :format "pdf" :landscape true :background true)
+  (is= {:landscape true :printBackground true} ((find |(= ($ :method) "Page.printToPDF") (browser-log)) :params))
+  (is= [{:mark 1 :tag "a" :name "Next" :href "https://example.test/next" :selector "#next" :x 25 :y 25}
+        {:mark 2 :tag "input" :role "text" :name "Search" :selector "form > input:nth-of-type(1)" :x 121 :y 61}]
+       ((read "https://example.test/m" :save "m.png" :marks true :cookies false) :marks))
+  (def evaluated (map |(get-in $ [:params :expression]) (filter |(= ($ :method) "Runtime.evaluate") (browser-log))))
+  (is= [true true] [(string/has-suffix? ")(false, 150)" (evaluated 0)) (string/has-prefix? "((marks, fullPage)" (evaluated 1))]))
 
 (deftest the-options-a-capture-cannot-take-are-refused-before-it-starts
   (def read (dsl/bind-tool web/web-read with-browser))
@@ -59,32 +142,88 @@
          "web-read: :format is \"png\" or \"pdf\""
          "web-read: :full-page does not apply to :format \"pdf\""
          "web-read: :landscape does not apply to :format \"png\""
-         "web-read: :marks needs the browser's DevTools protocol, which this build of Prime Agent does not drive; capture the viewport (:viewport [width height]) instead"
          "web-read: :viewport sides must be 1 to 8192 pixels"
+         "web-read: :cookies is :session or false"
          "web-read: :viewport applies with :save only"
+         "web-read: :marks applies with :save only"
          "web-read: :format \"pdf\" applies with :save only"]
        (map |(get (protect ($)) 1)
             [|(read url :save "a.png" :max-chars 10)
              |(read url :save "a.png" :format "text")
              |(read url :save "a.pdf" :format "pdf" :full-page true)
              |(read url :save "a.png" :landscape true)
-             |(read url :save "a.png" :marks true)
              |(read url :save "a.png" :viewport [0 100])
+             |(read url :save "a.png" :cookies "all")
              |(read url :viewport [100 100])
+             |(read url :marks true)
              |(read url :format "pdf")]))
-  (is= @["shots"] (os/dir work)))
+  (is= nil (os/stat log-file)))
 
 (deftest a-capture-the-call-policy-refuses-writes-nothing
-  (def refusing (context {"PATH" bin} |(if (= ($ :tool) "web-read save") (string "refused for a read-only worker: " ($ :call)) true)))
-  (is= [false "refused for a read-only worker: (web-read \"https://example.test/\" :save \"b.png\")"]
-       (protect ((dsl/bind-tool web/web-read refusing) "https://example.test/" :save "b.png")))
-  (is= nil (os/stat (string work "/b.png"))))
+  (def refusing (context {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file}
+                         :policy |(if (= ($ :tool) "web-read save") (string "refused for a read-only worker: " ($ :call)) true)))
+  (is= [false "refused for a read-only worker: (web-read \"https://example.test/\" :save \"r.png\")"]
+       (protect ((dsl/bind-tool web/web-read refusing) "https://example.test/" :save "r.png")))
+  (is= [nil nil] [(os/stat (string work "/r.png")) (os/stat log-file)]))
 
-(deftest without-a-browser-a-capture-and-an-automation-say-how-to-get-one
-  (def none (context {"PATH" bin "CHROME_PATH" (string tmp "/no-such-browser")}))
-  (is= [[false capture/no-browser] [false capture/no-browser]]
+(deftest without-a-browser-or-the-users-setting-nothing-starts-and-the-words-say-why
+  (array/clear facts)
+  (def none (context {"CHROME_PATH" (string tmp "/no-such-browser")}))
+  (def off-text (get (protect ((dsl/bind-tool web/web-automate with-browser) "https://example.test/" "find the price")) 1))
+  (is= [[false browser/no-browser] true]
        [(protect ((dsl/bind-tool web/web-read none) "https://example.test/" :save "c.png"))
-        (protect ((dsl/bind-tool web/web-automate none) "https://example.test/" "find the price"))]))
+        (string/has-prefix? "web-automate and web-crawl automate: are off: they spend model tokens on the user's account, so only the user can turn them on" off-text)])
+  (is= @[["web.automate" {:refused true}]
+         ["web.capture" {:kind "png" :marks false :ok false :session-cookies false}]]
+       facts)
+  (is= nil (os/stat log-file)))
+
+(deftest a-setting-a-site-or-a-model-must-not-have-is-refused-naming-it
+  (is= [[false "the web.crawl.headers setting may not set cookie; cookies go in web.crawl.cookies"]
+        [false "the web.crawl.proxies entry \"ftp://p:1\" must be one of http://, https://, socks5://, socks5h://"]
+        [false "the web.crawl.ai endpoint must be https (or http to this machine); got http://"]
+        [true {:endpoint "http://127.0.0.1:9/v1" :model "m"}]]
+       [(protect (web-identity/identity {:headers {"Cookie" "a=1"}}))
+        (protect (web-identity/identity {:proxies ["ftp://p:1"]}))
+        (protect (web-identity/model {:endpoint "http://api.example/v1" :model "m"} (fn [_] nil)))
+        (protect (web-identity/model {:endpoint "http://127.0.0.1:9/v1" :model "m"} (fn [_] nil)))]))
+
+# pa-core's site_headers_never_follow_a_redirect_off_the_site: the user's
+# headers, cookies and Basic credentials go to the crawled site only, never
+# to another host it links or redirects to; the user agent goes everywhere.
+(deftest a-crawl-sends-the-users-site-headers-to-the-site-only
+  (def heard @[])
+  (defn- listen [answer]
+    (def s (http/serve "127.0.0.1" 0
+                       (fn [req]
+                         (def h (req :headers))
+                         (array/push heard [(req :target) (h "cookie") (h "authorization") (h "x-team") (h "user-agent")])
+                         (answer (req :target)))))
+    [s (in (net/localname s) 1)])
+  (def [away away-port] (listen (fn [_] {:status 200 :headers {"Content-Type" "text/html"} :body "<p>away</p>"})))
+  (def elsewhere (string "http://localhost:" away-port))
+  (def [site site-port] (listen (fn [target]
+                                  (if (= target "/moved")
+                                    {:status 302 :headers {"Location" (string elsewhere "/landing")}}
+                                    {:status 200 :headers {"Content-Type" "text/html"}
+                                     :body (string "<a href=\"/moved\">m</a> <a href=\"" elsewhere "/linked\">l</a>")}))))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def pages (defer (do (:close site) (:close away))
+               (crawl (string "http://127.0.0.1:" site-port "/") :same-host false)))
+  (is= @[nil nil nil] (map |($ :error) pages))
+  (def on-site ["pref=dark" "Basic dTpw" "blue" "Custom UA"])
+  (def off-site [nil nil nil "Custom UA"])
+  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/linked" ;off-site] ["/moved" ;on-site]]
+       (sort heard))
+  (array/clear facts))
+
+(deftest crawl-facts-add-their-counts-and-keep-the-slowest
+  (def counts @{})
+  (facts/note counts "web.crawl" {:pages 3 :identity true :ms 40})
+  (facts/note counts "web.crawl" {:pages nil :identity false :ms 25})
+  (is= @{"web_crawl_count" 2 "web_crawl_plain_count" 2 "web_crawl_page_count" 3 "web_crawl_failed_count" 1
+         "web_crawl_identity_count" 1 "web_crawl_max_ms" 40}
+       counts))
 
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))

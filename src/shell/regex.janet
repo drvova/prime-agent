@@ -7,7 +7,11 @@
 # Oniguruma regexes) an ERE also takes `(?:...)`, named groups
 # `(?<name>...)`, look-ahead `(?=...)` `(?!...)`, look-behind `(?<=...)`
 # `(?<!...)`, lazy repeats (`*?` `+?` `??` `{n,m}?`) and `\A` `\z` `\Z`,
-# and `$` also holds before a final newline, as Perl's does. A backtracking
+# and `$` also holds before a final newline, as Perl's does; inline
+# options (`(?i)`, `(?-i)`, `(?s)`, `(?m)`, `(?x)` to the end of the group,
+# or `(?i:...)` for the group) turn case folding, `.` matching a newline,
+# `^` and `$` at every line and blanks and `#` comments being ignored on and
+# off, as Oniguruma's Perl syntax does. A backtracking
 # matcher; a repeat of one character, class or `.` is matched by counting,
 # so a long line does not recurse per character. Alternation is
 # leftmost-first, as pa-shell's regex crate is, not POSIX's leftmost-longest.
@@ -48,9 +52,15 @@
   [[:class negated tests] (inc i)])
 
 (defn- parse
-  "The syntax tree of `pat`; `ere` selects extended syntax, `perl` jq's additions to it."
-  [pat ere &opt perl]
+  ```The syntax tree of `pat`; `ere` selects extended syntax, `perl` jq's
+  additions to it; `icase` and `multiline` are the options an inline
+  option starts from.```
+  [pat ere &opt perl icase multiline]
   (var i 0)
+  # The inline options in force: nil until one is given, then
+  # {:icase :dotall :multiline :x}; each atom parsed under them is wrapped
+  # in [:flags options atom].
+  (var options nil)
   (var ngroups 0)
   (def names @{})
   (def n (length pat))
@@ -66,11 +76,18 @@
     (cond
       (op? "(") (do (+= i (op-len))
                   # With perl, `(?:...)` groups without capturing,
-                  # `(?<name>...)` captures under a name, and `(?=` `(?!`
-                  # `(?<=` `(?<!` look around (jq's regexes).
+                  # `(?<name>...)` captures under a name, `(?=` `(?!`
+                  # `(?<=` `(?<!` look around (jq's regexes), and `(?i)` or
+                  # `(?i-s:...)` give options: [on off close-char end].
+                  (def given (when (and perl (= (get pat i) 63))
+                               (def m (peg/match ~(* "?" (<- (any (set "imsx"))) (+ (* "-" (<- (any (set "imsx")))) (constant ""))
+                                                     (<- (set ":)")) ($))
+                                                 pat i))
+                               (when (and m (not (and (empty? (m 0)) (empty? (m 1))))) m)))
                   (def ext (when (and perl (= (get pat i) 63))
                              (def two (string/slice pat (inc i) (min n (+ i 3))))
                              (cond
+                               given :options
                                (string/has-prefix? ":" two) (do (+= i 2) :plain)
                                (string/has-prefix? "=" two) (do (+= i 2) :ahead)
                                (string/has-prefix? "!" two) (do (+= i 2) :not-ahead)
@@ -83,18 +100,35 @@
                                (def name (string/slice pat (+ i 2) close))
                                (set i (inc close))
                                name))
-                  (def g (when (index-of ext [nil :named]) (++ ngroups)))
-                  (when named (put names g named))
-                  (def inner (parse-alt))
-                  (unless (op? ")") (error "regex: unmatched ("))
-                  (+= i (op-len))
-                  (case ext
-                    :plain inner
-                    :ahead [:look true false inner]
-                    :not-ahead [:look false false inner]
-                    :behind [:look true true inner]
-                    :not-behind [:look false true inner]
-                    [:group g inner]))
+                  # An option group's options: those in force with its own
+                  # letters turned on, and after a `-` off.
+                  (def outer options)
+                  (when given
+                    (def [on off _ end] given)
+                    (def next @{:icase (if outer (outer :icase) (truthy? icase)) :dotall (if outer (outer :dotall) false)
+                                :multiline (if outer (outer :multiline) (truthy? multiline)) :x (if outer (outer :x) false)})
+                    (each [letters value] [[on true] [off false]]
+                      (each c letters (put next (case c 105 :icase 115 :dotall 109 :multiline 120 :x) value)))
+                    (set options (table/to-struct next))
+                    (set i end))
+                  (if (and given (= (given 2) ")"))
+                    # `(?i)`: the options hold to the end of the enclosing group.
+                    [:seq @[]]
+                    (do
+                      (def g (when (index-of ext [nil :named]) (++ ngroups)))
+                      (when named (put names g named))
+                      (def inner (parse-alt))
+                      (unless (op? ")") (error "regex: unmatched ("))
+                      (+= i (op-len))
+                      (set options outer)
+                      (case ext
+                        :options inner
+                        :plain inner
+                        :ahead [:look true false inner]
+                        :not-ahead [:look false false inner]
+                        :behind [:look true true inner]
+                        :not-behind [:look false true inner]
+                        [:group g inner]))))
       (= c 46) (do (++ i) [:any])
       (= c 91) (let [[node next] (parse-bracket pat (inc i))] (set i next) node)
       (and (= c 94) (= i 0)) (do (++ i) [:bol])
@@ -143,10 +177,23 @@
         (++ i)
         (set node [:repeat (node 1) (node 2) (node 3) true])))
     node)
+  (defn skip-extended []
+    # Under (?x), blanks and `#` comments are not part of the pattern.
+    (when (and options (options :x))
+      (var going true)
+      (while going
+        (def c (get pat i))
+        (cond
+          (index-of c [32 9 10 13 12 11]) (++ i)
+          (= c 35) (set i (or (string/find "\n" pat i) n))
+          (set going false)))))
   (defn parse-seq []
     (def items @[])
+    (skip-extended)
     (while (and (< i n) (not (op? "|")) (not (op? ")")))
-      (array/push items (parse-quant (parse-atom))))
+      (def atom (parse-quant (parse-atom)))
+      (array/push items (if options [:flags options atom] atom))
+      (skip-extended))
     [:seq items])
   (set parse-alt
        (fn []
@@ -164,7 +211,7 @@
   to ignore case, :multiline for `^` and `$` at every line, :perl for jq's
   additions to ERE. Raises "regex: ..." for a malformed pattern.```
   [pat &named extended icase multiline perl]
-  (merge (parse pat (or extended perl) perl) {:icase icase :multiline multiline}))
+  (merge (parse pat (or extended perl) perl icase multiline) {:icase icase :multiline multiline}))
 
 (defn compile-all
   ```One matcher for any of `patterns`: :extended or :fixed syntax (else
@@ -186,11 +233,12 @@
   {:tree tree :groups groups :icase icase})
 
 (defn- single-test
-  "A test for one character when `node` matches exactly one, else nil."
-  [node icase]
+  ```A test for one character when `node` matches exactly one, else nil;
+  with `dotall` `.` matches a newline too.```
+  [node icase dotall]
   (case (node 0)
     :char (let [c (node 1)] (if icase (fn [x] (= (lower x) (lower c))) (fn [x] (= x c))))
-    :any (fn [x] (not= x 10))
+    :any (if dotall (fn [x] true) (fn [x] (not= x 10)))
     :class (let [[_ neg tests] node]
              (fn [x] (def hit (or (some |($ x) tests) (and icase (some |($ (lower x)) tests))
                                   (and icase (<= 97 x 122) (some |($ (- x 32)) tests))))
@@ -200,8 +248,10 @@
 (defn- match-at
   "Whether the tree matches `s` at `i`; `k` continues with the end position."
   [re s i caps]
-  (def icase (re :icase))
-  (def multiline (re :multiline))
+  (var icase (re :icase))
+  (var multiline (re :multiline))
+  (var dotall false)
+  (defn set-options [[c l d]] (set icase c) (set multiline l) (set dotall d))
   (var m nil)
   (set m
        (fn [node i k]
@@ -215,9 +265,18 @@
                         (do (put caps g old) false)))
            :bol (and (or (= i 0) (and multiline (= (get s (dec i)) 10))) (k i))
            :eol (and (or (= i (length s)) (and multiline (= (get s i) 10))) (k i))
+           # Inline options hold for the atom; what follows it runs under
+           # the options around it.
+           :flags (let [[_ o inner] node
+                        mine [(o :icase) (o :multiline) (o :dotall)]
+                        outer [icase multiline dotall]]
+                    (set-options mine)
+                    (def hit (m inner i (fn [e] (set-options outer) (def r (k e)) (set-options mine) r)))
+                    (set-options outer)
+                    hit)
            :start (and (= i 0) (k i))
            :end (and (= i (length s)) (k i))
-           :end-or-final-newline (and (or (= i (length s)) (and (= i (dec (length s))) (= (get s i) 10)))
+           :end-or-final-newline (and (or (= i (length s)) (and (or multiline (= i (dec (length s)))) (= (get s i) 10)))
                                       (k i))
            # Look-ahead matches from here; look-behind from any earlier
            # start that ends here.
@@ -243,7 +302,7 @@
                                  (= sub (string/slice s i e)))
                                (k e)))))
            :repeat (let [[_ inner lo hi lazy] node]
-                     (if-let [t (single-test inner icase)]
+                     (if-let [t (single-test inner icase dotall)]
                        # Count how far one character repeats, then back off
                        # (or, lazy, go forward from the fewest).
                        (do (var n 0)
@@ -260,7 +319,7 @@
                            (defn enough [] (and (>= count lo) (k at)))
                            (if lazy (or (enough) (more)) (or (more) (enough))))
                          (rep 0 i))))
-           (let [t (single-test node icase)]
+           (let [t (single-test node icase dotall)]
              (and (< i (length s)) (t (s i)) (k (inc i)))))))
   (var end nil)
   (when (m (re :tree) i (fn [e] (set end e) true)) end))

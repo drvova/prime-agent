@@ -165,7 +165,10 @@
   (defn key-of [[name sub]]
     (if (= :assoc (get-in sh [:vars name :kind])) sub (arith sh sub)))
   (defn var-value [ref]
-    (def s (or (if (tuple? ref) (vars/element (sh :vars) (ref 0) (key-of ref)) (vars/scalar (get-in sh [:vars ref]))) ""))
+    (def s (or (cond (tuple? ref) (vars/element (sh :vars) (ref 0) (key-of ref))
+                     (= ref "LINENO") (string (or (sh :line) 0))
+                     (vars/scalar (get-in sh [:vars ref])))
+               ""))
     (cond
       (= s "") 0
       (scan-number s) (int (scan-number s))
@@ -336,6 +339,7 @@
     "$" (string (sh :pid))
     "!" (if-let [j (sh :last-job)] ((sh :job-pid) sh j) "")
     "0" (or (sh :name) "bash")
+    "LINENO" (string (or (sh :line) 0))
     "-" (string (if (get-in sh [:opts :errexit]) "e" "") (if (get-in sh [:opts :nounset]) "u" "") "h")
     (if (peg/match ~(* (some (range "09")) -1) name)
       (get (sh :args) (dec (scan-number name)))

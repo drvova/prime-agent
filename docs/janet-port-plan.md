@@ -426,8 +426,8 @@ Status (branch `port/w4-tools4`):
   - Each recorded from bash 5.2, GNU sed 4.9, find 4.9 and jq 1.7 into
     `test/fixtures/shell/gnu.txt`, replayed by `test/test-shell-corpus.janet`.
   - `web-read :save` (`src/web_capture.janet`): a png of the viewport or a
-    pdf through the local Chrome or Chromium pa-core would find, run by its
-    own command line as a process group in the orphan journal; the write is
+    pdf through the local Chrome or Chromium pa-core would find, as a
+    process group in the orphan journal (now driven over DevTools, below); the write is
     asked of the call policy as `web-read save` (privileged).
     `test/test-web-capture.janet`.
 - Review (branch `port/w4-shell-review`), each fix with a case recorded
@@ -440,22 +440,60 @@ Status (branch `port/w4-tools4`):
   read the brace as the label, `addr,~N` closed on its first line, and
   `s/b*/X/g` matched empty right after a match; jq's `strftime` printed
   `UTC` for `%Z` whatever `TZ` said.
-- Remains. In the shell: `sed -z`, sed's `\xHH`, `\oNNN` and `\dNNN`
-  escapes, jq's inline regex flags (`(?i)`), and the error text's
-  `(at <file>:<line>)` that jq adds to a runtime error; `jq --seq` reads
-  RS-separated input but does not abandon a text an RS cuts off (jq skips
-  it, with a warning at the end of input; the port fails with a parse
-  error); DEBUG before `[[...]]`, `case` and `for ((...))`'s three parts;
-  `$LINENO` (empty, so an ERR handler cannot name its line);
-  `find` lists a directory's entries in name order, not the directory's
-  order. On the web: what needs the browser's DevTools protocol, which the
-  port does not speak (no websocket client): `web-read :save` with
-  `:full-page`, `:marks`, `:landscape`, `:background` or `:init-script`
-  (each refused by name), the user's `web.crawl` identity and the session's
-  cookie jar in a capture, a capture's page title, and `web-automate`
-  (refused: with pa-core's words when no browser is installed, else saying
-  this build does not drive one). The `agent web crawls` telemetry counters
-  for captures have no emitter yet. (`umask`, `ulimit` and `suspend` are
+- Done (branch `port/r8-shell-web`). In the shell: `sed -z` (NUL-ended
+  lines for every command that reads or writes one), sed's `\xHH`, `\oNNN`
+  and `\dNNN` escapes in regexes, replacements, `y` and text; jq's inline
+  regex options (`(?i)`, `(?x)`, `(?s)`, `(?m)`, scoped `(?i:...)`); jq's
+  runtime error text `(at <file>:<line>)` (`<unknown>` before any input);
+  `jq --seq` abandons what an RS cuts off with jq 1.7's warnings
+  (`Truncated value`, `Unfinished abandoned text at EOF ...`); DEBUG before
+  `[[...]]` (with bash's rendering of the test), `case` and each part of
+  `for ((...))`; `$LINENO` in commands, functions, traps, `eval` and
+  substitutions; `find` lists entries in the directory's order. Seven new
+  cases recorded from bash 5.2, GNU sed 4.9, find 4.9 and jq 1.7 in
+  `test/fixtures/shell/gnu.txt`.
+- Done (branch `port/r8-shell-web`). On the web: a websocket client
+  (`src/std/websocket.janet`, RFC 6455 client side over `std/http`'s
+  connections and the TLS shim, with SHA-1 in `src/std/sha1.janet`), and the
+  browser's DevTools protocol over it (`src/web_browser.janet`: the browser
+  started in its own group, journaled, killed with its group when the work
+  ends, a stopped cell or a deadline included). `web-read :save` takes
+  `:full-page`, `:marks` (the legend as `:marks`; the overlay is drawn by
+  the page itself before the screenshot rather than on the decoded PNG),
+  `:landscape`, `:background`, `:init-script` and `:cookies`, carries the
+  user's `web.crawl` identity (`src/web_identity.janet`, served as the host
+  call `web.crawl`) and the session's cookie jar, and returns the page's
+  title. `web-automate` (`src/web_automate.janet`) runs the model the
+  user's `web.crawl.ai` names over the chat-completions protocol, the key
+  scrubbed from every reply and error, refused with pa-core's words when the
+  setting is off or no browser is installed. `web-crawl` sends the identity
+  too. The `agent web crawls` counters for crawls, captures and automations
+  are emitted (`src/kernel/facts.janet`). Tests: `test/test-websocket.janet`
+  (a loopback server), `test/test-web-capture.janet` (a fake DevTools
+  endpoint, `test/fake_browser.janet`), `test/test-web-chromium.janet` (a
+  real headless Chromium when `/opt/pw-browsers/chromium` exists).
+- Remains. The port's JSON parse errors in jq word some failures
+  differently from jq 1.7 (`Unmatched '}'`, a missing separator), so a
+  `--seq` resync message after one differs; bash's `$LINENO` quirks in a
+  multi-line `eval` or substitution body are not all copied. `sed -z` with
+  the `M` flag still matches `^`/`$` at a newline inside a NUL-ended line,
+  where GNU sed does not. On the web: `web-crawl` has
+  no rendered or smart mode, `automate:`, WARC, `format:`/`extract:` or
+  robots.txt handling, so its rendered/smart/warc/transformed/extract and
+  crawl-automate counters stay zero; `web-automate` speaks its own round
+  protocol to the model (spider_agent's prompt and step set are not copied)
+  and sends no screenshot to a vision model; the rotating user agent picks
+  from a short fixed list; stealth and fingerprint settings are not applied;
+  a `web-crawl` read that fails is recorded as that page's error, a stopped
+  cell included (pre-existing); a plain `web-crawl` does not go through the
+  `web.crawl.proxies` (pa-core takes them in turn). Fixed in review
+  (`port/r8-shell-web-review`): `web-crawl` sent the user's headers,
+  cookies and Basic credentials to every host it reached (a link with
+  `:same-host false`, a redirect off the site); they now go to the crawled
+  site's host only, as pa-core's `RequestIdentity`. The fibers reading the
+  browser reported to the caller's supervisor, so a cell's `par-map` took
+  their ends for its items'; they have their own now. Tests that a stopped
+  or timed-out automation leaves no browser group running. (`umask`, `ulimit` and `suspend` are
   refused with pa-shell's words, as they would change the shared process.)
 
 ### W5 — Session storage and lifecycle (session 15k, agent_state 1k, pa-log 2k)
