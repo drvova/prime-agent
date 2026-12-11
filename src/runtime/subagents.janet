@@ -31,6 +31,9 @@
 (import ../log :as log)
 (import ../session :as session)
 (import ../engine/family :as family)
+(import ../agent :as agent)
+(import ../types :as types)
+(import ./lanes :as lanes)
 (import ./bus :as bus)
 (import ../std/json :as json)
 
@@ -114,7 +117,18 @@
                               (merge r {:status (string (data :status)) :result (data :result)
                                         :error (data :error) :updated (os/clock :realtime)}))
                  (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
-                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"}))))
+                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"})))
+                 # The continuation the parent's running children held runs
+                 # as its next turn once the last of them settled (the
+                 # gates it may run never hold the child's settle).
+                 (when-let [e (get-in rt [:sessions (data :parent)])]
+                   (ev/go (fn []
+                            (def [ok text] (protect (agent/take-owed-continuation (e :session))))
+                            (cond
+                              (not ok) (types/scope-log (get-in e [:session :scope]) :warn
+                                                        "owed continuation failed" {:error (string text)})
+                              text (lanes/submit (e :lane) "follow-up" text)))
+                          nil (ev/chan 1))))
       # A deleted child's row goes (its parent opened again does not seed
       # it); its display file reads "deleted" and is never written over.
       :deleted (do (log/delete-key store (row-key (data :id)))

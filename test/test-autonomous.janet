@@ -12,6 +12,8 @@
 (import ../src/runtime/rpc :as rpc)
 (import ../src/tui/commands :as commands)
 (import ../src/tui/autonomous_command)
+(import ../src/engine/goals :as goals)
+(import ../src/ai/models :as models)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-autonomous-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -223,4 +225,56 @@
          [(kept :custom) (kept :display) (kept :text) (get-in kept [:details :limits :maxTurns])])
     (throws (call "session.autonomous" {:id sid :args "sideways"}) "Usage: /autonomous")))
 
+(deftest running-sub-agents-hold-the-continuation-until-they-settle
+  # goal_driver's owed continuation and HeadlessAutonomous's
+  # hold_rlm_continuation: a settled reply decides nothing while a child
+  # runs; its settling delivers the continuation once.
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env env)
+            :autonomous {:enabled true} :gate-runner (scripted [ok])
+            :script @[{:text "Waiting on the child."}]}))
+  (defer (agent/close-session s)
+    (def child @{:id "agent-1" :status :running})
+    (put-in s [:family :children "agent-1"] child)
+    (def r (agent/run-turn s "go"))
+    (def held [(r :stop) (r :autonomous) (get-in s [:autonomous :continuations-used])
+               (agent/take-owed-continuation s)])
+    (put child :status :done)
+    (def text (agent/take-owed-continuation s))
+    (is= [[:answered nil 0 nil] 1 nil]
+         [held (get-in s [:autonomous :continuations-used]) (agent/take-owed-continuation s)])
+    (is (string/has-prefix? "[autonomous-continuation" text) text)))
+
+(deftest a-running-sub-agent-holds-the-goals-continuation
+  (def s (agent/open-session {:scope (types/make-scope :cwd tmp :env env) :script @[{:text "Started the child."}]}))
+  (defer (agent/close-session s)
+    (goals/start (s :goal) "ship it")
+    (def child @{:id "agent-1" :status :running})
+    (put-in s [:family :children "agent-1"] child)
+    (def r (agent/run-turn s "go"))
+    (put child :status :done)
+    (def text (agent/take-owed-continuation s))
+    (is= [:answered 1 nil] [(r :stop) (get-in s [:goal :continuations-used]) (agent/take-owed-continuation s)])
+    (is (string/has-prefix? "[goal: continuation]" text) text)))
+
+(def- small ((models/register {:id "faux-threshold" :provider :faux :context 10000 :max-output 100
+                                :input-price 0 :output-price 0}) :id))
+
+(deftest the-threshold-arm-compacts-before-its-held-continuation
+  # turn/continuation.rs ThresholdDue: past the compaction threshold the
+  # continuation is held across the compaction and follows its summary.
+  (def next-request @{:text "Done."})
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :env env) :model small
+            :autonomous {:enabled true :maxContinuations 1} :gate-runner (scripted [ok])
+            :compact-threshold 0.01 :compact-keep-tokens 1 :compact-reserve-tokens 0
+            :script @[{:text (string/repeat "First pass. " 1000)} {:text "Summary."} next-request]}))
+  (defer (agent/close-session s)
+    (put s :system "")
+    (agent/run-turn s "go")
+    (def seen (next-request :seen))
+    (is= [true true] [(truthy? (string/find "Summary." ((first seen) :text)))
+                      (string/has-prefix? "[autonomous-continuation" ((last seen) :text))])))
+
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

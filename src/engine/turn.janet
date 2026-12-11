@@ -28,6 +28,7 @@
 (import ./stalled-reply :as stalled-reply)
 (import ./cache-warming :as cache-warming)
 (import ../autonomous :as autonomous)
+(import ./family :as family)
 (import ./auto_refine :as auto-refine)
 (import ./refine_flight :as refine-flight)
 
@@ -428,15 +429,20 @@
                                                         :budget-spent (or (cost/spent-out? (s :meter))
                                                                           (= (get-in s [:goal :status]) "budget_limited"))))]
             (push-context text "todo_reminder")
-            (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
-              (do
-                # An answer without output continues only after its backoff window.
-                (when-let [until (get-in s [:goal :backoff-until])]
-                  (put (s :retry-abort) :aborted false)
-                  (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
-                    (error "goal continuation aborted during its backoff window")))
-                (push-context text "goal_context"))
-              (do (set final (msg :text)) (set stop :answered)))))
+            (if (and (= (get-in s [:goal :status]) "active") (family/unsettled? (s :family)))
+              # Sub-agents still running hold the goal's continuation: the
+              # turn ends, and their settling delivers it
+              # (take-owed-continuation; goal_driver's owed continuation).
+              (do (put (s :goal) :owed-for-rlm-work true) (set final (msg :text)) (set stop :answered))
+              (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
+                (do
+                  # An answer without output continues only after its backoff window.
+                  (when-let [until (get-in s [:goal :backoff-until])]
+                    (put (s :retry-abort) :aborted false)
+                    (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
+                      (error "goal continuation aborted during its backoff window")))
+                  (push-context text "goal_context"))
+                (do (set final (msg :text)) (set stop :answered))))))
         (do
           (when-let [m (run-cells s msg reminder)]
             (set final (m :text))
@@ -450,15 +456,24 @@
             (push-context (if done (string "(Compacted: " (done :replaced) " earlier messages summarized.)")
                             "(Nothing to compact yet.)")
                           "compaction_notice"))))
-      # A settled reply: the autonomous driver decides what follows it.
-      (when-let [run (and stop (s :autonomous))]
-        (def follow (autonomous/after-turn run :stop (s :gate-runner)))
-        (case (follow :follow)
-          :continue (do (set stop nil) (set final nil)
-                      (array/push (s :messages) {:role :user :text (follow :text)}))
-          :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
-                  ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
-          :inactive nil)))))
+      # A settled reply: the autonomous driver decides what follows it,
+      # unless sub-agents still running hold it (a goal's owed continuation
+      # owns the wake-up; `autonomous/hold-for-rlm-work` decides nothing
+      # until they settle).
+      (when-let [run (and stop (not (get-in s [:goal :owed-for-rlm-work])) (s :autonomous))]
+        (unless (and (family/unsettled? (s :family)) (autonomous/hold-for-rlm-work run))
+          (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+          (case (follow :follow)
+            # The threshold arm's held continuation (turn/continuation.rs
+            # ThresholdDue) is this loop's own: a conversation past its
+            # threshold compacts at the top of the step that sends the
+            # continuation, and the cut keeps the newest user row, so the
+            # continuation follows the summary.
+            :continue (do (set stop nil) (set final nil)
+                        (array/push (s :messages) {:role :user :text (follow :text)}))
+            :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
+                    ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
+            :inactive nil))))))
     ([err fib]
       # An aborted turn drops the compaction and the refinement it scheduled.
       (put s :pending-compaction nil)
@@ -476,3 +491,25 @@
   (start-background s)
   (better/after-turn s)
   {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
+
+(defn take-owed-continuation
+  ```The continuation the settled sub-agents of `s` were holding, once: the
+  goal's (minted now, as its continuation would have been), else the
+  autonomous run's (decided now from the last settled reply, its gates
+  included; dropped while a goal is active, whose own continuation owns the
+  wake-up). Returns its text, the next turn's prompt, or nil. Nothing is
+  taken while a sub-agent still runs.```
+  [s]
+  (def g (s :goal))
+  (def run (s :autonomous))
+  (cond
+    (family/unsettled? (s :family)) nil
+    (g :owed-for-rlm-work)
+    (do (put g :owed-for-rlm-work nil)
+      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
+        (goals/continuation g msg (s :goal-backoff-base))))
+    (get run :awaits-rlm-work)
+    (do (put run :awaits-rlm-work nil)
+      (unless (= (g :status) "active")
+        (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+        (when (= (follow :follow) :continue) (follow :text))))))
