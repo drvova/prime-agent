@@ -1,0 +1,285 @@
+# `(web-crawl url)`: a site read page by page, breadth first (pa-core's
+# web_crawl/mod.rs over spider). A page is read over HTTP (`:mode :http`,
+# the default), loaded in a local headless browser (`:render true` or
+# `:mode :render`: one browser for the crawl, over ./web_browser's DevTools
+# client), or read over HTTP and loaded in a browser only when its HTML
+# says it needs JavaScript (`:mode :smart`). The crawl obeys the site's
+# robots.txt (unless the user's `web.crawl.respectRobotsTxt` is false),
+# stays on the start page's host (`:subdomains` adds those under it),
+# within `:max-pages` and `:max-depth`, and returns what it read by its
+# `:timeout`. Each page can be shaped (`:format`), have values extracted
+# (`:extract`, ./web_select), be handed to the user's web.crawl.ai model
+# first (`:automate`, rendered crawls only: ./web_automate's engine, three
+# rounds a page), and every response is appended to a WARC file (`:warc`).
+#
+# A stopped cell stops the crawl: every wait runs where a cancellation of
+# the call goes on up (./web_automate `bounded`), so it never reads as one
+# page's failure.
+
+(import ./web_browser :as browser)
+(import ./web_automate :as automate)
+(import ./web_read :as wr)
+(import ./web_select :as select)
+(import ./std/http :as http)
+
+(def default-pages "Pages unless asked otherwise." 20)
+(def max-pages "The most pages a crawl may ask for." 200)
+(def default-depth "Links from the start page unless asked otherwise." 3)
+(def max-depth "The deepest a crawl may ask to go." 25)
+(def default-chars "Characters of each page's markdown unless asked otherwise." 8000)
+(def default-timeout "The whole crawl's deadline in seconds unless asked otherwise." 60)
+(def max-timeout "The longest deadline a crawl may ask for, in seconds." 600)
+(def automate-rounds "Model rounds `:automate` runs on each page." 3)
+(def formats "The renderings `:format` takes." ["markdown" "text" "html"])
+(def- page-timeout "Seconds one page's read may take." 30)
+
+(defn- bare [host] (let [h (string/ascii-lower (or host ""))] (if (string/has-prefix? "www." h) (string/slice h 4) h)))
+
+# ------------------------------------------------------------------
+# robots.txt
+
+(defn robots-rules
+  ```The rules robots.txt `text` sets for `agent` (a user agent): the
+  groups naming a token the agent contains, else the `*` groups, as
+  [[allow? path-pattern] ...]; empty when nothing applies.```
+  [text agent]
+  (def agent (string/ascii-lower agent))
+  (def groups @[])
+  (var current nil)
+  (var in-agents false)
+  (each raw (string/split "\n" text)
+    (def line (string/trim (first (string/split "#" raw))))
+    (when-let [at (string/find ":" line)]
+      (def field (string/ascii-lower (string/trim (string/slice line 0 at))))
+      (def value (string/trim (string/slice line (inc at))))
+      (case field
+        "user-agent" (do (unless in-agents (set current @{:agents @[] :rules @[]}) (array/push groups current))
+                       (array/push (current :agents) (string/ascii-lower value))
+                       (set in-agents true))
+        "allow" (when current (set in-agents false) (array/push (current :rules) [true value]))
+        "disallow" (when current (set in-agents false) (array/push (current :rules) [false value]))
+        (set in-agents false))))
+  (def named (filter (fn [g] (some |(and (not= $ "*") (not (empty? $)) (string/find $ agent)) (g :agents))) groups))
+  (def chosen (if (empty? named) (filter |(index-of "*" ($ :agents)) groups) named))
+  (seq [g :in chosen r :in (g :rules) :unless (empty? (r 1))] r))
+
+(defn- pattern-matches? [pattern path]
+  # `*` any run, a closing `$` the path's end.
+  (def anchored (string/has-suffix? "$" pattern))
+  (def parts (string/split "*" (if anchored (string/slice pattern 0 -2) pattern)))
+  (var at 0)
+  (var ok (string/has-prefix? (first parts) path))
+  (when ok (set at (length (first parts))))
+  (each p (slice parts 1)
+    (when ok
+      (if-let [i (string/find p path at)] (set at (+ i (length p))) (set ok false))))
+  (and ok (or (not anchored)
+              (if (= 1 (length parts)) (= at (length path))
+                (string/has-suffix? (last parts) path)))))
+
+(defn allowed?
+  "Whether `rules` (`robots-rules`') let `path` (with its query) be read: the longest match wins, an allow a tie."
+  [rules path]
+  (var best nil)
+  (each [allow pattern] rules
+    (when (pattern-matches? pattern path)
+      (when (or (nil? best) (> (length pattern) (length (best 1)))
+                (and (= (length pattern) (length (best 1))) allow))
+        (set best [allow pattern]))))
+  (or (nil? best) (best 0)))
+
+# ------------------------------------------------------------------
+# WARC
+
+(defn- warc-record
+  "One WARC/1.1 record of `kind` for `url` holding `block` of `content-type`."
+  [kind url content-type block]
+  (def id (string/join (map |(string/format "%02x" $) (os/cryptorand 16))))
+  (string "WARC/1.1\r\nWARC-Type: " kind
+          "\r\nWARC-Record-ID: <urn:uuid:" (string/slice id 0 8) "-" (string/slice id 8 12) "-" (string/slice id 12 16)
+          "-" (string/slice id 16 20) "-" (string/slice id 20) ">"
+          "\r\nWARC-Date: " (os/strftime "%Y-%m-%dT%H:%M:%SZ" (os/time))
+          "\r\nWARC-Target-URI: " url "\r\nContent-Type: " content-type
+          "\r\nContent-Length: " (length block) "\r\n\r\n" block "\r\n\r\n"))
+
+# ------------------------------------------------------------------
+# The crawl
+
+(defn- needs-js?
+  "Whether a page read over HTTP needs a browser (smart mode): an app shell with next to no text, or a <noscript> asking for JavaScript."
+  [html text]
+  (def lower (string/ascii-lower html))
+  (or (and (< (length (string/trim text)) 50) (truthy? (string/find "<script" lower)))
+      (truthy? (when-let [at (string/find "<noscript" lower)]
+                 (string/find "javascript" (string/slice lower at (or (string/find "</noscript" lower at) (length lower))))))))
+
+(defn crawl
+  ```Crawl `url` for `scope`. `opts`: :max-pages :max-depth :subdomains
+  :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
+  (an absolute path) :automate (a goal) with :model, :identity, :jar,
+  :journal, and the reader's :fetch (fn [url site] -> {:url :status
+  :reason :headers :body}) and :read (fn [html url] -> {:title :markdown
+  :text :links}, links absolute). Returns [result outcome]: result {:url
+  :render :mode :pages :failed :truncated :notes :warc :automation :text},
+  outcome the counts telemetry takes.```
+  [scope url opts]
+  (def started (os/clock :monotonic))
+  (def {:fetch fetch :read read-html :identity id :mode mode} opts)
+  (def limit (opts :max-pages))
+  (def depth-limit (opts :max-depth))
+  (def max-chars (opts :max-chars))
+  (def timeout (opts :timeout))
+  (def goal (opts :automate))
+  (def model (opts :model))
+  (def start (http/parse-url url))
+  (def site {:host (start :host) :headers (id :site-headers)})
+  (def origin (string (start :scheme) "://" (start :host)
+                      (if (index-of (start :port) [80 443]) "" (string ":" (start :port)))))
+  (def pages @[])
+  (def failed @[])
+  (def notes @[])
+  (def usage @{:llm-calls 0 :prompt-tokens 0 :completion-tokens 0 :total-tokens 0})
+  (var records 0)
+  (var session-cookies false)
+  (var timed-out false)
+  (defn archive [kind u content-type block]
+    (when-let [path (opts :warc)]
+      (with [f (file/open path :ab)] (file/write f (warc-record kind u content-type block)))
+      (++ records)))
+  (defn on-site? [u]
+    (def h (bare ((http/parse-url u) :host)))
+    (def s (bare (start :host)))
+    (or (= h s) (and (opts :subdomains) (string/has-suffix? (string "." s) h))))
+  # robots.txt, read without the user's headers, cookies and credentials.
+  (def rules
+    (if (id :robots)
+      (match (automate/bounded page-timeout |(fetch (string origin "/robots.txt") nil))
+        [:value r] (if (= 200 (r :status)) (robots-rules (string (r :body)) (id :user-agent)) [])
+        _ [])
+      []))
+  (defn permitted? [u] (allowed? rules (or ((http/parse-url u) :target) "/")))
+  (def seen @{})
+  (def queue @[])
+  (defn enqueue [u depth]
+    (def u (first (string/split "#" u)))
+    (when (and (not (seen u)) (on-site? u))
+      (put seen u true)
+      (array/push queue [u depth])))
+  (enqueue url 0)
+  # One page read: kept, failed or noted.
+  (defn keep-page [u final-url status html depth automation]
+    (def p (read-html html final-url))
+    (def shaped (case (opts :format) "text" (p :text) "html" html (p :markdown)))
+    (def [shown truncated] (wr/truncate shaped max-chars))
+    (def entry @{:url u :final-url final-url :status status :title (p :title) :markdown shown
+                 :truncated truncated :total-chars (length shaped) :links (tuple/slice (take 200 (p :links))) :notes @[]})
+    (when automation (put entry :automation automation))
+    (when-let [spec (opts :extract)]
+      (match (protect (select/extract html spec))
+        [true v] (put entry :extract v)
+        [false err] (array/push (entry :notes) (string "nothing extracted: " err))))
+    (array/push pages entry)
+    (when (< depth depth-limit) (each l (p :links) (enqueue l (inc depth)))))
+  (defn read-http [u depth]
+    (match (automate/bounded page-timeout |(fetch u site))
+      [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
+      [:error err] (array/push notes (string u ": " err))
+      [:value r]
+      (let [ct (get-in r [:headers "content-type"] "")
+            body (string (r :body))]
+        (archive "response" (r :url) "application/http; msgtype=response"
+                 (string "HTTP/1.1 " (r :status) " " (or (r :reason) "") "\r\n"
+                         (string/join (seq [[k v] :pairs (or (r :headers) {})] (string k ": " v "\r\n")))
+                         "\r\n" body))
+        (cond
+          (>= (r :status) 400) (array/push failed {:url u :status (r :status)})
+          (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body)))) [r body]
+          (string/has-prefix? "text/" ct) (do (array/push pages @{:url u :final-url (r :url) :status (r :status) :title nil
+                                                                  :markdown (first (wr/truncate body max-chars))
+                                                                  :truncated (> (length body) max-chars)
+                                                                  :total-chars (length body) :links [] :notes @[]})
+                                            nil)
+          (array/push notes (string u ": not HTML or text (" ct ")"))))))
+  # A page in the browser: loaded (unless it is the one already there),
+  # automated, and read as it is then.
+  (defn read-rendered [page u depth first-load]
+    (match (automate/bounded page-timeout |(if first-load [true nil] (browser/try-navigate page u)))
+      [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
+      [:error err] (array/push notes (string u ": " err))
+      [:value [false why]] (array/push notes (string u ": " why))
+      [:value _]
+      (let [status (or (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200") 200)]
+        (if (>= status 400)
+          (array/push failed {:url u :status status})
+          (let [automation
+                (when goal
+                  (def before (merge @{} usage))
+                  (automate/rounds scope page u model automate-rounds (string "The goal on this page: " goal)
+                                   :usage usage :outcome @{:steps 0 :calls 0})
+                  {:llm-calls (- (usage :llm-calls) (before :llm-calls))
+                   :prompt-tokens (- (usage :prompt-tokens) (before :prompt-tokens))
+                   :completion-tokens (- (usage :completion-tokens) (before :completion-tokens))
+                   :total-tokens (- (usage :total-tokens) (before :total-tokens))})
+                final-url (browser/evaluate page "location.href")
+                html (browser/evaluate page "document.documentElement.outerHTML")]
+            (archive "resource" final-url "text/html" html)
+            (keep-page u final-url status html depth automation))))))
+  (defn bfs [page]
+    (var first-load (not (nil? page)))
+    (while (and (not (empty? queue)) (< (+ (length pages) (length failed)) limit))
+      (def [u depth] (first queue))
+      (array/remove queue 0)
+      (when (permitted? u)
+        (cond
+          page (do (read-rendered page u depth first-load) (set first-load false))
+          (= mode :smart)
+          (when-let [[r body] (read-http u depth)]
+            (def p (read-html body (r :url)))
+            (if (needs-js? body (p :text))
+              (match (automate/bounded (* 2 page-timeout)
+                                       |(browser/with-page scope {:url u :identity id :jar (opts :jar) :timeout page-timeout
+                                                                  :journal (opts :journal) :doing "rendering"}
+                                          (fn [pg] (read-rendered pg u depth true))))
+                [:value [_ cookies]] (when cookies (set session-cookies true))
+                [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
+                [:error err] (array/push notes (string u ": " err)))
+              (keep-page u (r :url) (r :status) body depth nil)))
+          (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil))))))
+  (match (automate/bounded timeout
+                           |(if (= mode :render)
+                              (let [[_ cookies] (browser/with-page scope {:url url :identity id :jar (opts :jar)
+                                                                          :timeout (+ timeout 5) :journal (opts :journal)
+                                                                          :doing "crawling"}
+                                                  bfs)]
+                                (set session-cookies cookies))
+                              (bfs nil)))
+    [:timeout] (set timed-out true)
+    # The browser's own deadline words the crawl's when it fires inside it.
+    [:error (err (and (string? err) (string/has-prefix? (string "crawling " url " timed out after") err)))] (set timed-out true)
+    [:error err] (error err)
+    _ nil)
+  (when timed-out (array/push notes (string "the crawl's " timeout "s deadline passed; these are the pages read by then")))
+  (when (and (empty? pages) (empty? failed))
+    (array/push notes (string "read no page of " url ": the site refused or robots.txt disallows it")))
+  (def truncated (or timed-out (not (empty? queue))))
+  (def mode-name (case mode :render "render" :smart "smart" "http"))
+  (def automation (when goal {:llm-calls (usage :llm-calls) :total-tokens (usage :total-tokens)}))
+  (def lines @[(string "Crawled " (length pages) " page" (if (= 1 (length pages)) "" "s") " from " url
+                       " (" (case mode :render "rendered" :smart "smart" "http") ")" (if truncated ", truncated" ""))])
+  (eachp [i p] pages
+    (array/push lines (string (inc i) ". " (or (p :title) "(untitled)") " - " (p :final-url) " (" (p :total-chars) " chars)")))
+  (each f failed (array/push lines (string "Failed: " (f :url) " (HTTP " (f :status) ")")))
+  (when automation
+    (array/push lines (string "automate:: " (automation :llm-calls) " model request" (if (= 1 (automation :llm-calls)) "" "s")
+                              " (" (automation :total-tokens) " tokens), billed to the user's web.crawl.ai account")))
+  (each n notes (array/push lines (string "Note: " n)))
+  (def result {:url url :render (not= mode :http) :mode mode-name
+               :pages (tuple/slice (map table/to-struct (map |(put $ :notes (tuple/slice ($ :notes))) pages)))
+               :failed (tuple/slice failed) :truncated truncated :notes (tuple/slice notes)
+               :warc (when (opts :warc) {:path (opts :warc) :records records})
+               :automation automation :text (string/join lines "\n")})
+  [(automate/scrub result (get model :key))
+   {:pages (length pages) :mode mode :warc (truthy? (opts :warc)) :shaped (truthy? (opts :format))
+    :extracted (truthy? (opts :extract)) :session-cookies session-cookies
+    :automate-calls (when goal (usage :llm-calls))
+    :ms (math/round (* 1000 (- (os/clock :monotonic) started)))}])

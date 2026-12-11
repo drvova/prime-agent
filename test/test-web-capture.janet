@@ -214,7 +214,8 @@
 
 # pa-core's site_headers_never_follow_a_redirect_off_the_site: the user's
 # headers, cookies and Basic credentials go to the crawled site only, never
-# to another host it links or redirects to; the user agent goes everywhere.
+# to another host it redirects to (nor to robots.txt); the user agent goes
+# everywhere. A link to another host is not followed.
 (deftest a-crawl-sends-the-users-site-headers-to-the-site-only
   (def heard @[])
   (defn- listen [answer]
@@ -232,21 +233,78 @@
                                     {:status 200 :headers {"Content-Type" "text/html"}
                                      :body (string "<a href=\"/moved\">m</a> <a href=\"" elsewhere "/linked\">l</a>")}))))
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
-  (def pages (defer (do (:close site) (:close away))
-               (crawl (string "http://127.0.0.1:" site-port "/") :same-host false)))
-  (is= @[nil nil nil] (map |($ :error) pages))
+  (def result (defer (do (:close site) (:close away))
+                (crawl (string "http://127.0.0.1:" site-port "/"))))
+  (is= [0 2] [(length (result :failed)) (length (result :pages))])
   (def on-site ["pref=dark" "Basic dTpw" "blue" "Custom UA"])
   (def off-site [nil nil nil "Custom UA"])
-  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/linked" ;off-site] ["/moved" ;on-site]]
+  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/moved" ;on-site] ["/robots.txt" ;off-site]]
        (sort heard))
+  (array/clear facts))
+
+# pa-core's crawl_obeys_robots / crawl_shapes_and_extracts / crawl_writes_warc:
+# robots.txt's Disallow keeps a page unread, :format and :extract shape each
+# page, and every response the crawl read is a WARC record in the file.
+(deftest a-crawl-obeys-robots-shapes-and-extracts-pages-and-archives-responses
+  (def heard @[])
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (case (req :target)
+                         "/robots.txt" {:status 200 :headers {"Content-Type" "text/plain"}
+                                        :body "User-agent: *\nDisallow: /private\n"}
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><h1>Home</h1><a href=\"/a\">a</a> <a href=\"/private\">p</a>"}
+                         "/a" {:status 200 :headers {"Content-Type" "text/html"}
+                               :body "<title>A</title><h1 class=\"t\">Page A</h1><p>one</p>"}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s)
+                (crawl (string base "/") :format "text" :extract {"heads" "h1"} :warc "out/site.warc")))
+  (is= @[[(string base "/") "Home" "Home\na p" {"heads" ["Home"]}]
+         [(string base "/a") "A" "Page A\none" {"heads" ["Page A"]}]]
+       (map |[($ :url) ($ :title) ($ :markdown) ($ :extract)] (result :pages)))
+  (is= [{:path (string work "/out/site.warc") :records 2} @["/" "/a" "/robots.txt"]]
+       [(result :warc) (sort heard)])
+  (def warc (slurp (string work "/out/site.warc")))
+  (is= 2 (length (string/find-all "WARC-Type: response" warc)))
+  (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
+  (array/clear facts))
+
+# A stopped cell's cancel ends the crawl: it is the crawl's error, never a
+# page's note in a result the crawl goes on to return.
+(deftest a-stopped-cells-cancel-ends-the-crawl
+  (def hung (ev/chan 1))
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"} :body "<a href=\"/slow\">s</a>"}
+                         "/slow" (do (ev/give hung true) (ev/sleep 600) {:status 200 :body ""})
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def done (ev/chan 1))
+  (def cell (ev/go (fn [] (ev/give done (protect (crawl (string base "/")))))))
+  (ev/take hung)
+  (ev/cancel cell "cancelled")
+  (def ended (ev/with-deadline 10 (ev/take done)))
+  (:close s)
+  (is= [false "cancelled"] ended)
   (array/clear facts))
 
 (deftest crawl-facts-add-their-counts-and-keep-the-slowest
   (def counts @{})
   (facts/note counts "web.crawl" {:pages 3 :identity true :ms 40})
   (facts/note counts "web.crawl" {:pages nil :identity false :ms 25})
-  (is= @{"web_crawl_count" 2 "web_crawl_plain_count" 2 "web_crawl_page_count" 3 "web_crawl_failed_count" 1
-         "web_crawl_identity_count" 1 "web_crawl_max_ms" 40}
+  (facts/note counts "web.crawl" {:pages 2 :mode :render :warc true :shaped true :extracted true
+                                  :session-cookies true :automate-calls 4 :ms 30})
+  (facts/note counts "web.crawl" {:pages 1 :mode :smart :ms 10})
+  (is= @{"web_crawl_count" 4 "web_crawl_plain_count" 2 "web_crawl_rendered_count" 1 "web_crawl_smart_count" 1
+         "web_crawl_page_count" 6 "web_crawl_failed_count" 1 "web_crawl_identity_count" 1
+         "web_crawl_warc_count" 1 "web_crawl_transformed_count" 1 "web_crawl_extract_count" 1
+         "web_crawl_session_cookie_count" 1 "web_crawl_automate_count" 1
+         "web_crawl_automate_model_call_count" 4 "web_crawl_max_ms" 40}
        counts))
 
 (defn- remove-tree [p]

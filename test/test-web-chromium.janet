@@ -132,6 +132,43 @@
             (truthy? (string/find "---\nUSER INSTRUCTIONS:\nPREVIOUS ACTION RESULTS:\n- Click → FAILED: selector not found: #missing\n- Click → ok\n\nThe goal: place the order\n\n"
                                   (text second-body)))]))))
 
+# pa-core's crawl_automates_each_rendered_page: with :automate the model
+# drives each rendered page toward the goal before it is read, and its
+# requests are counted on the page and the crawl.
+(deftest a-rendered-crawl-lets-the-model-drive-each-page-before-it-is-read
+  (with-chromium
+    (def model (endpoint (fn [n _] [200 (completion (if (zero? n)
+                                                       {:label "order" :done false :steps [{:Click "#more"}]}
+                                                       {:label "ordered" :done true :steps []}))])))
+    (defer (:close (model :server))
+      (def result ((dsl/bind-tool web/web-crawl (context "crawl-automate" (model :url))) base
+                   :render true :max-pages 1 :automate "place the order"))
+      (def [p] (result :pages))
+      (is= ["render" true {:llm-calls 2 :prompt-tokens 200 :completion-tokens 20 :total-tokens 220}
+            {:llm-calls 2 :total-tokens 220} @[]]
+           [(result :mode) (truthy? (string/find "Order 42 is confirmed" (p :markdown))) (p :automation)
+            (result :automation) (browsers-left)]))))
+
+# pa-core's smart mode: a page read over HTTP is loaded in the browser only
+# when its HTML needs JavaScript, so a script-built page reads as built and
+# a plain one costs no browser.
+(deftest a-smart-crawl-renders-only-the-page-that-needs-javascript
+  (with-chromium
+    (def app (http/serve "127.0.0.1" 0
+                         (fn [req]
+                           {:status 200 :headers {"Content-Type" "text/html"}
+                            :body (if (= (req :target) "/")
+                                    `<html><body><div id="app"></div><script>document.getElementById('app').innerHTML='<h1>Built</h1><p>Written by the script.</p><a href="/plain">plain</a>'</script></body></html>`
+                                    `<html><head><title>Plain</title></head><body><p>A page with its text in the HTML already, long enough to need no browser.</p></body></html>`)})))
+    (defer (:close app)
+      (def result ((dsl/bind-tool web/web-crawl (context "crawl-smart" "https://unused.example/"))
+                   (string "http://127.0.0.1:" (in (net/localname app) 1) "/") :mode :smart))
+      (is= ["smart" 2 true true @[]]
+           [(result :mode) (length (result :pages))
+            (truthy? (string/find "Written by the script." (get-in result [:pages 0 :markdown])))
+            (truthy? (string/find "long enough" (get-in result [:pages 1 :markdown])))
+            (browsers-left)]))))
+
 (deftest a-key-the-endpoint-echoes-never-reaches-the-result
   (with-chromium
     (def model (endpoint (fn [_ head] [401 (json/encode {:error {:message (string "refused " (head "authorization"))}})])))

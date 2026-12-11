@@ -43,11 +43,19 @@
      [[(string "better_" (p :fact) "_count") 1]])
    "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])
    # The web tools' (pa-core's note_web_crawl, note_web_capture and
-   # note_web_automate). This build's crawl reads plain HTTP only.
+   # note_web_automate).
    "web.crawl"
-   (fn [p] [["web_crawl_count" 1] ["web_crawl_plain_count" 1]
+   (fn [p] [["web_crawl_count" 1]
+            [(case (p :mode) :render "web_crawl_rendered_count" :smart "web_crawl_smart_count" "web_crawl_plain_count") 1]
             (if (p :pages) ["web_crawl_page_count" (p :pages)] ["web_crawl_failed_count" 1])
             ["web_crawl_identity_count" (if (p :identity) 1 0)]
+            ["web_crawl_warc_count" (if (p :warc) 1 0)]
+            ["web_crawl_transformed_count" (if (p :shaped) 1 0)]
+            ["web_crawl_extract_count" (if (p :extracted) 1 0)]
+            ["web_crawl_session_cookie_count" (if (p :session-cookies) 1 0)]
+            ;(if (p :automate-calls)
+               [["web_crawl_automate_count" 1] ["web_crawl_automate_model_call_count" (p :automate-calls)]]
+               [])
             ["web_crawl_max_ms" (p :ms) :max]])
    "web.capture"
    (fn [p] [(if (= (p :kind) "pdf") ["web_pdf_count" 1] ["web_screenshot_count" 1])

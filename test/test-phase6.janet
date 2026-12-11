@@ -179,7 +179,7 @@
   (def [server base] (site))
   (defer (:close server)
     (def s (web-session {"SERPER_API_KEY" "k" "SERPER_ENDPOINT" (string base "/search")}
-                        @[{:code (string "(map |($ :url) (web-crawl \"" base "/\"))")}
+                        @[{:code (string "(map |($ :url) ((web-crawl \"" base "/\") :pages))")}
                           {:code "(web-search \"janet lang\" :count 3)"}
                           {:text "ok"}]))
     (defer (agent/close-session s)

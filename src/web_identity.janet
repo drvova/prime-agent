@@ -41,9 +41,10 @@
 
 (defn identity
   ```The identity the `web.crawl` settings `crawl` (a dictionary, or nil)
-  give: {:user-agent :headers :cookies :proxies :site-headers :changed},
+  give: {:user-agent :headers :cookies :proxies :site-headers :robots :changed},
   `site-headers` being what a plain request adds (the cookies as Cookie,
-  the Basic credentials as Authorization) and `changed` whether any
+  the Basic credentials as Authorization), `robots` whether a crawl obeys
+  robots.txt (`respectRobotsTxt`, default true) and `changed` whether any
   setting changes what a site sees. Raises naming a setting that is wrong.```
   [crawl]
   (def crawl (or crawl {}))
@@ -71,7 +72,7 @@
                              {"Authorization" (string "Basic " (http/base64 (string (a :username) ":" (a :password))))}
                              {})))
   {:user-agent ua :headers (table/to-struct headers) :cookies cookies :proxies (tuple/slice proxies)
-   :site-headers site-headers
+   :site-headers site-headers :robots (not= false (crawl :respectRobotsTxt))
    :changed (truthy? (or (= false (crawl :respectRobotsTxt)) (crawl :userAgent) (crawl :rotateUserAgent)
                          (not (empty? headers)) cookies (not (empty? proxies)) (crawl :stealth)
                          (crawl :fingerprint) (crawl :auth)))})

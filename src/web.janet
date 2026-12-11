@@ -15,6 +15,7 @@
 (import ./web_capture :as capture)
 (import ./web_browser :as browser)
 (import ./web_automate :as automate)
+(import ./web_crawl :as crawler)
 (import ./web_identity :as identity)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
@@ -351,43 +352,94 @@
   reply)
 
 (def-tool web-crawl
-  ```Read `url` and the pages it links to, breadth first: [{:url :title :text}
-  ...]. :max-pages (default 10, at most 100), :depth (default 2), :same-host
-  (default true) keeps the crawl on the start page's host. The requests
-  carry the user's `web.crawl` identity (user agent, headers, cookies,
-  Basic credentials).```
+  ```Read a site page by page from `url`, breadth first: {:url :render :mode
+  :pages :failed :truncated :notes :warc :automation :text}. Each of :pages
+  is {:url :final-url :status :title :markdown :truncated :total-chars
+  :links :notes}, :failed holds {:url :status} for pages the site answered
+  with an error, :text is the index. It stays on the start page's host
+  (:subdomains true adds the hosts under it) and obeys robots.txt;
+  :max-pages (default 20, at most 200), :max-depth (links from the start
+  page, default 3, at most 25), :max-chars (each page's markdown, default
+  8000) and :timeout (the whole crawl's deadline in seconds, default 60, at
+  most 600: it returns what it read by then) bound it. :render true (or
+  :mode :render) loads every page in a local headless Chrome or Chromium,
+  so script-built pages read as a browser shows them; :mode :smart reads
+  each page over HTTP and loads in the browser only one whose HTML needs
+  JavaScript. :format "text" or "html" shapes each page instead of
+  markdown; :extract {name css-selector-or-list} gives each page :extract,
+  every name's values; :warc path appends every response to a WARC file
+  (relative: under the session's working directory) and :warc in the
+  result is {:path :records}. :automate goal (with :render only) hands each
+  page to the model the user's `web.crawl.ai` names for up to 3 rounds
+  before it is read; each page then carries :automation {:llm-calls
+  :prompt-tokens :completion-tokens :total-tokens} and the result
+  {:llm-calls :total-tokens}: off unless the user turned it on, and billed
+  to their account. :cookies as for `web-read` (rendered pages). The
+  requests carry the user's `web.crawl` identity (user agent; headers,
+  cookies and Basic credentials to the site's hosts only).```
   {:effect :net}
-  [url :string &named max-pages [:maybe :integer] depth [:maybe :integer] same-host [:maybe :boolean]]
+  [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
+   max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
+   format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any]
+  (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
+    (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
+  (def mode (cond (nil? mode) (if render :render :http)
+                  (index-of mode [:http :render :smart]) mode
+                  (error "web-crawl: :mode is :http, :render or :smart")))
+  (when (and (= render false) (not= mode :http)) (error "web-crawl: :render false and :mode disagree"))
+  (each [v name most] [[max-pages ":max-pages" crawler/max-pages] [max-depth ":max-depth" crawler/max-depth]
+                       [max-chars ":max-chars" automate/max-max-chars]]
+    (when (and v (not (<= (if (= name ":max-depth") 0 1) v most)))
+      (errorf "web-crawl: %s must be %d to %d" name (if (= name ":max-depth") 0 1) most)))
+  (when (and timeout (not (pos? timeout))) (error "web-crawl: :timeout must be positive"))
+  (when (and format (not (index-of format crawler/formats)))
+    (errorf "web-crawl: :format is one of %s" (string/join crawler/formats ", ")))
+  (when (and extract (not (dictionary? extract)))
+    (error "web-crawl: :extract is {name css-selector} (or a list of selectors)"))
+  (when automate
+    (when (not= mode :render)
+      (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
+    (when (or (empty? (string/trim automate)) (> (length automate) automate/max-prompt-chars))
+      (errorf "web-crawl: :automate is the goal, 1 to %d chars" automate/max-prompt-chars)))
   (def scope (ctx :scope))
   (def started (os/clock :monotonic))
-  (def id ((crawl-settings ctx false) :identity))
-  (def headers {"User-Agent" (id :user-agent)})
-  (def limit (max 1 (min 100 (or max-pages 10))))
-  (def max-depth (or depth 2))
-  # Adoption telemetry: counts only, never a URL or a page.
-  (defn note [pages]
-    (when-let [fact (ctx :fact)]
-      (fact "web.crawl" {:pages pages :identity (id :changed)
-                         :ms (math/round (* 1000 (- (os/clock :monotonic) started)))})))
-  (def out @[])
-  (try
-    (do
-      (def host ((http/parse-url url) :host))
-      (def site {:host host :headers (id :site-headers)})
-      (def seen @{url true})
-      (def queue @[[url 0]])
-      (while (and (not (empty? queue)) (< (length out) limit))
-        (def [u d] (first queue))
-        (array/remove queue 0)
-        (def p (try (read-page scope u :headers headers :site site) ([err] {:url u :error (string err) :links []})))
-        (array/push out {:url u :title (p :title) :text (string/slice (or (p :text) "") 0 (min (length (or (p :text) "")) 5000))
-                         :error (p :error)})
-        (when (< d max-depth)
-          (each l (p :links)
-            (when (and (not (seen l))
-                       (or (= same-host false) (= ((http/parse-url l) :host) host)))
-              (put seen l true)
-              (array/push queue [l (inc d)]))))))
-    ([err f] (note nil) (propagate err f)))
-  (note (length out))
-  (tuple/slice out))
+  (def fact (or (ctx :fact) (fn [_ _])))
+  (def settings (if automate
+                  (try (crawl-settings ctx true)
+                    ([err f] (fact "web.automate" {:refused true}) (propagate err f)))
+                  (crawl-settings ctx false)))
+  (def id (settings :identity))
+  (when (and (not= mode :http) (not (browser/find-browser scope))) (error browser/no-browser))
+  (def jar (cookie-jar ctx "web-crawl" cookies))
+  (def warc-path (when warc (if (string/has-prefix? "/" warc) warc (string (scope :cwd) "/" warc))))
+  (when warc-path
+    # Writing a file is more than a read: the call policy is asked for it.
+    (def verdict ((or (ctx :policy) (fn [_] true))
+                  {:tool "web-crawl warc" :effect :write :args [url :warc warc]
+                   :call (string/format "(web-crawl %j :warc %j)" url warc)}))
+    (unless (= verdict true) (error (if (string? verdict) verdict (string/format "refused: (web-crawl %j :warc %j)" url warc))))
+    (var at "")
+    (each part (slice (string/split "/" warc-path) 1 -2)
+      (set at (string at "/" part))
+      (unless (os/stat at) (os/mkdir at))))
+  # Adoption telemetry: counts only, never a URL, a pattern or a page.
+  (defn note [o]
+    (fact "web.crawl" (merge {:identity (id :changed) :mode mode :ms (math/round (* 1000 (- (os/clock :monotonic) started)))}
+                             o)))
+  (def [result outcome]
+    (try
+      (crawler/crawl scope url
+                     {:max-pages (or max-pages crawler/default-pages) :max-depth (or max-depth crawler/default-depth)
+                      :subdomains subdomains :max-chars (or max-chars crawler/default-chars)
+                      :timeout (min (or timeout crawler/default-timeout) crawler/max-timeout)
+                      :mode mode :format format :extract extract :warc warc-path :automate automate
+                      :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
+                      :fetch (fn [u site] (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site))
+                      :read (fn [html base]
+                              (def md (wr/html->markdown html |(resolve-url base $)))
+                              (def pg (html->page html))
+                              {:title (md :title) :markdown (md :markdown) :text (pg :text)
+                               :links (filter identity (map |(resolve-url base $) (pg :links)))})})
+      ([err f] (note {:pages nil}) (propagate err f))))
+  (note outcome)
+  result)

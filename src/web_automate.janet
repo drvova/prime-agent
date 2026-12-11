@@ -408,7 +408,7 @@ Rules:
                   {:type "mouseMoved" :x (+ fx (* (- tx fx) (/ i 10))) :y (+ fy (* (- ty fy) (/ i 10))) :button "left" :buttons 1}))
   (mouse page "mouseReleased" tx ty "left" 1))
 
-(defn- bounded
+(defn bounded
   ```(thunk) in a fiber of its own within `secs` seconds: [:value v],
   [:timeout], or [:error err] for what it raised. Its own deadline and
   errors are told apart from a cancellation of the caller (a stopped cell,
