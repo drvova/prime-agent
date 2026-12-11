@@ -320,7 +320,8 @@
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
-  (def held (lease/acquire (opts :dir) (rec :locator) id))
+  # A replacement (session.fork_entry) hands over the lease it kept held.
+  (def held (or (opts :lease) (lease/acquire (opts :dir) (rec :locator) id)))
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
@@ -577,8 +578,11 @@
                                        (checkpoints/record dir (s :scope) (string "after: " label))))))
   result)
 
-(defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
+(defn close
+  ```Close a session's kernel, its MCP servers, and release its lease, unless
+  :keep-lease (a replacement opens the session again under it: open's :lease).```
+  [s &named keep-lease]
   (agent/close-session s)
   (mcp/close (s :mcp))
   (ev/cancel (s :mcp-settle) "session closed")
-  (lease/release (s :lease)))
+  (unless keep-lease (lease/release (s :lease))))

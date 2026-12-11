@@ -190,10 +190,15 @@
     (session/save-new-messages store (entry :session))
     # A point the fork rules refuse is refused before the session closes.
     (navigation/fork-point (find |(= ($ :id) target) (session/transcript-rows store id)) position)
-    (session/close (entry :session))
-    (def r (session/fork-in-place store id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
-                                  target position))
-    (put entry :session (session/open store id (entry :opts)))
+    # The lease stays held from the close to the open, so no other process
+    # takes the session between them; a failed rewrite opens it again as it was.
+    (def held (get-in entry [:session :lease]))
+    (session/close (entry :session) :keep-lease true)
+    (def opts (merge (entry :opts) {:lease held}))
+    (def [ok r] (protect (session/fork-in-place store id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
+                                                target position)))
+    (put entry :session (session/open store id opts))
+    (unless ok (error r))
     {:cancelled false :selectedText (r :selected-text) :archive (r :archive)}))
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))

@@ -199,8 +199,12 @@
     (prompt call rt sid "second")
     (def [u1 a1 u2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
     (throws (call "session.fork_entry" {:id sid :entryId a1 :position "before"}) "Invalid entry ID for forking")
+    (def held (get-in rt [:sessions sid :session :lease]))
     (def r (call "session.fork_entry" {:id sid :entryId u2 :position "before"}))
     (is= [false "second"] [(r :cancelled) (r :selectedText)])
+    # The lease taken at the open is the one held after: never let go between.
+    (is= [(held :token) (held :token)]
+         [(get-in rt [:sessions sid :session :lease :token]) ((json/decode (slurp (string (held :dir) "/owner.json"))) :token)])
     # The session goes on under its id from what came before the prompt, with
     # a fresh kernel; its whole conversation is kept as a saved session.
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id sid})))
