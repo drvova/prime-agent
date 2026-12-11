@@ -54,6 +54,12 @@
   [input]
   (if (= :file (os/stat input :mode)) (string (slurp input)) input))
 
+(def builtin-skills-dir
+  "The built-in skills shipped beside the sources (`src/builtin-skills`, the release's `skills/`)."
+  (let [f (dyn :current-file)
+        abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
+    (string (string/slice abs 0 (- (length abs) (length "/resources.janet"))) "/builtin-skills")))
+
 (defn load
   ```Everything a session reads from disk besides its settings: {:skills
   :diagnostics :prompts :context-files :system-prompt :append-prompt}.
@@ -63,9 +69,9 @@
   else SYSTEM.md / APPEND_SYSTEM.md), :skill-paths and :prompt-paths (added
   first), :no-skills and :no-prompt-templates (nothing discovered: only the
   paths given), :no-context-files, :home, :env (the session's environment,
-  read for a web search key), :bundled (the built-in skills directory;
-  none by default: the repository's `skills/` texts still speak the Scheme
-  kernel's API). A project-scope skill's Janet
+  read for a web search key), :bundled (the built-in skills directory,
+  `builtin-skills-dir` by default; the `enableBuiltinSkills` setting turns
+  them off). A project-scope skill's Janet
   source is never offered: a repository's code does not run in the kernel.```
   [m &named system-prompt append-prompt skill-paths prompt-paths no-skills no-prompt-templates no-context-files home env bundled]
   (def cwd (m :cwd))
@@ -87,7 +93,7 @@
                          (or (and key (not (empty? (string/trim (get (or env {}) key "")))))
                              (and ok (get stored name))))
                        (if (= provider "auto") ["serper" "brave"] [provider]))))))
-  (def resolved (packages/resolve m :home home :bundled bundled :websearch websearch))
+  (def resolved (packages/resolve m :home home :bundled (or bundled builtin-skills-dir) :websearch websearch))
   (def loaded (if (and no-skills (empty? (or skill-paths [])))
                 {:skills @[] :diagnostics @[]}
                 (skills/load-skills :cwd cwd :agent-dir agent-dir :include-defaults false :home home

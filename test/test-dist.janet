@@ -37,6 +37,9 @@
   (def x (rf/tmpdir "dist-x"))
   (rf/run ["tar" "-xzf" archive "-C" x])
   (is= version ((json/decode (slurp (string x "/package.json")) :string) "version"))
+  # The packed skills are the Janet kernel's built-in texts.
+  (is= (sort (os/dir (string rf/root "/src/builtin-skills"))) (sort (os/dir (string x "/skills"))))
+  (is (string/find "```janet" (slurp (string x "/skills/edit/SKILL.md"))))
   (is= "10468181565c56004c867f3a4af96f89a0ef5a63a72f2b5fb12c1f1992a3615c" (rf/sha256-hex (string x "/photon_rs_bg.wasm")))
   # Packaging the same inputs again gives the same bytes.
   (def again (rf/tmpdir "dist-again"))

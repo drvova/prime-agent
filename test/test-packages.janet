@@ -213,8 +213,12 @@ esac
   (is= @["outer" "project"] (map last (slice (r :context-files) -3)))
   (is= "Custom system" (r :system-prompt))
   (is= "Appended" (r :append-prompt))
-  # A repository's skill code is never offered; the user's is.
-  (is= @[["code" :markdown] ["user-code" :janet]] (map |[($ :name) ($ :kind)] (r :skills))))
+  # A repository's skill code is never offered; the user's is. The built-in
+  # skills (src/builtin-skills) load last; websearch only with a search key.
+  (is= @[["code" :markdown] ["user-code" :janet]]
+       (map |[($ :name) ($ :kind)] (filter |(not= "builtin" (string ($ :source))) (r :skills))))
+  (is= (filter |(not= $ "websearch") (sort (os/dir resources/builtin-skills-dir)))
+       (map |($ :name) (filter |(= "builtin" (string ($ :source))) (r :skills)))))
 
 (deftest bundled-skills-load-last-with-websearch-riding-its-credential
   (def d (fresh))

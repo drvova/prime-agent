@@ -16,7 +16,8 @@
 # prime-agent, package.json (the version), install.sh (the maintained
 # installer), the two prime-agent-runtime/ placeholders and the historical
 # theme, export-html and photon assets (scripts/release/native-compat/),
-# skills/ (the payload list the Rust updater validates), LICENSE,
+# skills/ (the payload list the Rust updater validates: the Janet built-in
+# skills), LICENSE,
 # README.md and THIRD-PARTY-NOTICES.txt. Beside them, the port itself:
 # src/ (its sources, loaded by the binary) and build/ (the shims).
 #
@@ -69,9 +70,11 @@ cp "${bin_dir}/prime-agent" "${stage}/prime-agent"
 mkdir -p "${stage}/build"
 for f in tls.so slice.so tty.so fs.so; do cp "${bin_dir}/${f}" "${stage}/build/${f}"; done
 cp -R "${root}/src" "${stage}/src"
-# The built-in skills, without development leftovers (assemble_artifacts.py's
+# The built-in skills (the Janet kernel's texts, src/builtin-skills, which a
+# session reads from its sources), at the root's skills/ the field's payload
+# list names, without development leftovers (assemble_artifacts.py's
 # DEV_ONLY_* rule).
-cp -R "${root}/skills" "${stage}/skills"
+cp -R "${root}/src/builtin-skills" "${stage}/skills"
 find "${stage}/skills" \( -name test -o -name uv.lock -o -name .venv -o -name __pycache__ \
   -o -name .pytest_cache -o -name .ruff_cache -o -name .mypy_cache -o -name .git \
   -o -name .DS_Store -o -name node_modules -o -name '*.pyc' -o -name '*.egg-info' \) -prune \
