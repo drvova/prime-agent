@@ -29,7 +29,7 @@
 (import ./cache-warming :as cache-warming)
 (import ../autonomous :as autonomous)
 (import ./auto_refine :as auto-refine)
-(import ../refinement :as refinement)
+(import ./refine_flight :as refine-flight)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
@@ -266,6 +266,9 @@
   (def adopted (if instructions (do (drop-background s) nil) (adopt-background s)))
   (def cut (if adopted (adopted :cut) (compaction/cut-point msgs (s :compact-keep-tokens))))
   (when (pos? cut)
+    # A refinement's commit waits until the conversation is replaced.
+    (refine-flight/busy s)
+    (defer (refine-flight/idle s)
     ((s :on-event) {:type :compaction :phase :start})
     (def r (or adopted
                (compaction/summarize (session-target s) (slice msgs 0 cut)
@@ -286,7 +289,7 @@
     (deliver-digest s nil)
     (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
-    {:replaced cut :kept (- (length msgs) cut) :summary text}))
+    {:replaced cut :kept (- (length msgs) cut) :summary text})))
 
 (defn- compaction-due? [s]
   (def [tokens window max-output] (context-measure s))
@@ -367,6 +370,8 @@
                    (s :todo-reminder)))
   (when reminder (todos/run-started reminder (s :todos)))
   (defn push-context [text kind] (array/push (s :messages) {:role :user :text text :custom kind}))
+  # A refinement's commit waits until this turn ends.
+  (refine-flight/busy s)
   (try
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
@@ -454,61 +459,14 @@
       # An aborted turn drops the compaction and the refinement it scheduled.
       (put s :pending-compaction nil)
       (put s :pending-refine nil)
+      (refine-flight/idle s)
       (goals/fail (s :goal) (string err))
       (propagate err fib)))
-  # A refinement a cell scheduled runs once the turn has ended; its notice
-  # (or its failure) is the conversation's next row.
-  # A pass runs on the auxiliary model (engine/auxiliary-model); its notice
-  # (or its failure) is the conversation's next row.
-  (var refiner nil)
-  (defn refiner-target []
-    (or refiner (set refiner ((auxiliary/resolve s "refinement" target) :target))))
-  (defn ask [system user max-tokens]
-    # A helper call: the turn the user waits on is admitted first.
-    (def t (providers/stream-turn (refiner-target) {:system system :max-tokens max-tokens :script (s :script)
-                                                    :priority :helper :messages [{:role :user :text user}]}))
-    (cost/record (s :meter) (models/cost ((refiner-target) :model) (get t :usage {})))
-    {:text (get-in t [:message :text] "") :stop (t :stop)})
-  (defn report-pass [ok r]
-    (push-context (if ok
-                    (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
-                    (string "[refinement failed]\n\n" r))
-                  "refinement_notice")
-    ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
-  (when-let [req (s :pending-refine)]
-    (put s :pending-refine nil)
-    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) ((refiner-target) :model) ask
-                                         :instructions (req :instructions) :rollback (req :rollback)
-                                         :note (s :harness-note))))
-    (report-pass ok r))
-  # The automatic review (engine/auto_refine), when its gates arm one.
-  (def now (math/floor (* 1000 (os/clock :realtime))))
-  (when-let [g (and (s :harness-store) (s :auto-refine))
-             trigger (auto-refine/due (s :auto-refine-state) g now)]
-    # The round forks the session's own request when its model serves the
-    # round and the history leaves room for the refiner's prompt and reply
-    # (a reply that ended on a tool call is left out: it has no result).
-    (def history (let [view (request-view s)
-                       tail (last view)]
-                   (if (and tail (= (tail :role) :assistant) (not (empty? (or (tail :calls) []))))
-                     (slice view 0 -2)
-                     view)))
-    (def shared (and (g :shared-prefix)
-                     (deep= (map |(get-in (refiner-target) [:model $]) [:provider :id :api])
-                        (map |(get-in target [:model $]) [:provider :id :api]))
-                     (<= (+ (compaction/estimate-tokens history (s :system)) auto-refine/instructions-reserve-tokens
-                            refinement/max-output-tokens)
-                         (get-in target [:model :context] 0))))
-    (defn ask-shared [system user max-tokens]
-      (def t (providers/stream-turn target {:system (s :system) :system-prefix-len (s :system-prefix-len)
-                                            :thinking (s :thinking-level) :max-tokens max-tokens :script (s :script)
-                                            :messages [;history {:role :user :text (auto-refine/shared-prefix-instructions system user)}]}))
-      (cost/record (s :meter) (models/cost (target :model) (get t :usage {})))
-      {:text (get-in t [:message :text] "") :stop (t :stop)})
-    (def [ok r] (protect (auto-refine/run (s :auto-refine-state) (s :harness-store) (s :messages)
-                                          ((refiner-target) :model) (if shared ask-shared ask) trigger now
-                                          :note (s :harness-note) :forked shared)))
-    (when (or r (not ok)) (report-pass ok r)))
+  (refine-flight/idle s)
+  # A pass a cell scheduled and the automatic review its gates arm start on
+  # tasks of their own and commit at the next idle boundary
+  # (engine/refine_flight): the turn returns now.
+  (refine-flight/start s target (request-view s))
   # The settled turn is the boundary where a background summary may start,
   # and where armed acceptance checks run.
   (start-background s)

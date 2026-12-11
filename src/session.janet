@@ -438,6 +438,10 @@
                    :max-steps (conf :maxSteps) :step-budget (conf :kernelCellStepBudget)
                    :todo-eager (conf :todoEager) :todo-reminders-max (conf :todoRemindersMax)
                    :auto-refine (conf :autoRefine)
+                   # The switch is read live: a pass checks it as it starts and as it commits.
+                   :refinements-enabled |(settings/get-setting (settings/open (opts :dir) :cwd (rec :cwd)
+                                                                              :profile (launch :profile))
+                                                               "harnessRefinements")
                    # A tier the settings name is the session's preference.
                    :service-tier (when (conf :defaultServiceTier) (settings/service-tier {:merged conf}))
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
@@ -502,7 +506,8 @@
   # leaves the evidence revival reads (src/revival.janet).
   (def emit (s :on-event))
   (put s :on-event (fn [e]
-                     (when (= (e :type) :context-usage) (save-new-messages store s))
+                     # A refinement's notice commits between turns: it is saved as it lands.
+                     (when (index-of (e :type) [:context-usage :refinement]) (save-new-messages store s))
                      (emit e)))
   (put s :lease held)
   # A launch's --api-key (provider -> key): held in memory, never stored.
