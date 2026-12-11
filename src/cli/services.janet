@@ -26,12 +26,18 @@
 
 (defn discover
   ```The daemon of agent dir `dir`, or nil when there is no trace of one:
-  {:socketPath :pid :startId :version :uptimeSeconds :status :sessionCount :isDefault}.```
-  [dir]
-  (def port-file (string dir "/daemon.port"))
-  (def owner (lease/live-owner dir (string dir "/daemon")))
+  {:socketPath :pid :startId :version :uptimeSeconds :status :sessionCount
+  :isDefault}. `endpoint` is where its port and token files are (--daemon-socket,
+  daemon/endpoint-files), else the default.```
+  [dir &opt endpoint]
+  (def port-file (first (daemon/endpoint-files dir endpoint)))
+  # The agent dir's daemon lease names the daemon at the default endpoint, or
+  # at a named one only where that endpoint has its files: else a running
+  # daemon of the dir would be reported (and force-killed) for a path it
+  # never served.
+  (def owner (when (or (nil? endpoint) (os/stat port-file)) (lease/live-owner dir (string dir "/daemon"))))
   # A daemon that does not answer its hello within 2 s (wedged, stopped) is unreachable.
-  (def c (when (os/stat port-file) (try (ev/with-deadline 2 (daemon/connect dir)) ([_] nil))))
+  (def c (when (os/stat port-file) (try (ev/with-deadline 2 (daemon/connect dir endpoint)) ([_] nil))))
   (def version (when c (get-in c [:welcome :version])))
   (def sessions (when c (defer ((c :close))
                           (try (length (filter |($ :open) ((c :call) "sessions.list" {}))) ([_] nil)))))
@@ -42,7 +48,7 @@
      :status status :sessionCount sessions :version version
      :uptimeSeconds (when started (div (max 0 (- (* 1000 (os/time)) started)) 1000))
      :lastDeath (keeper/last-death dir)
-     :isDefault true}))
+     :isDefault (nil? endpoint)}))
 
 (defn death-line
   "The line `status` prints for a keeper's death record."
@@ -76,16 +82,15 @@
                                        daemons)))
   (if (some |($ :isDefault) daemons) (string table "\n\n* default background service") table))
 
-(defn- remove-files [dir]
-  (each f ["daemon.port" "daemon.token"]
-    (def p (string dir "/" f))
+(defn- remove-files [dir endpoint]
+  (each p (daemon/endpoint-files dir endpoint)
     (when (os/stat p) (os/rm p))))
 
 (defn- force-kill
   ```Kill daemon `info`'s process: the stop intent first, TERM, then KILL after 2 s, each only while
   its pid still names the lease owner's process. Returns true once it is
   gone (its files then removed).```
-  [dir info]
+  [dir info endpoint]
   (def pid (info :pid))
   (defn gone-within [seconds]
     (def deadline (+ (os/clock :monotonic) seconds))
@@ -95,7 +100,7 @@
   (def gone (or (not (processes/running? pid))
                 (and (processes/signal-process pid (info :startId) "TERM") (gone-within 2))
                 (do (processes/signal-process pid (info :startId) "KILL") (gone-within 2))))
-  (when gone (remove-files dir))
+  (when gone (remove-files dir endpoint))
   gone)
 
 (defn- print-lines [pairs word-ok word-bad]
@@ -106,8 +111,8 @@
 
 (defn status
   "`status` (and `doctor` without --fix): the agent dir's daemon. Returns the exit code."
-  [dir json]
-  (def found (filter truthy? [(discover dir)]))
+  [dir json &named endpoint]
+  (def found (filter truthy? [(discover dir endpoint)]))
   (def death (keeper/last-death dir))
   (cond json (report/print-json found)
         (empty? found) (print "No background services found.")
@@ -117,12 +122,12 @@
 
 (defn doctor-fix
   "`doctor --fix`: remove an orphan port file; the answering daemon is kept. Returns 0."
-  [dir json]
+  [dir json &named endpoint]
   (def pairs @{:ok @[] :bad @[]})
-  (when-let [info (discover dir)]
+  (when-let [info (discover dir endpoint)]
     (def p (info :socketPath))
     (case (info :status)
-      "orphan-file" (do (remove-files dir) (array/push (pairs :ok) [p "removed stale socket file"]))
+      "orphan-file" (do (remove-files dir endpoint) (array/push (pairs :ok) [p "removed stale socket file"]))
       "unreachable" (array/push (pairs :bad) [p "unreachable; use \"prime-agent shutdown --force\" to stop it"])
       "current" (array/push (pairs :bad) [p "default background service"])))
   (if json
@@ -135,8 +140,8 @@
   ```shutdown: stop the agent dir's daemon. Without --force a confirmation is
   needed (and refused off a terminal). Returns the exit code: 1 when
   anything failed.```
-  [dir json force &named interactive]
-  (def info (discover dir))
+  [dir json force &named interactive endpoint]
+  (def info (discover dir endpoint))
   (def pairs @{:ok @[] :bad @[]})
   (defn emit []
     (if json
@@ -158,14 +163,14 @@
   (when info
     (def p (info :socketPath))
     (case (info :status)
-      "orphan-file" (do (remove-files dir) (array/push (pairs :ok) [p "removed stale socket file"]))
+      "orphan-file" (do (remove-files dir endpoint) (array/push (pairs :ok) [p "removed stale socket file"]))
       "unreachable" (cond
                       (not force) (array/push (pairs :bad) [p "did not stop gracefully; retry with --force"])
-                      (force-kill dir info) (array/push (pairs :ok) [p (string "killed unreachable background service (pid " (info :pid) ")")])
+                      (force-kill dir info endpoint) (array/push (pairs :ok) [p (string "killed unreachable background service (pid " (info :pid) ")")])
                       (array/push (pairs :bad) [p (string "could not safely stop daemon (pid " (info :pid) "); it survived SIGKILL")]))
       # Asked to stop, then waited on (at most 15 s) until its process is gone.
       "current" (let [pid (info :pid)
-                      refused (try (let [c (daemon/connect dir)]
+                      refused (try (let [c (daemon/connect dir endpoint)]
                                      (defer ((c :close)) ((c :call) "daemon.shutdown" {}))
                                      nil)
                                 ([err] (string err)))
@@ -177,6 +182,6 @@
                     (array/push (pairs :ok) [p (string "stopped the runtime daemon" (if pid (string " (pid " pid ")") ""))])
                     (not force) (array/push (pairs :bad) [p (if refused (string "shutdown request failed: " refused)
                                                                 "the runtime daemon did not stop; retry with --force")])
-                    (force-kill dir info) (array/push (pairs :ok) [p (string "force-killed the unresponsive runtime daemon (pid " pid ")")])
+                    (force-kill dir info endpoint) (array/push (pairs :ok) [p (string "force-killed the unresponsive runtime daemon (pid " pid ")")])
                     (array/push (pairs :bad) [p (string "could not safely stop daemon (pid " pid "); it survived SIGKILL")])))))
   (emit))

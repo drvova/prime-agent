@@ -36,6 +36,29 @@
         (type-in t "Escape")
         (is (not (string/find "Select model" ((t :wait-gone) "Select model"))))))
 
+    (deftest the-trays-model-and-a-pickers-row-take-clicks
+      (def t (launch "clicks" []))
+      (defn click-on "A plain click on `text`'s first cell in screen `s`." [s text]
+        (def lines (string/split "\n" s))
+        (def row (find-index |(string/find text $) lines))
+        (def col (string/find text (lines row)))
+        (def at (string ";" (inc col) ";" (inc row)))
+        ((t :tmux) "send-keys" "-t" "pa" "-l" (string "\e[<0" at "M\e[<0" at "m")))
+      (defer ((t :stop))
+        (def s0 ((t :wait-for) "> "))
+        # The tray's model id opens the model picker.
+        (click-on s0 (string/trim (tray s0)))
+        ((t :wait-for) "Select model")
+        (type-in t "Escape")
+        ((t :wait-gone) "Select model")
+        # A click on the effort picker's row applies it, unlisted for faux.
+        (type-in t "/effort" "Enter")
+        (def s1 ((t :wait-for) "( ) max"))
+        (is (string/find "Not listed for this model; sent as asked" s1) s1)
+        (click-on s1 "( ) max")
+        (def s2 ((t :wait-for) "thinking level: max"))
+        (is (string/find "faux:max" (tray s2)) s2)))
+
     (deftest the-sessions-picker-renames-resumes-and-deletes
       (def t (launch "sessions" [{:text "first answer"}]))
       (defer ((t :stop))

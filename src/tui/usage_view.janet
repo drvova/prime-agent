@@ -2,24 +2,28 @@
 # `usage_page/format.rs`): per-provider subscription quotas with when each
 # limit resets, over the local spend history. Opening it reads the daemon's
 # `usage` (src/usage_report.janet: the quota cards and the spend history);
-# `r` reads it again past the quota cache; Up/Down scroll; Esc closes.
+# `r` reads it again past the quota cache; Tab switches between the
+# overview and the details view (each card's age, then the spend per model
+# and per day over the last 30 days); Up/Down scroll; Esc closes. A reset
+# reads with its local clock, `resets 14:30 (in 2h 13m)` (the weekday within
+# the coming week, else the date), dropped first when the row is narrow.
 #
 #   Usage  checked 0s ago
 #     Provider quotas
 #     ● Anthropic · max
-#       5-hour  ━━━━━━──────────  37% used  resets in 2h 13m
+#       5-hour  ━━━━━━──────────  37% used  resets 14:30 (in 2h 13m)
 #
 #     Spend · local sessions
 #       Today      $0.42  12.3k tokens  3 calls
 #
-# The overview only: the Rust page's details view (per-model and daily
-# tables), its local reset clock and the request pacing rows are not here.
+# The Rust page's request pacing rows are not here.
 
 (import ./width :as width)
 (import ./keybindings :as kb)
 (import ./screens :as screens)
 
 (kb/define "app.usage.refresh" ["r"] "Usage page: refresh provider quotas and spend")
+(kb/define "app.usage.overview" ["tab"] "Usage page: switch between overview and details")
 
 (def- minute-ms 60000)
 (def- hour-ms 3600000)
@@ -85,26 +89,52 @@
     f (string/format "%.0f / %.0f · %.0f%%" (w :used) (w :limit) (* 100 f))
     (string/format "%.0f used" (w :used))))
 
-(defn- reset-label [now at]
-  (if (> at now)
-    (string "resets in " (countdown (- at now)))
-    (string "reset " (countdown (- now at)) " ago")))
+(def- weekdays ["Sun" "Mon" "Tue" "Wed" "Thu" "Fri" "Sat"])
+(def- months ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"])
+
+(defn local-when
+  ```The local wall-clock time of a reset at `at` (epoch ms) seen at `now`
+  (pa-tui `format.rs`): the clock alone on the same local day, the weekday
+  within the coming week, else the weekday and date.```
+  [now at]
+  (def t (os/date (math/floor (/ at 1000)) true))
+  (def n (os/date (math/floor (/ now 1000)) true))
+  (def clock (string/format "%02d:%02d" (t :hours) (t :minutes)))
+  (cond
+    (= [(t :year) (t :month) (t :month-day)] [(n :year) (n :month) (n :month-day)]) clock
+    (< (math/abs (- at now)) (* 6 day-ms)) (string (weekdays (t :week-day)) " " clock)
+    (string (weekdays (t :week-day)) " " (inc (t :month-day)) " " (months (t :month)) " " clock)))
+
+(defn reset-label
+  ```A reset's label: `resets 14:30 (in 2h 13m)` ahead of it, `reset 14:30
+  (5m ago)` once passed; without `clock`, `resets in 2h 13m`.```
+  [now at &opt clock]
+  (def span (countdown (math/abs (- at now))))
+  (def when (and clock (local-when now at)))
+  (cond
+    (and (> at now) when) (string "resets " when " (in " span ")")
+    (> at now) (string "resets in " span)
+    when (string "reset " when " (" span " ago)")
+    (string "reset " span " ago")))
 
 (defn- pad [s n] (string s (string/repeat " " (max 0 (- n (width/str-width s))))))
 
 (defn- note [w tone text] (width/truncate-line @[[row-indent nil] [text tone]] w))
 
 (defn- card-rows
-  # One quota card: the pressure dot, the name and its account and plan, then
-  # a row per window (label, gauge, amount, reset), or the card's failure.
-  [card w now columns]
+  # One quota card: the pressure dot, the name and its account and plan (in
+  # the details view, how old the card is), then a row per window (label,
+  # gauge, amount, reset), or the card's failure.
+  [card w now columns details]
   (def state (card :state))
   (def windows (get state :windows []))
   (def tone (case (state :kind)
               "failed" :error
               (let [tones (map pressure-tone windows)]
                 (cond (index-of :error tones) :error (index-of :warning tones) :warning :success))))
-  (def meta (filter identity [(card :account) (card :plan) "from provider"]))
+  (def meta (filter identity [(card :account) (card :plan) "from provider"
+                               (when (and details (card :fetchedAtMs))
+                                 (string "fetched " (countdown (- now (card :fetchedAtMs))) " ago"))]))
   @[(width/truncate-line @[[chrome-indent nil] ["● " tone] [(provider-name (card :provider)) :md-bold]
                            [(string separator (string/join meta separator)) :dim]] w)
     ;(cond
@@ -118,10 +148,10 @@
            @[[row-indent nil] [(pad label (columns :label)) :text] [" " nil]
              ;(if bar [[(string/repeat "━" filled) (pressure-tone win)] [(string/repeat "─" (- bar filled)) :dim] [" " nil]] [])
              [(pad (amount win) (columns :amount)) (pressure-tone win)]
-             ;(if-let [at (win :resets-at-ms)] [[(string "  " (reset-label now at)) :dim]] [])]
+             ;(if-let [at (win :resets-at-ms)] [[(string "  " (reset-label now at (columns :clock))) :dim]] [])]
            w)))])
 
-(defn- quota-rows [report w now]
+(defn- quota-rows [report w now details]
   (def cards (get report :providers []))
   (def out @[@[[chrome-indent nil] ["Provider quotas" :accent-bold]]])
   (when (empty? cards)
@@ -129,13 +159,55 @@
   (def windows (mapcat |(get-in $ [:state :windows] []) cards))
   (def label (min max-label (max 0 ;(map |(width/str-width ($ :label)) windows))))
   (def amount-width (max 0 ;(map |(width/str-width (amount $)) windows)))
-  (def reset-width (max 0 ;(map |(if-let [at ($ :resets-at-ms)] (+ 2 (width/str-width (reset-label now at))) 0) windows)))
-  (def base (+ (length row-indent) label 1 amount-width reset-width))
-  (def columns {:label label :amount amount-width
+  (defn reset-width [clock]
+    (max 0 ;(map |(if-let [at ($ :resets-at-ms)] (+ 2 (width/str-width (reset-label now at clock))) 0) windows)))
+  # The reset's clock drops first when the row is too narrow for it.
+  (def clock (< (+ (length row-indent) label 1 amount-width (reset-width true) min-bar) w))
+  (def base (+ (length row-indent) label 1 amount-width (reset-width clock)))
+  (def columns {:label label :amount amount-width :clock clock
                 :bar (when (< (+ base min-bar) w) (max min-bar (min max-bar (- w base 1))))})
   (eachp [i card] cards
     (when (> i 0) (array/push out @[]))
-    (array/concat out (card-rows card w now columns)))
+    (array/concat out (card-rows card w now columns details)))
+  out)
+
+(defn- totals-tokens [t] (+ (t :inputTokens) (t :outputTokens) (t :cacheReadTokens) (t :cacheWriteTokens)))
+
+(defn- spend-table
+  # Rows of [label totals note] in the spend columns: the label, the cost,
+  # the tokens, the calls and the note, each column as wide as its widest.
+  [w rows]
+  (def calls |(string $ " call" (if (= $ 1) "" "s")))
+  (def label-width (min 40 (max 0 ;(map |(width/str-width ($ 0)) rows))))
+  (def cost-width (max 0 ;(map |(length (money (get-in $ [1 :cost]))) rows)))
+  (def token-width (max 0 ;(map |(length (tokens (totals-tokens ($ 1)))) rows)))
+  (seq [[label t extra] :in rows]
+    (width/truncate-line
+      @[[row-indent nil] [(pad (width/clean label) label-width) :dim] ["  " nil]
+        [(string (string/repeat " " (- cost-width (length (money (t :cost))))) (money (t :cost))) (if (zero? (t :requests)) :dim :text)]
+        [(string "  " (string/repeat " " (- token-width (length (tokens (totals-tokens t))))) (tokens (totals-tokens t)) " tokens") :dim]
+        [(string "  " (calls (t :requests))) :dim]
+        ;(if (empty? extra) [] [[(string "  " extra) :dim]])]
+      w)))
+
+(def- mode-names {"pay_as_you_go" "billed" "plan" "plan, not billed" "flat_rate" "flat rate" "free" "free" "unknown" "unpriced"})
+
+(defn- detail-spend-rows
+  # The details view's spend: per model (the last 30 days, with its all-time
+  # cost and its latest call's billing), then per day, newest first.
+  [history w]
+  (def out @[@[[chrome-indent nil] ["Spend by model · last 30 days" :accent-bold]]])
+  (each row (width/wrap-line [[(string "Estimates: cached-token pricing varies; long-context and service tiers are not "
+                                       "modelled; plan percentages lag up to 5 minutes.") :dim]]
+                             (max 1 (- w (length row-indent))))
+    (array/push out @[[row-indent nil] ;row]))
+  (array/concat out (spend-table w (seq [m :in (get history :models [])]
+                                     [(string (m :provider) "/" (m :model)) (m :last30Days)
+                                      (string/join (filter identity [(string "all time " (money (get-in m [:allTime :cost])))
+                                                                     (mode-names (m :mode))])
+                                                   separator)])))
+  (array/push out @[] @[[chrome-indent nil] ["Daily spend · last 30 days" :accent-bold]])
+  (array/concat out (spend-table w (seq [d :in (reverse (get history :daily []))] [(d :date) (d :totals) ""])))
   out)
 
 (defn- spend-rows [history w]
@@ -163,7 +235,25 @@
   (fn [app _]
     (def fetch (fn [refresh] (screens/call app "usage" (if refresh {:refresh true} {}) {:screen "usage"})))
     (fetch false)
-    @{:loading true :data nil :error nil :checked nil :scroll 0
+    @{:loading true :data nil :error nil :checked nil :scroll 0 :details false :overview-scroll 0 :refreshes 0
+      # The run's adoption event (`tui usage page closed`): counts and enums only.
+      :on-close
+      (fn usage-close [self app]
+        (def d (self :data))
+        (def cards (get-in d [:quotas :providers] []))
+        (def failed (count |(= "failed" (get-in $ [:state :kind])) cards))
+        (def split (get-in d [:spend :last30Days :billing] {}))
+        (defn calls [& ks] (sum (map |(get-in split [$ :calls] 0) ks)))
+        (screens/effect app :track "tui usage page closed"
+                        {:provider_count (length cards)
+                         :quotas (cond (nil? d) (if (self :error) "failed" "loading") (empty? cards) "empty"
+                                       (= failed (length cards)) "failed" (pos? failed) "partial" "loaded")
+                         :spend (cond (nil? d) (if (self :error) "failed" "loading")
+                                      (zero? (get-in d [:spend :allTime :requests] 0)) "empty" "loaded")
+                         :details_opened (truthy? (self :details-opened)) :refresh_count (self :refreshes)
+                         :reset_chip_shown_count 0
+                         :billed_call_count (calls :payAsYouGo :unclassified) :plan_call_count (calls :plan :flatRate)
+                         :free_call_count (calls :free :unknown)}))
       :render
       (fn usage-render [self app w h]
         (def now (math/floor (* 1000 (os/time))))
@@ -174,14 +264,16 @@
                       ["loading…" :dim]))
         (def body
           (if-let [d (self :data)]
-            @[;(quota-rows (d :quotas) w now) @[] ;(spend-rows (d :spend) w)]
+            (if (self :details)
+              @[;(quota-rows (d :quotas) w now true) @[] ;(detail-spend-rows (d :spend) w)]
+              @[;(quota-rows (d :quotas) w now false) @[] ;(spend-rows (d :spend) w)])
             @[(note w (if (self :error) :error :dim)
                     (if (self :error) (string "Usage unavailable (" (self :error) ").") "Loading provider quotas…"))]))
         (def room (max 1 (- h 3)))
         (put self :scroll (max 0 (min (self :scroll) (- (length body) room))))
-        @[@[["Usage" :accent-bold] [(string "  " (status 0)) (status 1)]]
+        @[@[["Usage" :accent-bold] ;(if (self :details) [["  details" :accent]] []) [(string "  " (status 0)) (status 1)]]
           ;(array/slice body (self :scroll) (min (length body) (+ (self :scroll) room)))
-          @[["↑↓ scroll · r refresh · Esc close" :dim]]])
+          @[[(string "↑↓ scroll · r refresh · Tab " (if (self :details) "overview" "details") " · Esc close") :dim]]])
       :reply
       (fn usage-reply [self app tag ok r]
         (put self :loading false)
@@ -193,7 +285,13 @@
         (def km (app :keymap))
         (cond
           (kb/bound? km "tui.select.cancel" k) :close
-          (kb/bound? km "app.usage.refresh" k) (do (put self :loading true) (fetch true))
+          (kb/bound? km "app.usage.refresh" k) (do (put self :loading true) (update self :refreshes inc) (fetch true))
+          # The overview keeps its scroll while the details view is open.
+          (kb/bound? km "app.usage.overview" k)
+          (if (self :details)
+            (do (put self :details false) (put self :scroll (self :overview-scroll)))
+            (do (put self :details true) (put self :overview-scroll (self :scroll)) (put self :scroll 0)
+              (put self :details-opened true)))
           (kb/bound? km "tui.select.up" k) (put self :scroll (max 0 (dec (self :scroll))))
           (kb/bound? km "tui.select.down" k) (put self :scroll (inc (self :scroll)))
           nil))}))

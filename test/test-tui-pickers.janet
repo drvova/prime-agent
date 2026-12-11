@@ -14,6 +14,7 @@
 (import ../src/tui/mcp_view :as mcp-view)
 (import ../src/tui/settings_menu :as settings-menu)
 (import ../src/tui/tree_selector :as tree-selector)
+(import ../src/tui/layout :as layout)
 
 (def km (kb/keymap))
 (defn- texts "Each line's text." [lines] (map |(string/join (map first $)) lines))
@@ -137,12 +138,69 @@
 
 (deftest the-effort-command-applies-a-level-or-opens-the-picker
   (is= {:screen "effort" :name "effort"} (commands/parse "/effort"))
-  (is= {:method "session.set_effort" :params {:level "high"} :name "effort"} (commands/parse "/effort HIGH"))
+  (is= {:method "session.set_effort" :params {:level "high" :unlisted true} :name "effort"} (commands/parse "/effort HIGH"))
   (is= {:error "Unknown thinking level 'warm'. Available: off, minimal, low, medium, high, xhigh, max"}
        (commands/parse "/effort warm"))
-  (is= @[{:label "( ) off" :detail "No reasoning" :level "off"} {:label "(•) low" :detail "Light reasoning" :level "low"}]
+  # The model's levels, then the standard levels it does not list.
+  (def unlisted effort-picker/unlisted-description)
+  (is= [{:label "( ) off" :detail "No reasoning" :level "off"} {:label "(•) low" :detail "Light reasoning" :level "low"}
+        {:label "( ) minimal" :detail unlisted :level "minimal" :unlisted true}
+        {:label "( ) medium" :detail unlisted :level "medium" :unlisted true}
+        {:label "( ) high" :detail unlisted :level "high" :unlisted true}
+        {:label "( ) xhigh" :detail unlisted :level "xhigh" :unlisted true}
+        {:label "( ) max" :detail unlisted :level "max" :unlisted true}]
        (effort-picker/items ["off" "low"] "low"))
-  (is= @["(•) off"] (map |($ :label) (effort-picker/items [] "off"))))
+  (is= @["(•) off" "( ) minimal" "( ) low" "( ) medium" "( ) high" "( ) xhigh" "( ) max"]
+       (map |($ :label) (effort-picker/items [] "off")))
+  # Applying one the model does not list counts on `tui toolbar pickers used`.
+  (def a (app/make {:cwd "/" :model "faux" :env {}}))
+  (effort-picker/applied a {:level "max" :unlisted true})
+  (effort-picker/applied a {:level "low"})
+  (is= ["low" @{:unlisted_effort_count 1}] [(get-in a [:status :effort]) (a :toolbar-counts)]))
+
+(deftest a-click-picks-a-pickers-row-and-the-tray-opens-its-pickers
+  (def a (app/make {:cwd "/" :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :thinkingLevel "high" :messages []})
+  (put-in a [:status :effort] "high")
+  (app/take-effects a)
+  (layout/frame a 80 24)
+  (def reg (a :regions))
+  # The tray: "◉ faux:high" at the right edge; the model opens the model picker,
+  # the glyph or the level the effort picker.
+  (defn click [x y] (each m [:press :release] (app/key a {:mouse m :x x :y y :button 0})))
+  (click ((reg :tray-model) 0) (reg :tray-row))
+  (is= "model" ((screens/top a) :name))
+  (screens/close a)
+  (click (dec ((last (reg :tray-effort)) 1)) (reg :tray-row))
+  (is= "effort" ((screens/top a) :name))
+  (is= @{:model_picker_open_count 1 :effort_picker_open_count 1} (a :toolbar-counts))
+  # A click on a picker's row picks it.
+  (def picked @[])
+  (screens/close a)
+  (array/push (a :screens) (put (screens/picker {:title "Pick" :items [{:label "one"} {:label "two"}]
+                                                 :on-pick (fn [app item] (array/push picked (item :label)))})
+                                :name "pick"))
+  (layout/frame a 80 24)
+  (click 4 (+ 2 ((a :regions) :over-top)))
+  (is= [@["two"] nil] [picked (screens/top a)]))
+
+(deftest esc-aborts-a-moves-summary
+  (def a (app/make {:cwd "/" :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :messages []})
+  (app/take-effects a)
+  (put a :summarizing true)
+  (app/key a "escape")
+  (is= @[[:call "session.abort_branch_summary" {} :silent]] (app/take-effects a)))
+
+(deftest a-rewind-is-counted-by-choice-and-by-what-its-files-did
+  (def a @{})
+  (tree-selector/count-rewind a {:restoreFiles true} {:restored 2 :removed ["x"] :conflicts []})
+  (tree-selector/count-rewind a {:restoreFiles true :filesOnly true} nil)
+  (tree-selector/count-rewind a {:restoreFiles true} {:error "git failed"})
+  (tree-selector/count-rewind a {} nil)
+  (is= @{:code_and_conversation_count 2 :code_only_count 1 :conversation_only_count 1 :files_restored_count 3
+         :no_checkpoint_count 1 :failed_count 1}
+       (a :rewind-counts)))
 
 (def summaries
   [{:id "s1" :sessionName "main work" :cwd "/w" :open true :activity "idle" :messageCount 4 :modified "2026-12-09T10:20:00.000Z"}
@@ -248,6 +306,18 @@
   (def [_ row4 v4] (press settings-menu/apply-key m "tab" "down" "down" "enter"))
   (is= ["web-search-provider" "brave"] [(row4 :id) v4])
   (is= :close (press settings-menu/apply-key m "escape")))
+
+(deftest the-theme-list-previews-while-moving-and-esc-restores
+  (def m (settings-menu/make (merge settings-answer {:theme "prime" :availableThemes ["prime" "dark" "light"]})))
+  (press settings-menu/apply-key m "down" "down" "down" "down" "down" "down" "down")
+  (is= nil (settings-menu/apply-key m km "enter"))
+  (is= @[[:preview "dark"] [:preview "light"] [:restore "prime"]]
+       (map |(settings-menu/apply-key m km $) ["down" "down" "escape"]))
+  (settings-menu/apply-key m km "enter")
+  (settings-menu/apply-key m km "down")
+  (is (find |(= $ "    › dark") (texts (settings-menu/render m @{:keymap km} 80 30))))
+  (def [verb row v] (settings-menu/apply-key m km "enter"))
+  (is= [:change "theme" "dark" nil] [verb (row :id) v (m :sub)]))
 
 # A session tree: a chain, a branch at a2 (two user messages), a tool-only
 # assistant message and a model change on the first branch.

@@ -26,7 +26,8 @@
 #
 # The cache hit rate is the share of the prompt read from the cache,
 # read / (fresh + read + written) (pa-tui `cache_hit_percent`); at most
-# eight sub-agent rows show, the rest counted.
+# eight sub-agent rows show, the rest counted (`/context all` lists every
+# agent, pa-tui's EveryAgent scope).
 # `c` compacts now (the /compact command's call; the chat reports it), `r`
 # reads the breakdown again.
 
@@ -52,14 +53,19 @@
 
 (kb/define "app.context.open" ["alt+x"] "Open the context window")
 
-(commands/define "context" {:usage "/context" :doc "what fills the model's context, and compaction"
-                            :to (fn [_ _] {:screen "context"})})
+(commands/define "context" {:usage "/context [all]" :doc "what fills the model's context, and compaction"
+                            :to (fn [args _]
+                                  (case (first args)
+                                    nil {:screen "context"}
+                                    "all" {:screen "context" :arg :every-agent}
+                                    {:error "Usage: /context [all]"}))})
 
 (defn render
   ```The view's lines at `w` columns: `b` is the breakdown (nil while it
   loads), `st` the tray's status ({:model :context {:tokens :window}}),
-  `now-ms` the wall clock (for the last compaction's age).```
-  [b st w now-ms]
+  `now-ms` the wall clock (for the last compaction's age); `every-agent`
+  lists every sub-agent rather than the first `agent-rows`.```
+  [b st w now-ms &opt every-agent]
   (def tokens (or (get b :tokens) (get-in st [:context :tokens])))
   (def window (or (get b :window) (get-in st [:context :window])))
   (def share (when (and tokens window (pos? window)) (/ tokens window)))
@@ -121,7 +127,7 @@
       (def agents (get b :agents []))
       (unless (empty? agents)
         (array/push out @[["  Subagents" :md-bold]])
-        (each a (take agent-rows agents)
+        (each a (if every-agent agents (take agent-rows agents))
           (def tokens (a :contextTokens))
           (def win (a :contextWindow))
           (array/push out (row (string (string/repeat "  " (dec (a :depth))) (width/clean (a :label)))
@@ -132,19 +138,19 @@
                                  tokens (status/token-count tokens)
                                  "—")
                                (string/format "$%.2f  %s" (a :cost) (a :status)))))
-        (when (> (length agents) agent-rows)
-          (note (string (- (length agents) agent-rows) " more sub-agents") :dim)))))
+        (when (and (not every-agent) (> (length agents) agent-rows))
+          (note (string (- (length agents) agent-rows) " more · /context all lists every agent") :dim)))))
   (array/push out @[["c compact now · r refresh · Esc close" :dim]])
   out)
 
 (screens/register "context"
-  (fn [app _]
+  (fn [app scope]
     (screens/call app "session.context_breakdown" {} {:screen "context"})
-    @{:breakdown nil
+    @{:breakdown nil :every-agent (= scope :every-agent)
       :render (fn context-render [self app w h]
                 (def out (if-let [e (self :error)]
                            @[@[["Context" :accent-bold]] @[[(string "✖ " e) :error]] @[["r refresh · Esc close" :dim]]]
-                           (render (self :breakdown) (app :status) w (* 1000 (os/time)))))
+                           (render (self :breakdown) (app :status) w (* 1000 (os/time)) (self :every-agent))))
                 (if (> (length out) h) (array/slice out 0 h) out))
       :reply (fn context-reply [self app tag ok r]
                (if ok (put self :breakdown r) (put self :error (string r))))

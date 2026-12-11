@@ -6,6 +6,7 @@
 (use ./tui_tmux)
 (import ../src/std/json :as json)
 (import ../src/tui/clipboard :as clipboard)
+(import ../src/tui/images :as images)
 
 (def- null (file/open "/dev/null" :w))
 (def- janet-bin (or (dyn *executable*) "janet"))
@@ -47,6 +48,23 @@
         (type-in t "/copy" "Enter")
         (is (string/find "Clipboard request sent" ((t :wait-for) "Clipboard request sent")))
         (is= "copy me please" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))))
+
+    (deftest copy-goes-through-the-machines-clipboard-program
+      (def bin (string tmp "/clip-bin"))
+      (os/mkdir bin)
+      (def out (string tmp "/clip-bin/copied"))
+      # A stand-in xclip: what it reads is what the clipboard took.
+      (spit (string bin "/xclip") (string "#!/bin/sh\ncat > " out "\n"))
+      (os/chmod (string bin "/xclip") 8r755)
+      (def t (launch "clip" [{:text "via the program"}]
+                     :env ["DISPLAY=:9" (string "PATH=" bin ":" (os/getenv "PATH"))]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "hi" "Enter")
+        ((t :wait-for) "— answered")
+        (type-in t "/copy" "Enter")
+        (is (string/find "Copied to clipboard via xclip" ((t :wait-for) "Copied to clipboard")))
+        (is= "via the program" (string (slurp out)))))
 
     (deftest keys-are-listed-rebound-and-overviewed
       (def dir (agent-dir "keys"))
@@ -112,6 +130,20 @@
         (def card (find-index |(string/find "▸ eval" $) (string/split "\n" s1)))
         (send-raw t (string "\e[<0;3;" (inc card) "M\e[<0;3;" (inc card) "m"))
         (is (not (string/find "more lines" ((t :wait-gone) "more lines"))))))
+
+    (deftest a-png-under-tmux-is-drawn-in-half-blocks
+      (def base (string tmp "/halfblock"))
+      (os/mkdir base)
+      (def png (string base "/red.png"))
+      # 128 x 32, opaque red: 16 x 2 cells.
+      (spit png (images/base64-decode "iVBORw0KGgoAAAANSUhEUgAAAIAAAAAgCAYAAADaInAlAAAAaUlEQVR4nO3SMQEAIAzAsIF/z0MGRxMFPXp2Zoes+zuAvwwQZ4A4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNAnAHiDBBngDgDxBkgzgBxBogzQJwB4gwQZ4A4A8QZIM4AcQaIewbdAj5QI2v5AAAAAElFTkSuQmCC"))
+      (def t (launch "halfblock" [{:code (string `(attach-image "` png `")`)} {:text "drawn"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "go" "Enter")
+        (def s ((t :wait-for) "▀▀▀▀"))
+        (is (string/find "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀" s) s)
+        (is (not (string/find "[image image/png" s)) s)))
 
     (deftest a-window-opening-after-a-daemon-death-says-so
       (def dir (agent-dir "death"))

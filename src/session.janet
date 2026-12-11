@@ -153,18 +153,20 @@
   ```Move an open session's leaf to the entry `target-id` by the navigation
   rules; its conversation becomes that branch. With :summarize the branch it
   leaves (back to the common ancestor) is summarized on the session's model
-  (`custom` adds a focus) into a `branch_summary` entry under the new leaf,
+  (`custom` adds a focus, or replaces the summary's instructions with
+  `replace`) into a `branch_summary` entry under the new leaf,
   which becomes the leaf; the call is billed to the session. Returns {:leaf
   :text}, the text handed back to the editor, and :summary when one was
   written.```
-  [store s target-id &named summarize custom]
+  [store s target-id &named summarize custom replace]
   (def rows (transcript-rows store (s :id)))
   (def target (or (find |(= ($ :id) target-id) rows) (errorf "Entry %s not found" target-id)))
   (def point (navigation/navigation-point target))
   (def entries (if summarize (branch-summary/collect rows (s :leaf) target-id) []))
   (if (empty? entries)
     (do (take-up-branch s rows (point :leaf)) point)
-    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :script (s :script))
+    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :replace replace
+                                       :script (s :script))
           model (models/find-model (s :model-id))
           usage (get r :usage {})
           spend (models/cost model usage)
@@ -202,15 +204,28 @@
 
 (defn delete
   ```Delete saved session `id` of agent dir `dir`: its record and its
-  transcript. Raises while another process holds its lease (the daemon
-  closes a session it holds first).```
+  transcript. A file still at its locator (a JSONL session the store
+  imported and left in place, which would otherwise be read again) goes
+  too, as pa-core's stores remove it: a link alone, else to the user's
+  trash by the `trash` program when there is one, else unlinked. Raises
+  while another process holds its lease (the daemon closes a session it
+  holds first). Returns how the file went: :trash, :unlink, or nil (none).```
   [store dir id]
   (def rec (or (record store id) (errorf "no saved session %s" id)))
   (lease/release (lease/acquire dir (rec :locator) id))
   (log/delete-key store (string "session/" id))
   (log/drop-stream store (string "jsonl/" id))
   (when-let [c (store :catalog)] (put (c :folds) id nil))
-  id)
+  (def path (rec :locator))
+  (cond
+    (nil? (os/lstat path)) nil
+    (= :link (os/lstat path :mode)) (do (os/rm path) :unlink)
+    (let [null (os/open "/dev/null" :rw)
+          [ok code] (protect (os/proc-wait (os/spawn ["trash" "--" path] :p {:in null :out null :err null})))]
+      (:close null)
+      (and ok (or (zero? code) (nil? (os/lstat path)))))
+    :trash
+    (do (os/rm path) :unlink)))
 
 (defn fork-transcript
   ```A new session `new-id` holding the branch of session `id` up to a fork
@@ -345,7 +360,8 @@
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
-  (def held (lease/acquire (opts :dir) (rec :locator) id))
+  # A replacement (session.fork_entry) hands over the lease it kept held.
+  (def held (or (opts :lease) (lease/acquire (opts :dir) (rec :locator) id)))
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
@@ -612,8 +628,11 @@
                                        (checkpoints/record dir (s :scope) (string "after: " label))))))
   result)
 
-(defn close "Close a session's kernel, its MCP servers, and release its lease." [s]
+(defn close
+  ```Close a session's kernel, its MCP servers, and release its lease, unless
+  :keep-lease (a replacement opens the session again under it: open's :lease).```
+  [s &named keep-lease]
   (agent/close-session s)
   (mcp/close (s :mcp))
   (ev/cancel (s :mcp-settle) "session closed")
-  (lease/release (s :lease)))
+  (unless keep-lease (lease/release (s :lease))))

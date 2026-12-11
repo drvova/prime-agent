@@ -371,7 +371,14 @@
   (is= {:code 2 :out "" :err "Usage: prime-agent logout <provider>\n"} (run-cli ["logout"] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent login <provider> [--device]\n"} (run-cli ["login" "--device"] dir))
   (is= {:code 1 :out "" :err (string "Error: could not sign in to mistral: " dir "/models.json could not be read\n")}
-       (run-cli ["login" "mistral"] dir)))
+       (run-cli ["login" "mistral"] dir {"PI_OFFLINE" ""}))
+  # The descriptor sign-in is reported, counts and enums only.
+  (def tracked (seq [line :in (string/split "\n" (slurp (string dir "/telemetry.jsonl")))
+                     :when (not (empty? line))
+                     :let [e (json/decode line)] :when (= "agent provider oauth login" (e :name))]
+                 (e :properties)))
+  (is= [1 @["cli" "none" "failed"]]
+       [(length tracked) (map |(get-in tracked [0 $]) [:surface :flow :outcome])]))
 
 (deftest an-interactive-sign-in-ends-at-the-end-of-its-input
   # The Copilot sign-in first prompts for an Enterprise domain; standard
@@ -651,6 +658,9 @@
   (defer (os/proc-close holder)
     (wait-for |(os/stat ready) "the lease holder")
     (def pid (holder :pid))
+    # An endpoint with no files of its own is no trace of the dir's daemon: it is left running.
+    (is= {:code 0 :out "No background services found.\n" :err ""}
+         (run-cli ["shutdown" "--force" "--daemon-socket" (string dir "/elsewhere")] dir))
     (is= {:code 0 :out (string "stopped " dir "/daemon.port: killed unreachable background service (pid " pid ")\n") :err ""}
          (run-cli ["shutdown" "--force"] dir))
     (os/proc-wait holder)

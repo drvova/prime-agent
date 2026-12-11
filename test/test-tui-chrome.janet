@@ -137,6 +137,35 @@
   (is= [:terminal "\e]52;c;dGhlIGFuc3dlcg==\a"] (find |(= :terminal (first $)) (app/take-effects a)))
   (is= clipboard/requested-text ((last (get-in a [:chat :entries])) :text)))
 
+(deftest a-copy-goes-to-the-machines-clipboard-program-first
+  (def xs [["xclip" "-selection" "clipboard"] ["xsel" "--clipboard" "--input"]])
+  (is= [[] [["pbcopy"]] [["wl-copy"] ;xs] [["termux-clipboard-set"]] xs [] xs]
+       (freeze (map |(clipboard/helpers ;$)
+            [["t" {} :linux] ["t" {} :macos] ["t" {"WAYLAND_DISPLAY" "w" "DISPLAY" ":0"} :linux]
+             ["t" {"TERMUX_VERSION" "1"} :linux] ["t" {"DISPLAY" ":0"} :linux]
+             # A remote session's machine is not the user's: OSC 52 carries what fits.
+             ["t" {"DISPLAY" ":0" "SSH_CONNECTION" "x"} :linux]
+             [(string/repeat "a" 75001) {"DISPLAY" ":0" "SSH_CONNECTION" "x"} :linux]])))
+  # A program that takes the text confirms the copy; one that fails, or cannot start, does not.
+  (def out (string tmp "/copied"))
+  (def ok-prog (string tmp "/take.sh"))
+  (spit ok-prog (string "#!/bin/sh\ncat > " out "\n"))
+  (os/chmod ok-prog 8r755)
+  (is= [true false false] [(clipboard/pipe-to [ok-prog] "copied text") (clipboard/pipe-to ["false"] "x")
+                           (clipboard/pipe-to [(string tmp "/missing")] "x")])
+  (is= "copied text" (string (slurp out)))
+  # One that hangs is killed at its deadline and reaped: the copy goes on (it raised).
+  (is= false (clipboard/pipe-to ["/bin/sh" "-c" "exec /bin/sleep 30"] "x" :timeout 0.2))
+  (def a (attached {:env {"DISPLAY" ":0"}}))
+  (app/event a {:type "text" :delta "the answer"})
+  (press a "/" "c" "o" "p" "y" " " "enter")
+  (is= [:clipboard "the answer" xs] (find |(= :clipboard (first $)) (app/take-effects a)))
+  (clipboard/done a "the answer" "xclip")
+  (is= "Copied to clipboard via xclip" ((last (get-in a [:chat :entries])) :text))
+  # No program took it: the OSC 52 request.
+  (clipboard/done a "the answer" nil)
+  (is= [:terminal "\e]52;c;dGhlIGFuc3dlcg==\a"] (find |(= :terminal (first $)) (app/take-effects a))))
+
 (deftest the-agent-stopping-signals-an-unfocused-terminal-per-the-setting
   (is= @[nil nil nil nil
          "\a" "\a" nil nil
@@ -203,10 +232,12 @@
 (def png (clipboard/base64 (string "\x89PNG\r\n\x1a\n" (be32 13) "IHDR" (be32 160) (be32 64) "\x08\x06\0\0\0" "rest")))
 
 (deftest images-draw-with-the-terminals-protocol-or-as-a-placeholder
-  (is= @[:kitty :kitty :iterm2 nil nil :iterm2]
+  (is= @[:kitty :kitty :iterm2 :half-block :half-block :iterm2 :sixel :sixel :half-block :kitty :half-block]
        (map images/protocol [{"KITTY_WINDOW_ID" "1"} {"TERM" "xterm-ghostty"} {"LC_TERMINAL" "iTerm2"}
                              {"KITTY_WINDOW_ID" "1" "TMUX" "/tmp/t,1,0"} {}
-                             {"TMUX" "x" "PRIME_AGENT_IMAGE_PROTOCOL" "iterm2"}]))
+                             {"TMUX" "x" "PRIME_AGENT_IMAGE_PROTOCOL" "iterm2"}
+                             {"TERM" "foot"} {"WT_SESSION" "1"} {"PRIME_AGENT_IMAGE_PROTOCOL" "none"}
+                             {"TERM_PROGRAM" "WarpTerminal"} {"TERM_PROGRAM" "WarpTerminal" "WSL_DISTRO_NAME" "u"}]))
   (is= [160 64] (images/dimensions png))
   (is= [3 5] (images/dimensions (clipboard/base64 "GIF89a\x03\0\x05\0rest")))
   (is= [640 480] (images/dimensions (clipboard/base64 (string "\xFF\xD8\xFF\xE0\0\x04ab\xFF\xC0\0\x11\x08"
@@ -216,6 +247,8 @@
   (is= [3 16] (images/cells 100 1000 40))
   (def img @{:mimeType "image/png" :data png})
   (is= [@[["[image image/png 160×64]" :dim]]] (images/lines img 80 nil))
+  (is= [@[["[image image/gif 3×5]" :dim]]]
+       (images/lines @{:mimeType "image/gif" :data (clipboard/base64 "GIF89a\x03\0\x05\0rest")} 80 :half-block))
   (is= [@[["[image image/jpeg]" :dim]]] (images/lines @{:mimeType "image/jpeg" :data ""} 80 :kitty))
   (is= [@[["[image image/png 1024×768]" :dim]]]
        (images/lines @{:mimeType "image/png" :data "" :widthPx 1024 :heightPx 768} 80 :kitty))
@@ -250,4 +283,5 @@
   (is (string/find "[image image/png 160×64]" (screen/text scr)) (screen/text scr))
   (is= @[] (b :placements)))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

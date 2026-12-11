@@ -13,6 +13,7 @@
 (import ../auth :as auth)
 (import ../types :as types)
 (import ../ai/descriptor_oauth :as descriptor)
+(import ../telemetry :as tm)
 
 (defn- open-in-browser
   # Fire-and-forget like the Rust opener: the URL is printed beside it, so a
@@ -20,8 +21,9 @@
   # user (a display), so a headless host starts no opener at all.
   [url env]
   (when (and (not= :windows (os/which)) (descriptor/can-open-browser? env))
-    (def null (file/open "/dev/null" :rw))
+    (def null (os/open "/dev/null" :rw))
     (def [ok proc] (protect (os/spawn ["xdg-open" url] :p {:in null :out null :err null})))
+    (:close null)
     (when ok (ev/spawn (os/proc-wait proc)))))
 
 (defn- terminal-ui
@@ -55,6 +57,10 @@
            :on-progress (fn [text] (print text) (flush))
            :manual paste
            :prompt (fn [message] (print message) (flush) (when paste (ev/take paste)))})
+  # A descriptor's sign-in is reported (`agent provider oauth login`), after
+  # its outcome is printed: the event never delays it.
+  (var attempt nil)
+  (def started (os/clock :monotonic))
   (def [ok err]
     (cond
       # A models.json descriptor names the provider's sign-in before the
@@ -63,17 +69,26 @@
       (protect (auth/login-anthropic path ui :env env))
       (and (auth/subscription-logins provider) (not (index-of provider (descriptor/oauth-providers dir))))
       (protect (auth/login-subscription path provider ui :env env))
-      (match ((descriptor/sign-in dir provider (if (= 2 (length args)) :device-code :auto) (terminal-ui env)
-                                  :scope (types/make-scope :cwd (os/cwd) :env env)
-                                  :resolve-config-value auth/resolve-config-value
-                                  :store |(auth/set-credential path provider $))
+      (match ((set attempt (descriptor/sign-in dir provider (if (= 2 (length args)) :device-code :auto) (terminal-ui env)
+                                                :scope (types/make-scope :cwd (os/cwd) :env env)
+                                                :resolve-config-value auth/resolve-config-value
+                                                :store |(auth/set-credential path provider $)))
                :result)
         :ok [true nil]
         :cancelled [false "the sign-in was cancelled"]
         [:failed reason] [false reason])))
   (if ok
-    (do (print "Signed in to " provider ". Credentials saved to " path) 0)
-    (do (eprint "Error: could not sign in to " provider ": " err) 1)))
+    (print "Signed in to " provider ". Credentials saved to " path)
+    (eprint "Error: could not sign in to " provider ": " err))
+  (when attempt
+    (def client (tm/build-client dir env "cli" :cwd (os/cwd)))
+    (tm/track client "agent provider oauth login"
+              {:surface "cli"
+               :flow (case (attempt :method) :browser "browser" :device-code "device_code" "none")
+               :outcome (match (attempt :result) :ok "completed" :cancelled "canceled" _ "failed")
+               :duration_ms (math/floor (* 1000 (- (os/clock :monotonic) started)))})
+    (tm/shutdown client))
+  (if ok 0 1))
 
 (defn logout
   "Run `logout <args>` for agent dir `dir`. Returns the exit code."

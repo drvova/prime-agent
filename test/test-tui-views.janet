@@ -315,6 +315,19 @@
                                             :edits {:enabled false} :compaction {:count 0}} {} 60 0)) 9))
         (context-view/ago 45999) (context-view/ago (* 1000 (+ 7200 780))) (context-view/ago (* 1000 (+ 273600 3540)))]))
 
+(deftest context-all-lists-every-sub-agent
+  (def b {:categories {:system 1 :user 0 :assistant 0 :results 0} :messages 0 :edits {:enabled false}
+          :agents (seq [i :range [0 10]] {:label (string "a" i) :depth 1 :status "done" :cost 0})})
+  (defn agent-rows [lines] (filter |(string/has-prefix? "a" $) (map string/trim (texts lines))))
+  (is= [8 "2 more · /context all lists every agent" 10]
+       [(length (agent-rows (context-view/render b {} 60 0)))
+        (string/trim ((texts (context-view/render b {} 60 0)) 17))
+        (length (agent-rows (context-view/render b {} 60 0 true)))])
+  (def a (attached))
+  (press a ;(map string/from-bytes "/context all") "enter")
+  (is= [true [:call "session.context_breakdown" {} {:screen "context"}]]
+       [((screens/top a) :every-agent) (last (app/take-effects a))]))
+
 (deftest the-bash-view-lists-tails-and-stops-jobs-and-shells
   (def a (attached))
   (press a ;(map string/from-bytes "/bash") "enter")
@@ -374,6 +387,39 @@
   (app/take-effects a)
   (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail "stale"})
   (is= "  …" ((shown a 70 9) 2)))
+
+(deftest a-question-mark-query-searches-the-conversations
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (app/reply a {:screen "agents" :what :roster} true [{:id "s1" :root "s1" :status "active"}])
+  (app/reply a {:screen "agents" :what :saved} true
+             {:sessions [{:id "s2" :cwd tmp :sessionName "notes"} {:id "s3" :cwd tmp :sessionName "parser work"}]})
+  # A plain query matches the names only and asks nothing.
+  (press a "p" "a" "r")
+  (is= @[] (app/take-effects a))
+  (press a "backspace" "backspace" "backspace" "?" "p" "a" "r" "s")
+  # Each edit of a `?` query asks again; only the newest answer lands.
+  (is= [:call "sessions.search_text" {:text "pars"} {:screen "agents" :what :content :generation 11}]
+       (last (app/take-effects a)))
+  (app/reply a {:screen "agents" :what :content :generation 10} true {:hits [{:id "s2" :count 9}]})
+  (is= @["parser work"] (map |($ :title) (filter |(= ($ :kind) :saved) (agents-view/rows (screens/top a) a))))
+  (app/reply a {:screen "agents" :what :content :generation 11} true {:hits [{:id "s2" :count 2}]})
+  (is= @["notes" "parser work"] (map |($ :title) (filter |(= ($ :kind) :saved) (agents-view/rows (screens/top a) a))))
+  (is (string/find "2 matches" (string/join (shown a 70 12) "\n")))
+  (is= 1 (get-in a [:counters :tui_agents_action_count])))
+
+(deftest ctrl-n-in-the-agents-view-starts-a-session-and-follows-it
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (press a "ctrl+n")
+  (def [kind method params tag] (last (app/take-effects a)))
+  (is= [:call "session.create" tmp "faux" true]
+       [kind method (params :cwd) (params :model) (truthy? (peg/match (peg/compile ~(* "session_" (16 (range "09" "af")) -1)) (params :id)))])
+  ((tag :on-reply) a true {:id (params :id)})
+  (is= [[:switch (params :id)] (string "started " (params :id))]
+       [(last (app/take-effects a)) ((screens/named a "agents") :message)]))
 
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))
@@ -475,24 +521,32 @@
   (def a (attached))
   (press a "/" "u" "s" "a" "g" "e" "enter")
   (is= [:call "usage" {} {:screen "usage"}] (last (app/take-effects a)))
-  (is= @["Usage  loading…" "    Loading provider quotas…" "↑↓ scroll · r refresh · Esc close"] (shown a 70 12))
+  (is= @["Usage  loading…" "    Loading provider quotas…" "↑↓ scroll · r refresh · Tab details · Esc close"] (shown a 70 12))
   (def now (math/floor (* 1000 (os/time))))
-  (defn totals [cost tokens requests]
-    {:inputTokens tokens :outputTokens 0 :cacheReadTokens 0 :cacheWriteTokens 0 :cost cost :requests requests})
+  (defn totals [cost tokens requests &opt billing]
+    {:inputTokens tokens :outputTokens 0 :cacheReadTokens 0 :cacheWriteTokens 0 :cost cost :requests requests
+     :billing (or billing {})})
+  (def reset-at (+ now (* 2 3600000) (* 13 60000) 30000))
   (app/reply a {:screen "usage"} true
              {:quotas {:providers [{:provider "anthropic" :plan "max" :source "provider" :fetchedAtMs now
                                     :state {:kind "windows"
                                             :windows [{:label "5-hour" :used 37 :limit 100 :unit "percent"
-                                                       :resets-at-ms (+ now (* 2 3600000) (* 13 60000) 30000)}
+                                                       :resets-at-ms reset-at}
                                                       {:label "Weekly" :used 95 :limit 100 :unit "percent"}]}}
                                    {:provider "github-copilot" :source "provider" :fetchedAtMs now
                                     :state {:kind "failed" :error "the usage endpoint did not answer in time"}}]}
               :spend {:today (totals 0.42 12300 3) :last7Days (totals 1234.4 950 1)
-                      :last30Days (totals 0.001 4500000 2) :allTime (totals 1234.92 4513250 6)}})
+                      :last30Days (totals 0.001 4500000 2 {:plan {:calls 2 :cost 0.001}}) :allTime (totals 1234.92 4513250 6)
+                      :models [{:provider "anthropic" :model "claude-sonnet-5-5" :mode "plan"
+                                :last30Days (totals 0.001 4500000 2) :allTime (totals 1.5 4500000 4)}]
+                      :daily [{:date "2026-12-10" :totals (totals 0 0 0)} {:date "2026-12-11" :totals (totals 0.001 4500000 2)}]}})
+  # The reset reads with its local clock.
+  (def clock (usage-view/local-when now reset-at))
+  (is (peg/match ~(* (any (* (some (range "AZ" "az" "09")) " ")) (2 (range "09")) ":" (2 (range "09")) -1) clock))
   (is= @["Usage  checked 0s ago"
          "  Provider quotas"
          "  ● Anthropic · max · from provider"
-         (string "    5-hour " (string/repeat "━" 9) (string/repeat "─" 15) " 37% used  resets in 2h 13m")
+         (string "    5-hour " (string/repeat "━" 9) (string/repeat "─" 15) " 37% used  resets " clock " (in 2h 13m)")
          (string "    Weekly " (string/repeat "━" 23) "─" " 95% used")
          ""
          "  ● GitHub Copilot · from provider"
@@ -503,15 +557,35 @@
          "    7 days    $1,234    950 tokens  1 call"
          "    30 days   <$0.01   4.5M tokens  2 calls"
          "    All time  $1,235   4.5M tokens  6 calls"
-         "↑↓ scroll · r refresh · Esc close"]
+         "↑↓ scroll · r refresh · Tab details · Esc close"]
        (shown a 70 20))
+  # Tab: the details view, each card's age, then the spend per model and per day.
+  (press a "tab")
+  (is= @["Usage  details  checked 0s ago" "  Provider quotas" "  ● Anthropic · max · from provider · fetched 0s ago"]
+       (array/slice (shown a 100 30) 0 3 ))
+  (is= @["  Spend by model · last 30 days"
+         "    Estimates: cached-token pricing varies; long-context and service tiers are not modelled; plan"
+         "    percentages lag up to 5 minutes."
+         "    anthropic/claude-sonnet-5-5  <$0.01  4.5M tokens  2 calls  all time $1.50 · plan, not billed"
+         ""
+         "  Daily spend · last 30 days"
+         "    2026-12-11  <$0.01  4.5M tokens  2 calls"
+         "    2026-12-10   $0.00     0 tokens  0 calls"]
+       (array/slice (shown a 100 30) 9 17))
+  (press a "tab")
+  (is= "Usage  checked 0s ago" ((shown a 70 20) 0))
   (press a "r")
   (is= @[[:call "usage" {:refresh true} {:screen "usage"}]] (app/take-effects a))
   (is= "Usage  refreshing…" ((shown a 70 20) 0))
   (app/reply a {:screen "usage"} false "daemon gone")
   (is= "Usage  refresh failed: daemon gone" ((shown a 70 20) 0))
+  (app/take-effects a)
   (press a "escape")
-  (is= nil (screens/top a)))
+  (is= nil (screens/top a))
+  (is= [:track "tui usage page closed"
+        {:provider_count 2 :quotas "partial" :spend "loaded" :details_opened true :refresh_count 1
+         :reset_chip_shown_count 0 :billed_call_count 0 :plan_call_count 2 :free_call_count 0}]
+       (last (app/take-effects a))))
 
 (deftest the-usage-page-formats-like-pa-tui
   (is= @["45s" "13m" "2h" "2h 13m" "3d" "3d 4h"]

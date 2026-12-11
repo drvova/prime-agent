@@ -1500,29 +1500,104 @@ Remains (W10): an announced stop (`system/closing`, a deliberate
 shutdown or an update) still leaves the window at once, where pa-tui waits
 up to 60 s for the successor; a session revived by the restarted daemon has
 no faux script (W9: the script is not kept), so the reconnect test sends a
-`!` command rather than a prompt; the `@` index reads no `.gitignore` and
-lists no image attachments; the first-run login flow, the half-block and sixel image
-fallbacks, the terminal's pixel cell size, click targets inside a picker, a
-clipboard helper program beside OSC 52, and the keybinding ids of screens not
-yet ported. Pickers: a forked session of a faux launch has no script (the
-daemon's `session.fork` passes none); `session.abort_branch_summary` (a
-summary runs to its end once asked for) and a navigation's `label` and
-`replaceInstructions`; unlisted effort levels; picking an account in the
-model picker (Janet sessions have no credential pin, so the accounts are
-listed in the details view only); recent models recorded only by a cycle
-or a default; delete moves nothing to a trash; the rewind and summary
-choices are counted on `tui exit` but `tui rewinds used` and `tui toolbar
-pickers used` are not sent; settings rows beyond those the daemon reads
-(the theme row lists the themes without a live preview while moving).
-Views: the agents view's `?` content search, Ctrl+N new session and the
-program column; `/context all`; the checkpoint index notes a turn's first
-entry by its position, so a compaction inside the turn leaves that entry
-unnoted (its leaf still is). `session.fork_entry` closes the session
-before it rewrites the transcript, so a write that fails there leaves the
-runtime entry holding a closed session (Rust holds the new transcript's
-lease before it lets the old one go).
-The selection keeps no selection inside screens and does not scroll the chat
-while dragging past its edge.
+`!` command rather than a prompt; the keybinding ids of screens not yet
+ported. Pickers: recent models recorded only by a cycle or a default;
+settings rows beyond those the daemon reads. Views: the checkpoint index
+notes a turn's first entry by its position, so a compaction inside the
+turn leaves that entry unnoted (its leaf still is).
+
+Done, the TUI and CLI remainders (branch `port/r8-ui`):
+- Images: `src/std/inflate.janet` (DEFLATE and zlib, bounded output) and
+  `src/std/png.janet` (every colour type and depth, PLTE, tRNS, Adam7;
+  16384 px a side, 64 MiB decoded at most) decode a PNG in Janet;
+  `src/tui/raster.janet` resamples it (alpha-weighted box filter) to
+  half-block cells (`▀`/`▄`, 24-bit or the 256-colour cube) or to sixel
+  (exact palette up to 256 colours, else median cut with Floyd–Steinberg;
+  output byte-identical to pa-tui's encoder on the shared cases).
+  `images/protocol` picks kitty, iTerm2, sixel or half-block as pa-tui's
+  `select_protocol` (tmux, screen and zellij half-block;
+  `PRIME_AGENT_IMAGE_PROTOCOL` overrides); the terminal's pixel cell size
+  comes from `TIOCGWINSZ` (`csrc/tty.c` `cell-pixels`) or a `CSI 16 t`
+  reply, and sixel without one falls back to half-block. Decoding runs on
+  `ev/thread` after the paint that wants it; a PNG that does not decode
+  keeps its placeholder.
+- Clipboard: a copy goes to the machine's clipboard program first
+  (`pbcopy`, `termux-clipboard-set`, `wl-copy`, `xclip`, `xsel`; none over
+  SSH when OSC 52 can carry it), off the paint path with a 5 s bound, and
+  falls back to OSC 52 (`src/tui/clipboard.janet`).
+- Click targets: a picker's rows take clicks (`screens` `:click`), and the
+  tray's model and thinking level open their pickers (counted for `tui
+  toolbar pickers used`, sent at exit beside `tui rewinds used`, which
+  counts the tree's rewind choices).
+- Effort: the picker and `/effort` offer the standard levels a model does
+  not list ("Not listed for this model; sent as asked"); the daemon's
+  `session.set_effort {unlisted: true}` applies one and lists it in
+  `availableThinkingLevels` until a rebuild.
+- Tree moves: `session.navigate_tree` takes `label` (on the summary entry,
+  else the target) and `replaceInstructions` (the custom instructions
+  replace the summary prompt); `session.abort_branch_summary` cancels a
+  running summary (the move answers `{cancelled, aborted}` and moves
+  nothing); Esc in the TUI aborts it ("Branch summarization cancelled").
+- `session.fork_entry` keeps the session's lease held from the close to
+  the reopen (`session/close :keep-lease`, `session/open` `:lease`), and a
+  rewrite that fails opens the session again as it was.
+- The `@` index leaves out what `.gitignore`, `.ignore` and `.fdignore`
+  ignore, in each directory and in the repository's directories above the
+  folder.
+- `/context all` lists every sub-agent (the window lists eight and counts
+  the rest, "N more · /context all lists every agent").
+- Agents view: a `?` query also searches the conversations (the daemon's
+  `sessions.search_text`, `[{:id :count}]`; the newest query's answer
+  lands, a row found there shows `N matches`, counted once as
+  `tui_agents_action_count`); Ctrl+N starts a session in the window's
+  folder on its model and follows it.
+- Settings: Enter on the theme row opens the theme list, where moving
+  previews each theme live, Enter keeps it and Esc restores.
+- Delete: `session.delete` removes a session file left at its locator (an
+  imported JSONL) as pa-core's stores do: a link alone, else to the trash
+  by the `trash` program, else unlinked (`{trash}` in the answer; the
+  agents view says "moved to the trash").
+- `/usage`: Tab opens the details view (each card's age, the spend per
+  model over 30 days with its all-time cost and billing, the spend per
+  day); a reset reads with its local clock (`resets 14:30 (in 2h 13m)`,
+  the weekday within a week, else the date; dropped first when narrow);
+  `tui usage page closed` is sent when the page closes.
+- Selection: a chat selection keeps its ends in the content; a drag past
+  the window's top or bottom scrolls the chat a row per report, and the
+  copy takes the rows scrolled out of the window.
+- Tests: `test/test-tui-images.janet` (inflate, PNG, half-block, sixel,
+  protocols), with additions to `test-tui-chrome(-tmux)`,
+  `test-tui-pickers(-tmux)`, `test-tui-views`, `test-tui-rest(-tmux)`,
+  `test-picker-commands`, `test-switch-commands`, `test-cli-commands` and
+  `test-cli-launch`.
+
+Remains (port/r8-ui): the first-run login flow (the TUI still names
+`/login` in a notice); picking an account in the model picker with a
+credential pin (accounts are listed in the details view only); the
+agents view's program rows (Ctrl+O: the spawn cell's code; the Janet
+ledger records none, as the Rust runtime daemon's writes none either);
+a scoped Ctrl+N starts a root session (the daemon has no create under a
+parent); the `?` search is not debounced (each edit asks once); `@`
+mentions attach no images; no selection inside screens; the `/usage`
+request pacing rows; the agents view's `?` search reads stored
+transcripts only (an open session's unsaved prompt is not searched).
+
+Review (branch `port/r8-ui-review`): the PNG decoder was checked against
+52 generated images (every colour type and depth, both interlace modes,
+tRNS, random filters, split IDAT) and 3000 corrupted ones (each an error,
+none slow); a clipboard program killed at its 5 s deadline raised "cannot
+wait twice on a process" (ending the TUI), now its wait runs on a fiber of
+its own (`clipboard/pipe-to` `:timeout`, regression in
+`test-tui-chrome`); `test-picker-commands` ran its sessions in the test's
+whole temporary tree, so their workspace checkpoints copied the other
+tests' agent dirs (1-2 GB a run, never removed: the disk filled), and the
+TUI chrome and rest tests left their trees; `status`, `doctor` and
+`shutdown --force` with a `--daemon-socket` that has no files reported
+(and force-killed) the agent dir's daemon by its lease, though it served
+another endpoint (regression in `test-cli-commands`). Remains: the
+single-use private helpers `autocomplete` `ancestor-sets` and
+`usage_view` `detail-spend-rows`; `tui inline images rendered` counts a
+half-block image once per width it was decoded at.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
@@ -1609,18 +1684,24 @@ while dragging past its edge.
   `pa_types::incident` and `pa-cli/src/incident/`, reconstructs a timeline
   from the old supervisor's `logs/agent.jsonl` messages; the Janet daemon
   writes no such log, so a port needs the daemon's log first);
-  `--daemon-socket` reaches the launch's daemon only (`status`, `list`,
-  `shutdown` and the other daemon commands use the default endpoint);
   `config` draws in the Janet
   picker's style rather than pa-tui's menu-panel grammar, takes no mouse
   and does not list built-in skills (this build discovers none as
   packages); `session export` reads a transcript without the Rust
   session manager's repair and version migration, and its data carries no
   system prompt, tools or pre-rendered tool HTML (as the Rust CLI's file
-  export); `login` sends no `agent provider oauth login` telemetry event
-  and opens a browser only where a display is set; the `/usage` page has
-  the overview only (no details view, local reset clock or request
-  pacing rows).
+  export); `login` opens a browser only where a display is set; the
+  `/usage` page has no request pacing rows.
+- Done (branch `port/r8-ui`): `--daemon-socket` (and
+  `PRIME_AGENT_DAEMON_SOCKET`, `~` expanded, a relative path from the
+  launch directory) reaches every daemon command (`list`, `sessions`,
+  `stop`, `rename`, `send`, `schedule`, `status`, `doctor`, `shutdown`;
+  the agent commands also take their own `--socket`), and `agents` and
+  `attach` hand it to the TUI; `login` reports `agent provider oauth
+  login` (surface, flow, outcome, duration) after its outcome is printed;
+  the browser opener no longer fails a sign-in where a display is set
+  (it opened /dev/null with flags `file/open` refuses); the `/usage`
+  details view and reset clock (W10 above).
 - Review (branch `port/w11-cli-review`): a print run whose `--resume`,
   `--fork` or model cannot be opened reports one `Error:` line (it printed
   a stack trace); a `--no-session` run records no workspace checkpoints

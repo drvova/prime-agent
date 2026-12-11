@@ -21,6 +21,7 @@
 (import ../std/natives :as natives)
 (import ../prompt_command :as prompt-command)
 (import ../runtime/rpc :as rpc)
+(import ../runtime/daemon :as daemon)
 (import ../agent_dir :as agent-dir)
 
 (def value-flags "Global flags that take the next argument as their value (pa-cli `global_flags.rs`, and the port's own)."
@@ -183,8 +184,10 @@
       (array/push path (args j))
       (++ j))
     (break [:done (print-help path)]))
-  # The global --agent-dir is taken out before the command's own arguments.
+  # The global --agent-dir and --daemon-socket are taken out before the
+  # command's own arguments.
   (var dir-flag nil)
+  (var socket-flag nil)
   (def rest @[])
   (var i 1)
   (while (< i (length args))
@@ -192,8 +195,18 @@
     (cond
       (and (= a "--agent-dir") (or (nil? sep) (< i sep)) (< (inc i) (length args))) (do (set dir-flag (args (inc i))) (+= i 2))
       (and (string/has-prefix? "--agent-dir=" a) (or (nil? sep) (< i sep))) (do (set dir-flag (string/slice a 12)) (++ i))
+      (and (= a "--daemon-socket") (or (nil? sep) (< i sep)) (< (inc i) (length args))) (do (set socket-flag (args (inc i))) (+= i 2))
+      (and (string/has-prefix? "--daemon-socket=" a) (or (nil? sep) (< i sep))) (do (set socket-flag (string/slice a 16)) (++ i))
       (do (array/push rest a) (++ i))))
   (def dir (agent-dir dir-flag env))
+  # The daemon's endpoint (daemon/endpoint-files) for every daemon command:
+  # --daemon-socket, else PRIME_AGENT_DAEMON_SOCKET, `~` expanded and a
+  # relative path taken from `cwd`; nil is the default endpoint.
+  (def endpoint (when-let [e (or socket-flag (let [v (get env daemon/socket-var "")] (unless (empty? v) v)))]
+                  (def home (get env "HOME" ""))
+                  (def expanded (cond (= e "~") home (string/has-prefix? "~/" e) (string home (string/slice e 1)) e))
+                  (if (or (string/has-prefix? "/" expanded) (nil? cwd)) expanded (string cwd "/" expanded))))
+  (def passed-flags [;(if dir-flag ["--agent-dir" dir-flag] []) ;(if socket-flag ["--daemon-socket" socket-flag] [])])
   (def code
     (case command
       # `help` naming no command is a message, as in the Rust release.
@@ -201,12 +214,12 @@
       # The agents view: the TUI opened on its sessions picker.
       "agents" (if (some |(not (string/has-prefix? "-" $)) rest)
                  (report/fail "Usage: prime-agent agents")
-                 (break [:continue ["--resume" "" ;rest ;(if dir-flag ["--agent-dir" dir-flag] [])]]))
-      "list" (agents/run "list" rest dir)
-      "sessions" (agents/run "sessions" rest dir)
-      "stop" (if (operands-ok? rest 1 1 "stop") (agents/run "kill" rest dir) 1)
-      "rename" (if (operands-ok? rest 2 nil "rename") (agents/run "rename" rest dir) 1)
-      "send" (agents/run "send" rest dir)
+                 (break [:continue ["--resume" "" ;rest ;passed-flags]]))
+      "list" (agents/run "list" rest dir endpoint)
+      "sessions" (agents/run "sessions" rest dir endpoint)
+      "stop" (if (operands-ok? rest 1 1 "stop") (agents/run "kill" rest dir endpoint) 1)
+      "rename" (if (operands-ok? rest 2 nil "rename") (agents/run "rename" rest dir endpoint) 1)
+      "send" (agents/run "send" rest dir endpoint)
       "schedule"
       (let [children (map |(last ($ :path)) (registry/child-specs ["schedule"]))
             sub (first rest)]
@@ -218,7 +231,7 @@
                          (string "Did you mean \"prime-agent schedule " s "\"?")
                          "Run \"prime-agent help schedule\" for usage."))
           (not (schedule-args-ok? rest)) 1
-          (agents/run "cron" rest dir)))
+          (agents/run "cron" rest dir endpoint)))
       "attach"
       (let [agent (first rest)]
         (cond
@@ -226,16 +239,17 @@
           (report/fail "Usage: prime-agent attach <agent>")
           (some |(index-of $ ["--resume" "-r" "--continue" "-c" "--session"]) rest)
           (report/fail "attach cannot be combined with --resume, --continue, or --fork.")
-          (break [:continue ["--session" agent ;(slice rest 1) ;(if dir-flag ["--agent-dir" dir-flag] [])]])))
-      "status" (if-let [o (boolean-options rest ["--json"] "status")] (services/status dir (index-of "--json" o)) 1)
+          (break [:continue ["--session" agent ;(slice rest 1) ;passed-flags]])))
+      "status" (if-let [o (boolean-options rest ["--json"] "status")]
+                 (services/status dir (index-of "--json" o) :endpoint endpoint) 1)
       "doctor" (if-let [o (boolean-options rest ["--fix" "--json"] "doctor")]
                  (if (index-of "--fix" o)
-                   (services/doctor-fix dir (index-of "--json" o))
-                   (services/status dir (index-of "--json" o)))
+                   (services/doctor-fix dir (index-of "--json" o) :endpoint endpoint)
+                   (services/status dir (index-of "--json" o) :endpoint endpoint))
                  1)
       "shutdown" (if-let [o (boolean-options rest ["--force" "--json"] "shutdown")]
                    (services/shutdown dir (truthy? (index-of "--json" o)) (truthy? (index-of "--force" o))
-                                      :interactive interactive)
+                                      :interactive interactive :endpoint endpoint)
                    1)
       "telemetry" (telemetry-switch/run rest dir cwd env)
       "export-jsonl" (session-store/export-jsonl rest dir cwd)

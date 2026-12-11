@@ -146,10 +146,15 @@
         ((t :wait-for) "Auto-compact")
         (each _ (range 7) (type-in t "Down"))
         ((t :wait-for) "› Theme")
+        # The theme list: moving onto dark previews it (#8abeb7, its accent)
+        # before anything is saved; Enter keeps it for the next window.
+        (type-in t "Enter")
+        ((t :wait-for) "moving previews it")
+        (type-in t "Down")
+        (is (wait-until |(string/find "38;2;138;190;183" (colored))))
+        (is (not (string/find `"theme"` (or (try (slurp (string (t :dir) "/settings.json")) ([_] nil)) ""))))
         (type-in t "Enter")
         ((t :wait-for) "Theme: dark, now")
-        # dark's accent, #8abeb7, at once; and kept for the next window.
-        (is (wait-until |(string/find "38;2;138;190;183" (colored))))
         (is (string/find `"theme": "dark"` (slurp (string (t :dir) "/settings.json"))))))
 
     (deftest ctrl-z-suspends-to-the-shell-and-fg-brings-the-window-back

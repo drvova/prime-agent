@@ -119,6 +119,19 @@
         # Letters and digits swapped still match, a little lower.
         (= (+ 5 (autocomplete/fuzzy-score "2fa" "2fa.md")) (autocomplete/fuzzy-score "fa2" "2fa.md"))]))
 
+(deftest the-at-index-leaves-out-what-the-ignore-files-ignore
+  # A repository whose root ignores build output at any depth, indexed from a
+  # folder below the root whose own .gitignore and .ignore add rules.
+  (def repo (string tmp "/mention-ignored"))
+  (each d ["" "/.git" "/app" "/app/build" "/app/src" "/app/logs"] (os/mkdir (string repo d)))
+  (spit (string repo "/.gitignore") "build/\n")
+  (spit (string repo "/app/.gitignore") "*.log\n!keep.log\n")
+  (spit (string repo "/app/.ignore") "/src/gen.janet\n")
+  (each f ["/app/build/out.js" "/app/src/main.janet" "/app/src/gen.janet" "/app/logs/a.log" "/app/logs/keep.log"]
+    (spit (string repo f) ""))
+  (is= @[".gitignore" ".ignore" "logs/" "logs/keep.log" "src/" "src/main.janet"]
+       (autocomplete/file-index (string repo "/app"))))
+
 (deftest an-at-word-searches-the-folders-index-built-off-the-paint-path
   (def root (string tmp "/mention"))
   (each d ["" "/src" "/src/tui" "/.git" "/node_modules"] (os/mkdir (string root d)))
@@ -239,13 +252,28 @@
   (app/key a {:mouse :press :x 6 :y r1 :button 0})
   (app/key a {:mouse :drag :x 4 :y r2 :button 32})
   (layout/frame a 40 12)
-  (is= "beta\n\ngamma" (mouse/selected-text a (get-in a [:regions :chat-lines]) 1))
+  (is= "beta\n\ngamma" (mouse/selected-text a))
   (app/key a {:mouse :release :x 4 :y r2 :button 0})
   (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of (app/take-effects a)))
   # The highlight stays until the next press.
   (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
   (app/key a {:mouse :press :x 0 :y 0 :button 0})
   (is= nil (a :mouse-selection)))
+
+(deftest a-drag-past-the-chats-top-scrolls-it-and-the-selection-follows
+  (def a (attached))
+  (each i (range 30) (chat/add (a :chat) @{:kind :notice :text (string "line " i) :role :text}))
+  (def lines (string/split "\n" (frame-text a 40 12)))
+  (def r (find-index |(string/find "line 29" $) lines))
+  (app/key a {:mouse :press :x 30 :y r :button 0})
+  # Three reports above the window: three rows back, the end pinned to the top row.
+  (each _ (range 3) (app/key a {:mouse :drag :x 0 :y 0 :button 32}) (layout/frame a 40 12))
+  (is= 3 (get-in a [:chat :scroll]))
+  (def text (mouse/selected-text a))
+  (is= ["line 29" true] [(last (string/split "\n" text)) (string/has-prefix? "line " text)])
+  # A drag back down past the bottom scrolls toward the end again.
+  (app/key a {:mouse :drag :x 2 :y 11 :button 32})
+  (is= 2 (get-in a [:chat :scroll])))
 
 # ------------------------------------------------------------------
 # A running `!` command's output
@@ -381,10 +409,14 @@
   (app/reply a tag true {:theme "prime" :autoCompaction true})
   (press a "down" "down" "down" "down" "down" "down" "down")
   (is (string/find "› Theme" (frame-text a 80 24)))
+  # The theme list: moving previews, Enter keeps.
+  (press a "enter" "down")
+  (is= @[[:theme "dark"]] (app/take-effects a))
   (press a "enter")
   (def [[_ method params tag2]] (app/take-effects a))
   (is= ["session.set_setting" {:path "theme" :value "dark"}] [method params])
   (app/reply a tag2 true nil)
   (is= @[[:theme "dark"]] (app/take-effects a)))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

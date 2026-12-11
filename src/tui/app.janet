@@ -14,6 +14,8 @@
 #   [:suspend]                 hand the terminal back to the shell, stopped (Ctrl+Z)
 #   [:index-files cwd]         build the folder's `@` file index off the paint path;
 #                              it comes back to `file-index`
+#   [:clipboard text programs] copy through the machine's clipboard programs, tried in
+#                              turn; the answer comes back to clipboard/done
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
 #
@@ -63,13 +65,20 @@
   :enable-skill-commands}, :terminal the terminal.* settings) with keymap `km` (default: the
   table's defaults).```
   [info &opt km]
-  (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol (or (info :env) {}))))
+  # The image protocol, and the cell size its pictures are scaled to: a
+  # sixel terminal that reported no size draws the half-blocks until its
+  # answer to the size query arrives (`key`).
+  (def env (or (info :env) {}))
+  (def image-protocol (when (get-in info [:terminal :showImages] true) (images/protocol env)))
+  (def cell (when image-protocol (images/cell-size image-protocol env (info :cell-pixels))))
   (def c (chat/make image-protocol))
   (chat/add c @{:kind :splash :cwd (info :cwd) :model (info :model)})
   @{:info info :keymap (or km (kb/keymap)) :chat c :editor (editor/make)
     :status @{:name nil :model (info :model)} :screens @[] :complete nil
     :connected false :running false :sid nil :attach-seq 0 :switching nil :held @[] :queue nil :todos nil :question nil
-    :effects @[] :counters @{} :replaying @{} :exit-armed false :pending @[] :image-protocol image-protocol :focused true})
+    :effects @[] :counters @{} :replaying @{} :exit-armed false :pending @[]
+    :image-protocol (if (and image-protocol (nil? cell)) :half-block image-protocol) :cell-pixels cell
+    :cell-size-wanted (and image-protocol (nil? cell)) :image-renders @{} :focused true})
 
 (defn- effect [app & e] (array/push (app :effects) (tuple ;e)))
 
@@ -375,6 +384,7 @@
                  (screens/switch-to app (r :id)))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
         nil)
+      (when-let [f (get-in commands/registry [name :on-reply])] (f app r))
       (chat/notice c (commands/render-answer name r) :text)))
   app)
 
@@ -393,7 +403,15 @@
   (cond
     # A mouse or focus report reaches the chrome even under a screen; a key
     # the screen passes on (:pass) goes on to the chat's handling.
-    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus)))) (screens/key app k)) nil
+    (and (screens/top app) (not (and (dictionary? k) (or (k :mouse) (has-key? k :focus) (k :cell-pixels))))
+         (screens/key app k)) nil
+    # The terminal's cell size: a sixel terminal draws its pictures from now on.
+    (and (dictionary? k) (k :cell-pixels))
+    (when (app :cell-size-wanted)
+      (put app :cell-size-wanted nil)
+      (put app :cell-pixels (k :cell-pixels))
+      (put app :image-protocol :sixel)
+      (put app :image-renders @{}))
     (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))
@@ -448,7 +466,11 @@
                               (app :was-armed) (effect app :quit "ctrl_c_twice")
                               (put app :exit-armed true))
                           true)
-            "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
+            # Esc while a tree move summarizes the branch it leaves aborts the summary.
+            "app.input.clear" (do (cond (app :summarizing) (effect app :call "session.abort_branch_summary" {} :silent)
+                                        (app :running) (effect app :abort)
+                                        (editor/clear ed))
+                                true)
             "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
             "app.editor.external" (do (effect app :external-editor) true)
             "app.suspend" (do (effect app :suspend) true)

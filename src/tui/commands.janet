@@ -18,7 +18,8 @@
 
 (defn define
   ```Add or replace command `name`: `spec` is {:usage :doc :to (fn [args
-  rest] action) :render (fn [answer] text)}.```
+  rest] action) :render (fn [answer] text) :on-reply (fn [app answer])},
+  :on-reply what a daemon call's answer does to the app besides its text.```
   [name spec]
   (unless (registry name) (array/push order name))
   (put registry name (merge {:name name} spec)))
