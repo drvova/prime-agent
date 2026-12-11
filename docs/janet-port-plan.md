@@ -618,15 +618,28 @@ Status (branch `port/w6-mcp`):
     `/mcp` page and `/mcp login|paste|logout` (`src/tui/mcp_view.janet`).
   - A session's children share its stdio servers: their MCP calls go
     through the parent's client.
-- Remains: the plugin catalog kind (`mcp-list :kind "catalog"`, the
-  built-in and remote service catalog with its hourly refresh); one stdio
-  server pool shared between sessions (Rust's
-  `two_kernels_share_one_stdio_server`); the background listing lists the
-  servers one after another, where Rust's `tool_listing` lists them at
-  once, and its per-server limit (10 s) stops a server still starting
-  under a longer `startupTimeoutMs`, so the first cell opens it again; the
-  `[mcp]` lines between cells are the client's, so a child's cell can take
-  a line its parent's next cell would have shown.
+- Done (`port/r8-extensions`):
+  - The service catalog kind, `mcp-list :kind "catalog"` (`:search`,
+    `:limit`, `:cursor`, `:connection-status`; `src/mcp_catalog.janet`):
+    the built-in services, the user's `mcp-services.json`, and the remote
+    `catalog.v2.json` snapshot the runtime refreshes hourly off every
+    session's path (offline: none; an ETag reuses the kept copy; a file
+    that does not validate whole is never kept), as not-connected cards
+    with their setup hints beside the configured servers.
+  - One stdio server pool per runtime (`:mcp-pool`, the runtime's, never
+    module state: a kernel thread copies the module cache): two sessions
+    whose servers resolve to the same command, environment and directory
+    share one process, closed when the last lets it go; a server's resource
+    updates reach only the sessions subscribed to them; an ACP client's
+    servers and `"shared": false` are never shared.
+  - The background listing lists every server at once, each bounded by its
+    own startup timeout.
+  - The `[mcp]` lines are kept per manager with a counter per kernel
+    (`:lines-seen`), so every kernel (a child's included) prints each line
+    once; past 256 kept lines a kernel is told how many it missed.
+- Remains: the bundled catalog snapshot shipped in the binary and the
+  connection records and pins the Rust catalog keeps per service;
+  multi-account services; the catalog's adoption telemetry.
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
@@ -699,13 +712,20 @@ Status (branch `port/w6-mcp`):
     (`display: true`), never model context (nor is
     `mcp_connection_outcome`).
 - Remains:
-  - The bundled skill texts: the repository's `skills/` still speak the
-    Scheme kernel's API, so no session passes a `:bundled` directory yet;
-    Janet versions of those texts (and the packaged `skills/` beside the
-    release binary) turn them on.
-  - Project-scope npm packages (`--prefix .prime/agent/npm`) and a CLI for
-    `install`/`remove`/`list`/`update` of packages (the functions exist);
-    the startup update check.
+  - Done (`port/r8-extensions`): the built-in skills speak the Janet
+    kernel (`src/builtin-skills/`), every session loads them as its
+    `:bundled` directory, and the release archive ships them as `skills/`
+    (`scripts/package-janet.sh`); the reuse ledger leaves them out, as
+    Rust's `tracked` does. The repository's `skills/` stays the Rust
+    release's. Project-scope packages: a project's npm packages live under
+    `.prime/agent/npm` (`npm install --prefix`), its git clones under
+    `.prime/agent/git`; `package list` lists the project's after the
+    user's, `package update` updates both scopes, `package remove --local`
+    uninstalls from the project. The startup update check: the Rust
+    release defines `check_for_available_updates` but nothing calls it, so
+    there is nothing to port.
+  - Remains: reloading the skills in a running session (a new session
+    reads them).
   - Done (`port/core-rest`): the project card learns from the session's
     `bash` commands (a `bash.command` host notice, `project-card/learn`,
     saved off the cell's path); the TUI completes `/skill:` commands only
@@ -819,11 +839,16 @@ Status (branch `port/w6-mcp`):
 - Remains:
   - Autonomous: the RLM-work hold and the threshold arm's held
     continuation; the `--autonomous-*` CLI flags beyond launch (W11).
-  - Refinement: resuming the turn after a pass, running the auto-refine
-    round off the turn's path (it holds the lane while it runs), the
-    shared-prefix request, the local/global stores and `subagent` entries
-    (the Janet harness is one store with kinds prompt, memory, skill,
-    refinement).
+  - Refinement: running a pass and the auto-refine round off the turn's
+    path (Rust starts them and commits at the next idle boundary; here
+    they run at the turn's end, holding the lane), the local/global stores
+    and `subagent` entries (the Janet harness is one store with kinds
+    prompt, memory, skill, refinement), the rounds' adoption counters.
+    Done (`port/r8-extensions`): the shared-prefix request
+    (`autoRefine.sharedPrefix`, on unless false): a round on the session's
+    model whose history fits forks the session's own request view with the
+    refiner's prompt as one user message after it (the placement is chosen
+    once per round, for the pass's output reserve).
   - Traces: a browser login flow (`/traces login` takes a key), and the
     outbox's mutation locks (the daemon is the one writer).
   - The reuse ledger's `/skill:` expansion tracking. Done
