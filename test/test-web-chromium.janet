@@ -12,6 +12,7 @@
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 (import ../src/kernel/processes :as processes)
+(import ../src/web_automate :as automate)
 
 (def chromium "/opt/pw-browsers/chromium")
 (def key "sk-mock-0123456789abcdef")
@@ -29,16 +30,18 @@
   "A chat-completions endpoint answering its nth request (from 0) as `answer` says; nil never answers. Records each request's headers."
   [answer]
   (def heads @[])
+  (def bodies @[])
   (def asked (ev/chan 16))
   (def server (http/serve "127.0.0.1" 0
                 (fn [req]
                   (array/push heads (req :headers))
+                  (array/push bodies (json/decode (string (req :body))))
                   (ev/give asked true)
                   (if-let [[status body] (answer (dec (length heads)) (req :headers))]
                     {:status status :headers {"Content-Type" "application/json"} :body body}
                     (ev/sleep 1e9)))))
   {:url (string "http://127.0.0.1:" (in (net/localname server) 1) "/v1/chat/completions")
-   :heads heads :asked asked :server server})
+   :heads heads :bodies bodies :asked asked :server server})
 
 (defn- completion [plan]
   (json/encode {:choices [{:message {:role "assistant" :content (json/encode plan)}}]
@@ -46,10 +49,10 @@
 
 (defn- context
   "A kernel context whose user turned web.crawl.ai on at `url`, with a key for the provider it names."
-  [name url]
+  [name url &opt model-name]
   (def dir (string tmp "/" name))
   (os/mkdir dir)
-  (spit (string dir "/settings.json") (json/encode {:web {:crawl {:ai {:endpoint url :model "mock-model" :keyFrom "mockai"}}}}))
+  (spit (string dir "/settings.json") (json/encode {:web {:crawl {:ai {:endpoint url :model (or model-name "mock-model") :keyFrom "mockai"}}}}))
   (spit (string dir "/auth.json") (json/encode {:mockai {:type "api_key" :key key}}))
   (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
   {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
@@ -100,12 +103,45 @@
             (truthy? (string/find key (string/format "%j" reply)))
             (browsers-left)]))))
 
+# spider_agent's round: its system prompt, the run context, page and goal as
+# its user message, and for a vision model the screenshot as an image; a
+# step that failed is told to the model at the head of the next round's
+# instructions, and only the steps that ran count.
+(deftest a-vision-model-gets-spider-agents-prompt-the-screenshot-and-the-failed-steps
+  (with-chromium
+    (def model (endpoint (fn [n _] [200 (completion (if (zero? n)
+                                                       {:label "order" :done false :steps [{:Click "#missing"} {:Click "#more"}]}
+                                                       {:label "ordered" :done true :steps []}))])))
+    (defer (:close (model :server))
+      (def reply ((dsl/bind-tool web/web-automate (context "vision" (model :url) "gpt-5-mock")) base "place the order"))
+      (def [first-body second-body] (model :bodies))
+      (def text |(get-in $ [:messages 1 :content 0 :text]))
+      (is= [true 1 "gpt-5-mock" 0.1 1024 {:type "json_object"} automate/system-prompt "image_url" true
+            true true
+            true true]
+           [(reply :success) (reply :steps) (first-body :model) (first-body :temperature) (first-body :max_tokens)
+            (first-body :response_format) (get-in first-body [:messages 0 :content])
+            (get-in first-body [:messages 1 :content 1 :type])
+            (string/has-prefix? "data:image/png;base64,iVBOR" (get-in first-body [:messages 1 :content 1 :image_url :url]))
+            (string/has-prefix? (string "RUN CONTEXT:\n- url_input: " base "\n- round: 1\n- stagnated: false\n\nCURRENT URL:\n"
+                                        base "\n\nPAGE TITLE:\nShop\n\nHTML CONTEXT:\n<html>")
+                                (text first-body))
+            (string/has-suffix? "</html>\n\n---\nUSER INSTRUCTIONS:\nThe goal: place the order\n\nTASK:\nReturn the next automation steps as a single JSON object (no prose).\n"
+                                (text first-body))
+            (truthy? (string/find "- round: 2\n" (text second-body)))
+            (truthy? (string/find "---\nUSER INSTRUCTIONS:\nPREVIOUS ACTION RESULTS:\n- Click → FAILED: selector not found: #missing\n- Click → ok\n\nThe goal: place the order\n\n"
+                                  (text second-body)))]))))
+
 (deftest a-key-the-endpoint-echoes-never-reaches-the-result
   (with-chromium
     (def model (endpoint (fn [_ head] [401 (json/encode {:error {:message (string "refused " (head "authorization"))}})])))
     (defer (:close (model :server))
-      (def [ok err] (protect ((dsl/bind-tool web/web-automate (context "echo" (model :url))) base "place the order" :max-steps 1)))
-      (is= [false false true] [ok (truthy? (string/find key err)) (truthy? (string/find "Bearer [redacted key]" err))]))))
+      # The refusal ends the round's model requests (three tries) and so the
+      # run: its error is in the reply, whatever the endpoint echoed.
+      (def [ok r] (protect ((dsl/bind-tool web/web-automate (context "echo" (model :url))) base "place the order" :max-steps 1)))
+      (def text (if ok (string/format "%j" r) (string r)))
+      (is= [true 3 false true] [ok (length (model :heads)) (truthy? (string/find key text))
+                                (truthy? (string/find "Bearer [redacted key]" text))]))))
 
 (defn- groups-running
   "The process groups of the browsers the journal ever recorded that still run."
