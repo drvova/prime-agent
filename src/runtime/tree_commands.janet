@@ -52,7 +52,8 @@
 #     missing-cwd text and :info {:code "missing_session_cwd" :issue
 #     {:sessionFile :sessionCwd :fallbackCwd}}, :sessionFile the session's
 #     own transcript locator (the Janet store keeps no copy of the file).
-#     Either refusal replaces nothing.
+#     A file with no session header is refused as "no session header in
+#     <path>". Every refusal replaces nothing.
 #
 # A copy into a new session is `session.fork {id entryId position}` (src/runtime/rpc.janet).
 
@@ -174,7 +175,9 @@
   (def imported (transcript/split-lines (slurp input)))
   (def store (rt :store))
   (def rec (session/record store id))
-  (def header-cwd (get (transcript/header (transcript/rows imported)) :cwd ""))
+  (def header (or (transcript/header (transcript/rows imported))
+                  (errorf "no session header in %s" input)))
+  (def header-cwd (get header :cwd ""))
   (def cwd (or cwd-override (unless (empty? header-cwd) header-cwd)))
   (when (and cwd (not= :directory (os/stat cwd :mode)))
     (error {:message (string "Stored session working directory does not exist: " cwd "\nSession file: " (rec :locator)

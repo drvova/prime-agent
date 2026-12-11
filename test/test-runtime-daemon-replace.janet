@@ -2,10 +2,11 @@
 # whole-session replacements over a daemon connection, `session.fork_entry
 # {entryId position}` (before a user message, at an entry, onto a missing
 # entry, before an entry that is no user message) and `session.import_jsonl`
-# (a missing file, a file whose working directory is gone, the same file
-# with the working directory overridden), answer as the Rust golden
-# (`daemon_goldens/replacements`) records them, with its errorInfo as the
-# reply's info; each goes on under the same id (the transcript replaced is
+# (a missing file, a file with no session header, a file whose working
+# directory is gone, the same file with the working directory overridden),
+# answer as the Rust golden (`daemon_goldens/replacements`) records them
+# (the headerless file as import_jsonl's header read refuses it), with its
+# errorInfo as the reply's info; each goes on under the same id (the transcript replaced is
 # kept as a saved session of its own), and the session's subscriber from
 # before the first replacement hears its next turn, which the import keeps.
 (use ./harness)
@@ -44,6 +45,8 @@
                 {:type "message" :id "i1" :parentId :null :timestamp t
                  :message {:role "user" :content "imported question" :timestamp 1}}
                 (merge (message "i2" "i1" "assistant" "imported answer") {:timestamp t})]))
+  # A transcript's rows without the header a session file starts with.
+  (spit (string d "/headerless.jsonl") (jsonl [(message "h1" nil "user" "no header")]))
   d)
 
 (defn- message-ids [call id]
@@ -69,6 +72,7 @@
                                  ["session.fork_entry" {:entryId "a1"}]
                                  ["session.fork_messages" {}]
                                  ["session.import_jsonl" {:inputPath (string imports "/none.jsonl")}]
+                                 ["session.import_jsonl" {:inputPath (string imports "/headerless.jsonl")}]
                                  ["session.import_jsonl" {:inputPath (string imports "/import.jsonl")}]
                                  ["session.import_jsonl" {:inputPath (string imports "/import.jsonl") :cwdOverride root}]
                                  ["session.last_assistant_text" {}]
@@ -87,6 +91,7 @@
            {:messages [{:entryId "u1" :text "first question"}]}
            {:message (string "File not found: " imports "/none.jsonl")
             :info {:code "session_import_file_not_found" :filePath (string imports "/none.jsonl")}}
+           {:message (string "no session header in " imports "/headerless.jsonl")}
            {:message (string "Stored session working directory does not exist: " gone "\nSession file: " locator
                              "\nCurrent working directory: " root)
             :info {:code "missing_session_cwd" :issue {:sessionFile locator :sessionCwd gone :fallbackCwd root}}}
