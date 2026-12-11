@@ -261,6 +261,30 @@
   (when-let [c (store :catalog)] (put (c :folds) id nil))
   {:archive archive-id :selected-text (point :selected-text)})
 
+(defn import-in-place
+  ```Session `id` goes on from transcript lines `imported` (a JSONL file's,
+  its own header left out) in working directory `cwd`, under its own id
+  (pa_core::session::replacement's import): its whole transcript is kept as
+  saved session `archive-id`. Close the open session first and open it again
+  after. Returns `archive-id`.```
+  [store id archive-id imported cwd]
+  (def rec (or (record store id) (errorf "no saved session %s" id)))
+  (def all-lines (lines store id))
+  (create store :cwd (rec :cwd) :model (rec :model) :id archive-id
+          :parent-session (get (transcript/header (transcript/rows all-lines)) :parentSession))
+  (each line all-lines
+    (unless (= "session" (get (transcript/parse-row line) :type))
+      (append-line store archive-id (string (string/trimr line "\r\n") "\n"))))
+  (log/drop-stream store (string "jsonl/" id))
+  (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
+                                          :timestamp (transcript/iso-time (transcript/now-ms)) :cwd cwd}))
+  (each line imported
+    (when-let [row (transcript/parse-row line)]
+      (unless (= (row :type) "session") (append-line store id (string (string/trimr line "\r\n") "\n")))))
+  (log/put-key store (string "session/" id) (merge rec {:cwd cwd}))
+  (when-let [c (store :catalog)] (put (c :folds) id nil))
+  archive-id)
+
 # ------------------------------------------------------------------
 # History
 
@@ -523,7 +547,10 @@
   (when-let [c (last (filter |(= ($ :type) "compaction") (transcript/branch rows (s :leaf))))]
     (put s :carried (get-in c [:details :carried])))
   (unless (empty? history)
-    (array/push (s :messages) {:role :user :text kernel-reset-notice}))
+    # A harness row (Rust's `ipython_state_restored` custom message), never a
+    # user message the fork selector or a tree move offers.
+    (array/push (s :messages) {:role :user :text kernel-reset-notice :custom "ipython_state_restored"
+                               :display true :details {:restored false}}))
   (unless (empty? reaped)
     (array/push (s :messages) {:role :user :text (string/format lost-programs-notice (length reaped))}))
   s)

@@ -121,7 +121,11 @@
   (def body
     (if m
       (try {:result (m rt conn (get req :params {}))}
-        ([err] {:error (string err)}))
+        # A refusal a client acts on beyond its text ({:message :info}, the
+        # replacements' errorInfo) answers both.
+        ([err] (if (and (dictionary? err) (err :info))
+                 {:error (err :message) :info (err :info)}
+                 {:error (string err)})))
       {:error (string "unknown method " (req :method))}))
   (merge {:id (req :id)} body))
 

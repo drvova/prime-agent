@@ -28,6 +28,8 @@
 #     Answers {:session :entry :label}.
 #   session.fork_messages {id}  the fork selector's list: {:messages
 #     [{:entryId :text}]}, the user messages with text, in file order.
+#   session.last_assistant_text {id}  the /copy text: {:text}, the newest
+#     assistant text on the branch to the leaf (nil when there is none).
 #
 #   session.fork_entry {id entryId position}  the open session goes on from
 #     its branch up to the entry under its own id (pa-runtime
@@ -38,6 +40,19 @@
 #     session is built again from the new transcript with a fresh kernel, as
 #     a crash's rebuild is; its stream and its lane go on. Answers
 #     {:cancelled false :selectedText :archive}.
+#
+#   session.import_jsonl {id inputPath cwdOverride}  the open session goes
+#     on from the transcript file at inputPath under its own id, in
+#     cwdOverride, else the working directory the file's header names, else
+#     its own; its transcript before is kept as a saved session of its own
+#     (:archive), and it is rebuilt as a fork_entry's is. Answers
+#     {:cancelled false :archive}. A missing file is refused as "File not
+#     found: <path>" with :info {:code "session_import_file_not_found"
+#     :filePath}; a working directory that does not exist with the
+#     missing-cwd text and :info {:code "missing_session_cwd" :issue
+#     {:sessionFile :sessionCwd :fallbackCwd}}, :sessionFile the session's
+#     own transcript locator (the Janet store keeps no copy of the file).
+#     Either refusal replaces nothing.
 #
 # A copy into a new session is `session.fork {id entryId position}` (src/runtime/rpc.janet).
 
@@ -149,6 +164,33 @@
     (put entry :session (session/open store id (entry :opts)))
     {:cancelled false :selectedText (r :selected-text) :archive (r :archive)}))
 
+(defn import-jsonl
+  "session.import_jsonl (see above)."
+  [rt id input cwd-override]
+  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (unless (= :file (os/stat input :mode))
+    (error {:message (string "File not found: " input)
+            :info {:code "session_import_file_not_found" :filePath input}}))
+  (def imported (string/split "\n" (slurp input)))
+  (def store (rt :store))
+  (def rec (session/record store id))
+  (def header-cwd (get (transcript/header (transcript/rows imported)) :cwd ""))
+  (def cwd (or cwd-override (unless (empty? header-cwd) header-cwd)))
+  (when (and cwd (not= :directory (os/stat cwd :mode)))
+    (error {:message (string "Stored session working directory does not exist: " cwd "\nSession file: " (rec :locator)
+                             "\nCurrent working directory: " (rec :cwd))
+            :info {:code "missing_session_cwd"
+                   :issue {:sessionFile (rec :locator) :sessionCwd cwd :fallbackCwd (rec :cwd)}}}))
+  (def was-parked ((entry :lane) :parked))
+  (runtime/abort rt id)
+  (defer (unless was-parked (runtime/resume rt id))
+    (session/save-new-messages store (entry :session))
+    (session/close (entry :session))
+    (def archive (session/import-in-place store id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
+                                          imported (or cwd (rec :cwd))))
+    (put entry :session (session/open store id (entry :opts)))
+    {:cancelled false :archive archive}))
+
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
 (defn label
@@ -184,7 +226,14 @@
              {:filterMode (settings/tree-filter-mode (settings/open (rt :dir) :cwd (rec :cwd)))}))
     "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId) p))
     "session.fork_entry" (fn [rt conn p] (fork-entry rt (need p :id) (need p :entryId) (p :position)))
+    "session.import_jsonl" (fn [rt conn p] (import-jsonl rt (need p :id) (need p :inputPath) (p :cwdOverride)))
     "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
+    "session.last_assistant_text"
+    (fn [rt conn p]
+      (def id (need p :id))
+      (def s (get-in rt [:sessions id :session]))
+      (when s (session/save-new-messages (rt :store) s))
+      {:text (navigation/last-assistant-text (session/transcript-rows (rt :store) id) (when s (s :leaf)))})
     "session.fork_messages"
     (fn [rt conn p]
       (def id (need p :id))

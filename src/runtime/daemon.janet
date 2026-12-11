@@ -224,6 +224,10 @@
                  (put pending id ch)
                  (send {:id id :method method :params (or params {})})
                  (def r (ev/take ch))
-                 (if (r :error) (error (r :error)) (r :result))))
+                 (cond
+                   # A refusal with its info raises both ({:message :info}).
+                   (r :info) (error {:message (r :error) :info (r :info)})
+                   (r :error) (error (r :error))
+                   (r :result))))
   (put c :close (fn [] (try (ev/close stream) ([_] nil))))
   c)

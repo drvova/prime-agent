@@ -171,7 +171,7 @@
     # The session goes on under its id from what came before the prompt, with
     # a fresh kernel; its whole conversation is kept as a saved session.
     (is= @["first" "one" session/kernel-reset-notice] (map |($ :text) (call "session.messages" {:id sid})))
-    (is= @["user" "assistant" "user"] (map |($ :kind) ((call "session.tree" {:id sid}) :nodes)))
+    (is= @["user" "assistant" "custom"] (map |($ :kind) ((call "session.tree" {:id sid}) :nodes)))
     (is= @["first" "one" "second" "two"] (map |($ :text) (filter |(index-of ($ :kind) ["user" "assistant"])
                                                                    ((call "session.tree" {:id (r :archive)}) :nodes))))
     (prompt call rt sid "third")
