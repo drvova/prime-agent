@@ -82,13 +82,21 @@
 # ------------------------------------------------------------------
 # Fetching
 
-(defn- fetch [scope method url &named headers body]
+(defn- fetch
+  ```The `method` request of `url`, following redirects, with `headers`
+  over the default ones on every hop and `site`'s (`{:host :headers}`)
+  only on a hop to its host (a leading www. aside), so a redirect off the
+  site never carries them (pa-core's RequestIdentity).```
+  [scope method url &named headers body site]
   (var url url)
   (var res nil)
   (var hops 0)
+  (defn bare [host] (let [h (string/ascii-lower host)] (if (string/has-prefix? "www." h) (string/slice h 4) h)))
   (while (nil? res)
     (def u (http/parse-url url))
-    (def r (http/request method url {:headers (merge {"User-Agent" "prime-agent" "Accept" "*/*"} (or headers {}))
+    (def on-site (and site (= (bare (u :host)) (bare (site :host)))))
+    (def r (http/request method url {:headers (merge {"User-Agent" "prime-agent" "Accept" "*/*"} (or headers {})
+                                                     (if on-site (site :headers) {}))
                                      :body body :timeout 30
                                      :proxy (http/proxy-for (scope :env) u)}))
     (if (and (index-of (r :status) [301 302 303 307 308]) (get-in r [:headers "location"]) (< hops 5))
@@ -99,13 +107,13 @@
   res)
 
 (defn read-page
-  ```Fetch `url` (its #fragment left off), with `headers` over the default
-  ones, and read it: {:url :status :title :text :links :content-type}; an
-  HTML page's :text is its readable markdown.```
-  [scope url &named headers]
+  ```Fetch `url` (its #fragment left off), with `headers` and `site` as
+  `fetch` takes them, and read it: {:url :status :title :text :links
+  :content-type}; an HTML page's :text is its readable markdown.```
+  [scope url &named headers site]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-read: only http(s) URLs are read, got %s" url))
-  (def r (fetch scope "GET" (first (string/split "#" url)) :headers headers))
+  (def r (fetch scope "GET" (first (string/split "#" url)) :headers headers :site site))
   (def ct (get-in r [:headers "content-type"] ""))
   (def body (string (r :body)))
   (def page (if (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body))))
@@ -353,7 +361,7 @@
   (def scope (ctx :scope))
   (def started (os/clock :monotonic))
   (def id ((crawl-settings ctx false) :identity))
-  (def headers (merge (id :site-headers) {"User-Agent" (id :user-agent)}))
+  (def headers {"User-Agent" (id :user-agent)})
   (def limit (max 1 (min 100 (or max-pages 10))))
   (def max-depth (or depth 2))
   # Adoption telemetry: counts only, never a URL or a page.
@@ -365,12 +373,13 @@
   (try
     (do
       (def host ((http/parse-url url) :host))
+      (def site {:host host :headers (id :site-headers)})
       (def seen @{url true})
       (def queue @[[url 0]])
       (while (and (not (empty? queue)) (< (length out) limit))
         (def [u d] (first queue))
         (array/remove queue 0)
-        (def p (try (read-page scope u :headers headers) ([err] {:url u :error (string err) :links []})))
+        (def p (try (read-page scope u :headers headers :site site) ([err] {:url u :error (string err) :links []})))
         (array/push out {:url u :title (p :title) :text (string/slice (or (p :text) "") 0 (min (length (or (p :text) "")) 5000))
                          :error (p :error)})
         (when (< d max-depth)

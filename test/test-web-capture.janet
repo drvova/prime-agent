@@ -18,6 +18,7 @@
 (import ../src/types :as types)
 (import ../src/std/json :as json)
 (import ../src/kernel/facts :as facts)
+(import ../src/std/http :as http)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-capture-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -175,6 +176,35 @@
         (protect (web-identity/identity {:proxies ["ftp://p:1"]}))
         (protect (web-identity/model {:endpoint "http://api.example/v1" :model "m"} (fn [_] nil)))
         (protect (web-identity/model {:endpoint "http://127.0.0.1:9/v1" :model "m"} (fn [_] nil)))]))
+
+# pa-core's site_headers_never_follow_a_redirect_off_the_site: the user's
+# headers, cookies and Basic credentials go to the crawled site only, never
+# to another host it links or redirects to; the user agent goes everywhere.
+(deftest a-crawl-sends-the-users-site-headers-to-the-site-only
+  (def heard @[])
+  (defn- listen [answer]
+    (def s (http/serve "127.0.0.1" 0
+                       (fn [req]
+                         (def h (req :headers))
+                         (array/push heard [(req :target) (h "cookie") (h "authorization") (h "x-team") (h "user-agent")])
+                         (answer (req :target)))))
+    [s (in (net/localname s) 1)])
+  (def [away away-port] (listen (fn [_] {:status 200 :headers {"Content-Type" "text/html"} :body "<p>away</p>"})))
+  (def elsewhere (string "http://localhost:" away-port))
+  (def [site site-port] (listen (fn [target]
+                                  (if (= target "/moved")
+                                    {:status 302 :headers {"Location" (string elsewhere "/landing")}}
+                                    {:status 200 :headers {"Content-Type" "text/html"}
+                                     :body (string "<a href=\"/moved\">m</a> <a href=\"" elsewhere "/linked\">l</a>")}))))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def pages (defer (do (:close site) (:close away))
+               (crawl (string "http://127.0.0.1:" site-port "/") :same-host false)))
+  (is= @[nil nil nil] (map |($ :error) pages))
+  (def on-site ["pref=dark" "Basic dTpw" "blue" "Custom UA"])
+  (def off-site [nil nil nil "Custom UA"])
+  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/linked" ;off-site] ["/moved" ;on-site]]
+       (sort heard))
+  (array/clear facts))
 
 (deftest crawl-facts-add-their-counts-and-keep-the-slowest
   (def counts @{})
