@@ -309,6 +309,10 @@
     (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout) :announce true))
     # A dead kernel ends the turn: there is nothing left to run cells on.
     (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
+    # What the cell asked to run once it ended (a reload's skill sources).
+    (when-let [after (s :after-cell)]
+      (put s :after-cell nil)
+      (after))
     ((s :on-event) {:type :result :id (call :id) :result r})
     (def text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap)))
     (def guarded (loop-guard/after-cell (s :messages) call text))

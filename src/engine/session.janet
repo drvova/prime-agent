@@ -90,6 +90,7 @@
   :harness-note (fn [event keys]) hears the entries a pass creates and
   deletes (the reuse ledger's); :auto-refine is the settings' `autoRefine`
   block, whose review runs only when it is enabled (engine/auto_refine);
+  :reload (fn [s] report) answers `(session-info "reload")` (src/skill_reload.janet);
   :refinements-enabled (fn [] bool) reads the `harnessRefinements` switch
   live (engine/refine_flight; on without it).```
 
@@ -167,6 +168,9 @@
                  (do ((s :on-event) {:type :notify :text (payload :text) :ping true}) true)
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
+                 "session.reload" (if-let [reload (opts :reload)]
+                                    (reload s)
+                                    (error "session-info: this session reads no resources to reload"))
                  "refine.status" {:pending (truthy? (s :pending-refine)) :in-flight (refine-flight/in-flight s)}
                  "web.crawl" (web-identity/serve (opts :agent-dir) scope payload)
                  "better.run" (better/run s (turn/session-target s) payload)

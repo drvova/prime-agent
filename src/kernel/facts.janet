@@ -32,6 +32,8 @@
             ["test_summary_failure_handle_count" (p :failures)]
             ["test_summary_stored_count" (if (p :stored) 1 0)]])
    "output.condensed" (fn [_] [["condensed_output_count" 1]])
+   # `(session-info "reload")`'s (src/skill_reload.janet).
+   "repl.reload" (fn [p] [["repl_reload_count" 1] ["repl_reload_skills_added_count" (p :added)]])
    # The automatic refine rounds' (engine/refine_flight): a review by what
    # armed it, and each review or pass request by how it went out.
    "auto_refine.review"

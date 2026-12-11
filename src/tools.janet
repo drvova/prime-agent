@@ -271,7 +271,12 @@
   quota windows of each signed-in subscription provider (cards cached for a
   few minutes; `(session-info "usage" true)` reads them again). Check it
   before expensive work and back off before a quota runs out. Neither holds
-  a credential.```
+  a credential. "reload" re-reads the skills, prompt templates and AGENTS.md
+  files as the user's /reload does and returns what changed
+  {:skills-added :skills-removed :skills :prompt-templates :context-files
+  :system-prompt-changed :diagnostics}; the Janet source of new or changed
+  skills loads when this cell ends (callable from the next cell), and the
+  system prompt's skill list follows from the next model call.```
   {:effect :read}
   [& args]
   (def [section value] args)
@@ -294,4 +299,10 @@
       (unless (= verdict true) (error verdict))
       {:session ((ctx :host-call) "usage.session" {})
        :quotas ((ctx :host-call) "usage.quotas" {:refresh (= value true)})})
-    (errorf "session-info: unknown section %j (sections: step-budget, usage)" section)))
+    "reload"
+    (do
+      (def verdict ((ctx :policy) {:tool "session-info reload" :effect :state :args args
+                                   :call "(session-info \"reload\")"}))
+      (unless (= verdict true) (error verdict))
+      ((ctx :host-call) "session.reload" {}))
+    (errorf "session-info: unknown section %j (sections: step-budget, usage, reload)" section)))

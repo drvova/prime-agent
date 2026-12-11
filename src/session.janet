@@ -36,6 +36,7 @@
 (import ./ai/models :as models)
 (import ./resources :as resources)
 (import ./skills :as skills)
+(import ./skill_reload :as skill-reload)
 (import ./model_prompts :as model-prompts)
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
@@ -392,12 +393,15 @@
                             :read-servers |((settings/load (opts :dir) (rec :cwd)) :mcpServers)))
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
-  (def res (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))
-                           :home (get (get opts :env {}) "HOME" "") :env (get opts :env {})
-                           :system-prompt (launch :system-prompt) :append-prompt (launch :append-prompt)
-                           :skill-paths (launch :skill-paths) :prompt-paths (launch :prompt-paths)
-                           :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)
-                           :no-context-files (launch :no-context-files)))
+  # What the session reads from disk, as it opens and as `(session-info "reload")` asks again.
+  (defn read-resources []
+    (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))
+                    :home (get (get opts :env {}) "HOME" "") :env (get opts :env {})
+                    :system-prompt (launch :system-prompt) :append-prompt (launch :append-prompt)
+                    :skill-paths (launch :skill-paths) :prompt-paths (launch :prompt-paths)
+                    :no-skills (launch :no-skills) :no-prompt-templates (launch :no-prompt-templates)
+                    :no-context-files (launch :no-context-files)))
+  (def res (read-resources))
   (def extras (model-prompts/resolve model-id (opts :dir)))
   # The card the last refresh stored, read under a short budget; this
   # session's refresh is for the next one.
@@ -486,6 +490,7 @@
                                         (if (= r :unhandled) (errorf "unknown host call %s" call) r))
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers mcp-docs)
+                        :reload |(skill-reload/reload $ read-resources)
                         :before-cell (fn [] {:mcp (mcp/between-cells servers)})
                         :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))
                                                             :mcp-lines-from (mcp/lines-end servers)}
@@ -536,10 +541,7 @@
          (put s :saved (inc (- (length msgs) cut)))))
   (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
                                     # Each Janet-source skill on disk, evaluated in the kernel.
-                                    (seq [skill :in (res :skills) :when (= :janet (skill :kind))]
-                                      (def text (string/join (map |(string (slurp $)) (skills/janet-source-files (skill :base-dir))) "\n"))
-                                      (def r (worker/kernel-eval (s :kernel) text :timeout 30))
-                                      {:name (skill :name) :status (r :status) :error (r :error)})))
+                                    (skill-reload/load-sources s (res :skills))))
   (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
   (put s :disk-skills (res :skills))
