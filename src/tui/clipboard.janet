@@ -12,6 +12,7 @@
 (import ./commands :as commands)
 (import ./chat :as chat)
 (import ../kernel/processes :as processes)
+(import ../std/deadline :as deadline)
 
 (def max-encoded-length
   "The longest base64 payload a request carries; a larger copy is refused rather than flood the terminal."
@@ -97,25 +98,30 @@
 
 (defn pipe-to
   ```Run clipboard program `argv` with `text` on its stdin (on the calling
-  fiber): true when it took the text and exited 0 within `helper-timeout`
-  seconds. One that does not finish is killed; one that cannot start is
-  false.```
-  [argv text]
+  fiber): true when it took the text and exited 0 within `timeout` seconds
+  (default `helper-timeout`). One that does not finish is killed and
+  reaped; one that cannot start is false.```
+  [argv text &named timeout]
   (def null (file/open "/dev/null" :w))
   (def [started p] (protect (os/spawn argv :p {:in :pipe :out null :err null})))
   (defer (file/close null)
     (if (not started)
       false
       (do
-      (def [ok code] (protect (ev/with-deadline helper-timeout
-                                (ev/write (p :in) text)
-                                (:close (p :in))
-                                (os/proc-wait p))))
-      (unless ok
-        (processes/signal-child p :kill)
-        (os/proc-wait p))
-      (os/proc-close p)
-      (and ok (zero? code))))))
+        # The wait runs on a fiber of its own for the program's whole life: a
+        # wait the deadline cancelled could not be waited again.
+        (def exited (ev/chan 1))
+        (ev/go (fn [] (ev/give exited (os/proc-wait p))) nil (ev/chan 1))
+        (def [ok r] (protect (deadline/within (or timeout helper-timeout)
+                                              (fn []
+                                                (ev/write (p :in) text)
+                                                (:close (p :in))
+                                                (ev/take exited)))))
+        (def code (if (and ok (not= r :timed-out))
+                    r
+                    (do (processes/signal-child p :kill) (ev/take exited) nil)))
+        (os/proc-close p)
+        (= 0 code)))))
 
 (commands/define "copy"
   {:usage "/copy" :doc "copy the last agent message to the clipboard"

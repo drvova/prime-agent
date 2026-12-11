@@ -154,6 +154,8 @@
   (is= [true false false] [(clipboard/pipe-to [ok-prog] "copied text") (clipboard/pipe-to ["false"] "x")
                            (clipboard/pipe-to [(string tmp "/missing")] "x")])
   (is= "copied text" (string (slurp out)))
+  # One that hangs is killed at its deadline and reaped: the copy goes on (it raised).
+  (is= false (clipboard/pipe-to ["/bin/sh" "-c" "exec /bin/sleep 30"] "x" :timeout 0.2))
   (def a (attached {:env {"DISPLAY" ":0"}}))
   (app/event a {:type "text" :delta "the answer"})
   (press a "/" "c" "o" "p" "y" " " "enter")
