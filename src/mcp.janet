@@ -191,7 +191,8 @@
 
 (def- kinds
   [["tools" [:tool :search :limit]] ["resources" [:uri :subscribe :remove]] ["templates" []]
-   ["prompts" [:name :arguments]] ["connections" [:timeout-ms]]])
+   ["prompts" [:name :arguments]] ["connections" [:timeout-ms]]
+   ["catalog" [:search :limit :cursor :connection-status]]])
 
 (def-tool mcp-list
   ```What `server` (or the user's MCP setup) offers, by :kind:
@@ -208,20 +209,28 @@
   - "connections": without `server`, every configured server and whether it is
     connected; with `server`, open it and list its tools within :timeout-ms
     (10000): [{:server :tools :error}].
+  - "catalog" (no server): the supported-service catalog and the user's own
+    servers, one page: {:plugins :nextCursor}; more entries exist while
+    nextCursor is a string, passed back as :cursor. :connection-status
+    filters to "connected" or "not_connected"; :limit defaults to 50. With
+    :search, the entries matching it (default 10): {:plugins}.
   An option the kind does not take is refused.```
   {:effect :exec}
   [&opt server :string &named kind [:string "tools"] tool [:maybe :string] search [:maybe :string]
    limit [:maybe :integer] uri [:maybe :string] name [:maybe :string] arguments [:maybe :any]
-   subscribe [:maybe :boolean] remove [:maybe :boolean] timeout-ms [:maybe :integer]]
+   subscribe [:maybe :boolean] remove [:maybe :boolean] timeout-ms [:maybe :integer]
+   cursor [:maybe :string] connection-status [:maybe :string]]
   (def takes (or (get (from-pairs kinds) kind)
-                 (error `mcp-list: :kind is "tools", "resources", "templates", "prompts" or "connections"`)))
+                 (error `mcp-list: :kind is "tools", "resources", "templates", "prompts", "connections" or "catalog"`)))
   (def given {:tool tool :search search :limit limit :uri uri :name name :arguments arguments
-              :subscribe subscribe :remove remove :timeout-ms timeout-ms})
+              :subscribe subscribe :remove remove :timeout-ms timeout-ms :cursor cursor
+              :connection-status connection-status})
   (each [option _] (sort (pairs given))
     (when (and (given option) (not (index-of option takes)))
       (errorf "mcp-list: %v does not apply to :kind %j, %s" option kind
               (if (empty? takes) "which takes no options"
                 (string "which takes " (string/join (map |(string/format "%v" $) takes) " "))))))
+  (when (and server (= kind "catalog")) (error `mcp-list: :kind "catalog" takes no server`))
   (when (and (not server) (index-of kind ["resources" "templates" "prompts"]))
     (errorf "mcp-list: :kind %j needs a server" kind))
   (defn op [operation payload] (operate ctx "mcp-list" operation payload))
@@ -252,7 +261,12 @@
     (cond
       server (op "status" {:servers [server] :timeout-ms (or timeout-ms 10000)})
       timeout-ms (error "mcp-list: :timeout-ms bounds opening the servers named")
-      (op "list_connections" {}))))
+      (op "list_connections" {}))
+    "catalog"
+    (cond
+      (and search (or connection-status cursor)) (error "mcp-list: :search takes no :connection-status or :cursor")
+      search (op "search_plugins" {:query search :limit (or limit 10)})
+      (op "list_plugins" {:connection-status connection-status :cursor cursor :limit (or limit 50)}))))
 
 (def-tool mcp-call
   ```Call `tool` on `server` with `arguments` (a struct or table; none by

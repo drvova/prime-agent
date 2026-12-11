@@ -44,6 +44,7 @@
 (import ./mcp :as mcp)
 (import ./mcp_oauth :as mcp-oauth)
 (import ./mcp_transforms :as transforms)
+(import ./mcp_catalog :as mcp-catalog)
 
 # A stdio server that exits before reading its input leaves a pipe with no
 # reader; a write to it must be that server's "closed its connection" error,
@@ -900,6 +901,18 @@
       (auth/set-credential (auth-file m) (string "mcp:" server) credential)
       {:status "logged_in"})))
 
+(defn- plugin-cards
+  "The service catalog's cards for this session: its servers, credentials and PATH."
+  [m]
+  (def scope (m :scope))
+  (mcp-catalog/cards (mcp-catalog/resolve (m :agent-dir))
+                     (merge (m :specs) (m :client-specs))
+                     (if-let [path (auth-file m)] (auth/load path) {})
+                     (get scope :env {})
+                     (fn [program]
+                       (some |(= :file (os/stat (string $ "/" program) :mode))
+                             (string/split ":" (get-in scope [:env "PATH"] ""))))))
+
 (defn- dispatch [m operation payload]
   (defn listing [method key] (with-server m (named payload :server) |(list-all $ method key)))
   (case operation
@@ -969,6 +982,13 @@
                                             (get search-summaries kind "the connection could not be opened or searched"))}))))
           {:truncated (or (>= (length tools) limit) (> (length servers) max-searched))
            :tools (tuple/slice tools) :searched (tuple/slice searched) :unavailable (tuple/slice unavailable)})))
+    "list_plugins"
+    (let [status (payload :connection-status)]
+      (unless (index-of status [nil "connected" "not_connected"])
+        (fail :invalid "connection_status must be \"connected\" or \"not_connected\""))
+      (mcp-catalog/page (plugin-cards m) status (payload :cursor) (bounded payload :limit 200)))
+    "search_plugins"
+    {:plugins (mcp-catalog/search (plugin-cards m) (named payload :query) (bounded payload :limit 50))}
     "list_connections"
     (seq [server :in (sort (distinct [;(keys (m :specs)) ;(keys (m :client-specs))]))
           :let [spec (spec-of m server)]]
