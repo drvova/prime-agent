@@ -354,6 +354,7 @@
               # Before the list's down key, which Ctrl+N also is.
               (kb/bound? km "app.agents.new" k)
               (do (put self :message "starting a new session…")
+                (screens/count-use app :feature_new_initiated_count)
                 # The id is the client's (a call names this window's session
                 # otherwise); in a scope, the new session is started under
                 # the scope's agent.
@@ -364,6 +365,7 @@
                                                     # The account the model picker chose for new sessions.
                                                     :credential (app :new-session-credential)}
                               (fn [app ok r]
+                                (screens/count-use app (if ok :feature_new_completed_count :feature_new_failed_count))
                                 (if ok
                                   (do (screens/switch-to app (r :id))
                                     (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
@@ -376,7 +378,8 @@
                   (do (screens/count-use app :feature_agents_open_count) (screens/switch-to app (row :id)) :close)))
               (kb/bound? km "app.agents.open" k)
               (if (and (= (get row :kind) :family) (find |(= ($ :parent) (row :id)) (or (app :roster) [])))
-                (do (array/push (self :scopes) (row :id)) (put self :selected 0))
+                (do (array/push (self :scopes) (row :id)) (put self :selected 0)
+                  (screens/count-use app :tui_scoped_agent_count))
                 (put self :message "select an agent with sub-agents to drill into"))
               (kb/bound? km "app.agents.back" k)
               (when-let [s (array/pop (self :scopes))]

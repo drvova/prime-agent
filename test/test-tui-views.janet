@@ -448,8 +448,12 @@
   (is= @["agent_a" "agent_b" "s7"] (map |($ :id) (agents-view/rows (screens/top a) a)))
   (app/take-effects a)
   (press a "ctrl+n")
-  (def [_ method params] (last (app/take-effects a)))
-  (is= ["session.create" "agent_a"] [method (params :parent)]))
+  (def [_ method params tag] (last (app/take-effects a)))
+  (is= ["session.create" "agent_a"] [method (params :parent)])
+  ((tag :on-reply) a false "refused")
+  (is= {:scoped 1 :new-initiated 1 :new-failed 1}
+       {:scoped (get-in a [:counters :tui_scoped_agent_count]) :new-initiated (get-in a [:counters :feature_new_initiated_count])
+        :new-failed (get-in a [:counters :feature_new_failed_count])}))
 
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))

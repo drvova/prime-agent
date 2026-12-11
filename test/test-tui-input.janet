@@ -193,6 +193,23 @@
   (is= [:splash :user :notice :assistant] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
   (is= ["copied" "now in s2" "after more"] (tuple/slice (map |($ :text) (array/slice (get-in a [:chat :entries]) 1)))))
 
+(deftest the-exit-counters-count-queued-prompts-bangs-recalls-clones-and-the-agents-view
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
+  # A prompt typed while a turn runs is queued; a ! command runs in the shell.
+  (press a "o" "n" "e" "enter" "t" "w" "o" "enter" "!" "l" "s" "enter")
+  # Up steps into the history once; a /clone is started, then answered.
+  (press a "up" "up" "down" "down" "/" "c" "l" "o" "n" "e" "enter")
+  (app/reply a {:command "clone"} true {:id "s2"})
+  (app/reply a {:command "clone"} false "no such session")
+  (press a "alt+a")
+  (is= @{:tui_input_queued_count 1 :tui_bash_bang_count 1 :tui_draft_recall_count 1
+         :feature_clone_initiated_count 1 :feature_clone_completed_count 1 :feature_clone_failed_count 1
+         :tui_subagents_open_count 1}
+       (table ;(mapcat |[$ (get-in a [:counters $])]
+                       [:tui_input_queued_count :tui_bash_bang_count :tui_draft_recall_count :feature_clone_initiated_count
+                        :feature_clone_completed_count :feature_clone_failed_count :tui_subagents_open_count]))))
+
 (deftest skill-commands-complete-only-while-enable-skill-commands-is-on
   (defn labels [info]
     (def a (app/make info))

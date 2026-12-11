@@ -163,12 +163,15 @@
   (cond
     (and taker ((taker :submit) taker app text)) nil
     (= bang :bare) (chat/notice (app :chat) "! runs a command: !<command> (!!<command> keeps it out of the context)" :warning)
-    bang (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent)
+    bang (do (count-use app :tui_bash_bang_count)
+           (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent))
     (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
                # A finished todo list leaves the tray as the next turn starts.
                (when (and (app :todos) (not (find |(index-of ($ :status) ["pending" "in_progress"]) (app :todos))))
                  (put app :todos nil))
                (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
+               # One typed while a turn runs waits in the session's queue.
+               (when (app :running) (count-use app :tui_input_queued_count))
                (put app :running true)
                # A prompt carrying an `@` mention (its images ride it: src/tui/mention_images.janet).
                (unless (empty? (mention-images/paths text)) (screens/count-use app :tui_mention_pill_count))
@@ -177,7 +180,8 @@
     (= (c :local) :quit) (effect app :quit "session_request")
     (c :screen) (screens/open app (c :screen) (c :arg))
     (function? (c :local)) ((c :local) app)
-    (c :method) (effect app :call (c :method) (c :params) {:command (c :name)})))
+    (c :method) (do (when (= (c :name) "clone") (count-use app :feature_clone_initiated_count))
+                  (effect app :call (c :method) (c :params) {:command (c :name)}))))
 
 (defn submit
   ```Send what the editor holds. Before the daemon answers, a submitted line
@@ -373,7 +377,8 @@
     # A screen's call answers that screen (gone: nothing to show).
     (and (dictionary? tag) (tag :screen))
     (when-let [s (screens/named app (tag :screen))] ((s :reply) s app tag ok r))
-    (not ok) (chat/notice c (string "error: " r) :error)
+    (not ok) (do (when (and (dictionary? tag) (= (tag :command) "clone")) (count-use app :feature_clone_failed_count))
+               (chat/notice c (string "error: " r) :error))
     (= tag :usage) (put st :cost (get r :cost))
     (= tag :commands) (put app :session-commands (r :commands))
     (= tag :effort) (when r (put st :effort (r :level)))
@@ -387,6 +392,7 @@
                  (effect app :call "session.detach" {} :silent)
                  (put app :question nil)
                  (screens/close-named app "question")
+                 (count-use app :feature_clone_completed_count)
                  (screens/switch-to app (r :id)))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
         nil)
@@ -489,7 +495,9 @@
                                    true)
                                  false)
             "app.context.open" (if (app :connected) (do (screens/open app "context") true) false)
-            "app.subagents.focus" (if (app :connected) (do (screens/open app "agents") true) false)
+            "app.subagents.focus" (if (app :connected)
+                                    (do (count-use app :tui_subagents_open_count) (screens/open app "agents") true)
+                                    false)
             "tui.viewport.pageUp" (do (scroll-by app page) true)
             "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
             "tui.viewport.top" (do (scroll-by app 1000000) true)
@@ -497,7 +505,11 @@
             (if-let [f (screens/actions id)]
               (f app)
               (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))
-                (editor/act ed id)
+                # Stepping into the prompt history recalls an earlier draft.
+                (let [browsing (ed :hindex)
+                      took (editor/act ed id)]
+                  (when (and (nil? browsing) (ed :hindex)) (count-use app :tui_draft_recall_count))
+                  took)
                 false)))
           (set done true) (break)))
       # A typed character no action took goes into the editor.
