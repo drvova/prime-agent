@@ -89,7 +89,7 @@
       (for c (if (= r r0) c0 0) (min cols (if (= r r1) (inc c1) cols))
         (put cells c [((cells c) 0) (theme/style :selected)]))))
   # Where things are, for a click (src/tui/mouse.janet).
-  (put app :regions @{:chat-top 1 :owners (window :owners) :chat-lines (window :lines)
+  (put app :regions @{:chat-top 1 :chat-bottom (length (window :lines)) :chat-width cols :owners (window :owners) :chat-lines (window :lines)
                      :over-top over-top :over-rows (length over-lines)
                      :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
   # A decoded image's half-block cells paint its reserved rows (a sixel

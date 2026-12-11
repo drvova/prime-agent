@@ -252,13 +252,28 @@
   (app/key a {:mouse :press :x 6 :y r1 :button 0})
   (app/key a {:mouse :drag :x 4 :y r2 :button 32})
   (layout/frame a 40 12)
-  (is= "beta\n\ngamma" (mouse/selected-text a (get-in a [:regions :chat-lines]) 1))
+  (is= "beta\n\ngamma" (mouse/selected-text a))
   (app/key a {:mouse :release :x 4 :y r2 :button 0})
   (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of (app/take-effects a)))
   # The highlight stays until the next press.
   (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
   (app/key a {:mouse :press :x 0 :y 0 :button 0})
   (is= nil (a :mouse-selection)))
+
+(deftest a-drag-past-the-chats-top-scrolls-it-and-the-selection-follows
+  (def a (attached))
+  (each i (range 30) (chat/add (a :chat) @{:kind :notice :text (string "line " i) :role :text}))
+  (def lines (string/split "\n" (frame-text a 40 12)))
+  (def r (find-index |(string/find "line 29" $) lines))
+  (app/key a {:mouse :press :x 30 :y r :button 0})
+  # Three reports above the window: three rows back, the end pinned to the top row.
+  (each _ (range 3) (app/key a {:mouse :drag :x 0 :y 0 :button 32}) (layout/frame a 40 12))
+  (is= 3 (get-in a [:chat :scroll]))
+  (def text (mouse/selected-text a))
+  (is= ["line 29" true] [(last (string/split "\n" text)) (string/has-prefix? "line " text)])
+  # A drag back down past the bottom scrolls toward the end again.
+  (app/key a {:mouse :drag :x 2 :y 11 :button 32})
+  (is= 2 (get-in a [:chat :scroll])))
 
 # ------------------------------------------------------------------
 # A running `!` command's output

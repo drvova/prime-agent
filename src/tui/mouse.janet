@@ -11,7 +11,9 @@
 # A drag from a press in the chat selects the chat's text from the press to
 # the pointer (highlighted, src/tui/layout.janet); its release copies the
 # selected text (an OSC 52 request, src/tui/clipboard.janet) and the
-# highlight stays until the next press.
+# highlight stays until the next press. The selection holds its ends in the
+# chat's content, not on the screen, so a drag past the window's top or
+# bottom edge scrolls the chat a row per report and the selection follows.
 #
 # The wheel scrolls the chat (src/tui/app.janet). Mouse reports arrive only
 # while `terminal.fullscreenMouse` is on (src/tui.janet asks for them).
@@ -23,28 +25,47 @@
 (import ./width :as width)
 (import ./clipboard :as clipboard)
 
+(defn- chat-bottom [app] (get-in app [:regions :chat-bottom] 1))
+
+(defn- content-point
+  # A screen point [x y] in the chat as [x rows-above-the-end]: the same
+  # content keeps it while the chat scrolls.
+  [app [x y]]
+  [x (+ (- (chat-bottom app) y) (get-in app [:chat :scroll] 0))])
+
 (defn selection-range
   ```The chat selection's ordered screen range [[row col] [row col]]
   (inclusive), or nil when nothing is selected.```
   [app]
   (when-let [{:from a :to b} (app :mouse-selection)]
-    (def p [(a 1) (a 0)])
-    (def q [(b 1) (b 0)])
+    (defn screen [[x d]] [(+ (- (chat-bottom app) d) (get-in app [:chat :scroll] 0)) x])
+    (def p (screen a))
+    (def q (screen b))
     (if (< (compare p q) 1) [p q] [q p])))
 
 (defn selected-text
-  ```The text of the chat rows the selection spans (`lines`, the window's
-  styled lines from row `top`): the first row from the press's column, the
-  last to the pointer's, trailing spaces dropped, rows joined by newlines.```
-  [app lines top]
-  (when-let [[[r0 c0] [r1 c1]] (selection-range app)]
+  ```The chat text the selection spans, scrolled out of the window or not:
+  the first row from the press's column, the last to the pointer's,
+  trailing spaces dropped, rows joined by newlines.```
+  [app]
+  (when-let [{:from [x0 d0] :to [x1 d1]} (app :mouse-selection)]
+    # Ordered top to bottom: farther from the end first.
+    (def [[c0 top] [c1 bottom]] (if (or (> d0 d1) (and (= d0 d1) (<= x0 x1))) [[x0 d0] [x1 d1]] [[x1 d1] [x0 d0]]))
+    # The content from `top` rows above the end down to the end, read at
+    # the end (the window's own scroll restored after).
+    (def chat (app :chat))
+    (def scroll (chat :scroll))
+    (put chat :scroll 0)
+    (def lines ((chat/view chat (get-in app [:regions :chat-width] 80) (inc top)) :lines))
+    (put chat :scroll scroll)
+    (defn row-of [d] (get lines (- (length lines) 1 d) @[]))
     (string/join
-      (seq [r :range-to [(max r0 top) (min r1 (+ top (dec (length lines))))]]
-        (def from (if (= r r0) c0 0))
-        (def to (if (= r r1) c1 math/inf))
+      (seq [d :down-to [top bottom]]
+        (def from (if (= d top) c0 0))
+        (def to (if (= d bottom) c1 math/inf))
         (def out @"")
         (var col 0)
-        (each [g gw] (width/graphemes (string/join (map first (lines (- r top)))))
+        (each [g gw] (width/graphemes (string/join (map first (row-of d))))
           (when (and (>= col from) (<= col to)) (buffer/push out g))
           (+= col gw))
         (string/trimr out))
@@ -67,7 +88,15 @@
     # A drag from elsewhere leaves the press to the terminal's own selection.
     :drag (when-let [p (app :pressed)]
             (if (in-chat? (p 1))
-              (put app :mouse-selection {:from p :to [(k :x) (max (get reg :chat-top 1) (k :y))]})
+              (let [top (get reg :chat-top 1)
+                    bottom (get reg :chat-bottom top)
+                    y (k :y)
+                    from (get-in app [:mouse-selection :from] (content-point app p))]
+                # Past an edge the chat scrolls a row and the end sits on that edge.
+                (cond
+                  (< y top) (chat/scroll (app :chat) 1)
+                  (> y bottom) (chat/scroll (app :chat) -1))
+                (put app :mouse-selection {:from from :to (content-point app [(k :x) (max top (min bottom y))])}))
               (put app :pressed nil)))
     :release
     (let [p (app :pressed)
@@ -78,7 +107,7 @@
       (put app :pressed nil)
       (cond
         (app :mouse-selection)
-        (let [t (selected-text app (get reg :chat-lines []) (get reg :chat-top 1))]
+        (let [t (selected-text app)]
           (unless (empty? t)
             (clipboard/copy app t)
             (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))))
