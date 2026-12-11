@@ -48,6 +48,13 @@
    :prompt (fn [message] (array/push shown message) (let [a (first answers)] (array/remove answers 0) a))
    :cancelled? (fn [] (truthy? cancelled))})
 
+(defn clock
+  ```A device flow's scripted time: its :sleep records each wait in `waits`
+  and moves the :now clock by it.```
+  [&opt waits]
+  (var t 0)
+  {:sleep (fn [ms] (when waits (array/push waits ms)) (+= t ms)) :now (fn [] t)})
+
 (defn without-expires [c] (table/to-struct (put (merge c) :expires nil)))
 
 # ------------------------------------------------------------------
@@ -139,7 +146,7 @@
     (if (string/has-suffix? "/policy" (req :url))
       (do (array/push policy (req :url)) {:status 200 :body "{}"})
       (send req)))
-  (def c (copilot/login u :send send-all :sleep |(array/push waits $)))
+  (def c (let [c (clock waits)] (copilot/login u :send send-all :sleep (c :sleep) :now (c :now))))
   (is= {:access copilot-token :refresh "gho_1" :expires (- 2000000000000 300000)} c)
   (is= [@[6000 6000 14000] ["https://github.com/login/device" "Enter code: AB-12"]]
        [waits (first (filter indexed? (u :shown)))])
@@ -154,7 +161,7 @@
     (def [send] (scripted {"https://github.com/login/device/code"
                            [[200 {:device_code "d" :user_code "U" :verification_uri "https://x" :interval 1 :expires_in 3}]]
                            "https://github.com/login/oauth/access_token" answers}))
-    (copilot/login (ui :prompts [(or prompt "")]) :send send :sleep (fn [_])))
+    (let [c (clock)] (copilot/login (ui :prompts [(or prompt "")]) :send send :sleep (c :sleep) :now (c :now))))
   (throws (flow [[200 {:error "access_denied" :error_description "denied by user"}]])
           "Device flow failed: access_denied: denied by user")
   (throws (flow [[200 {:error "authorization_pending"}]]) "Device flow timed out")
@@ -176,7 +183,7 @@
   (def waits @[])
   (def u (ui))
   (def before (now-ms))
-  (def c (xai/login u :send send :sleep |(array/push waits $)))
+  (def c (let [c (clock waits)] (xai/login u :send send :sleep (c :sleep) :now (c :now))))
   (is= {:access "xa" :refresh "xr"} (without-expires c))
   (is (<= (+ before 3300000) (c :expires) (+ (now-ms) 3300000)))
   (is= [@[5000 5000 10000] @[["https://accounts.x.ai/device" "Enter code: ABCD-1234"]]
@@ -186,7 +193,7 @@
 (deftest xai-device-responses-are-checked
   (defn flow [device &opt answers]
     (def [send] (scripted {xai/device-code-url [[200 device]] xai/token-url (or answers [[400 {:error "authorization_pending"}]])}))
-    (xai/login (ui) :send send :sleep (fn [_])))
+    (let [c (clock)] (xai/login (ui) :send send :sleep (c :sleep) :now (c :now))))
   (throws (flow (merge xai-device {:verification_uri "http://accounts.x.ai/device"})) "Untrusted verification URI")
   (throws (flow (merge xai-device {:verification_uri "https://user:pw@accounts.x.ai/device"})) "Untrusted verification URI")
   (throws (flow (merge xai-device {:user_code "AB CD"})) "Invalid xAI OAuth response field: user_code")
@@ -196,6 +203,23 @@
   (throws (flow xai-device [[400 {:error "invalid_grant"}]])
           "xAI OAuth device token polling failed (HTTP 400): authorization expired or revoked; sign in again")
   (is= "https://accounts.x.ai/" (xai/verification-uri "https://Accounts.x.ai")))
+
+(deftest xai-the-device-deadline-counts-wall-time-and-a-cancel-ends-the-wait
+  # Each poll takes 400 s of wall time while the waits take none: the
+  # 600 s code expires after two polls, not after 600 s of waits.
+  (var t 0)
+  (def [send seen] (scripted {xai/device-code-url [[200 xai-device]]
+                              xai/token-url [[400 {:error "authorization_pending"}]]}))
+  (throws (xai/login (ui) :send (fn [req] (+= t 400000) (send req)) :sleep (fn [_]) :now (fn [] t))
+          "xAI device code expired; sign in again")
+  (is= 3 (length seen))
+  # The default wait (5 s here) ends as soon as the user cancels.
+  (def [send] (scripted {xai/device-code-url [[200 xai-device]]}))
+  (var cancelled false)
+  (def u (merge (ui) {:on-auth (fn [_ _] (ev/go (fn [] (set cancelled true)))) :cancelled? (fn [] cancelled)}))
+  (def started (os/clock :monotonic))
+  (throws (xai/login u :send send) "Login cancelled")
+  (is (< (- (os/clock :monotonic) started) 1)))
 
 (deftest xai-the-refresh-keeps-the-old-token-and-names-transport-failures
   (defn refresh-with [answer] (xai/refresh "old" :send ((scripted {xai/token-url [answer]}) 0)))

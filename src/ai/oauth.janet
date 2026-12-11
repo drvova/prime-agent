@@ -10,8 +10,10 @@
 # The callback server and the paste race; whichever answers first wins.
 # The other subscriptions' flows (oauth-codex, oauth-copilot, oauth-xai)
 # send their requests through a `send` function (default: `send` below), so
-# tests script the token endpoints, and wait through a `sleep` function, so
-# a device-flow test never waits in real time.
+# tests script the token endpoints. A device flow's deadline counts wall
+# time on a `now` clock and waits through a `sleep` function that a cancel
+# ends at once (`wait-ms`); a test gives both, so it never waits in real
+# time.
 
 (import ../std/http :as http)
 (import ../std/json :as json)
@@ -246,7 +248,17 @@
     (string/find "deadline" (string r)) (error "the request timed out")
     (error (string r))))
 
-(defn sleep-ms "The flows' default wait." [ms] (ev/sleep (/ ms 1000)))
+(defn monotonic-ms "The device flows' default clock: wall time in milliseconds." [] (* 1000 (os/clock :monotonic)))
+
+(defn wait-ms
+  ```The device flows' default wait: `ms` milliseconds of wall time, ended
+  early once the UI's cancellation is set (the flow's check-cancelled then
+  raises), checked every 100 ms.```
+  [ui ms]
+  (def end (+ (monotonic-ms) ms))
+  (def cancelled? (get ui :cancelled?))
+  (while (and (not (and cancelled? (cancelled?))) (< (monotonic-ms) end))
+    (ev/sleep (/ (min 100 (- end (monotonic-ms))) 1000))))
 
 (defn check-cancelled
   "Raise `Login cancelled` once the UI says the user gave up."

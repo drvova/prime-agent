@@ -81,12 +81,14 @@
 (defn login
   ```Sign in to GitHub Copilot: ask for an Enterprise domain (blank for
   github.com), show the device code, poll until GitHub grants the token
-  (`sleep` waits between polls, in milliseconds), exchange it for a Copilot
-  token and enable the catalog's Copilot models. Returns the credentials
-  `refresh` returns.```
-  [ui &named send sleep env]
+  (`sleep` waits between polls, in milliseconds; a cancel ends the default
+  wait at once) or the code expires on the `now` clock (milliseconds of wall
+  time, default monotonic), exchange it for a Copilot token and enable the
+  catalog's Copilot models. Returns the credentials `refresh` returns.```
+  [ui &named send sleep env now]
   (def send (or send oauth/send))
-  (def sleep (or sleep oauth/sleep-ms))
+  (def sleep (or sleep |(oauth/wait-ms ui $)))
+  (def now (or now oauth/monotonic-ms))
   (oauth/check-cancelled ui)
   (def input ((ui :prompt) "GitHub Enterprise URL/domain (blank for github.com)"))
   (unless input (error oauth/login-cancelled))
@@ -101,18 +103,14 @@
   (each k [:interval :expires_in]
     (unless (and (number? (device k)) (>= (device k) 0)) (error "Invalid device code response fields")))
   ((ui :on-auth) (device :verification_uri) (string "Enter code: " (device :user_code)))
-  # The deadline counts the waits, so a scripted sleep runs the whole flow.
-  (def deadline (* 1000 (math/floor (device :expires_in))))
-  (var waited 0)
+  (def deadline (+ (now) (* 1000 (math/floor (device :expires_in)))))
   (var interval (max 1000 (* 1000 (math/floor (device :interval)))))
   (var multiplier initial-multiplier)
   (var slow-downs 0)
   (var github-token nil)
-  (while (and (nil? github-token) (< waited deadline))
+  (while (and (nil? github-token) (< (now) deadline))
     (oauth/check-cancelled ui)
-    (def wait (min (math/ceil (* interval multiplier)) (- deadline waited)))
-    (sleep wait)
-    (+= waited wait)
+    (sleep (min (math/ceil (* interval multiplier)) (- deadline (now))))
     (oauth/check-cancelled ui)
     (def d (form-post send (string "https://" domain "/login/oauth/access_token")
                       [["client_id" client-id] ["device_code" (device :device_code)]

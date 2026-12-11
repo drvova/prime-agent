@@ -81,11 +81,14 @@
 
 (defn login
   ```Sign in to xAI with the device flow: show the code, poll the token
-  endpoint (`sleep` waits between polls, in milliseconds) until it grants,
-  refuses or the code expires. Returns {:access :refresh :expires}.```
-  [ui &named send sleep env]
+  endpoint (`sleep` waits between polls, in milliseconds; a cancel ends
+  the default wait at once) until it grants, refuses or the code expires on
+  the `now` clock (milliseconds of wall time, default monotonic). Returns
+  {:access :refresh :expires}.```
+  [ui &named send sleep env now]
   (def send (or send oauth/send))
-  (def sleep (or sleep oauth/sleep-ms))
+  (def sleep (or sleep |(oauth/wait-ms ui $)))
+  (def now (or now oauth/monotonic-ms))
   (oauth/check-cancelled ui)
   (def r (post-form send device-code-url [["client_id" client-id] ["scope" scope] ["referrer" "pi"]]
                     request-timeout-ms env))
@@ -97,23 +100,20 @@
   (unless (peg/match ~(* (some (+ (range "az" "AZ" "09") "-")) -1) user-code)
     (error "Invalid xAI OAuth response field: user_code"))
   (def url (verification-uri (required body :verification_uri)))
-  (def deadline (* 1000 (positive-seconds (body :expires_in))))
+  (def lifetime (* 1000 (positive-seconds (body :expires_in))))
   (var interval (let [s (body :interval)]
                   (if (and (number? s) (> s 0) (< s math/inf)) (max 1000 (math/floor (* 1000 s))) default-interval-ms)))
   ((ui :on-auth) url (string "Enter code: " user-code))
-  # The deadline counts the waits, so a scripted sleep runs the whole flow.
-  (var waited 0)
+  (def deadline (+ (now) lifetime))
   (var result nil)
-  (while (and (nil? result) (< waited deadline))
+  (while (and (nil? result) (< (now) deadline))
     (oauth/check-cancelled ui)
-    (def wait (min interval (- deadline waited)))
-    (sleep wait)
-    (+= waited wait)
+    (sleep (min interval (- deadline (now))))
     (oauth/check-cancelled ui)
-    (when (>= waited deadline) (break))
+    (when (>= (now) deadline) (break))
     (def t (post-form send token-url [["grant_type" "urn:ietf:params:oauth:grant-type:device_code"]
                                       ["client_id" client-id] ["device_code" device-code]]
-                      (- deadline waited) env))
+                      (- deadline (now)) env))
     (oauth/check-cancelled ui)
     (if (t :ok)
       (set result (credentials (t :body) nil))
