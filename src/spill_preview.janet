@@ -15,8 +15,9 @@
 # their original order, with a `[… N lines …]` gap marker where lines were
 # left out. Selection is a pure function of the text (ties break by line
 # position), so a request view built from it stays a pure function of
-# history. Not ported: the project's learned noise shapes (Rust's
-# `NoiseSet`); every line is a candidate.
+# history and the session's noise set. Lines whose shape (`line-shape`) the
+# project learned as noise (src/preview_noise.janet) are no candidates: each
+# run of them folds into one `[… N noise lines …]` marker.
 
 (def- head-lines "Lines always kept from the start, when they fit." 2)
 (def- tail-block-lines "The most lines of the block the preview ends with." 30)
@@ -51,6 +52,30 @@
                         1))))
 
 (defn- found? [peg line] (truthy? (peg/find peg (string/ascii-lower line))))
+
+(defn failure-line?
+  "Whether `line` reads as an error, warning or failure line, or a file location."
+  [line]
+  (found? failure-peg line))
+
+(def- shape-peg
+  "Numbers and hashes as `#` (Rust's `0x[0-9a-fA-F]+|[0-9a-f]{7,}|\\d+(?:[.:]\\d+)*`)."
+  (peg/compile ~(% (any (+ (/ (+ (* "0x" (some (range "09" "af" "AF"))) (at-least 7 (range "09" "af"))
+                                  (* (some :d) (any (* (set ".:") (some :d)))))
+                               "#")
+                            (<- 1))))))
+
+(defn line-shape
+  "A line's shape: numbers and hashes as `#`, spacing collapsed, at most 80 characters."
+  [line]
+  (def collapsed (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\t" " " (first (peg/match shape-peg (string/trim line)))))) " "))
+  (var end 0)
+  (var n 0)
+  (while (and (< end (length collapsed)) (< n 80))
+    (++ end)
+    (while (and (< end (length collapsed)) (= 0x80 (band (collapsed end) 0xC0))) (++ end))
+    (++ n))
+  (string/slice collapsed 0 end))
 
 (defn- code-points
   "`text`'s characters as [byte-offset code-point] pairs."
@@ -87,7 +112,7 @@
         (-- end))
       (string (string/slice line 0 ((letters end) 0)) "…"))))
 
-(defn- lines-of
+(defn lines-of
   "`text`'s lines as Rust's `str::lines` reads them: no last empty line after a final newline, \\r\\n ends a line."
   [text]
   (def parts (string/split "\n" text))
@@ -97,8 +122,11 @@
 (defn- with-count [shown n] (if (> n 1) (string shown "  ×" n) shown))
 
 (defn build
-  "The preview of `text` within `budget` characters, or nil when the text fits whole."
-  [text budget]
+  ```The preview of `text` within `budget` characters, or nil when the text
+  fits whole; `noise` is the session's noise set (a table of shapes) for the
+  text's family.```
+  [text budget &opt noise]
+  (default noise {})
   (when (> (chars text) budget)
     (def all (lines-of text))
     # The block the preview ends with: the last runs of lines that fit in
@@ -129,6 +157,7 @@
       (unless (first-at line) (put first-at line at))
       (update counts (first-at line) inc))
     (def firsts (filter |(pos? (counts $)) (range (length lines))))
+    (def noisy (map |(and (not (empty? noise)) (not (failure-line? $)) (truthy? (noise (line-shape $)))) lines))
     # Token rarity over the whole output (each line counted once per token).
     (def token-lines @{})
     (each at firsts
@@ -152,7 +181,7 @@
                                      tokens))
                            (math/sqrt (length tokens)))]
               [2 (- (math/round (* score 1000))) at])))))
-    (def candidates (sort (map rank firsts)))
+    (def candidates (sort (map rank (filter |(not (noisy $)) firsts))))
     (defn shown [at] (with-count (clip (lines at) (inc max-line-chars)) (counts at)))
     # Greedy by rank under an estimate (each kept line plus one marker), then
     # drop the lowest-ranked kept lines until the rendered text fits.
@@ -166,13 +195,20 @@
         (put keep at true)
         (array/push chosen at)))
     (defn render []
+      # Each run of left-out lines, and each of noise lines, is one marker.
       (def out @[])
       (var gap 0)
-      (defn marker [] (when (pos? gap) (array/push out (string "[… " gap " line" (if (= 1 gap) "" "s") " …]")) (set gap 0)))
+      (var gap-noise false)
+      (defn marker []
+        (when (pos? gap)
+          (array/push out (string "[… " gap (if gap-noise " noise" "") " line" (if (= 1 gap) "" "s") " …]"))
+          (set gap 0)))
       (each at firsts
-        (if (keep at)
-          (do (marker) (array/push out (shown at)))
-          (+= gap (counts at))))
+        (cond
+          (keep at) (do (marker) (array/push out (shown at)))
+          (do (unless (= gap-noise (noisy at)) (marker))
+            (set gap-noise (noisy at))
+            (+= gap (counts at)))))
       (marker)
       (string/join out "\n"))
     (var text (render))

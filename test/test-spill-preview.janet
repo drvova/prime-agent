@@ -17,6 +17,17 @@
         nil]
        [(preview/build noisy-cargo 600) (preview/build "ok\n" 600)]))
 
+(def cargo-noise
+  "The shapes a project learned as noise for its `cargo` runs: the dependency banners and the progress bar."
+  (tabseq [shape :in ["Building [=======> ] #/#: serde_derive" "Compiling libc v#" "Compiling memchr v#"
+                      "Compiling proc-macro# v#" "Compiling quote v#" "Compiling serde v#"
+                      "Compiling serde_derive v#" "Compiling syn v#" "Compiling unicode-ident v#"]]
+    shape true))
+
+(deftest a-noisy-build-folds-its-learned-banners-into-one-marker
+  (is= "[… 11 noise lines …]\n   Compiling app v0.1.0 (/work/app)\nwarning: unused variable: `total`\n --> src/report.rs:14:9\nerror[E0308]: mismatched types\n --> src/lib.rs:6:22\n  |\n6 |     let count: u32 = \"three\";\n  |                ---   ^^^^^^^ expected `u32`, found `&str`\n  |\nFor more information about this error, try `rustc --explain E0308`.\nwarning: `app` (lib) generated 1 warning\nerror: could not compile `app` (lib) due to 1 previous error; 1 warning emitted"
+       (preview/build noisy-cargo 600 cargo-noise)))
+
 (deftest a-preview-keeps-its-budget-and-ends-with-the-last-line
   # Seeded random outputs (the Rust property test's shapes): within the
   # budget, ending with the last line (or its clipped start, or once with a
@@ -32,7 +43,7 @@
     (def lines (map (fn [_] ((shapes (math/rng-int rng 4)))) (range (inc (math/rng-int rng 59)))))
     (def text (string/join lines "\n"))
     (def budget (+ 64 (math/rng-int rng 2936)))
-    (def p (preview/build text budget))
+    (def p (preview/build text budget (if (zero? (math/rng-int rng 2)) {} {"progress #%" true})))
     (is= (<= (chars text) budget) (nil? p))
     (when p
       (is (<= (chars p) budget) (string/format "case %d: %d > %d" case (chars p) budget))

@@ -185,6 +185,7 @@
       (def id (or (p :id) (error "missing parameter id")))
       (def s (or (get-in rt [:sessions id :session]) (errorf "no open session %s" id)))
       (unless (get better/outcomes (p :outcome)) (error "outcome must be sent_as_is, edited, or discarded"))
+      (better/note-fact s (p :outcome))
       (when-let [dir (s :agent-dir)]
         (def path (better/learning-path dir ((s :scope) :cwd)))
         (ev/spawn (better/note-outcome path (p :outcome))))

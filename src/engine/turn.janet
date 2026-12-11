@@ -26,6 +26,7 @@
 (import ./digest :as digest)
 (import ./loop-guard :as loop-guard)
 (import ./stalled-reply :as stalled-reply)
+(import ./cache-warming :as cache-warming)
 (import ../autonomous :as autonomous)
 (import ./auto_refine :as auto-refine)
 (import ../refinement :as refinement)
@@ -104,7 +105,7 @@
                                                 answered)
                                         answered)
                                       (get (models/find-model (s :model-id)) :context 0)
-                                      (s :thinning) (s :spill-dir)))
+                                      (s :thinning) (s :spill-dir) (s :preview-noise)))
              # The images the request's provider takes, newest first.
              (def [edited _]
                (image-budget/view (context-edits/view (s :context-edits) (thinned :messages))
@@ -122,12 +123,22 @@
              (def partial @"")
              (var partial-calls 0)
              (def requested (os/clock :monotonic))
-             (def [ok r] (protect (providers/stream-turn target (merge request {:messages view})
+             # The cache seam (engine/cache-warming): this request takes the
+             # armed warmer down, and once it settles may arm the next.
+             (def warmer (s :cache-warmer))
+             (def generation (cache-warming/begin-request warmer))
+             (var ttl nil)
+             (def sent (cache-warming/hinted warmer (target :env)
+                                             (merge request {:messages view
+                                                             :on-payload |(set ttl (cache-warming/warm-shape $))})))
+             (def warm-start ((warmer :clock)))
+             (def [ok r] (protect (providers/stream-turn target sent
                                                          (fn [e]
                                                            (case (e :type)
                                                              :text (buffer/push partial (e :delta))
                                                              :call (++ partial-calls))
                                                            ((s :on-event) e)))))
+             (when ok (cache-warming/settle warmer generation target sent ttl r warm-start))
              (cond
                ok (let [spent (models/cost (target :model) (r :usage))]
                     (cost/record (s :meter) spent)
@@ -447,8 +458,9 @@
   (defn refiner-target []
     (or refiner (set refiner ((auxiliary/resolve s "refinement" target) :target))))
   (defn ask [system user max-tokens]
+    # A helper call: the turn the user waits on is admitted first.
     (def t (providers/stream-turn (refiner-target) {:system system :max-tokens max-tokens :script (s :script)
-                                                    :messages [{:role :user :text user}]}))
+                                                    :priority :helper :messages [{:role :user :text user}]}))
     (cost/record (s :meter) (models/cost ((refiner-target) :model) (get t :usage {})))
     {:text (get-in t [:message :text] "") :stop (t :stop)})
   (defn report-pass [ok r]

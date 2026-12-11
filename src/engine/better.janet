@@ -28,6 +28,15 @@
 # - The user's verdict on a `/better` rewrite (`sent_as_is`, `edited`,
 #   `discarded`) folds into the project's learning, kept under the agent
 #   dir's `better-learning/`.
+# - A delegation brief is refined as deeply as its subagent may still
+#   delegate (Rieseberg's Depth, in delegation levels): a leaf's first pass
+#   gets half the learned reads and asks for a brief complete enough to
+#   finish in one session; each level the subagent may hand on adds half
+#   the learned reads and asks the brief to name its independent parts.
+# - Each run, its mode, how it ended, its refine pass, the user's verdict
+#   and each check round with its checks are the session's `better` facts
+#   (`agent better prompt`); a brief scaled to the delegation bound is
+#   `agent rlm delegation depth`'s.
 
 (use ../dsl)
 (import ../tools :as tools)
@@ -39,6 +48,7 @@
 (import ../ai/providers :as providers)
 (import ../ai/models :as models)
 (import ./cost :as cost)
+(import ./family :as family)
 
 (def read-ceiling "The most reads one run makes, every pass together." 24)
 (def growth-step "Reads each grounding pass (and the refine pass) adds." 4)
@@ -99,10 +109,17 @@
 (def- reminder "In brief mode, `<unchanged/>` alone still means the brief needs no fix.")
 
 (defn first-pass
-  "The first-pass message of a run in `mode` (\"deepen\" or \"brief\")."
-  [mode task cwd reads]
+  ```The first-pass message of a run in `mode` ("deepen" or "brief"); a
+  brief's `levels` are how many levels its subagent may still delegate
+  (nil when the session runs no children).```
+  [mode task cwd reads &opt levels]
   (if (= mode "brief")
-    (string "<prime_better mode=\"brief\">\nThe brief below will be handed to a subagent that works in `" cwd "`. Check it against the repository before it goes out: every path, name, and command it mentions must exist there (or run read-only). Fix what is wrong or missing: a wrong path, a renamed symbol, a command that does not resolve, no way to tell the work is done (a brief with no <acceptance> block has none). Keep everything else as written.\n\n"
+    (string "<prime_better mode=\"brief\">\nThe brief below will be handed to a subagent that works in `" cwd "`. Check it against the repository before it goes out: every path, name, and command it mentions must exist there (or run read-only). Fix what is wrong or missing: a wrong path, a renamed symbol, a command that does not resolve, no way to tell the work is done (a brief with no <acceptance> block has none). Keep everything else as written."
+            (cond
+              (nil? levels) ""
+              (zero? levels) "\n\nThe subagent cannot delegate further: the brief must be complete enough to finish in one session, every step and check spelled out."
+              (string "\n\nThe subagent may delegate " levels " more level(s) below itself: where the task has independent parts each large enough to hand on, name them, each with its own acceptance check."))
+            "\n\n"
             read-only-rules " You have " reads " reads for this pass.\n\nWhen nothing needs fixing, reply with `<unchanged/>` alone. Otherwise answer (1)-(4) briefly in <depth> (what a top professional would add, the rawest material, the methods and tools, what would show the result is right) and return the fixed brief.\n\n"
             acceptance-rules "\n\n" reply-format "\n\n<prompt>\n" task "\n</prompt>\n</prime_better>")
     (string "<prime_better mode=\"deepen\">\nRewrite the prompt below into the version a top professional in its field would ask for: deeper, not bigger. The working directory is `" cwd "`.\n\n"
@@ -293,6 +310,12 @@
         (string/format "%j is not an acceptance check (write `run: <command>`, `exists: <path>`, or `grep: <path> <text>`)" (c :line))))
     {:kind (c :kind) :check (check-label c) :passed (nil? reason) :reason reason}))
 
+(defn note-fact
+  ```Count `better` fact `fact` (a suffix of the `agent better prompt`
+  counts: "run", "completed", "sent_as_is", ...) on session `s`.```
+  [s fact]
+  (when-let [f (s :on-fact)] (f "better.fact" {:fact fact})))
+
 (defn arm
   ```Arm (or disarm) session `s`'s checks for a prompt: one with an
   <acceptance> block replaces them, one without disarms them; a round's own
@@ -311,12 +334,14 @@
   (def armed (s :better-checks))
   (when (and armed (not (armed :running)) (not= (armed :status) "passed") (< (armed :rounds) max-rounds))
     (put armed :running true)
+    (note-fact s "check_round")
     (def done (ev/chan 1))
     (put s :better-round done)
     (ev/spawn
       (def [ok outcomes] (protect (run-checks (armed :checks) ((s :scope) :cwd) (s :gate-runner))))
       (def outcomes (if ok outcomes [{:kind "round" :check "the round" :passed false :reason (string outcomes)}]))
       (def failed (filter |(not ($ :passed)) outcomes))
+      (each o outcomes (note-fact s (if (o :passed) "check_passed" "check_failed")))
       (def report (string/join (map |(string (if ($ :passed) "PASS " "FAIL ") ($ :check) (if ($ :reason) (string "\n  " ($ :reason)) "")) outcomes) "\n"))
       (def handle (string spill/handle-prefix (spill/spill (s :spill-dir) report)))
       (merge-into armed {:running false :rounds (inc (armed :rounds)) :outcomes outcomes :evidence handle
@@ -410,56 +435,73 @@
   [s target request &named progress cancelled]
   (def mode (get request :mode "deepen"))
   (unless (index-of mode ["deepen" "brief"]) (errorf "better: mode must be deepen or brief, not %s" mode))
-  (def task (request :task))
-  (def cwd (if (request :cwd) (types/scope-path (s :scope) (request :cwd)) ((s :scope) :cwd)))
-  (def scope (merge (s :scope) {:cwd cwd}))
-  (def deadline (+ (os/clock :monotonic) wall-clock))
-  (def learning (when (s :agent-dir) (learning-path (s :agent-dir) ((s :scope) :cwd))))
-  (def budget @{:used 0 :limit (first-pass-budget (if learning (estimate learning) cold-estimate))})
-  (def messages (if (= mode "deepen") (array ;(s :messages)) @[]))
-  (defn ask []
-    (when (and cancelled (cancelled)) (error "cancelled"))
-    (def r (providers/stream-turn target {:system (s :system) :messages messages :script (s :script)
-                                          :thinking (s :thinking-level)}))
-    (def usage (get r :usage {}))
-    (update (s :usage) :input + (get usage :input 0))
-    (update (s :usage) :output + (get usage :output 0))
-    (cost/record (s :meter) (models/cost (target :model) usage))
-    (r :message))
-  (defn pass [text]
-    (array/push messages {:role :user :text text})
-    (var past 0)
-    (var reply nil)
-    (while (nil? reply)
-      (def m (ask))
-      (array/push messages {:role :assistant :text (get m :text "") :calls (get m :calls [])})
-      (when (>= (budget :used) (budget :limit)) (++ past))
-      (if (or (empty? (get m :calls [])) (> past grace-turns) (> (os/clock :monotonic) deadline))
-        (set reply (get m :text ""))
-        (each c (m :calls)
-          (array/push messages {:role :tool :id (c :id) :text (read-cell (c :code) scope budget progress)}))))
-    (parse-reply reply))
-  (defn grow [] (put budget :limit (min read-ceiling (+ (budget :limit) growth-step))))
-  (var parsed (pass (first-pass mode task cwd (budget :limit))))
-  (while (and (not (empty? (parsed :unresolved))) (< (budget :limit) read-ceiling)
-              (> (- deadline (os/clock :monotonic)) pass-reserve))
-    (def before (budget :limit))
-    (grow)
-    (set parsed (pass (grounding-pass (parsed :unresolved) (- (budget :limit) before)))))
-  (defn unverified [] (if-let [r (parsed :rewrite)]
-                        (seq [ref :in (cited-references r) :unless (resolves? ref scope)] (ref :text))
-                        @[]))
-  (var missing (unverified))
-  (when (and (not (empty? missing)) (> (- deadline (os/clock :monotonic)) pass-reserve))
-    (def before (budget :limit))
-    (grow)
-    (set parsed (pass (refine-pass missing (- (budget :limit) before))))
-    (set missing (unverified)))
-  (def rewrite (or (parsed :rewrite) task))
-  {:rewrite (if (empty? missing)
-              rewrite
-              (string rewrite "\n\n(Not found in the repository: " (string/join (map |(string "`" $ "`") missing) ", ") ")"))
-   :unchanged (nil? (parsed :rewrite)) :unverified missing})
+  (note-fact s "run")
+  (when (= mode "brief") (note-fact s "brief_run"))
+  (def r
+    (try
+      (do
+        (def task (request :task))
+        (def cwd (if (request :cwd) (types/scope-path (s :scope) (request :cwd)) ((s :scope) :cwd)))
+        (def scope (merge (s :scope) {:cwd cwd}))
+        (def deadline (+ (os/clock :monotonic) wall-clock))
+        (def learning (when (s :agent-dir) (learning-path (s :agent-dir) ((s :scope) :cwd))))
+        # A delegation brief's subagent may delegate `levels` more levels below
+        # itself (the family's bound less the child's depth).
+        (def levels (when (and (= mode "brief") (s :family)) (max 0 (- family/max-depth (inc (get s :depth 0))))))
+        (when levels (when-let [f (s :on-fact)] (f "rlm.depth_scaled_brief" {})))
+        (def learned (first-pass-budget (if learning (estimate learning) cold-estimate)))
+        (def budget @{:used 0 :limit (if levels (max growth-step (min read-ceiling (div (* learned (inc levels)) 2))) learned)})
+        (def messages (if (= mode "deepen") (array ;(s :messages)) @[]))
+        (defn ask []
+          (when (and cancelled (cancelled)) (error "cancelled"))
+          (def r (providers/stream-turn target {:system (s :system) :messages messages :script (s :script)
+                                                :thinking (s :thinking-level)}))
+          (def usage (get r :usage {}))
+          (update (s :usage) :input + (get usage :input 0))
+          (update (s :usage) :output + (get usage :output 0))
+          (cost/record (s :meter) (models/cost (target :model) usage))
+          (r :message))
+        (defn pass [text]
+          (array/push messages {:role :user :text text})
+          (var past 0)
+          (var reply nil)
+          (while (nil? reply)
+            (def m (ask))
+            (array/push messages {:role :assistant :text (get m :text "") :calls (get m :calls [])})
+            (when (>= (budget :used) (budget :limit)) (++ past))
+            (if (or (empty? (get m :calls [])) (> past grace-turns) (> (os/clock :monotonic) deadline))
+              (set reply (get m :text ""))
+              (each c (m :calls)
+                (array/push messages {:role :tool :id (c :id) :text (read-cell (c :code) scope budget progress)}))))
+          (parse-reply reply))
+        (defn grow [] (put budget :limit (min read-ceiling (+ (budget :limit) growth-step))))
+        (var parsed (pass (first-pass mode task cwd (budget :limit) levels)))
+        (while (and (not (empty? (parsed :unresolved))) (< (budget :limit) read-ceiling)
+                    (> (- deadline (os/clock :monotonic)) pass-reserve))
+          (def before (budget :limit))
+          (grow)
+          (set parsed (pass (grounding-pass (parsed :unresolved) (- (budget :limit) before)))))
+        (defn unverified [] (if-let [r (parsed :rewrite)]
+                              (seq [ref :in (cited-references r) :unless (resolves? ref scope)] (ref :text))
+                              @[]))
+        (var missing (unverified))
+        (when (and (not (empty? missing)) (> (- deadline (os/clock :monotonic)) pass-reserve))
+          (def before (budget :limit))
+          (grow)
+          (note-fact s "verification_pass")
+          (set parsed (pass (refine-pass missing (- (budget :limit) before))))
+          (set missing (unverified)))
+        (def rewrite (or (parsed :rewrite) task))
+        {:rewrite (if (empty? missing)
+                    rewrite
+                    (string rewrite "\n\n(Not found in the repository: " (string/join (map |(string "`" $ "`") missing) ", ") ")"))
+         :unchanged (nil? (parsed :rewrite)) :unverified missing})
+      ([err fib]
+        (note-fact s (if (or (and cancelled (cancelled)) (= err "cancelled")) "cancelled" "failed"))
+        (propagate err fib))))
+  (note-fact s "completed")
+  (when (and (= mode "brief") (r :unchanged)) (note-fact s "brief_unchanged"))
+  r)
 
 # ------------------------------------------------------------------
 # The kernel function

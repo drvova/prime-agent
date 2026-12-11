@@ -31,7 +31,17 @@
             ["test_summary_failed_test_count" (p :failed)]
             ["test_summary_failure_handle_count" (p :failures)]
             ["test_summary_stored_count" (if (p :stored) 1 0)]])
-   "output.condensed" (fn [_] [["condensed_output_count" 1]])})
+   "output.condensed" (fn [_] [["condensed_output_count" 1]])
+   # The session engine's own: `better`'s (engine/better) and a brief scaled
+   # to the delegation bound.
+   "better.fact"
+   (fn [p]
+     (unless (index-of (p :fact) ["run" "completed" "cancelled" "failed" "sent_as_is" "edited" "discarded"
+                                  "brief_run" "brief_unchanged" "verification_pass" "check_round"
+                                  "check_passed" "check_failed"])
+       (errorf "better fact %v is not counted" (p :fact)))
+     [[(string "better_" (p :fact) "_count") 1]])
+   "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])})
 
 (defn note
   "Fold kernel fact `name` (with `props`) into a session's `counts`; a fact with no properties is an error naming it."

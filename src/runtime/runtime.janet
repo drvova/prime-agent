@@ -28,6 +28,8 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
+(import ../ai/admission :as admission)
+(import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
 (import ./mcp_commands :as mcp-commands)
@@ -165,6 +167,18 @@
                      {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))
                       :terminal_outcome (if (e :failed) "error" "success")}))
     (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
+    # Provider admission's counts since the last session's end, when any
+    # request waited or a provider pushed back (counts only).
+    (def admitted (admission/take-stats))
+    (unless (all zero? (values admitted))
+      (tm/track (rt :telemetry) "agent provider admission"
+                {:session_id sid :admission_waited_count (admitted :waited-count)
+                 :admission_wait_ms (admitted :wait-ms) :provider_throttled_count (admitted :throttled-count)
+                 :admission_decrease_count (admitted :decrease-count)
+                 :provider_slot_queued_count (admitted :slot-queued-count)
+                 :provider_key_cooldown_wait_count (admitted :cooldown-wait-count)
+                 :provider_key_rotation_count (admitted :key-rotation-count)
+                 :provider_bad_key_count (admitted :bad-key-count)}))
     # A given-up session was closed when it was given up on.
     (unless (e :failed) (session/close (e :session)))
     # Its fold is kept for the next process (the catalog's info sidecar).
@@ -247,6 +261,9 @@
                                           # The running task's metrics (telemetry/run_metrics).
                                           (when-let [m (get-in rt [:sessions id :run-meter])]
                                             (run-metrics/note m e (os/clock :monotonic)))
+                                          # The cache seam's counters, beside the runs (a warmer refreshes between them).
+                                          (when-let [t (get-in rt [:sessions id :run-totals])]
+                                            (cache-warming/fold t e))
                                           # A scripted reply was read: what is left is kept.
                                           (when (and script (= (e :type) :model-request))
                                             (log/put-key store (string "faux/" id) script))
@@ -312,6 +329,11 @@
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)
                                |(publish-stream rt id {:type "queue_update" :queue $})))
     (def conf (settings/load (rt :dir) ((s :scope) :cwd)))
+    # `providerLimits` caps each provider's requests in flight across the
+    # process; every session's start applies the settings as they read now.
+    (admission/set-provider-limits (tabseq [[provider limits] :pairs (get conf :providerLimits {})
+                                            :when (limits :maxConcurrent)]
+                                     provider (limits :maxConcurrent)))
     (put lane :steering-mode (get conf :steeringMode "all"))
     (put lane :follow-up-mode (get conf :followUpMode "one-at-a-time"))
     (lanes/start lane)

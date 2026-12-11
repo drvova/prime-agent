@@ -165,5 +165,80 @@
        (map |(descriptor/sign-in dir $ :auto ui :store (fn [_] (error "never stored"))) ["keyed" "plain" "none"]))
   (is= @[] (descriptor/oauth-providers dir)))
 
+# The request path's refresh (descriptor_oauth_auth.rs): the provider's key
+# resolves through auth/api-key, which refreshes a sign-in near its expiry.
+
+(defn store-sign-in [dir url access refresh expires]
+  (auth/set-credential (auth/auth-path dir) "acme"
+                       {"type" "oauth" "access" access "refresh" refresh "expires" expires
+                        "tokenEndpoint" (url "/token") "clientId" "cli"}))
+
+(defn resolve [dir]
+  (auth/api-key (types/make-scope :cwd dir :env {}) (auth/auth-path dir) "acme"))
+
+(defn rotating-server
+  ```A token endpoint that rotates its refresh token: `rt-N` answers `at-N+1`
+  and `rt-N+1`, and any spent refresh token is `invalid_grant`. With
+  `hold-first`, the first refresh is held until a second would arrive (or
+  a deadline passes): an observable arrival, never a fixed sleep.```
+  [hold-first]
+  (var valid 1)
+  (def arrived (ev/chan 8))
+  (server (fn [r earlier]
+            (when (= (r :path) "/token")
+              (ev/give arrived true)
+              (when (and hold-first (empty? earlier))
+                (ev/go (fn [] (ev/sleep 1.5) (ev/give arrived :timeout)))
+                (ev/take arrived)
+                (ev/take arrived))
+              (if (= ((r :form) "refresh_token") (string "rt-" valid))
+                (do (++ valid) (tokens valid))
+                (json-response 400 {:error "invalid_grant"}))))))
+
+(defn sent-refreshes [log] (map |(($ :form) "refresh_token") (filter |(= ($ :path) "/token") log)))
+
+(deftest a-near-expiry-token-refreshes-and-the-rotated-refresh-token-is-sent-next
+  (def [s url log] (rotating-server false))
+  (def dir (agent-dir url))
+  (store-sign-in dir url "at-1" "rt-1" (+ (now-ms) 30000))
+  (def before (now-ms))
+  # Inside the minute's margin it refreshes; the fresh token then serves alone.
+  (def first-key (resolve dir))
+  (def second-key (resolve dir))
+  (def stored (stored-with-expiry-checked dir before))
+  # Expired again: the rotated refresh token is the one sent.
+  (auth/set-credential (auth/auth-path dir) "acme" (merge ((auth/load (auth/auth-path dir)) "acme") {"expires" 1}))
+  (def third-key (resolve dir))
+  (:close s)
+  (is= [{:key "at-2" :type "oauth"} {:key "at-2" :type "oauth"}
+        @{"type" "oauth" "access" "at-2" "refresh" "rt-2" "expires" true "tokenEndpoint" (url "/token") "clientId" "cli"}
+        {:key "at-3" :type "oauth"} @["rt-1" "rt-2"]]
+       [first-key second-key stored third-key (sent-refreshes log)]))
+
+(deftest concurrent-resolutions-single-flight-one-refresh
+  # With rotation a second refresh would spend rt-1 twice and fail.
+  (def [s url log] (rotating-server true))
+  (def dir (agent-dir url))
+  (store-sign-in dir url "at-1" "rt-1" 1)
+  (def done (ev/chan 4))
+  (for _ 0 4 (ev/go (fn [] (ev/give done (try (resolve dir) ([err] err))))))
+  (def resolved (seq [_ :range [0 4]] (ev/take done)))
+  (:close s)
+  (is= [(array/new-filled 4 {:key "at-2" :type "oauth"}) @["rt-1"]] [resolved (sent-refreshes log)]))
+
+(deftest a-failed-refresh-surfaces-the-sign-in-again-error
+  # Never a silent fallback; no token named even when the server echoes one;
+  # the stored credential stays for the next sign-in to replace.
+  (def [s url log] (server (fn [_ _] (json-response 400 {:error "invalid_grant"
+                                                         :error_description "refresh token rt-secret-1 revoked"}))))
+  (def dir (agent-dir url))
+  (store-sign-in dir url "at-secret-1" "rt-secret-1" 1)
+  (def err (try (resolve dir) ([e] e)))
+  (:close s)
+  (is= ["Authentication failed for \"acme\": the token refresh failed (the token endpoint answered HTTP 400 (invalid_grant)).\n\nSign in again: prime-agent login acme"
+        {"type" "oauth" "access" "at-secret-1" "refresh" "rt-secret-1" "expires" 1
+          "tokenEndpoint" (url "/token") "clientId" "cli"}]
+       [err ((auth/load (auth/auth-path dir)) "acme")]))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

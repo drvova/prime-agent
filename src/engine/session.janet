@@ -15,6 +15,8 @@
 (import ../ai/models :as models)
 (import ../autonomous :as autonomous)
 (import ./auto_refine :as auto-refine)
+(import ./cache-warming :as cache-warming)
+(import ../ai/providers :as providers)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -35,6 +37,8 @@
   # A background summary still running ends with the session.
   (when-let [b (s :background-compaction)]
     (unless (get b :result) (ev/cancel (b :fiber) "session closed")))
+  # The armed cache warmer ends with it.
+  (cache-warming/begin-request (s :cache-warmer))
   (family/close-children (s :family))
   (worker/close-kernel (s :kernel)))
 
@@ -57,6 +61,10 @@
   (seconds, engine/goals); :context-thinning is the `contextThinning`
   block (engine/context-thinning, off unless enabled);
   :images-max-in-context caps a request's images (engine/image-budget);
+  :preview-noise is the project's noise learner thinned previews fold
+  (src/preview_noise.janet, none without it);
+  :cache-warming and :cache-retention are the `cacheWarming` and
+  `cacheRetention` settings (engine/cache-warming; nil warms nothing);
   :auxiliary-model and :model-allowlist pick the model one-off passes run on
   (engine/auxiliary-model); :agent-dir keeps `better`'s learning and
   :on-checks-failed (fn [notice]) takes a failed acceptance round
@@ -88,6 +96,7 @@
   (def spill-dir (spill-dir-of opts scope))
   (def ops {:open open-session :run turn/run-turn :close close-session})
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
+           :depth (get opts :depth 0) :on-fact (opts :on-fact) :preview-noise (opts :preview-noise)
            :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)
            :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
            :on-event (get opts :on-event (fn [_] nil))
@@ -122,6 +131,18 @@
            # and where a failed round goes (engine/better).
            :better-checks nil :owed-rows @[] :on-checks-failed (opts :on-checks-failed)
            :agent-dir (opts :agent-dir)})
+  # The prompt-cache seam (`cacheWarming`, `cacheRetention`): a refresh
+  # repeats a settled round; it is warmed while a child or a background job
+  # of the session still runs.
+  (put s :cache-warmer
+       (cache-warming/make-warmer
+         :mode (opts :cache-warming) :retention (opts :cache-retention)
+         :role (if (pos? (get opts :depth 0)) :subagent :root)
+         :pending-work (fn []
+                         (truthy? (or (find |(= ($ :status) :running) (values (fam :children)))
+                                      (find |(= ($ :status) :running) (worker/kernel-jobs (s :kernel))))))
+         :send (fn [target request] (providers/stream-turn target request))
+         :on-event |((s :on-event) $)))
   (defn judge-with [objective]
     (def target (turn/session-target s))
     (def v (goals/judge target (s :system) (s :messages) objective :script (s :script)))

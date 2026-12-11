@@ -18,6 +18,8 @@
 (import ./ai/oauth-codex :as oauth-codex)
 (import ./ai/oauth-copilot :as oauth-copilot)
 (import ./ai/oauth-xai :as oauth-xai)
+(import ./ai/admission :as admission)
+(import ./ai/descriptor_oauth :as descriptor)
 
 (defn auth-path "The credentials file of an agent dir." [agent-dir]
   (string agent-dir "/auth.json"))
@@ -219,6 +221,46 @@
     (errorf "credential '%s' for %s is a %s credential; a session pins only an API key or a subscription sign-in"
             (pin :id) provider (c "type"))))
 
+(def- refresh-flights "Each descriptor provider's refresh lock: concurrent requests share one refresh." @{})
+
+(defn- descriptor-key
+  # A models.json `oauth` descriptor's sign-in (pa-core
+  # auth/descriptor_oauth.rs's resolver), on the request path only: its
+  # access token while it is more than a minute from expiry, else refreshed
+  # at the descriptor's own token endpoint, once for every request waiting
+  # on it, the rotated refresh token written back while the stored sign-in
+  # is still the one refreshed. A sign-in bound to another endpoint or
+  # client is refused; a failed refresh is the request's error, never a
+  # fallback to another key.
+  [path scope provider]
+  (defn fail [reason]
+    (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s" provider reason provider))
+  (def [found s] (protect (descriptor/spec (string/slice path 0 (last (string/find-all "/" path))) provider)))
+  (unless found (fail s))
+  (defn bound []
+    (def c ((load path) provider))
+    (unless (and c (= (c "type") "oauth") (= (c "tokenEndpoint") (s :token-url)) (= (c "clientId") (s :client-id)))
+      (fail "the stored sign-in was issued for a different token endpoint or client"))
+    c)
+  (defn fresh [c]
+    (when (and (not (empty? (get c "access" ""))) (< (+ (now-ms) descriptor/refresh-margin-ms) (get c "expires" 0)))
+      {:key (c "access") :type "oauth"}))
+  (or (fresh (bound))
+      # A one-place channel: the fiber that fills it holds the refresh.
+      (let [flight (or (refresh-flights provider) (let [l (ev/chan 1)] (put refresh-flights provider l) l))]
+        (ev/give flight true)
+        (defer (ev/take flight)
+          # A waiter re-reads: the winner's fresh token serves it.
+          (def c (bound))
+          (or (fresh c)
+              (let [[ok updated] (protect (descriptor/refresh-grant s c scope resolve-config-value))]
+                (unless ok (fail updated))
+                (update-file path (fn [data]
+                                    (when (= (get-in data [provider "refresh"]) (c "refresh"))
+                                      (put data provider updated))
+                                    data))
+                {:key (updated "access") :type "oauth"}))))))
+
 (defn api-key
   ```The key a provider's requests use, or nil, in the Rust release's order:
   a runtime override (`overrides`, e.g. `--api-key`); for prime-inference
@@ -242,8 +284,10 @@
     stored
     (case (stored "type")
       "api_key" (when-let [k (resolve-config-value scope (stored "key"))] {:key k :type "api_key"})
-      "oauth" (if (< (now-ms) (stored "expires"))
-                {:key (stored "access") :type "oauth"}
+      "oauth" (cond
+                # A models.json descriptor's sign-in is bound to its token endpoint.
+                (stored "tokenEndpoint") (descriptor-key path scope pid)
+                (< (now-ms) (stored "expires")) {:key (stored "access") :type "oauth"}
                 (refresh-oauth path scope pid stored (or refresh default-refresh)
                                (when env-key {:key env-key :type "env"})))
       "mcp_static_token" {:key (stored "bearer") :type "mcp_static_token"}
@@ -285,4 +329,9 @@
   (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides :pin pin)))
   (def base (when (and (= (m :provider) :github-copilot) (= (get resolved :type) "oauth"))
               (oauth-copilot/base-url (resolved :key) (get ((load path) "github-copilot") "enterpriseUrl"))))
-  (models/target scope model-id :key (get resolved :key) :base base))
+  (def t (models/target scope model-id :key (get resolved :key) :base base))
+  # A pinned named credential is its own admission identity: an OAuth
+  # refresh that rotates its token keeps its learned limits.
+  (if (and pin (= (pin :provider) (string (m :provider))))
+    (merge t {:admission-credential (admission/credential-identity (pin :provider) (pin :id))})
+    t))
