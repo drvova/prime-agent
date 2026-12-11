@@ -270,7 +270,7 @@
             :renamed (do (when (= (r :session) (app :sid)) (put-in app [:status :name] (r :name)))
                        (put self :message (string "renamed to " (r :name)))
                        (load-saved app))
-            :deleted (do (put self :message "deleted") (load-saved app))
+            :deleted (do (put self :message (if (r :trash) "moved to the trash" "deleted")) (load-saved app))
             :killed (do (put self :message (string (tag :title) " stopped; it stays resumable")) (load-saved app))
             :replied (do (put self :message (string "sent to " (tag :title))) (load-saved app)))))
       :key

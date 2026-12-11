@@ -260,6 +260,33 @@
     (is= {:hits @[{:id a :count 3}]} (call "sessions.search_text" {:text "parser"}))
     (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
 
+(deftest a-deleted-sessions-file-goes-to-the-trash-when-a-trash-program-is-there
+  (def dir (fresh-dir "trash"))
+  (def bin (fresh-dir "trash-bin"))
+  (def bin-dir (fresh-dir "trash-can"))
+  # A `trash` that moves its operand into the can.
+  (spit (string bin "/trash") (string "#!/bin/sh\nshift\nmv \"$1\" " bin-dir "/\n"))
+  (os/chmod (string bin "/trash") 8r755)
+  (def path (os/getenv "PATH"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (do (os/setenv "PATH" path) (runtime/shutdown rt))
+    (defn saved-file []
+      (def id ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+      (def locator ((session/record (rt :store) id) :locator))
+      (os/execute ["mkdir" "-p" (string/slice locator 0 (last (string/find-all "/" locator)))] :p)
+      (spit locator "{}\n")
+      id)
+    (def a (saved-file))
+    (def b (saved-file))
+    (def [file-a file-b] (map |((session/record (rt :store) $) :locator) [a b]))
+    (os/setenv "PATH" (string bin ":" path))
+    (is= {:session a :deleted true :trash true} (call "session.delete" {:id a}))
+    (is= [nil @[(string a ".jsonl")]] [(os/stat file-a) (os/dir bin-dir)])
+    # Without one, the file is unlinked.
+    (os/setenv "PATH" "/nonexistent")
+    (is= [{:session b :deleted true :trash false} nil] [(call "session.delete" {:id b}) (os/stat file-b)])))
+
 (deftest a-saved-session-is-deleted-with-its-jobs
   (def dir (fresh-dir "delete"))
   (def rt (runtime/make-runtime dir))
@@ -270,7 +297,7 @@
     (prompt call rt sid "hello")
     (call "schedule.add" {:id sid :schedule "every 10m" :prompt "ping"})
     (def keep ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
-    (is= {:session sid :deleted true} (call "session.delete" {:id sid}))
+    (is= {:session sid :deleted true :trash false} (call "session.delete" {:id sid}))
     (is= @[keep] (map |($ :id) ((call "sessions.summaries" {}) :sessions)))
     (is= nil (session/record (rt :store) sid))
     (is (empty? (log/read-stream (rt :store) (string "jsonl/" sid))))

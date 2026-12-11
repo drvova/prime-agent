@@ -105,8 +105,8 @@
       (runtime/stop-session rt id)
       (when-let [sch (rt :schedules)]
         (cron-store/cancel-jobs-for-session (sch :store) {:activeSessionId id} (cron-jobs/now-ms)))
-      (session/delete (rt :store) (rt :dir) id)
-      {:session id :deleted true})
+      (def removal (session/delete (rt :store) (rt :dir) id))
+      {:session id :deleted true :trash (= removal :trash)})
     "session.send"
     (fn [rt conn p]
       (def id (need p :id))

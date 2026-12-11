@@ -201,15 +201,28 @@
 
 (defn delete
   ```Delete saved session `id` of agent dir `dir`: its record and its
-  transcript. Raises while another process holds its lease (the daemon
-  closes a session it holds first).```
+  transcript. A file still at its locator (a JSONL session the store
+  imported and left in place, which would otherwise be read again) goes
+  too, as pa-core's stores remove it: a link alone, else to the user's
+  trash by the `trash` program when there is one, else unlinked. Raises
+  while another process holds its lease (the daemon closes a session it
+  holds first). Returns how the file went: :trash, :unlink, or nil (none).```
   [store dir id]
   (def rec (or (record store id) (errorf "no saved session %s" id)))
   (lease/release (lease/acquire dir (rec :locator) id))
   (log/delete-key store (string "session/" id))
   (log/drop-stream store (string "jsonl/" id))
   (when-let [c (store :catalog)] (put (c :folds) id nil))
-  id)
+  (def path (rec :locator))
+  (cond
+    (nil? (os/lstat path)) nil
+    (= :link (os/lstat path :mode)) (do (os/rm path) :unlink)
+    (let [null (os/open "/dev/null" :rw)
+          [ok code] (protect (os/proc-wait (os/spawn ["trash" "--" path] :p {:in null :out null :err null})))]
+      (:close null)
+      (and ok (or (zero? code) (nil? (os/lstat path)))))
+    :trash
+    (do (os/rm path) :unlink)))
 
 (defn fork-transcript
   ```A new session `new-id` holding the branch of session `id` up to a fork
