@@ -547,6 +547,24 @@
   (press a "enter")
   (is= @[[:switch "s7"]] (app/take-effects a)))
 
+(deftest the-usage-page-shows-the-request-pacing-under-the-cards
+  (def a (attached))
+  (press a "/" "u" "s" "a" "g" "e" "enter")
+  (app/take-effects a)
+  (app/reply a {:screen "usage"} true
+             {:quotas {:providers []
+                       :pacing [{:provider "anthropic" :model "claude-sonnet-5-5" :concurrency 2 :ratePerMin 300
+                                 :concurrencyCeiling 4 :rateCeiling 600 :inFlight 1 :reason "throttled"}
+                                {:provider "openai" :model "gpt-5" :concurrency 4 :ratePerMin 600 :inFlight 0 :reason "initial"}]}
+              :spend {:today {:inputTokens 0 :outputTokens 0 :cacheReadTokens 0 :cacheWriteTokens 0 :cost 0 :requests 0}}})
+  (is= @["  Provider quotas"
+         "    No subscription sign-in reports quotas (/login adds one)."
+         ""
+         "  Request pacing"
+         "    anthropic/claude-sonnet-5-5  1/2 in flight · ceiling 4 · 300/min · backed off (429)"
+         "    openai/gpt-5                 0/4 in flight · 600/min · starting point"]
+       (array/slice (shown a 90 20) 1 7)))
+
 (deftest the-usage-page-shows-the-quota-cards-over-the-spend-and-refreshes
   (def a (attached))
   (press a "/" "u" "s" "a" "g" "e" "enter")

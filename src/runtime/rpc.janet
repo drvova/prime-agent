@@ -33,6 +33,7 @@
 (import ../transcript :as transcript)
 (import ../session :as session)
 (import ../auth :as auth)
+(import ../ai/admission :as admission)
 (import ../types :as types)
 (import ../events :as events)
 
@@ -117,8 +118,11 @@
     "usage" (fn [rt conn p]
               (def now (transcript/now-ms))
               {:spend (usage-report/spend-history (rt :store) now)
-               :quotas (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
-                                                  now :refresh (p :refresh))})})
+               # The quota cards, with this process's request pacing (its
+               # sessions' requests are admitted here).
+               :quotas (merge (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                         now :refresh (p :refresh))
+                              {:pacing (admission/pacing admission/local-pool)})})})
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)

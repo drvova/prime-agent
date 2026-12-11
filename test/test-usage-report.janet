@@ -2,6 +2,7 @@
 # crates/pa-core/src/usage_report/tests.rs: the spend history over saved
 # transcripts and the plan quota cards.
 (use ./harness)
+(import ../src/ai/admission :as admission)
 (import ../src/usage_report :as usage-report)
 (import ../src/session :as session)
 (import ../src/transcript :as transcript)
@@ -190,7 +191,9 @@
       (runtime/open-session rt "s1" {:create true :cwd dir :model "faux" :script @[]})
       (def r ((rpc/dispatch rt nil {:id 1 :method "usage" :params {}}) :result))
       (is= 1 (get-in r [:spend :sessions]))
-      (is= ["windows" "windows"] (plain (map |(get-in $ [:state :kind]) (get-in r [:quotas :providers])))))))
+      (is= ["windows" "windows"] (plain (map |(get-in $ [:state :kind]) (get-in r [:quotas :providers]))))
+      # The quota half carries this process's request pacing.
+      (is= (admission/pacing admission/local-pool) (get-in r [:quotas :pacing])))))
 
 (deftest each-named-credential-gets-its-own-quota-card
   (def dir (fresh-dir "named"))
