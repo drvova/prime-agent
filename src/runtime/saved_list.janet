@@ -12,11 +12,18 @@
 # reader: the bus drops what a slow subscriber cannot take. The reply is the
 # authoritative catalog: `{sessions remaining nextCursor}`.
 #
-# Not ported: the spawn ledger's children merged after the walk, each row's
-# deleted descendants' spend and live persistent shells.
+# The walk lists root sessions only: the sub-agents below its rows and below
+# the roots this runtime runs, and not open themselves, are merged in after
+# it (subagents/passive-rows), each streamed as an item without a progress
+# frame, then the last progress again. Every row carries its deleted descendants' spend
+# (`deletedDescendantUsage`) and its session's live persistent shells
+# (`persistentShells`, rows of src/kernel/persistent_shells.janet that run),
+# when it has any.
 
 (import ../catalog :as catalog)
+(import ../kernel/persistent_shells :as persistent-shells)
 (import ./bus :as bus)
+(import ./subagents :as subagents)
 
 (def command "The old command the rows stand for." "list_saved_sessions")
 
@@ -28,11 +35,26 @@
   (unless (or (nil? (p :limit)) (nat? (p :limit))) (error "sessions.list: the `limit` argument must be a count"))
   (def pg (catalog/page (rt :store) :cursor (p :cursor) :limit (p :limit)))
   (def kept? |(or (not= (p :scope) "current") (= ($ :cwd) (p :cwd))))
+  (def shells (group-by |($ :sessionId)
+                        (filter |(= "running" ($ :status))
+                                (persistent-shells/rows (string (rt :dir) "/persistent-shells")))))
+  (defn row-of [info]
+    (merge info {:deletedDescendantUsage (subagents/deleted-descendant-usage (rt :store) (info :id))
+                 :persistentShells (when-let [own (shells (info :id))]
+                                     (map |{:id ($ :id) :pid ($ :pid) :command ($ :command) :startedAt ($ :startedAt)
+                                            :status ($ :status)}
+                                          own))}))
+  (def walked (map row-of (pg :rows)))
+  (def merged (map row-of (filter kept? (subagents/passive-rows rt (pg :rows)))))
   (when-let [name (p :stream)]
     (def topic (string "runtime/session_list/" name))
-    (def total (length (pg :rows)))
-    (eachp [i row] (pg :rows)
+    (def total (length walked))
+    (eachp [i row] walked
       (when (kept? row) (bus/publish (rt :bus) topic {:id name :command command :session row}))
       (bus/publish (rt :bus) topic {:id name :command command :loaded (inc i) :total total}))
-    (when (empty? (pg :rows)) (bus/publish (rt :bus) topic {:id name :command command :loaded 0 :total 0})))
-  {:sessions (filter kept? (pg :rows)) :remaining (pg :remaining) :nextCursor (pg :next-cursor)})
+    (each row merged (bus/publish (rt :bus) topic {:id name :command command :session row}))
+    # A reader waiting for `loaded == total` sees the merged rows first.
+    (unless (or (empty? merged) (empty? walked))
+      (bus/publish (rt :bus) topic {:id name :command command :loaded total :total total}))
+    (when (empty? walked) (bus/publish (rt :bus) topic {:id name :command command :loaded 0 :total 0})))
+  {:sessions [;(filter kept? walked) ;merged] :remaining (pg :remaining) :nextCursor (pg :next-cursor)})

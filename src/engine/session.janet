@@ -57,7 +57,8 @@
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :day-ledger and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
-  (engine/family);
+  (engine/family), and :family-ops replaces how its children are opened,
+  run and ended (engine/family's `ops`);
   :todo-eager and :todo-reminders-max (engine/todos); :goal-backoff-base
   (seconds, engine/goals); :context-thinning is the `contextThinning`
   block (engine/context-thinning, off unless enabled);
@@ -95,7 +96,9 @@
   (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)
              :owner (scope :session-id) :on-family (opts :on-family) :child-extra (opts :child-extra)})
   (def spill-dir (spill-dir-of opts scope))
-  (def ops {:open open-session :run turn/run-turn :close close-session})
+  # A runtime opens, runs and ends its sessions' children itself (:family-ops).
+  (def ops (or (opts :family-ops) {:open open-session :run turn/run-turn :close close-session}))
+  (put fam :ops ops)
   (def s @{:scope scope :model-id model-id :auth-file (opts :auth-file) :messages @[] :family fam
            :depth (get opts :depth 0) :on-fact (opts :on-fact) :preview-noise (opts :preview-noise)
            :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)

@@ -30,6 +30,7 @@
 
 (import ../log :as log)
 (import ../session :as session)
+(import ../catalog :as catalog)
 (import ../engine/family :as family)
 (import ./bus :as bus)
 (import ../std/json :as json)
@@ -60,6 +61,27 @@
     (spit tmp-path (string (json/encode-string entry) "\n"))
     (os/rename tmp-path path)))
 
+(defn- deleted-key [id] (string "rlm-deleted/" id))
+
+(defn- usage-sum
+  ```The sum of own-usage summaries ({:inputTokens :outputTokens :cost},
+  nil for none), nil when every one is nil.```
+  [summaries]
+  (def present (filter dictionary? summaries))
+  (unless (empty? present)
+    {:inputTokens (sum (map |(get $ :inputTokens 0) present))
+     :outputTokens (sum (map |(get $ :outputTokens 0) present))
+     :cost (sum (map |(get $ :cost 0) present))}))
+
+(defn deleted-descendant-usage
+  ```The spend of session `id`'s deleted sub-agents and theirs (the agents
+  view's and the catalog's rollup term, `deletedDescendantUsage`), or nil.```
+  [store id]
+  (usage-sum (seq [k :in (log/keys-with-prefix store "rlm-deleted/")
+                   :let [r (log/get-key store k)]
+                   :when (= id (r :parent))]
+               (r :usage))))
+
 (defn ledger-rows
   "The ledger's rows of the children of `parent`, oldest first."
   [store parent]
@@ -74,6 +96,20 @@
   (sort-by |($ :created)
            (filter |(= ($ :root) root)
                    (map |(log/get-key store $) (log/keys-with-prefix store "rlm-ledger/")))))
+
+(defn passive-rows
+  ```The catalog rows of the sub-agents below the root rows `rows` (the
+  saved list's page) and the roots open in `rt`, not open themselves: each
+  its session's catalog row with its parent's transcript (:parentSessionPath)
+  and its depth (:rlmDepth). Rust's passive ledger walk (rlm_roster).```
+  [rt rows]
+  (def store (rt :store))
+  (def roots (distinct [;(map |($ :id) rows) ;(filter |(nil? (get-in rt [:sessions $ :parent])) (keys (rt :sessions)))]))
+  (seq [root :in roots
+        r :in (descendants store root)
+        :when (and (nil? (get-in rt [:sessions (r :id)])) (session/record store (r :id)))]
+    (merge (catalog/info store (r :id))
+           {:parentSessionPath (get (session/record store (r :parent)) :locator) :rlmDepth (get r :depth 1)})))
 
 (defn roster
   ```The roster of `root` (every root session the store holds when nil): the
@@ -102,12 +138,14 @@
     (case kind
       :spawned (let [row {:id (data :id) :parent (data :parent) :root root :name (data :name)
                           :task (data :task) :status "running" :worktree (data :worktree)
+                          :depth (data :depth) :model (data :model)
                           :created (os/clock :realtime) :updated (os/clock :realtime)}]
                  (log/put-key store (row-key (data :id)) row)
                  (write-display (rt :dir) (data :parent) (data :id)
                                 {:type "rlm_subagent" :childId (data :id) :sessionName (data :name)
                                  :sessionDir (string (rt :dir) "/session-artifacts/" (data :parent) "/" (data :id))
-                                 :sessionFile "" :prompt (data :task) :status "running"
+                                 :sessionFile (get (session/record store (data :id)) :locator "")
+                                 :prompt (data :task) :status "running"
                                  :createdAt (math/floor (* 1000 (row :created)))}))
       :settled (when-let [r (log/get-key store (row-key (data :id)))]
                  (log/put-key store (row-key (data :id))
@@ -117,7 +155,15 @@
                    (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"}))))
       # A deleted child's row goes (its parent opened again does not seed
       # it); its display file reads "deleted" and is never written over.
-      :deleted (do (log/delete-key store (row-key (data :id)))
+      # Its spend, with its own deleted descendants', is kept under its
+      # parent (`deleted-descendant-usage`): the deleted child keeps no row.
+      :deleted (do (when-let [r (log/get-key store (row-key (data :id)))]
+                     (when (session/record store (data :id))
+                       (log/put-key store (deleted-key (data :id))
+                                    {:id (data :id) :parent (data :parent) :root root
+                                     :usage (usage-sum [(get (catalog/info store (data :id)) :usage)
+                                                        (deleted-descendant-usage store (data :id))])})))
+                   (log/delete-key store (row-key (data :id)))
                  (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
                    (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "deleted"}))))
       :traffic (let [ring (or (get-in rt [:traffic root]) (get-in (put-in rt [:traffic root] @[]) [:traffic root]))

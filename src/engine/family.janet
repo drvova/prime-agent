@@ -10,7 +10,9 @@
 #
 # Opening, running and closing a child are the session engine's own
 # functions, which live above this module: a session passes them in as `ops`
-# ({:open :run :close}).
+# ({:open :run :close}, and optionally :cancel (fn [child]) and :delete (fn
+# [child])). A runtime passes its own (src/runtime/runtime.janet): there each
+# child is a runtime session of its own, with its lane and transcript.
 
 (use ../dsl)
 (import ../types :as types)
@@ -53,6 +55,24 @@
         (changed (child :family) :settled (roster-row child))
         (error err)))))
 
+(defn child-calls
+  ```Serve the host calls child `id`'s kernel makes toward its parent's
+  family `fam` (a report or message to the parent, reading what the parent
+  sent, and a question, which a sub-agent never asks the user); anything
+  else answers :unhandled.```
+  [fam id call payload]
+  (case call
+    "agent.send-parent" (do (array/push (fam :inbox) {:from id :text (payload :text) :progress (payload :progress)})
+                          (changed fam :traffic {:from id :to (fam :owner) :text (payload :text)
+                                                 :progress (truthy? (payload :progress))})
+                          true)
+    "agent.receive-parent" (let [child (child-of fam id "agent-receive")
+                                 out (array/slice (child :to-child))]
+                             (array/clear (child :to-child))
+                             out)
+    "user.ask" {:status "no_user"}
+    :unhandled))
+
 (defn- spawn-child [ops fam parent outer p]
   (def depth (p :depth))
   (when (> depth max-depth) (errorf "rlm-spawn: sub-agents may nest at most %d deep" max-depth))
@@ -75,18 +95,11 @@
   (put (fam :children) id child)
   (def handler
     (fn [call payload]
-      (case call
-        "agent.send-parent" (do (array/push (fam :inbox) {:from id :text (payload :text) :progress (payload :progress)})
-                              (changed fam :traffic {:from id :to (fam :owner) :text (payload :text)
-                                                     :progress (truthy? (payload :progress))})
-                              true)
-        "agent.receive-parent" (let [out (array/slice (child :to-child))] (array/clear (child :to-child)) out)
-        # A sub-agent never asks the user.
-        "user.ask" {:status "no_user"}
-        (outer call payload))))
+      (def r (child-calls fam id call payload))
+      (if (= r :unhandled) (outer call payload) r)))
   # The MCP namespaces defined so far, from the child kernel's start.
   (def extra (if-let [f (fam :child-extra)] (f) {}))
-  (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child
+  (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child :name (child :name)
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
                        :before-cell (extra :before-cell)
                        :context-files (when cwd (resources/context-files cwd nil))
@@ -98,7 +111,7 @@
                        :shell (fam :shell) :on-family (fam :on-family)
                        :script (when (= (p :model) "faux") (child-script parent))}))
   (put child :session s)
-  (changed fam :spawned (merge (roster-row child) {:task (p :task)}))
+  (changed fam :spawned (merge (roster-row child) {:task (p :task) :depth depth :model (p :model)}))
   (if (p :background)
     (do (put child :fiber (ev/go (fn [] (try (run-child ops child s (p :task)) ([_] nil))) nil (ev/chan 1)))
       id)
@@ -121,8 +134,10 @@
 
 (defn family-call
   ```Serve a family host call for the session whose family is `fam`, or
-  answer :unhandled. `ops` holds the engine's {:open :run :close}.```
+  answer :unhandled. `ops` holds the engine's {:open :run :close} (the
+  family's own, :ops, when nil).```
   [ops fam scope outer call p]
+  (def ops (or ops (fam :ops) {}))
   (case call
     "agent.spawn" (spawn-child ops fam scope outer p)
     "agent.list" (map roster-row (sort-by |($ :id) (values (fam :children))))
@@ -133,7 +148,7 @@
     "agent.cancel" (let [c (child-of fam (p :id) "agent-cancel")]
                      (when (= (c :status) :running)
                        (put c :status :cancelled)
-                       (worker/kernel-cancel-all ((c :session) :kernel))
+                       (if-let [f (ops :cancel)] (f c) (worker/kernel-cancel-all ((c :session) :kernel)))
                        (when-let [f (c :fiber)] (ev/cancel f "cancelled")))
                      (roster-row c))
     # A settled child is deleted: it leaves the family (its name is free
@@ -147,6 +162,7 @@
                        (= (c :status) :running) {:deleted false :reason "running"}
                        (do (put (fam :children) (p :id) nil)
                          (put fam :deleted (put (or (fam :deleted) @{}) (p :id) true))
+                         (when-let [f (ops :delete)] (f c))
                          (changed fam :deleted (roster-row c))
                          {:deleted true})))
     "agent.send-child" (do (array/push ((child-of fam (p :id) "agent-send") :to-child)

@@ -5,6 +5,12 @@
 (import ../src/runtime/bus :as bus)
 (import ../src/runtime/subagents :as subagents)
 (import ../src/std/json :as json)
+(import ../src/session :as session)
+(import ../src/runtime/schedules :as schedules)
+(import ../src/cron/jobs :as jobs)
+(import ../src/cron/store :as cron-store)
+(import ../src/cron/scheduler :as scheduler)
+(import ../src/kernel/persistent_shells :as persistent-shells)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-subagents-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -12,6 +18,20 @@
 (defn call [rt method params]
   (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
   (if (r :error) (error (r :error)) (r :result)))
+
+(defn until
+  "Wait until (probe) is truthy, checking every 20 ms; fail after 30 s."
+  [what probe]
+  (def deadline (+ (os/clock :monotonic) 30))
+  (var v (probe))
+  (while (not v)
+    (when (> (os/clock :monotonic) deadline) (errorf "timed out waiting for %s" what))
+    (ev/sleep 0.02)
+    (set v (probe)))
+  v)
+
+(defn user-texts [rt id]
+  (map |($ :text) (filter |(= ($ :role) "user") (runtime/messages rt id))))
 
 (def child-script
   [{:code `(agent-send "halfway" :progress true)`}
@@ -32,7 +52,8 @@
   # Its display file read "running" from the spawn and "completed" once it settled.
   (def shown (json/decode (slurp (subagents/display-path dir "p1" (row :id)))))
   (is= {:type "rlm_subagent" :childId (row :id) :sessionName "helper" :prompt "help" :status "completed"
-        :sessionDir (string dir "/session-artifacts/p1/" (row :id)) :sessionFile ""}
+        :sessionDir (string dir "/session-artifacts/p1/" (row :id))
+        :sessionFile (string dir "/session-artifacts/p1/" (row :id) "/" (row :id) ".jsonl")}
        (table/to-struct (put (merge shown) :createdAt nil)))
   (is= 8r600 (os/stat (subagents/display-path dir "p1" (row :id)) :int-permissions))
   (def roster (call rt "runtime.roster" {:root "p1"}))
@@ -69,6 +90,67 @@
   (is (string/find `("agent_b" :failed nil)` (tools 0)) (tools 0))
   (is (string/find "interrupted: the daemon restarted while it ran" (tools 1)) (tools 1))
   (is= "failed" ((log/get-key (rt :store) "rlm-ledger/agent_b") :status))
+  (runtime/shutdown rt))
+
+(deftest a-child-is-a-runtime-session-of-its-own-with-its-own-heartbeat-ended-with-its-parent
+  (def dir (string tmp "/c")) (os/mkdir dir)
+  (def clock @[(jobs/now-ms)])
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt :clock (fn [] (clock 0))))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                       (json/encode-string [{:code `(event-define "pulse" :kind "heartbeat" :prompt "child pulse")`}
+                                                            {:text "armed"} {:text "pulsed"} {:text "again"}])}
+                                 :script @[{:code `(rlm-spawn "arm a heartbeat" :name "pulser")`} {:text "ok"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  # Its own open session, lane and transcript, recorded as p1's sub-agent
+  # under session-artifacts and left out of the root listing.
+  (is= ["p1" (string dir "/session-artifacts/p1/" cid "/" cid ".jsonl") @["arm a heartbeat"] @["p1"]]
+       [(get-in rt [:sessions cid :parent]) ((session/record (rt :store) cid) :locator) (user-texts rt cid)
+        (map |($ :id) (session/list-sessions (rt :store)))])
+  # Its heartbeat is its own: the fire runs as the child's turn.
+  (def [job] (cron-store/read-jobs (sch :store)))
+  (is= ["rlm_heartbeat" cid] [(job :source) (job :activeSessionId)])
+  (put clock 0 (+ (clock 0) 600001))
+  (scheduler/wake (sch :scheduler))
+  (def pulse "[heartbeat: every 5m run#0]\n\nchild pulse")
+  (until "the child's heartbeat turn" |(= "pulsed" (get (last (runtime/messages rt cid)) :text)))
+  (is= [true nil] [(truthy? (index-of pulse (user-texts rt cid))) (index-of pulse (user-texts rt "p1"))])
+  # It ends with its parent; opened on its own, it opens under its parent
+  # again and answers from what is left of its faux script.
+  (runtime/stop-session rt "p1")
+  (is= [nil nil] [(get-in rt [:sessions "p1"]) (get-in rt [:sessions cid])])
+  (runtime/open-session rt cid {})
+  (is (get-in rt [:sessions "p1"]))
+  (is= {:text "again" :stop "answered" :steps 1}
+       (get (runtime/wait-task rt ((runtime/prompt rt cid "once more") :id) 10) :result))
+  (schedules/stop sch)
+  (runtime/shutdown rt))
+
+(deftest the-saved-list-merges-sub-agents-with-their-spend-and-persistent-shells
+  (def dir (string tmp "/d")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                       (json/encode-string [{:text "done" :usage {:input 100 :output 10}}])}
+                                 :script @[{:code `(rlm-spawn "keep me" :name "kept")`}
+                                           {:code `(rlm-spawn "drop me" :name "gone")`}
+                                           {:text "ok"}]})
+  (runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10)
+  (def [kept gone] (map |($ :id) (subagents/ledger-rows (rt :store) "p1")))
+  (is= {:deleted true} (call rt "session.delete_child" {:id "p1" :childId gone}))
+  (runtime/stop-session rt "p1")
+  # A shell p1 left running.
+  (def home (string dir "/persistent-shells"))
+  (def shell (persistent-shells/start home "p1" tmp {} "sleep 30"))
+  (def rows ((call rt "sessions.list" {:shape "saved"}) :sessions))
+  (is= @[["p1" nil 0 {:inputTokens 100 :outputTokens 10 :cost 0} @[(shell :id)]]
+        [kept ((session/record (rt :store) "p1") :locator) 1 nil nil]]
+       (map |[($ :id) ($ :parentSessionPath) ($ :rlmDepth) ($ :deletedDescendantUsage)
+              (when-let [ps ($ :persistentShells)] (map (fn [p] (p :id)) ps))]
+            rows))
+  (persistent-shells/kill home (shell :id))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

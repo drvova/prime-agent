@@ -166,7 +166,7 @@
        (b :cache))
   (is= {:count 1 :last {:tokensBefore 5000 :atMs (transcript/iso-ms "2026-12-01T10:00:00.000Z")}} (b :compaction))
   (is= @[{:label "waiter" :depth 1 :status "running" :cost 0}]
-       (map |(struct ;(kvs $) :contextTokens nil :contextWindow nil) (b :agents)))
+       (map |(table/to-struct (put (put (merge $) :contextTokens nil) :contextWindow nil)) (b :agents)))
   (is (pos? (get-in b [:agents 0 :contextTokens])) b)
   (runtime/shutdown rt))
 

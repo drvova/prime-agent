@@ -76,20 +76,27 @@
   record. :locator defaults to <agent dir>/sessions/<id>.jsonl;
   :parent-session names the transcript it was forked from; :launch is the
   client's launch options (see `open`), kept so every later open of the
-  session builds it the same way.```
-  [store &named cwd model id locator parent-session launch]
+  session builds it the same way; :subagent-of names the session whose
+  sub-agent it is (a runtime's child session).```
+  [store &named cwd model id locator parent-session launch subagent-of]
   (def id (or id (types/new-id "session")))
   (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
                                           :timestamp (transcript/iso-time (transcript/now-ms)) :cwd cwd
                                           :parentSession parent-session}))
   (log/put-key store (string "session/" id)
-               {:id id :cwd cwd :model (or model "faux") :created (os/time) :launch launch
+               {:id id :cwd cwd :model (or model "faux") :created (os/time) :launch launch :subagentOf subagent-of
                 :locator (or locator (string (agent-dir store) "/sessions/" id ".jsonl"))}))
 
 (defn record "A session's record, or nil." [store id] (log/get-key store (string "session/" id)))
 
-(defn list-sessions "Every session record, newest first." [store]
-  (reverse (sort-by |($ :created) (map |(log/get-key store $) (log/keys-with-prefix store "session/")))))
+(defn list-sessions
+  ```Every session record, newest first. A sub-agent's session (one with
+  :subagentOf) is listed only with :subagents true: the catalog, the roster
+  and a revival walk the roots, and a child is reached through its parent.```
+  [store &named subagents]
+  (reverse (sort-by |($ :created)
+                    (filter |(or subagents (nil? ($ :subagentOf)))
+                            (map |(log/get-key store $) (log/keys-with-prefix store "session/"))))))
 
 (defn save-new-messages
   ```Append the session's messages not yet saved as transcript rows under its
@@ -356,7 +363,7 @@
   (when-let [entry (launch :model-entry)] (models/adopt entry))
   (def rec (or known
                (if (opts :create)
-                 (create store :cwd (opts :cwd) :id id :launch (opts :launch)
+                 (create store :cwd (opts :cwd) :id id :launch (opts :launch) :subagent-of (opts :subagent-of)
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))

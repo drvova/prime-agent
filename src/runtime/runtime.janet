@@ -35,6 +35,7 @@
 (import ../mcp_catalog :as mcp-catalog)
 (import ./mcp_commands :as mcp-commands)
 (import ../events :as events)
+(import ../engine/family :as family)
 (import ../types :as types)
 
 (import ../telemetry/session_events :as session-events)
@@ -155,6 +156,9 @@
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
+    # A session's sub-agents end with it.
+    (each cid (seq [[cid ce] :pairs (rt :sessions) :when (= id (ce :parent))] cid)
+      (stop-session rt cid))
     # The user's running `!` command is killed first (runtime/user_bash).
     (when-let [b (e :user-bash)] ((b :abort)))
     (side-runs/stop-session rt id)
@@ -191,7 +195,7 @@
     # Its fold is kept for the next process (the catalog's info sidecar).
     (catalog/persist (rt :store) id)
     (put (rt :sessions) id nil)
-    (subagents/session-changed rt id)
+    (unless (e :parent) (subagents/session-changed rt id))
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
   true)
 
@@ -214,6 +218,21 @@
     (array/push waiters ch)
     (ev/take ch)
     (break (open-session rt id opts)))
+  # A sub-agent's session opened on its own (its heartbeat's fire, a
+  # client) opens under its parent's family, as its spawn opened it.
+  (def known (session/record (rt :store) id))
+  (def parent (or (opts :subagent-of) (get known :subagentOf)))
+  (def opts (if (or (nil? parent) (opts :child-host))
+              opts
+              (let [pe (open-session rt parent {})
+                    child (get-in known [:launch :child] {})
+                    pol (get child :policy {})]
+                (when-let [e (get-in rt [:sessions id])] (break e))
+                (merge opts {:depth (child :depth) :role :child :max-steps (child :max-steps)
+                             :tool-modules (child :tool-modules) :kept-nowhere true
+                             :policy (merge pol {:reach (keyword (get pol :reach "full")) :trust (keyword (get pol :trust "owner"))})
+                             :parent-meter (get-in pe [:session :meter])
+                             :child-host (fn [call payload] (family/child-calls (get-in rt [:sessions parent :session :family]) id call payload))}))))
   (def waiters @[])
   (put-in rt [:opening id] waiters)
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
@@ -229,7 +248,43 @@
     (when script
       (put-in rt [:faux id] script)
       (log/put-key store (string "faux/" id) script))
-    (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id)
+    # The session's sub-agents are runtime sessions of their own (Rust's
+    # family.rs): each opened as a session with its own lane, transcript
+    # (under session-artifacts/<parent>/<child>/) and kernel, recorded in the
+    # spawn ledger, its turn a task in its lane; it stays open, settled,
+    # once its run ends (a heartbeat of its own prompts it there) and ends
+    # with its parent. A cancel aborts its turn; a delete stops it.
+    (def family-ops
+      {:open (fn [copts]
+               (def scope (copts :scope))
+               (def cid (scope :session-id))
+               (def child {:depth (copts :depth) :policy (copts :policy) :max-steps (copts :max-steps)
+                           :tool-modules (copts :tool-modules)})
+               ((open-session rt cid (merge child
+                                            {:create true :cwd (scope :cwd) :model (copts :model) :env (scope :env)
+                                             :subagent-of id :script (copts :script) :role :child :kept-nowhere true
+                                             :parent-meter (copts :parent-meter)
+                                             :launch {:session-dir (string (rt :dir) "/session-artifacts/" id "/" cid)
+                                                      :child child}
+                                             :child-host (fn [call payload]
+                                                           (family/child-calls (get-in rt [:sessions id :session :family]) cid call payload))}))
+                :session))
+       :run (fn [s text]
+              (def cid ((s :scope) :session-id))
+              (def t (lanes/submit (get-in rt [:sessions cid :lane]) "prompt" text))
+              (var r nil)
+              (while (not (index-of (get r :status) ["done" "failed" "aborted"]))
+                (ev/sleep 0.02)
+                (set r (log/get-key (rt :store) (string "task/" (t :id)))))
+              (if (= (r :status) "done") (r :result) (error (or (r :error) (string "the child's turn was " (r :status))))))
+       :close (fn [s] nil)
+       :cancel (fn [c]
+                 (when-let [ce (get-in rt [:sessions (c :id)])]
+                   (lanes/abort (ce :lane))
+                   (when (get-in ce [:session :kernel :open]) (worker/kernel-interrupt (get-in ce [:session :kernel]) "cancelled"))
+                   (lanes/resume (ce :lane))))
+       :delete (fn [c] (stop-session rt (c :id)))})
+    (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id) :family-ops family-ops
                             :kept-nowhere (or (opts :kept-nowhere) (rt :kept-nowhere))
                             # A daemon launched with PRIME_AGENT_TEST_SEAMS gives its kernels
                             # the fault-injection seams (worker's `test-crash`), in a test
@@ -251,7 +306,9 @@
                             :on-fact |(facts/note counts $0 $1)
                             # The runtime's host calls: the user's questions, the daemon's scheduled jobs, then events.
                             :runtime-host-call (fn [call payload]
+                                                 (def child-r (if-let [f (opts :child-host)] (f call payload) :unhandled))
                                                  (def r (cond
+                                                          (not= child-r :unhandled) child-r
                                                           (= call "user.ask") (interaction/ask rt id payload)
                                                           # The kernel's usage reads (session-info "usage").
                                                           (= call "usage.session") (usage-report/session-spend store id)
@@ -280,6 +337,7 @@
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
+                 :parent parent
                  :run-totals (run-metrics/totals)
                  # The --models scope the session's launch resolved (session.cycle_model's list).
                  :scoped-models (get-in (session/record store id) [:launch :scoped-models] [])
@@ -348,8 +406,9 @@
     (put entry :lane lane)
     (put (rt :sessions) id entry)
     (subagents/reopen-children rt id)
-    (subagents/session-changed rt id)
-    (unless revived (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))
+    # A sub-agent's roster row is its ledger row's (subagents/on-family).
+    (unless parent (subagents/session-changed rt id))
+    (unless (or revived parent) (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))
     (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
     entry))
 
@@ -465,6 +524,12 @@
   [rt &opt opts]
   (def ids @[])
   (def store (rt :store))
+  # A sub-agent's unfinished turn is not run again: its parent lists it as
+  # failed (subagents/reopen-children).
+  (each rec (filter |($ :subagentOf) (session/list-sessions store :subagents true))
+    (each t (lanes/pending store (rec :id))
+      (log/put-key store (string "task/" (t :id))
+                   (merge t {:status "failed" :error "interrupted: the daemon restarted while it ran"}))))
   (each rec (session/list-sessions store)
     (def id (rec :id))
     (def work @[])
