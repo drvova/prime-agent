@@ -244,4 +244,5 @@
     (def h ((first seen) :headers))
     (is= ["Bearer sk-ant-oat-stored" "cli"] [(h "authorization") (h "x-app")])))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)
