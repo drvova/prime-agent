@@ -582,9 +582,9 @@
     (sh :status)))
 
 (defn- parse-source
-  "Parse `src` whose first line is `first-line`."
-  [src first-line]
-  (try (parse/parse src first-line) ([e] (ex/shell-error (string/replace "bash: " "" e)))))
+  "Parse `src` whose first line is `first-line` (`squeeze`: a `$(...)` body, see parse/parse)."
+  [src first-line &opt squeeze]
+  (try (parse/parse src first-line squeeze) ([e] (ex/shell-error (string/replace "bash: " "" e)))))
 
 (set run-source
   (fn [sh src io args first-line]
@@ -600,7 +600,7 @@
 (defn- cmdsub-run [sh src]
   (def out (io/buffer-output (inc ex/max-cmdsub-bytes)))
   (def sub (subshell sh))
-  (def items (parse-source src (or (sh :line) 1)))
+  (def items (parse-source src (or (sh :line) 1) :squeeze))
   (def status (try (run-list sub items @{0 (io/no-input) 1 out 2 (or (sh :cur-err) (get-in sh [:shared :err]))})
                 ([e fib] (if (b/control? e :exit) (e :status) (propagate e fib)))))
   (put sh :sub-status status)

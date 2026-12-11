@@ -634,3 +634,121 @@ jq: parse error: Invalid numeric literal at EOF at line 1, column 5
 1
 2
 
+### $LINENO in multi-line commands, eval bodies and $(...) bodies, as bash counts it
+echo "a $LINENO"
+eval 'echo "e1 $LINENO"
+echo "e2 $LINENO"
+
+echo "e4 $LINENO"'
+x=$(echo "s1 $LINENO"
+echo "s2 $LINENO"
+echo "s3 $LINENO")
+echo "$x"
+echo "b $LINENO"
+y=`echo "t1 $LINENO"
+echo "t2 $LINENO"`
+echo "$y"
+f() {
+  eval 'echo "fe1 $LINENO"
+echo "fe2 $LINENO"'
+  echo "$(echo "fs1 $LINENO"
+  echo "fs2 $LINENO")"
+}
+f
+echo "c $LINENO"
+eval "eval 'echo nested \$LINENO
+echo nested2 \$LINENO'"
+echo $(
+echo "p $LINENO"
+)
+z=$(cat <<X
+h $LINENO
+X
+)
+echo "$z"
+(
+echo "sub $LINENO"
+echo "sub2 $LINENO"
+)
+echo "$( (echo "q1 $LINENO"; echo "q2 $LINENO") )"
+eval '
+f2() {
+echo "f2 $LINENO"
+}'
+f2
+echo "d $LINENO"
+a=$LINENO b='x
+y' c=$LINENO; echo $a $c
+d='x
+y' e=$LINENO; echo $e
+f=$(echo $LINENO
+echo $LINENO) g=$LINENO; echo $f $g
+h=$LINENO
+echo $h
+x=1 \
+y=$LINENO; echo "y=$y"
+x=1 \
+y=$LINENO
+echo "y=$y"
+if true; then echo H1 'x
+y' $LINENO; fi
+if true; then eval 'echo I1 $LINENO
+echo I2 $LINENO'; fi
+--- 0
+a 1
+e1 5
+e2 6
+e4 8
+s1 8
+s2 9
+s3 10
+b 10
+t1 12
+t2 13
+fe1 16
+fe2 17
+fs1 18
+fs2 19
+c 21
+nested 24
+nested2 25
+p 26
+h 30
+sub 33
+sub2 34
+q1 36
+q2 36
+f2 42
+d 42
+43 43
+46
+48 49 48
+49
+y=51
+y=53
+H1 x
+y 56
+I1 59
+I2 60
+
+### $(...) ends where its parsed body ends: a case pattern's ) or one in a comment or here-document does not end it
+echo "$(case a in a) echo yes;; esac)"
+echo $(echo a # comment )
+)
+x=$(cat <<X
+a ) b
+X
+); echo "$x"
+echo $(echo "(" ')' \) )
+echo "$( (echo n) )"
+echo $(echo $(echo deep))
+echo $(case b in (b) echo paren;; esac)
+--- 0
+yes
+a
+a ) b
+( ) )
+n
+deep
+paren
+

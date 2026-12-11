@@ -25,13 +25,18 @@
                 "{" "}" "!" "function" "[["])
 
 (defn- line-of
-  "The line the parser is on, counted from the last position it was asked about."
+  ```The line the parser is on, counted from the last position it was asked
+  about; the newlines in `:uncounted` (blank lines a `$(...)` body loses
+  when bash prints it back) are not counted.```
   [p]
   (def [from line] (p :line-at))
   (def to (min (p :pos) (length (p :src))))
+  (defn newlines [a b]
+    (- (length (string/find-all "\n" (string/slice (p :src) a b)))
+       (count |(and (>= $ a) (< $ b)) (p :uncounted))))
   (def n (if (>= to from)
-           (+ line (length (string/find-all "\n" (string/slice (p :src) from to))))
-           (+ (p :first-line) (length (string/find-all "\n" (string/slice (p :src) 0 to))))))
+           (+ line (newlines from to))
+           (+ (p :first-line) (newlines 0 to))))
   (put p :line-at [to n])
   n)
 
@@ -78,6 +83,7 @@
   i)
 
 (var- parse-word-text nil)
+(var- parse-list nil)
 
 (def- param-name
   "A parameter's name, its subscript's source (or nil) and where it ends."
@@ -124,11 +130,17 @@
       (set (p :pos) (inc end))
       [:arith (string/slice (p :src) start (dec end)) quoted])
     (= c 40)
+    # The body is parsed to find its end, as bash 5.2 does, so a `)` that
+    # ends a case pattern or sits in a comment or a here-document does
+    # not end it.
     (let [start (inc (p :pos))]
       (set (p :pos) start)
-      (def end (matching p "(" ")"))
-      (set (p :pos) end)
-      [:cmdsub (string/slice (p :src) start (dec end)) quoted])
+      (def body @{:src (p :src) :pos start :heredocs @[] :depth (p :depth) :line-at [start (line-of p)]
+                  :first-line (p :first-line) :uncounted @[]})
+      (parse-list body [] false true)
+      (unless (= (ch body) 41) (fail body "unexpected end of file looking for `)`"))
+      (set (p :pos) (inc (body :pos)))
+      [:cmdsub (string/slice (p :src) start (body :pos)) quoted])
     (= c 123)
     (let [start (inc (p :pos))]
       (set (p :pos) start)
@@ -356,12 +368,14 @@
     (put hd :body (if (hd :quoted) [[:lit (string buf) true]] (parse-word-text-heredoc (string buf)))))
   (array/clear (p :heredocs)))
 
-(defn- skip-newlines [p]
+(defn- skip-newlines [p &opt blank-lines]
   (while (= (peek-op p) "\n")
+    # Blank lines between a `$(...)` body's commands, which bash drops
+    # when it prints the body back to run it.
+    (when (and blank-lines (p :squeeze)) (array/push (p :uncounted) (p :pos)))
     (++ (p :pos))
     (unless (empty? (p :heredocs)) (read-heredocs p))))
 
-(var- parse-list nil)
 (var- parse-command nil)
 
 (defn- parse-redirect [p r]
@@ -601,12 +615,23 @@
               (def redirs @[])
               (var func nil)
               (var going true)
+              # The line bash gives the command ($LINENO, and where an
+              # `eval` or `$(...)` in it starts): where its first element
+              # ends when that is an assignment, else where its second
+              # ends (bash has read that far when it makes the command).
+              (var bash-line nil)
+              (var elements 0)
+              (defn element-read []
+                (++ elements)
+                (when (and (nil? bash-line) (or (= elements 2) (and (= elements 1) (not (empty? assigns)))))
+                  (set bash-line (line-of p))))
               (while going
                 (if-let [r (peek-redir p)]
-                  (array/push redirs (parse-redirect p r))
+                  (do (array/push redirs (parse-redirect p r)) (element-read))
                   (if-let [w (read-word p)]
                     (if-let [a (and (empty? words) (assignment w))]
-                      (if (and (= (get a :value) []) (= (ch p) 40))
+                      (do
+                       (if (and (= (get a :value) []) (= (ch p) 40))
                         # name=( words ... )
                         (do (++ (p :pos))
                           (def items @[])
@@ -617,17 +642,19 @@
                           (++ (p :pos))
                           (array/push assigns (merge a {:array items})))
                         (array/push assigns a))
+                       (element-read))
                       (cond
                         # name() { ... } defines a function.
                         (and (empty? words) (empty? assigns) (at? p "()") (unquoted-literal w))
                         (do (+= (p :pos) 2) (skip-newlines p)
                           (set func {:type :function :name (unquoted-literal w) :body (parse-command p)})
                           (set going false))
-                        (array/push words w)))
+                        (do (array/push words w) (element-read))))
                     (set going false))))
+              (when (= elements 1) (set bash-line (line-of p)))
               (when (and (not func) (empty? words) (empty? assigns) (empty? redirs))
                 (fail p (string "unexpected " (if-let [op (peek-op p)] (string "`" (string/replace "\n" "newline" op) "`") "end of file"))))
-              (or func {:type :simple :assigns assigns :words words :redirs redirs :line line
+              (or func {:type :simple :assigns assigns :words words :redirs redirs :line (or bash-line line)
                         :text (string/trim (string/slice (p :src) start (p :pos)))})))))))
 
 (defn- parse-pipeline [p]
@@ -657,7 +684,7 @@
        (def items @[])
        (var going true)
        (while going
-         (skip-newlines p)
+         (skip-newlines p true)
          (def op (peek-op p))
          (def word (peek-reserved p))
          (cond
@@ -681,12 +708,15 @@
 (defn parse
   ```Parse a script whose first line is line `first-line` (1 when not
   given: `eval`, a trap's action and `$(...)` go on from their command's);
+  `squeeze` counts lines as bash does for a `$(...)` body, which it prints
+  back without its blank lines before running it;
   raises `bash: syntax error: ...` naming the problem and its line.```
-  [src &opt first-line]
+  [src &opt first-line squeeze]
   (default first-line 1)
   (when (> (length src) max-source-bytes)
     (errorf "bash: the script is %d bytes, over the %d the shell runs" (length src) max-source-bytes))
-  (def p @{:src src :pos 0 :heredocs @[] :depth 0 :line-at [0 first-line] :first-line first-line})
+  (def p @{:src src :pos 0 :heredocs @[] :depth 0 :line-at [0 first-line] :first-line first-line
+           :squeeze squeeze :uncounted @[]})
   (def items (parse-list p []))
   (when (< (p :pos) (length src)) (fail p (string "unexpected `" (string/from-bytes (ch p)) "`")))
   items)
