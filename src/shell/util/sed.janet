@@ -1,15 +1,17 @@
-# `sed [-n] [-E|-r] [-i[SUFFIX]] [-s] [-l N] [-e SCRIPT]... [-f FILE]... [FILE...]`
+# `sed [-n] [-E|-r] [-i[SUFFIX]] [-s] [-z] [-l N] [-e SCRIPT]... [-f FILE]... [FILE...]`
 # (pa-shell util/sed.rs, with the rest of GNU sed 4.9's commands).
 #
 # Commands: s (flags g, p, N, i/I, m/M, e, w FILE; \U \L \u \l \E in the
 # replacement), y, d, D, p, P, q [CODE], Q [CODE], =, l [N], a, i, c, n, N,
 # h, H, g, G, x, z, F, v, r FILE, R FILE, w FILE, W FILE, e [COMMAND], #
 # comments (#n on the first line is -n), {...}, :label and the branches b,
-# t and T; addresses are a line, $, /regex/ (with I and M), \cregexc,
+# t and T; GNU's numeric escapes \xHH, \oNNN and \dNNN in a regex, a
+# replacement (as literal text), `y` and a/i/c text; addresses are a line, $, /regex/ (with I and M), \cregexc,
 # first~step, 0,/regex/, addr,+N, addr,~N and ranges, each with !. A script
 # GNU sed refuses is refused with its words (`sed: -e expression #1, char
 # N: ...`, status 1). `e` and s///e run their command on the shell that runs
-# sed. -z and --debug are the program's.
+# sed. -z (--null-data) reads and writes lines ended by NUL bytes, as GNU
+# sed does (`a`'s text still ends in a newline). --debug is the program's.
 
 (import ../streams :as io)
 (import ../regex :as re)
@@ -19,6 +21,34 @@
   "Refuse the script as GNU sed does: `msg` after `at` characters of it."
   [msg at]
   (error @{:sed/bad msg :at at}))
+
+(defn- numeric-escape
+  ```GNU sed's `\xHH`, `\oNNN` and `\dNNN` at `j` of `src` (just past the
+  backslash): [byte next-j], or nil when no digit follows the letter.```
+  [src j]
+  (def [base width digits]
+    (case (get src j) 120 [16 2 "0123456789abcdefABCDEF"] 111 [8 3 "01234567"] 100 [10 3 "0123456789"] [nil 0 ""]))
+  (when base
+    (var k (inc j))
+    (while (and (< k (+ j 1 width)) (get src k) (string/find (string/from-bytes (src k)) digits)) (++ k))
+    (when (> k (inc j))
+      [(band 255 (scan-number (string/slice src (inc j) k) base)) k])))
+
+(defn- with-numeric-escapes
+  ```The text `src` with its numeric escapes replaced by the bytes they name (a
+  regex or a `y` string: GNU sed reads the byte as if written there),
+  other escapes kept as written.```
+  [src]
+  (def out @"")
+  (var j 0)
+  (while (< j (length src))
+    (def c (src j))
+    (if (and (= c 92) (< (inc j) (length src)))
+      (if-let [[b next] (numeric-escape src (inc j))]
+        (do (buffer/push-byte out b) (set j next))
+        (do (buffer/push-byte out c (src (inc j))) (+= j 2)))
+      (do (buffer/push-byte out c) (++ j))))
+  (string out))
 
 (defn- parse-script
   ```The program in `text`: {:prog instructions :labels {name index}
@@ -58,7 +88,7 @@
     (when (and (empty? src) (not seen-regex)) (bad "no previous regular expression" 0))
     (set seen-regex true)
     (unless (empty? src)
-      (try (re/compile src :extended ere :icase icase :multiline multiline)
+      (try (re/compile (with-numeric-escapes src) :extended ere :icase icase :multiline multiline)
         ([e] (inv/unsupported (string "the expression (" e ")"))))))
   (defn regex-address [d]
     (def src (delimited d "address regex"))
@@ -86,7 +116,9 @@
     (def buf @"")
     (while (and (peek) (not= (peek) 10))
       (if (= (peek) 92)
-        (do (when-let [e (get text (inc i))] (buffer/push-byte buf e)) (+= i 2))
+        (if-let [[b next] (numeric-escape text (inc i))]
+          (do (buffer/push-byte buf b) (set i next))
+          (do (when-let [e (get text (inc i))] (buffer/push-byte buf e)) (+= i 2)))
         (do (buffer/push-byte buf (peek)) (++ i))))
     (string buf))
   (defn label-arg [ends]
@@ -115,6 +147,11 @@
       (def r (src j))
       (cond
         (= r 38) (do (flush) (array/push pieces [:group 0]))
+        # A numeric escape's byte is literal text, even `&` or `\`.
+        (and (= r 92) (numeric-escape src (inc j)))
+        (let [[b next] (numeric-escape src (inc j))]
+          (buffer/push-byte buf b)
+          (set j (dec next)))
         (and (= r 92) (< (inc j) (length src)))
         (let [d (src (inc j))]
           (++ j)
@@ -212,8 +249,8 @@
               (defn unescape [s]
                 (string/join (peg/match ~(any (+ (* "\\n" (constant "\n")) (* "\\t" (constant "\t"))
                                                  (* "\\\\" (constant "\\")) (<- 1))) s)))
-              (def from (unescape (delimited d "y")))
-              (def to (unescape (delimited d "y")))
+              (def from (unescape (with-numeric-escapes (delimited d "y"))))
+              (def to (unescape (with-numeric-escapes (delimited d "y"))))
               (unless (= (length from) (length to)) (bad "strings for `y' command are different lengths" i))
               (put ins :cmd :y)
               (put ins :map (tabseq [k :range [0 (length from)]] (from k) (to k)))
@@ -304,7 +341,7 @@
 
 (defn- unambiguous
   ```The pattern space as `l` shows it: C escapes, other unprintable bytes
-  in octal, `$` at the end, and lines wrapped with `\` before `width`
+  in octal, `$` at the end (the line's end is the caller's), and lines wrapped with `\` before `width`
   characters (0 or 1: no wrapping past each character).```
   [ps width]
   (def out @"")
@@ -318,16 +355,18 @@
       (set col 0))
     (buffer/push out piece)
     (+= col (length piece)))
-  (string out "$\n"))
+  (string out "$"))
 
 (defn- run-script
   ```Run the parsed script `script` over the lines of `inputs` ([name input]
   pairs, read as one stream). `ctx` holds :write (fn [s]), :quiet, the
-  `l` width, :files (the w files' outputs by name), :run-command (fn
-  [command] output) for `e`, and the state a run keeps (:line, :hold,
-  :last-re). Returns the exit code when a q or Q ended the input, else nil.```
+  `l` width, :delim (the byte that ends a line: a newline, or NUL with
+  -z), :files (the w files' outputs by name), :run-command (fn [command]
+  output) for `e`, and the state a run keeps (:line, :hold, :last-re).
+  Returns the exit code when a q or Q ended the input, else nil.```
   [script inputs ctx]
   (def prog (script :prog))
+  (def delim (ctx :delim))
   (def labels (script :labels))
   (def quiet (ctx :quiet))
   # Inputs read one line ahead, so `$` knows the last line.
@@ -337,7 +376,7 @@
     (var got nil)
     (while (and (nil? got) (or current (< at (length inputs))))
       (unless current (set current (inputs at)) (++ at))
-      (if-let [l (io/read-line-raw (current 1))]
+      (if-let [l (io/read-line-raw (current 1) delim)]
         (set got [;l (current 0)])
         (set current nil)))
     got)
@@ -354,11 +393,11 @@
   # GNU sed ends a line that had no newline only when more output follows.
   (var missing-newline false)
   (defn write [s]
-    (when missing-newline ((ctx :write) "\n") (set missing-newline false))
+    (when missing-newline ((ctx :write) delim) (set missing-newline false))
     ((ctx :write) s))
   (defn emit-ps [s]
     (write s)
-    (if (or (line-info 1) (not (last?))) ((ctx :write) "\n") (set missing-newline true)))
+    (if (or (line-info 1) (not (last?))) ((ctx :write) delim) (set missing-newline true)))
   (defn regex [rx]
     (def rx (or rx (ctx :last-re) (error @{:sed/bad "no previous regular expression" :at 0})))
     (put ctx :last-re rx)
@@ -445,34 +484,34 @@
                  (set ps (if (ins :exec) (string/trimr ((ctx :run-command) nps) "\n") nps))
                  (put ctx :replaced true)
                  (when (ins :print) (emit-ps ps))
-                 (when (ins :wfile) (write-file (ins :wfile) (string ps "\n")))))
+                 (when (ins :wfile) (write-file (ins :wfile) (string ps delim)))))
           :y (set ps (string/from-bytes ;(map |(get (ins :map) $ $) ps)))
           :p (emit-ps ps)
-          :P (do (write (string/slice ps 0 (or (string/find "\n" ps) (length ps)))) ((ctx :write) "\n"))
-          := (write (string (ctx :line) "\n"))
-          :l (write (unambiguous ps (or (ins :width) (ctx :width))))
-          :F (write (string (if (= (line-info 2) :stdin) "-" (line-info 2)) "\n"))
+          :P (do (write (string/slice ps 0 (or (string/find delim ps) (length ps)))) ((ctx :write) delim))
+          := (write (string (ctx :line) delim))
+          :l (write (string (unambiguous ps (or (ins :width) (ctx :width))) delim))
+          :F (write (string (if (= (line-info 2) :stdin) "-" (line-info 2)) delim))
           :z (set ps "")
           :a (array/push appended [:text (string (ins :text) "\n")])
           :r (array/push appended [:file [(ins :file)]])
-          :R (when-let [l (io/read-line-raw ((ctx :readers) (ins :file)))]
-               (array/push appended [:text (string (l 0) "\n")]))
-          :w (write-file (ins :file) (string ps "\n"))
-          :W (write-file (ins :file) (string (string/slice ps 0 (or (string/find "\n" ps) (length ps))) "\n"))
+          :R (when-let [l (io/read-line-raw ((ctx :readers) (ins :file)) delim)]
+               (array/push appended [:text (string (l 0) delim)]))
+          :w (write-file (ins :file) (string ps delim))
+          :W (write-file (ins :file) (string (string/slice ps 0 (or (string/find delim ps) (length ps))) delim))
           :e (if (empty? (ins :command))
                (set ps (string/trimr ((ctx :run-command) ps) "\n"))
                (write ((ctx :run-command) (ins :command))))
-          :i (write (string (ins :text) "\n"))
-          :c (do (when (or (ins :negate) (nil? (ins :a2)) (not (ins :active))) (write (string (ins :text) "\n")))
+          :i (write (string (ins :text) delim))
+          :c (do (when (or (ins :negate) (nil? (ins :a2)) (not (ins :active))) (write (string (ins :text) delim)))
                (set deleted true) (set ended true))
           :d (do (set deleted true) (set ended true))
-          :D (if-let [nl (string/find "\n" ps)]
+          :D (if-let [nl (string/find delim ps)]
                (do (set restart-with (string/slice ps (inc nl))) (set deleted true) (set ended true))
                (do (set deleted true) (set ended true)))
           :h (put ctx :hold ps)
-          :H (put ctx :hold (string (ctx :hold) "\n" ps))
+          :H (put ctx :hold (string (ctx :hold) delim ps))
           :g (set ps (ctx :hold))
-          :G (set ps (string ps "\n" (ctx :hold)))
+          :G (set ps (string ps delim (ctx :hold)))
           :x (let [h (ctx :hold)] (put ctx :hold ps) (set ps h))
           :b (jump (ins :label))
           :t (when (ctx :replaced) (put ctx :replaced false) (jump (ins :label)))
@@ -485,7 +524,7 @@
                (let [prev ps]
                  (flush-appended)
                  (put ctx :replaced false)
-                 (set ps (string prev "\n" (next-line)))))
+                 (set ps (string prev delim (next-line)))))
           :q (do (set ended true) (set result (or (ins :code) 0)))
           :Q (do (set ended true) (set deleted true) (set result (or (ins :code) 0))))))
     (unless (or deleted quiet) (emit-ps ps))
@@ -493,12 +532,12 @@
   result)
 
 (defn sed
-  "`sed [-n] [-E|-r] [-i[SUFFIX]] [-s] [-l N] [-e SCRIPT]... [-f FILE]... [FILE...]`"
+  "`sed [-n] [-E|-r] [-i[SUFFIX]] [-s] [-z] [-l N] [-e SCRIPT]... [-f FILE]... [FILE...]`"
   [u]
   (def args (u :args))
   (def scripts @[])
   (def files @[])
-  (var quiet false) (var ere false) (var in-place nil) (var separate false) (var width 70)
+  (var quiet false) (var ere false) (var in-place nil) (var separate false) (var width 70) (var delim "\n")
   (var i 0)
   (var only-operands false)
   (defn width-arg [v]
@@ -512,6 +551,7 @@
       (index-of a ["--quiet" "--silent"]) (set quiet true)
       (= a "--regexp-extended") (set ere true)
       (= a "--separate") (set separate true)
+      (index-of a ["--null-data" "--zero-terminated"]) (set delim "\0")
       (string/has-prefix? "--in-place" a) (set in-place (if (string/has-prefix? "--in-place=" a) (string/slice a 11) ""))
       (= a "--expression") (array/push scripts (or (get args (++ i)) (inv/unsupported "-e without a script")))
       (string/has-prefix? "--expression=" a) (array/push scripts (string/slice a 13))
@@ -520,7 +560,7 @@
       (do (var j 1)
         (while (< j (length a))
           (case (a j)
-            110 (set quiet true) 69 (set ere true) 114 (set ere true) 115 (set separate true)
+            110 (set quiet true) 69 (set ere true) 114 (set ere true) 115 (set separate true) 122 (set delim "\0")
             105 (do (set in-place (string/slice a (inc j))) (set j (length a)))
             108 (do (set width (width-arg (if (< (inc j) (length a)) (string/slice a (inc j)) (get args (++ i)))))
                   (set j (length a)))
@@ -565,7 +605,7 @@
                                   (io/file-output f)))))))
     (when (= (ins :cmd) :R)
       (put readers (ins :file) (or (inv/open-input u (ins :file) (fn [_] nil)) (io/no-input)))))
-  (def state @{:u u :line 0 :hold "" :quiet (or quiet (parsed :quiet)) :width width :files outputs :readers readers
+  (def state @{:u u :line 0 :hold "" :quiet (or quiet (parsed :quiet)) :width width :delim delim :files outputs :readers readers
                :run-command (fn [command]
                               (def captured (io/buffer-output (* 32 1024 1024)))
                               ((u :run) ["eval" command] {0 (io/no-input) 1 captured 2 (u :err)})

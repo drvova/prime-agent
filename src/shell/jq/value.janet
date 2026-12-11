@@ -352,15 +352,14 @@
   is not JSON raises a jq error, after which the reader gives nothing more.
   Each value's text is found first (brackets and strings counted as chunks
   arrive), then parsed whole, so a long stream is never held at once.
-  With `seq`, the record separator (0x1e) of RFC 7464 is whitespace.
   `lines`, when given, is kept at the newlines read so far as jq counts
-  them for `input_line_number`: through the character after a value.```
-  [next-chunk &named seq lines]
+  them for `input_line_number`: through the end of the line a value ends
+  on, as jq reads a line at a time.```
+  [next-chunk &named lines]
   (def buf @"")
   (var pos 0)
   (var eof false)
   (var broken false)
-  (def ws (if seq (merge ws {0x1e true}) ws))
   # Up to where in `buf` the newlines are counted.
   (var counted 0)
   (defn count-lines [to]
@@ -405,6 +404,155 @@
               (++ i))))
         (def text (string/slice buf pos (min i (length buf))))
         (set pos (min i (length buf)))
-        (count-lines (min (inc pos) (length buf)))
+        # jq reads a line at a time: the line the value ends on is counted whole.
+        (def last-read (if scalar pos (dec pos)))
+        (var nl (string/find "\n" buf last-read))
+        (while (and (nil? nl) (more)) (set nl (string/find "\n" buf last-read)))
+        (count-lines (if nl (inc nl) (length buf)))
         (try (parse-json text)
           ([e f] (set broken true) (propagate e f)))))))
+
+(defn seq-reader
+  ```A reader of an RFC 7464 JSON text sequence (`jq --seq`), as jq 1.7's
+  parser reads one: text before the first record separator (0x1e) is
+  abandoned; a separator that cuts a value off abandons it, with `warn`
+  (fn [message]) told "Truncated value at line L, column C" (or
+  "Potentially truncated top-level numeric value") unless the cut text
+  ended in whitespace, which is dropped silently (and, as jq's line reader
+  has it, ends the input when no newline follows); text that is not JSON
+  is reported "... (need RS to resync)" and skipped to the next separator;
+  what is left unfinished at the end is reported "... at EOF at line L,
+  column C". None of these fails the command. `next-chunk` and `lines`
+  are as for `reader`, `lines` counting through the end of the line a value
+  ends on (jq reads its input a line at a time). Returns (fn [] value), nil
+  at the end.```
+  [next-chunk warn &named lines]
+  (def rs 0x1e)
+  (def buf @"")
+  (var eof false)
+  (var waiting true)
+  (var done false)
+  # The line and column jq has counted at buf's start, and the newlines
+  # counted for `lines` (as an offset into buf).
+  (var line 1) (var column 0)
+  (def queue @[])
+  (defn more []
+    (if eof false
+      (if-let [c (next-chunk)] (do (buffer/push buf c) true) (do (set eof true) false))))
+  (defn position
+    "jq's line and column after the first `k` bytes of buf."
+    [k]
+    (def nls (string/find-all "\n" buf 0))
+    (var l line) (var c column) (var last-nl nil)
+    (each at nls (when (< at k) (++ l) (set last-nl at)))
+    [l (if last-nl (- k last-nl 1) (+ c k))])
+  (defn consume
+    "Drop the first `k` bytes of buf, keeping its position."
+    [k]
+    (def [l c] (position k))
+    (set line l) (set column c)
+    (def rest (buffer/slice buf k))
+    (buffer/clear buf) (buffer/push buf rest))
+  (defn find-byte [b from]
+    (var at nil)
+    (while (and (nil? at) (do (set at (string/find (string/from-bytes b) buf from)) (nil? at)) (more)))
+    at)
+  (defn count-to-line-end
+    "Count, for input_line_number, the newlines through the end of the line holding byte `k`."
+    [k]
+    (when lines
+      (def nl (find-byte 10 k))
+      (def upto (if nl (inc nl) (length buf)))
+      (def [l _] (position upto))
+      (put lines :count (dec l))))
+  (defn at-eof [what]
+    (def [l c] (position (length buf)))
+    (array/push queue [:warn (string what " at EOF at line " l ", column " c)]))
+  (defn rebase
+    "A parse error's message with its position counted from byte `k` of buf."
+    [msg k]
+    (if-let [[what l c] (peg/match ~(* (<- (to " at line ")) " at line " (number (some (range "09"))) ", column " (number (some (range "09"))) -1) msg)]
+      (let [[l0 c0] (position k)]
+        (string what " at line " (+ l0 l -1) ", column " (if (= l 1) (+ c0 c) c)))
+      msg))
+  (defn segment
+    "Read the values of the text up to the next separator (or the end) into the queue."
+    []
+    (def cut (find-byte rs 0))
+    (def end (or cut (length buf)))
+    (var i 0)
+    (var going true)
+    # How the record ended: nil (quietly), :said (a truncation reported) or
+    # :resync (text that is not JSON).
+    (var outcome nil)
+    (while going
+      (while (and (< i end) (ws (buf i))) (++ i))
+      (if (>= i end)
+        (set going false)
+        (do
+          (def start i)
+          (var depth 0) (var in-str false) (var complete false)
+          (def scalar (not (index-of (buf start) [91 123 34])))
+          (while (and (not complete) (< i end))
+            (def c (buf i))
+            (cond
+              in-str (cond (= c 92) (++ i) (= c 34) (do (set in-str false) (when (= depth 0) (set complete true))))
+              scalar (when (or (ws c) (index-of c [91 123 34 93 125 44 58])) (set complete true) (-- i))
+              (= c 34) (set in-str true)
+              (index-of c [91 123]) (++ depth)
+              (index-of c [93 125]) (do (-- depth) (when (<= depth 0) (set complete true)))
+              (and (= depth 0) (index-of c [44 58])) (set complete true))
+            (++ i))
+          (def text (string/slice buf start (min i end)))
+          (cond
+            complete
+            (let [parsed (try [:value (parse-json text)]
+                           ([e f] (if-let [m (jq-error e)] [:bad (rebase m start)] (propagate e f))))]
+              (if (= (parsed 0) :value)
+                (do (count-to-line-end (dec i)) (array/push queue parsed))
+                # Not JSON: what is left of the record is skipped.
+                (do (array/push queue [:warn (string (parsed 1) " (need RS to resync)")])
+                  (set outcome :resync) (set going false))))
+            # Cut off by the separator: abandoned, and said unless it
+            # ended in whitespace.
+            cut
+            (do (unless (ws (buf (dec cut)))
+                  (def number (and scalar (truthy? (peg/match ~(* (? "-") (some (range "09")) (? (* "." (any (range "09")))) (? (* (set "eE") (? (set "+-")) (some (range "09")))) -1) text))))
+                  (def [l c] (position (inc cut)))
+                  (array/push queue [:warn (string (if number "Potentially truncated top-level numeric value" "Truncated value")
+                                                   " at line " l ", column " c)])
+                  (set outcome :said))
+              (set going false))
+            (do
+              (cond
+                in-str (at-eof "Unfinished string")
+                (> depth 0) (at-eof "Unfinished JSON term")
+                (try (do (parse-json text) (at-eof "Potentially truncated top-level numeric value"))
+                  ([e f] (if-let [m (jq-error e)]
+                           (at-eof (or (first (peg/match ~(<- (to " at line ")) m)) m))
+                           (propagate e f)))))
+              (set going false))))))
+    (case outcome
+      :resync (do (consume end) (set waiting true))
+      :said (consume (inc cut))
+      (if (nil? cut)
+        (set done true)
+        # A separator after whitespace or nothing: jq resets quietly, and
+        # its line reader ends the input on a line without a newline.
+        (do (unless (find-byte 10 (inc cut)) (set done true))
+          (consume (inc cut))))))
+  (defn fill []
+    (cond
+      waiting (if-let [at (find-byte rs 0)]
+                (do (consume (inc at)) (set waiting false))
+                (do (at-eof "Unfinished abandoned text") (set done true)))
+      (segment)))
+  (fn []
+    (var out nil)
+    (while (and (nil? out) (or (not (empty? queue)) (not done)))
+      (if (empty? queue)
+        (fill)
+        (let [[kind x] (first queue)]
+          (array/remove queue 0)
+          (if (= kind :warn) (warn x) (set out x)))))
+    out))

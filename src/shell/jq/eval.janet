@@ -85,7 +85,7 @@
                   (each-output key-node env input
                                (fn [key]
                                  (unless (string? key) (fail (string "Cannot index " (v/jtype x) " with " (v/jtype key))))
-                                 (unless (or (v/obj? x) (= x :null)) (fail (string "Cannot index " (v/jtype x) " with \"" key "\"")))
+                                 (unless (or (v/obj? x) (= x :null)) (fail (string "Cannot index " (v/jtype x) " with string \"" key "\"")))
                                  (def val (b/index-value x key))
                                  (def env (if var-name (put (child env) (string "$" var-name) val) env))
                                  (if sub (bind sub val env input |(go (inc i) $)) (go (inc i) env)))))))

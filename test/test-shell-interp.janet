@@ -112,13 +112,13 @@ jq -a . f.json; echo "option rc=$?"```)
   (is= [0 (string "jq: error: syntax error: unexpected end of the filter\njq: 1 compile error\nsyntax rc=3\n"
                   "jq: error: nosuch/1 is not defined\njq: error: $undefined is not defined\njq: 2 compile errors\nundefined rc=3\n"
                   "[1]\njq: parse error: Unfinished JSON term at line 2, column 0\ninput rc=5\n"
-                  "jq: error: Cannot index array with \"b\"\nfilter rc=5\n"
-                  "jq: error (not a string): {\"code\":1}\nthrown rc=5\n"
+                  "jq: error (at f.json:1): Cannot index array with string \"b\"\nfilter rc=5\n"
+                  "jq: error (at f.json:1) (not a string): {\"code\":1}\nthrown rc=5\n"
                   "jq: parse error: Exceeds depth limit for parsing (10000)\ndepth rc=5\n"
-                  "jq: error: Exceeds depth limit for parsing (10000) at line 1, column 10000 (while parsing '"
+                  "jq: error (at <unknown>): Exceeds depth limit for parsing (10000) at line 1, column 10000 (while parsing '"
                   (string/repeat "[" 37) "...')\nfromjson rc=5\n"
                   "[]\n[5,5]\nrecursion rc=0\n"
-                  "jq: error: the filter's functions call each other more than 50000 deep\nendless rc=5\n"
+                  "jq: error (at <unknown>): the filter's functions call each other more than 50000 deep\nendless rc=5\n"
                   "jq: option -a is not supported by Prime Agent's built-in jq, and no jq program is installed on this machine\noption rc=2\n")]
        (run script)))
 
@@ -227,11 +227,14 @@ jq -a . f.json; echo "option rc=$?"```)
 (deftest a-trap-handler-that-does-not-parse-is-reported-and-the-script-goes-on
   # bash names the trap ("bash: error trap: ...") and runs on; the handler's
   # error never ends the script itself.
+  # A handler's lines count from its trapped command's, as bash's do (an
+  # EXIT handler's from 1).
   (def unterminated "syntax error: unterminated ' (line 1)\n")
+  (def on-line-2 "syntax error: unterminated ' (line 2)\n")
   (is= [3 (string "bash: error trap: " unterminated "after 1\n"
-                  "bash: debug trap: " unterminated "next\n"
+                  "bash: debug trap: " on-line-2 "next\n"
                   # DEBUG runs before the `trap - DEBUG` that removes it.
-                  "bash: debug trap: " unterminated
+                  "bash: debug trap: " on-line-2
                   "bash: exit trap: " unterminated)]
        (run "trap \"echo it's\" ERR; false; echo after $?; trap - ERR\ntrap \"echo it's\" DEBUG; echo next; trap - DEBUG\ntrap \"echo it's\" EXIT; exit 3")))
 
@@ -268,6 +271,19 @@ jq -a . f.json; echo "option rc=$?"```)
   (is= ["rc=0\n" "new\n" 8r751 "old\n" :link @["linked" "pointer" "run.sh"]]
        [output (string (slurp file)) (os/stat file :int-permissions) (string (slurp (string dir "/linked")))
         (os/lstat (string dir "/pointer") :mode) (sort (os/dir dir))]))
+
+(deftest find-lists-a-directorys-entries-in-the-directorys-order
+  # GNU find walks each directory in the order the directory gives its
+  # entries (readdir), not sorted by name.
+  (def dir (fresh-dir))
+  (each n ["m" "b" "z" "a" "q"] (spit (string dir "/" n) ""))
+  (os/mkdir (string dir "/sub"))
+  (each n ["y" "c" "x"] (spit (string dir "/sub/" n) ""))
+  (def walked @["."])
+  (each n (os/dir dir)
+    (array/push walked (string "./" n))
+    (when (= n "sub") (each m (os/dir (string dir "/sub")) (array/push walked (string "./sub/" m)))))
+  (is= [0 (string (string/join walked "\n") "\n")] (run "find ." no-programs dir)))
 
 (remove-tree tmp)
 (report)

@@ -234,7 +234,7 @@
   error in the handler) is reported as bash names it ("bash: error trap:
   ...") and the shell goes on.```
   [sh name action io]
-  (try (run-source sh action io nil)
+  (try (run-source sh action io nil (or (sh :line) 1))
     ([e fib] (if-let [m (shell-message e)]
                (try (io/write (io 2) "bash: " (if (= name "ERR") "error" (string/ascii-lower name)) " trap: " (string/slice m 6) "\n") ([_] nil))
                (propagate e fib)))))
@@ -248,7 +248,10 @@
   (unless (or (nil? action) (= action "") (sh :in-trap))
     (put sh :in-trap true)
     (put sh :status status)
-    (defer (put sh :in-trap false)
+    # The handler's commands count lines from the trapped command's; the
+    # trapped command's line is $LINENO again after it.
+    (def line (sh :line))
+    (defer (do (put sh :in-trap false) (put sh :line line))
       (trap-source sh name action io))
     (put sh :status status)))
 
@@ -343,7 +346,6 @@
       (run-external sh argv io env))))
 
 (defn- run-simple [sh cmd io]
-  (put sh :line (cmd :line))
   (put sh :sub-status nil)
   (def argv (ex/words sh (cmd :words)))
   (cond
@@ -400,6 +402,8 @@
   (if-let [action (get-in sh [:traps "EXIT"])]
     (do (put (sh :traps) "EXIT" nil)
       (put sh :status status)
+      # bash counts an EXIT handler's lines from 1.
+      (put sh :line nil)
       (outcome sh |(do (trap-source sh "EXIT" action io) status)))
     status))
 
@@ -430,13 +434,19 @@
                (when (= :break (loop-body sh (cmd :body) io)) (set going false))
                (set status (sh :status))))
            status)
-    :arith-for (do (unless (= "" (cmd :init)) (ex/arith-text sh (cmd :init)))
+    # The DEBUG trap runs before each of the three parts, an empty one
+    # shown as bash evaluates it, `((1))`.
+    :arith-for (let [part (fn [src]
+                            (def blank (= "" (string/trim src)))
+                            (debug-trap sh (string "((" (if blank "1" src) "))") io)
+                            (if blank 1 (ex/arith-text sh src)))]
+                 (part (cmd :init))
                  (var going true)
                  (var status 0)
-                 (while (and going (or (= "" (cmd :cond)) (not= 0 (ex/arith-text sh (cmd :cond)))))
+                 (while (and going (not= 0 (part (cmd :cond))))
                    (when (= :break (loop-body sh (cmd :body) io)) (set going false))
                    (set status (sh :status))
-                   (when (and going (not= "" (cmd :step))) (ex/arith-text sh (cmd :step))))
+                   (when going (part (cmd :step))))
                  status)
     :arith (if (= 0 (ex/arith-text sh (cmd :src))) 1 0)
     :cond (if (conditions/cond-eval sh (cmd :expr)) 0 1)
@@ -461,11 +471,15 @@
     # cancellation lost the race with a program's end.
     (when (shared :stopped) (error "shell stopped"))
     (put sh :cur-err (io 2))
-    # The DEBUG trap runs before a simple command and a `((...))` (and
-    # before each round of a `for`, in run-compound).
+    (when-let [line (cmd :line)] (put sh :line line))
+    # The DEBUG trap runs before a simple command, a `((...))`, a `[[...]]`
+    # and a `case` (and before each round of a `for` and each part of a
+    # `for ((...))`, in run-compound).
     (case (cmd :type)
       :simple (debug-trap sh (cmd :text) io)
       :arith (debug-trap sh (string "((" (cmd :src) "))") io)
+      :cond (debug-trap sh (cmd :text) io)
+      :case (debug-trap sh (cmd :text) io)
       nil)
     (try
       (case (cmd :type)
@@ -567,13 +581,15 @@
       (put sh :status (if (item :background) (start-job sh item io) (run-and-or sh item io))))
     (sh :status)))
 
-(defn- parse-source [src]
-  (try (parse/parse src) ([e] (ex/shell-error (string/replace "bash: " "" e)))))
+(defn- parse-source
+  "Parse `src` whose first line is `first-line`."
+  [src first-line]
+  (try (parse/parse src first-line) ([e] (ex/shell-error (string/replace "bash: " "" e)))))
 
 (set run-source
-  (fn [sh src io args]
+  (fn [sh src io args first-line]
     (when (> (sh :depth) max-call-depth) (ex/shell-error (string "maximum eval/source nesting level exceeded (" max-call-depth ")")))
-    (def items (parse-source src))
+    (def items (parse-source src first-line))
     (def saved (sh :args))
     (when args (put sh :args (array/slice args)))
     (put sh :depth (inc (sh :depth)))
@@ -584,7 +600,7 @@
 (defn- cmdsub-run [sh src]
   (def out (io/buffer-output (inc ex/max-cmdsub-bytes)))
   (def sub (subshell sh))
-  (def items (parse-source src))
+  (def items (parse-source src (or (sh :line) 1)))
   (def status (try (run-list sub items @{0 (io/no-input) 1 out 2 (or (sh :cur-err) (get-in sh [:shared :err]))})
                 ([e fib] (if (b/control? e :exit) (e :status) (propagate e fib)))))
   (put sh :sub-status status)
@@ -602,7 +618,7 @@
   (def out (io/file-output f))
   (defer ((out :close))
     (def sub (subshell sh))
-    (try (run-list sub (parse-source src) @{0 (io/no-input) 1 out 2 (or (sh :cur-err) (get-in sh [:shared :err]))})
+    (try (run-list sub (parse-source src (or (sh :line) 1)) @{0 (io/no-input) 1 out 2 (or (sh :cur-err) (get-in sh [:shared :err]))})
       ([e fib] (unless (b/control? e :exit) (propagate e fib)))))
   path)
 
@@ -627,12 +643,12 @@
                (def path (or (get argv 1) (ex/shell-error "source: filename argument required")))
                (def p (b/path-in sh path))
                (unless (os/stat p) (ex/shell-error (string path ": No such file or directory")))
-               (def status (run-source sh (slurp p) io (when (> (length argv) 2) (slice argv 2))))
+               (def status (run-source sh (slurp p) io (when (> (length argv) 2) (slice argv 2)) 1))
                # A sourced file's end runs the RETURN trap, as a function's does.
                (run-trap sh "RETURN" io (sh :status))
                status)
     "." (fn [sh argv io] ((builtins "source") sh argv io))
-    "eval" (fn [sh argv io] (run-source sh (string/join (slice argv 1) " ") io nil))
+    "eval" (fn [sh argv io] (run-source sh (string/join (slice argv 1) " ") io nil (or (sh :line) 1)))
     "exec" (fn [sh argv io] (b/control :exit (run-argv sh (slice argv 1) io {} true)))
     "type" (fn [sh argv io]
              (var status 0)

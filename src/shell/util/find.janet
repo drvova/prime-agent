@@ -180,7 +180,7 @@
     (def at-depth (>= depth mindepth))
     (unless depth-first (when at-depth (act e)))
     (when (and (= (st :mode) :directory) (not (e :prune)) (or (nil? maxdepth) (< depth maxdepth)))
-      (each n (sort (os/dir p))
+      (each n (os/dir p)
         (visit (string p "/" n) (string (if (string/has-suffix? "/" shown) shown (string shown "/")) n) (inc depth))))
     (when depth-first (when at-depth (act e))))
   (each root (if (empty? roots) ["."] roots)
