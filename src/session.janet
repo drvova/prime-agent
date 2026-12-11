@@ -26,6 +26,7 @@
 (import ./mcp_client :as mcp)
 (import ./project_card :as project-card)
 (import ./prompt :as prompt)
+(import ./web_identity :as web-identity)
 (import ./checkpoints :as checkpoints)
 (import ./branch_summary :as branch-summary)
 (import ./engine/cost :as cost)
@@ -427,6 +428,7 @@
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
+                                        (when (= r :unhandled) (set r (web-identity/handle (opts :dir) scope call payload)))
                                         # Host calls the runtime serves (the daemon's scheduled jobs).
                                         (when (and (= r :unhandled) (opts :runtime-host-call))
                                           (set r ((opts :runtime-host-call) call payload)))

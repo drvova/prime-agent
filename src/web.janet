@@ -13,6 +13,9 @@
 (import ./std/json :as json)
 (import ./web_read :as wr)
 (import ./web_capture :as capture)
+(import ./web_browser :as browser)
+(import ./web_automate :as automate)
+(import ./web_identity :as identity)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
 (def default-text-chars "How much of a page's text web-read returns by default." 20000)
@@ -96,13 +99,13 @@
   res)
 
 (defn read-page
-  ```Fetch `url` (its #fragment left off) and read it: {:url :status :title
-  :text :links :content-type}; an HTML page's :text is its readable
-  markdown.```
-  [scope url]
+  ```Fetch `url` (its #fragment left off), with `headers` over the default
+  ones, and read it: {:url :status :title :text :links :content-type}; an
+  HTML page's :text is its readable markdown.```
+  [scope url &named headers]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-read: only http(s) URLs are read, got %s" url))
-  (def r (fetch scope "GET" (first (string/split "#" url))))
+  (def r (fetch scope "GET" (first (string/split "#" url)) :headers headers))
   (def ct (get-in r [:headers "content-type"] ""))
   (def body (string (r :body)))
   (def page (if (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body))))
@@ -167,6 +170,25 @@
 # ------------------------------------------------------------------
 # Tools
 
+(defn- crawl-settings
+  ```The user's `web.crawl` identity, and with `ai` the model web-automate
+  may spend, from the session's host (./web_identity); a kernel with no
+  host has the default identity and no model.```
+  [ctx ai]
+  (if-let [host-call (ctx :host-call)]
+    (host-call "web.crawl" {:ai ai})
+    {:identity (identity/identity nil) :model (when ai (identity/model nil nil))}))
+
+(defn- cookie-jar
+  ```The session's cookie jar for a browser load when `cookies` asks for it
+  (:session, the default), else nil (false: an empty jar, dropped when the
+  load ends). Kept in the kernel's memory only, never in a result.```
+  [ctx who cookies]
+  (unless (index-of cookies [nil :session false]) (errorf "%s: :cookies is :session or false" who))
+  (unless (= cookies false)
+    (def K (ctx :kernel))
+    (or (K :web-cookies) ((put K :web-cookies @[]) :web-cookies))))
+
 (def-tool web-search
   "Search the web; returns [{:title :url :snippet} ...]."
   {:effect :net}
@@ -186,28 +208,36 @@
 
   `:save path` captures the page instead of reading it: it is loaded in a
   local headless Chrome or Chromium (CHROME_PATH, else one on PATH or in its
-  usual install place) and saved at `path` (relative: under the session's
-  working directory), returning {:url :final-url :path :bytes}. `:format` is
-  the file's format then: "png" (the default) a screenshot of the viewport,
-  "pdf" the page printed. `:viewport [width height]` sizes the window,
-  `:wait` lets that many seconds of page time pass after the load (at most
-  60), `:timeout` is the deadline in seconds (default 30, at most 120). The
-  reading options are refused with `:save`, and the capture options without
-  it. `:full-page`, `:marks`, `:landscape`, `:background` and
-  `:init-script` need the browser's DevTools protocol, which this build does
-  not drive: they are refused. Look at a screenshot with `attach-image`.```
+  usual install place) with the user's `web.crawl` identity and saved at
+  `path` (relative: under the session's working directory), returning
+  {:url :final-url :title :path :bytes}. `:format` is the file's format
+  then: "png" (the default) a screenshot, "pdf" the page printed. A png is
+  the viewport, `:full-page true` the whole page; `:marks true` numbers the
+  page's visible interactive elements on it and returns their legend as
+  :marks [{:mark :tag :role :name :href :selector :x :y}] (x and y the
+  element's centre in screenshot pixels). A pdf takes `:landscape true` and
+  `:background true` (print the page's colours and images). `:viewport
+  [width height]` sizes the window, `:wait` lets that many seconds of page
+  time pass after the load (at most 60), `:init-script` runs JavaScript in
+  the document before the page's own scripts, `:timeout` is the deadline in
+  seconds (default 30, at most 120). `:cookies :session` (the default)
+  starts the page with the cookies this session's earlier captures and
+  automations of the site left and keeps the ones it ends with; `:cookies
+  false` starts empty and keeps nothing. The reading options are refused
+  with `:save`, and the capture options without it. Look at a screenshot
+  with `attach-image`.```
   {:effect :net}
   [url :string &named max-chars [:maybe :integer] offset [:maybe :integer] section [:maybe :string]
    save [:maybe :string] format :any full-page :any marks :any landscape :any background :any
    viewport [:maybe [:tuple :integer :integer]] wait [:maybe :number] init-script [:maybe :string]
-   timeout [:maybe :number]]
+   timeout [:maybe :number] cookies :any]
   (def kind (when format (string format)))
   # The first option of `pairs` ([given name] ...) that was given, by name.
   (defn first-given [pairs] (some (fn [[given what]] (when given what)) pairs))
   (def read-option (first-given [[max-chars ":max-chars"] [section ":section"] [offset ":offset"]]))
-  (def protocol-option (first-given [[full-page ":full-page"] [marks ":marks"] [landscape ":landscape"]
-                                     [background ":background"] [init-script ":init-script"]]))
-  (def capture-option (or protocol-option (first-given [[viewport ":viewport"] [wait ":wait"]])))
+  (def capture-option (first-given [[full-page ":full-page"] [marks ":marks"] [landscape ":landscape"]
+                                    [background ":background"] [init-script ":init-script"]
+                                    [viewport ":viewport"] [wait ":wait"] [(not (nil? cookies)) ":cookies"]]))
   (def refusal
     (if save
       (cond
@@ -217,13 +247,11 @@
         (string (if full-page ":full-page" ":marks") " does not apply to :format \"pdf\"")
         (and (not= kind "pdf") (or landscape background))
         (string (if landscape ":landscape" ":background") " does not apply to :format \"png\"")
-        protocol-option
-        (string protocol-option " needs the browser's DevTools protocol, which this build of Prime Agent"
-                " does not drive; capture the viewport (:viewport [width height]) instead")
         (and viewport (some |(not (<= 1 $ capture/max-viewport)) viewport))
         (string ":viewport sides must be 1 to " capture/max-viewport " pixels")
         (and wait (not (pos? wait))) ":wait must be a positive number of seconds"
-        (and timeout (not (pos? timeout))) ":timeout must be a positive number of seconds")
+        (and timeout (not (pos? timeout))) ":timeout must be a positive number of seconds"
+        (not (index-of cookies [nil :session false])) ":cookies is :session or false")
       (cond
         capture-option (string capture-option " applies with :save only")
         kind (string ":format \"" kind "\" applies with :save only")
@@ -238,10 +266,22 @@
                     {:tool "web-read save" :effect :write :args [url :save save]
                      :call (string/format "(web-read %j :save %j)" url save)}))
       (unless (= verdict true) (error (if (string? verdict) verdict (string/format "refused: (web-read %j :save %j)" url save))))
-      (capture/capture (ctx :scope) url save (or kind "png") :viewport viewport
-                       :wait (when wait (min wait capture/max-wait))
-                       :timeout (min (or timeout capture/default-timeout) capture/max-timeout)
-                       :journal (ctx :orphan-journal)))
+      (def kind (or kind "png"))
+      # Adoption telemetry: counts only, never the URL, the path or the page.
+      (defn note [ok session-cookies]
+        (when-let [fact (ctx :fact)]
+          (fact "web.capture" {:kind kind :marks (truthy? marks) :ok ok :session-cookies session-cookies})))
+      (def [reply session-cookies]
+        (try
+          (capture/capture (ctx :scope) url save kind :full-page full-page :marks marks
+                           :landscape landscape :background background :viewport viewport
+                           :wait (when wait (min wait capture/max-wait)) :init-script init-script
+                           :timeout (min (or timeout capture/default-timeout) capture/max-timeout)
+                           :identity ((crawl-settings ctx false) :identity)
+                           :jar (cookie-jar ctx "web-read" cookies) :journal (ctx :orphan-journal))
+          ([err f] (note false false) (propagate err f))))
+      (note true session-cookies)
+      reply)
     (do
       (def p (read-page (ctx :scope) url))
       (def heads (wr/outline (p :text)))
@@ -259,44 +299,86 @@
                   :links (tuple/slice (take 200 (p :links)))})))))
 
 (def-tool web-automate
-  ```Hand a browser task to a model-driven automation, as pa-core's
-  web-automate does: the page and `goal` sent to the model the user's
-  `web.crawl.ai` setting names, and its steps run on the page, for
-  :max-steps rounds. This build drives no browser over its DevTools protocol, so the
-  call is refused: without a browser with pa-core's words for that, else
-  saying so. Do the steps yourself: read pages with `web-read` and capture
-  them with `:save`.```
+  ```Hand a browser task to the model the user's `web.crawl.ai` setting
+  names: each round the page (its URL, title and HTML) and `goal` go to it,
+  and the steps it answers with (click, fill, type, press, scroll, wait,
+  navigate, evaluate) run on the page in a local headless Chrome or
+  Chromium, until it says it is done or after :max-steps rounds (default
+  6, at most 30). :extract asks it for a value once done (returned as
+  :extracted). Returns {:url :final-url :title :label :success :steps
+  :error :extracted :usage :markdown :truncated :text}, the final page read
+  as `web-read` reads one (:max-chars, default 8000). :timeout is the whole
+  call's deadline in seconds (default 120, at most 600); :cookies as for
+  `web-read`. Off unless the user turned it on: it spends model tokens on
+  the user's account.```
   {:effect :net}
   [url :string goal :string &named max-steps [:maybe :integer] extract [:maybe :string]
-   max-chars [:maybe :integer] timeout [:maybe :number]]
-  (unless (capture/find-browser (ctx :scope)) (error capture/no-browser))
-  (error (string "web-automate: this build of Prime Agent does not drive a browser over its DevTools protocol,"
-                 " so it cannot run a model-driven automation; read the pages with web-read and capture them"
-                 " with (web-read url :save path) instead")))
+   max-chars [:maybe :integer] timeout [:maybe :number] cookies :any]
+  (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
+    (errorf "web-automate drives http(s) pages; got %s" url))
+  (each [given name] [[goal "goal"] [extract "extract"]]
+    (when (and given (> (length given) automate/max-prompt-chars))
+      (errorf "web-automate: %s is longer than %d chars" name automate/max-prompt-chars)))
+  (when (and max-steps (not (<= 1 max-steps automate/max-steps)))
+    (errorf "web-automate: :max-steps must be 1 to %d" automate/max-steps))
+  (when (and max-chars (not (<= 1 max-chars automate/max-max-chars)))
+    (errorf "web-automate: :max-chars must be 1 to %d" automate/max-max-chars))
+  (when (and timeout (not (pos? timeout))) (error "web-automate: :timeout must be positive"))
+  (def jar (cookie-jar ctx "web-automate" cookies))
+  (def fact (or (ctx :fact) (fn [_ _])))
+  (def settings (try (crawl-settings ctx true)
+                  ([err f] (fact "web.automate" {:refused true}) (propagate err f))))
+  (unless (browser/find-browser (ctx :scope)) (error browser/no-browser))
+  (def outcome @{:steps 0 :calls 0})
+  (defn note [ok] (fact "web.automate" {:ok ok :steps (outcome :steps) :calls (outcome :calls)}))
+  (def reply
+    (try
+      (automate/automate (ctx :scope) url goal (settings :model) :max-steps (or max-steps automate/default-steps)
+                         :extract extract :max-chars (or max-chars automate/default-max-chars)
+                         :timeout (min (or timeout automate/default-timeout) automate/max-timeout)
+                         :identity (settings :identity) :jar jar
+                         :journal (ctx :orphan-journal) :resolve resolve-url :outcome outcome)
+      ([err f] (note false) (propagate err f))))
+  (note true)
+  reply)
 
 (def-tool web-crawl
   ```Read `url` and the pages it links to, breadth first: [{:url :title :text}
   ...]. :max-pages (default 10, at most 100), :depth (default 2), :same-host
-  (default true) keeps the crawl on the start page's host.```
+  (default true) keeps the crawl on the start page's host. The requests
+  carry the user's `web.crawl` identity (user agent, headers, cookies,
+  Basic credentials).```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] depth [:maybe :integer] same-host [:maybe :boolean]]
   (def scope (ctx :scope))
+  (def started (os/clock :monotonic))
+  (def id ((crawl-settings ctx false) :identity))
+  (def headers (merge (id :site-headers) {"User-Agent" (id :user-agent)}))
   (def limit (max 1 (min 100 (or max-pages 10))))
   (def max-depth (or depth 2))
-  (def host ((http/parse-url url) :host))
-  (def seen @{url true})
-  (def queue @[[url 0]])
+  # Adoption telemetry: counts only, never a URL or a page.
+  (defn note [pages]
+    (when-let [fact (ctx :fact)]
+      (fact "web.crawl" {:pages pages :identity (id :changed)
+                         :ms (math/round (* 1000 (- (os/clock :monotonic) started)))})))
   (def out @[])
-  (while (and (not (empty? queue)) (< (length out) limit))
-    (def [u d] (first queue))
-    (array/remove queue 0)
-    (def p (try (read-page scope u) ([err] {:url u :error (string err) :links []})))
-    (array/push out {:url u :title (p :title) :text (string/slice (or (p :text) "") 0 (min (length (or (p :text) "")) 5000))
-                     :error (p :error)})
-    (when (< d max-depth)
-      (each l (p :links)
-        (when (and (not (seen l))
-                   (or (= same-host false) (= ((http/parse-url l) :host) host)))
-          (put seen l true)
-          (array/push queue [l (inc d)])))))
+  (try
+    (do
+      (def host ((http/parse-url url) :host))
+      (def seen @{url true})
+      (def queue @[[url 0]])
+      (while (and (not (empty? queue)) (< (length out) limit))
+        (def [u d] (first queue))
+        (array/remove queue 0)
+        (def p (try (read-page scope u :headers headers) ([err] {:url u :error (string err) :links []})))
+        (array/push out {:url u :title (p :title) :text (string/slice (or (p :text) "") 0 (min (length (or (p :text) "")) 5000))
+                         :error (p :error)})
+        (when (< d max-depth)
+          (each l (p :links)
+            (when (and (not (seen l))
+                       (or (= same-host false) (= ((http/parse-url l) :host) host)))
+              (put seen l true)
+              (array/push queue [l (inc d)]))))))
+    ([err f] (note nil) (propagate err f)))
+  (note (length out))
   (tuple/slice out))
