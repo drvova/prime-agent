@@ -133,52 +133,34 @@
   (each ch (slot :wakers) (when (zero? (ev/count ch)) (ev/give ch :wake)))
   (array/clear (slot :wakers)))
 
-(defn- finish [pool key observation]
-  # Return a permit and fold its observation in: true when the controller
-  # cut capacity.
-  (def slot (slot-of pool key))
-  (def now ((pool :clock)))
-  (put slot :in-flight (max 0 (dec (slot :in-flight))))
-  (def before (control/target (slot :controller)))
-  (def after (control/observe (slot :controller) observation now))
-  (unless (= (after :rate-per-min) (before :rate-per-min))
-    (control/set-rate (slot :bucket) (after :rate-per-min) now))
-  (def requests (get-in observation [:limits :requests] {}))
-  (when-let [remaining (requests :remaining)]
-    (control/sync-window (slot :bucket) (max 0 (- remaining (slot :in-flight))) (requests :reset-ms) now))
-  (def tokens (get-in observation [:limits :tokens] {}))
-  (when (= 0 (tokens :remaining))
-    (control/sync-window (slot :bucket) 0 (tokens :reset-ms) now))
-  (wake slot)
-  (and (truthy? (index-of (after :reason) [:throttled :overloaded :latency-rise]))
-       (or (< (after :concurrency) (before :concurrency)) (< (after :rate-per-min) (before :rate-per-min)))))
-
 (defn- grant [pool key waited-ms]
   @{:pool pool :key key :waited-ms waited-ms :done false})
 
 (defn finish-grant
-  ```Return a held permit with what its request observed; true when the
-  controller cut capacity in response. A grant finishes once: a later
-  finish does nothing.```
+  ```Return a held permit with what its request observed, folding the
+  observation into its key's controller; true when the controller cut
+  capacity in response. A grant finishes once: a later finish does
+  nothing.```
   [g observation]
   (unless (g :done)
     (put g :done true)
-    (finish (g :pool) (g :key) observation)))
-
-(defn try-acquire
-  ```A permit for `request` ({:key :priority :enqueued-at-ms}) right now, or
-  nil: only when nobody is queued, no server-requested wait holds the key,
-  the concurrency cap has room and the bucket has a token.```
-  [pool request]
-  (def slot (slot-of pool (request :key)))
-  (def now ((pool :clock)))
-  (def t (control/target (slot :controller)))
-  (when (and (empty? (slot :waiters))
-             (<= (or (t :blocked-until-ms) 0) now)
-             (< (slot :in-flight) (t :concurrency))
-             (zero? (control/try-take (slot :bucket) now)))
-    (put slot :in-flight (inc (slot :in-flight)))
-    (grant pool (request :key) 0)))
+    (def pool (g :pool))
+    (def slot (slot-of pool (g :key)))
+    (def now ((pool :clock)))
+    (put slot :in-flight (max 0 (dec (slot :in-flight))))
+    (def before (control/target (slot :controller)))
+    (def after (control/observe (slot :controller) observation now))
+    (unless (= (after :rate-per-min) (before :rate-per-min))
+      (control/set-rate (slot :bucket) (after :rate-per-min) now))
+    (def requests (get-in observation [:limits :requests] {}))
+    (when-let [remaining (requests :remaining)]
+      (control/sync-window (slot :bucket) (max 0 (- remaining (slot :in-flight))) (requests :reset-ms) now))
+    (def tokens (get-in observation [:limits :tokens] {}))
+    (when (= 0 (tokens :remaining))
+      (control/sync-window (slot :bucket) 0 (tokens :reset-ms) now))
+    (wake slot)
+    (and (truthy? (index-of (after :reason) [:throttled :overloaded :latency-rise]))
+         (or (< (after :concurrency) (before :concurrency)) (< (after :rate-per-min) (before :rate-per-min))))))
 
 (defn acquire
   ```Wait for a permit for `request` ({:key :priority :enqueued-at-ms}):
@@ -215,17 +197,6 @@
           (ev/go (fn [] (ev/sleep (/ (min wait recheck-ms) 1000)) (ev/give ch :recheck)))
           (ev/take ch)))))
   granted)
-
-(defn pacing
-  ```The read-only controller view per key (the `/usage` page's pacing
-  rows), sorted by provider and model.```
-  [pool]
-  (sort-by |[($ :provider) ($ :model)]
-           (seq [[key slot] :pairs (pool :slots)]
-             (def l (control/learned (slot :controller)))
-             {:provider (key :provider) :model (key :scope) :concurrency (l :concurrency)
-              :rate-per-min (l :rate-per-min) :concurrency-ceiling (l :concurrency-ceiling)
-              :rate-ceiling (l :rate-ceiling) :in-flight (slot :in-flight) :reason (l :reason)})))
 
 # ------------------------------------------------------------------
 # Configured per-provider caps (`providerLimits.<provider>.maxConcurrent`):
