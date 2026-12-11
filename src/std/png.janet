@@ -1,10 +1,15 @@
-# PNG decoding (ISO/IEC 15948): a PNG's bytes to straight RGBA pixels, 8
-# bits a channel. Every colour type and bit depth, the palette's and the
+# PNG decoding and encoding (ISO/IEC 15948). `decode`: a PNG's bytes to
+# straight RGBA pixels, 8 bits a channel. Every colour type and bit depth, the palette's and the
 # colour key's transparency (tRNS), and Adam7 interlacing. Chunk CRCs are
 # not checked. Bounded as pa-tui's decoder is: a side past `max-side` or
 # pixels past `max-bytes` of RGBA are refused before anything is inflated.
+# `encode`: RGBA pixels to an 8-bit RGBA PNG, each row filtered by the
+# filter whose output's bytes, read as signed, sum smallest in magnitude
+# (the specification's suggested heuristic), compressed by ./deflate.
 
 (import ./inflate :as inflate)
+(import ./deflate :as deflate)
+(import ../log :as log)
 
 (def max-side "The longest side decoded." 16384)
 (def max-bytes "The most RGBA bytes a decode builds." (* 64 1024 1024))
@@ -118,3 +123,56 @@
       (when (and (pos? pw) (pos? ph))
         (image pw ph (fn [row y] (for x 0 pw (put-pixel row x (+ (* (+ y0 (* y dy)) w) x0 (* x dx)))))))))
   {:width w :height h :pixels out})
+
+(defn- push-be32 [buf n]
+  (each shift [16777216 65536 256 1] (buffer/push-byte buf (% (div n shift) 256))))
+
+(defn- push-chunk [out kind body]
+  (push-be32 out (length body))
+  (def typed (buffer kind body))
+  (buffer/push-string out typed)
+  (push-be32 out (log/crc32 typed)))
+
+(defn encode
+  "RGBA `pixels` (row by row, 4 bytes a pixel) of `width` x `height` as PNG bytes."
+  [width height pixels]
+  (def rb (* 4 width))
+  (assert (= (length pixels) (* rb height)) "pixel data does not match the size")
+  (def raw (buffer/new (* height (inc rb))))
+  (def rows (seq [f :range [0 5]] (buffer/new-filled rb 0)))
+  (for y 0 height
+    (def at (* y rb))
+    (def up (- at rb))
+    (def top (pos? y))
+    (def [none sub upper average paeth] rows)
+    (for k 0 rb
+      (def x (pixels (+ at k)))
+      (def a (if (>= k 4) (pixels (+ at k -4)) 0))
+      (def b (if top (pixels (+ up k)) 0))
+      (def c (if (and top (>= k 4)) (pixels (+ up k -4)) 0))
+      (def p (- (+ a b) c))
+      (def pa (math/abs (- p a)))
+      (def pb (math/abs (- p b)))
+      (def pc (math/abs (- p c)))
+      (put none k x)
+      (put sub k (band 255 (- x a)))
+      (put upper k (band 255 (- x b)))
+      (put average k (band 255 (- x (brshift (+ a b) 1))))
+      (put paeth k (band 255 (- x (cond (and (<= pa pb) (<= pa pc)) a (<= pb pc) b c)))))
+    (var best 0)
+    (var best-sum math/inf)
+    (for f 0 5
+      (var sum 0)
+      (each v (rows f) (+= sum (if (< v 128) v (- 256 v))))
+      (when (< sum best-sum) (set best f) (set best-sum sum)))
+    (buffer/push-byte raw best)
+    (buffer/push-string raw (rows best)))
+  (def out (buffer signature))
+  (def header @"")
+  (push-be32 header width)
+  (push-be32 header height)
+  (buffer/push-byte header 8 6 0 0 0)
+  (push-chunk out "IHDR" header)
+  (push-chunk out "IDAT" (deflate/zlib raw))
+  (push-chunk out "IEND" "")
+  out)

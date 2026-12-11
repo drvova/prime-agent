@@ -117,3 +117,13 @@
   (is (string/find "[image image/png 3×2]" (screen/text (layout/frame a 60 30)))))
 
 (report)
+
+(deftest a-png-encodes-filtered-and-deflated-and-decodes-back
+  # A 64 x 48 gradient with a repeating stripe: each row's filter and the
+  # LZ77 matches take it far below its 12 KiB of pixels, and it decodes to
+  # the same pixels.
+  (def pixels (buffer/new (* 64 48 4)))
+  (for y 0 48 (for x 0 64 (buffer/push-byte pixels (* 4 x) (* 5 y) (if (< (% x 8) 4) 200 0) 255)))
+  (def encoded (png/encode 64 48 pixels))
+  (is= [true {:width 64 :height 48 :pixels (string pixels)}]
+       [(< (length encoded) 1000) (let [p (png/decode encoded)] {:width (p :width) :height (p :height) :pixels (string (p :pixels))})]))

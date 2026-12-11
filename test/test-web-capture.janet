@@ -19,6 +19,11 @@
 (import ../src/std/json :as json)
 (import ../src/kernel/facts :as facts)
 (import ../src/std/http :as http)
+(import ../src/std/png :as png)
+(import ../src/web_capture :as capture)
+
+# What the fake browser's screenshot is: a white 160x90 PNG.
+(def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-capture-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -59,9 +64,9 @@
   (def got (read "https://example.test/a" :save "shots/a.png" :viewport [320 200] :full-page true
                  :init-script "window.x = 1"))
   (is= {:url "https://example.test/a" :final-url "https://example.test/a" :title "Fake page"
-        :path (string work "/shots/a.png") :bytes (length "png bytes")}
+        :path (string work "/shots/a.png") :bytes (length white-shot)}
        got)
-  (is= "png bytes" (string (slurp (string work "/shots/a.png"))))
+  (is= white-shot (string (slurp (string work "/shots/a.png"))))
   (is= @["web-read" "web-read save"] asked)
   (def sent (browser-log))
   # Headless on a profile of its own, which is gone, and on loopback.
@@ -133,7 +138,26 @@
         {:mark 2 :tag "input" :role "text" :name "Search" :selector "form > input:nth-of-type(1)" :x 121 :y 61}]
        ((read "https://example.test/m" :save "m.png" :marks true :cookies false) :marks))
   (def evaluated (map |(get-in $ [:params :expression]) (filter |(= ($ :method) "Runtime.evaluate") (browser-log))))
-  (is= [true true] [(string/has-suffix? ")(false, 150)" (evaluated 0)) (string/has-prefix? "((marks, fullPage)" (evaluated 1))]))
+  (def saved (png/decode (slurp (string work "/m.png"))))
+  (defn at [x y] (def o (* 4 (+ x (* y 160)))) (string/slice (saved :pixels) o (+ o 4)))
+  # The page is asked for the marks only, and they are drawn on the PNG: mark
+  # 1's outline at (10, 20).
+  (is= [true 3 "\xE6\x19\x4B\xFF"]
+       [(string/has-suffix? ")(false, 150)" (evaluated 0)) (length evaluated) (at 10 20)]))
+
+(deftest marks-are-outlined-and-numbered-without-covering-labels
+  # Each mark is outlined in its colour with its number on a label above
+  # its box; a label that would cover an earlier one moves inside its box.
+  (def mark |{:tag "a" :role :null :name "" :href :null :selector "" :left $0 :top $1 :width $2 :height $3})
+  (def blank (png/encode 100 60 (buffer/new-filled (* 100 60 4) 255)))
+  (def image (png/decode (capture/overlay blank [(mark 10 20 30 15) (mark 10 20 50 30)])))
+  (defn at [x y] (def o (* 4 (+ x (* y 100)))) (string/slice (image :pixels) o (+ o 4)))
+  (def [first second ink white] ["\xE6\x19\x4B\xFF" "\x00\x6E\xC8\xFF" "\xFF\xFF\xFF\xFF" "\xFF\xFF\xFF\xFF"])
+  (is= [first first ink second white second ink ink]
+       # Mark 1's label above its box, at (10, 6): its margin, then the top
+       # row of "1" (010) from x 12; mark 2's bottom edge and the page below
+       # it; mark 2's label inside its box, at (10, 20): the top row of "2".
+       [(at 11 7) (at 12 8) (at 14 8) (at 40 49) (at 40 55) (at 11 21) (at 12 22) (at 16 22)]))
 
 (deftest the-options-a-capture-cannot-take-are-refused-before-it-starts
   (def read (dsl/bind-tool web/web-read with-browser))
