@@ -639,7 +639,12 @@ Status (branch `port/w6-mcp`):
     once; past 256 kept lines a kernel is told how many it missed.
 - Remains: the bundled catalog snapshot shipped in the binary and the
   connection records and pins the Rust catalog keeps per service;
-  multi-account services; the catalog's adoption telemetry.
+  multi-account services; the catalog's adoption telemetry. Found in
+  review: the refresh fetches at every daemon start whatever the kept
+  snapshot's age (an ETag makes it cheap; Rust's cache skips a fresh one)
+  and reads only the primary cache path, not the historical locations;
+  a server still starting when its session closes is stopped only by its
+  startup timeout.
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
