@@ -29,6 +29,8 @@
 (import ../telemetry :as tm)
 (import ../telemetry/platform :as platform)
 (import ../agent_log :as agent-log)
+(import ../kernel/processes :as processes)
+(import ../kernel/worker :as worker)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -55,6 +57,60 @@
   (def stem (or endpoint (string dir "/daemon")))
   [(string stem ".port") (string stem ".token")])
 
+# ------------------------------------------------------------------
+# Client
+
+(defn connect
+  ```Connect to the daemon of agent dir `dir` (at `endpoint`, see
+  `endpoint-files`). Returns a client:
+  @{:call (fn [method params] result) :events <chan of events> :close f}.```
+  [dir &opt endpoint]
+  (def [port-path token-path] (endpoint-files dir endpoint))
+  (unless (os/stat port-path) (errorf "no daemon is running for %s" dir))
+  (def stream (net/connect "127.0.0.1" (string/trim (slurp port-path))))
+  (def next-line (rpc/line-reader stream))
+  (def pending @{})
+  (def events (ev/chan 4096))
+  (var seq 0)
+  (def lock (ev/lock))
+  (defn send [msg] (ev/with-lock lock (rpc/write-json stream msg)))
+  (def c @{:events events})
+  (send {:id 0 :method "hello" :params {:token (string/trim (slurp token-path)) :name "client"}})
+  (def hello (json/decode (or (next-line) (error "daemon closed the connection"))))
+  (when (hello :error) (errorf "daemon refused: %s" (hello :error)))
+  (put c :welcome (hello :result))
+  (put c :reader
+       (ev/go (fn []
+                (while (def line (next-line))
+                  (def m (json/decode line))
+                  (if (m :event)
+                    (unless (ev/full events) (ev/give events m))
+                    (when-let [ch (pending (m :id))]
+                      (put pending (m :id) nil)
+                      (ev/give ch m))))
+                (each ch (values pending) (ev/give ch {:error "daemon connection closed"}))
+                # A reader of the events learns the connection ended: after
+                # the events it was sent, a take answers nil (closing the
+                # channel would drop those still queued).
+                (ev/give events nil))
+              nil (ev/chan 1)))
+  (put c :call (fn [method &opt params]
+                 (def id (++ seq))
+                 (def ch (ev/chan 1))
+                 (put pending id ch)
+                 (send {:id id :method method :params (or params {})})
+                 (def r (ev/take ch))
+                 (cond
+                   # A refusal with its info raises both ({:message :info}).
+                   (r :info) (error {:message (r :error) :info (r :info)})
+                   (r :error) (error (r :error))
+                   (r :result))))
+  (put c :close (fn [] (try (ev/close stream) ([_] nil))))
+  c)
+
+# ------------------------------------------------------------------
+# Daemon
+
 (defn start
   ```Start a daemon for agent dir `dir`. Returns @{:runtime :server :port
   :stop}; :stopping is set when a stop starts, :stopped when it is done, and :finished once everything is let go. Options: :port (0 picks one), :launch-env. A client's hello
@@ -70,10 +126,46 @@
   # notices read (src/incident/).
   (defn note [level msg]
     (agent-log/append dir level "coding-agent.daemon-supervisor" msg {:socketPath (string dir "/daemon.port")}))
-  (def lease (try (lease/acquire dir (string dir "/daemon") "daemon")
-               ([err]
-                 (note "warn" (string "Daemon supervisor startup failed: lock file is already being held (" err ")"))
-                 (errorf "a runtime daemon is already running on %s: %s" dir err))))
+  (defn refuse [err]
+    (note "warn" (string "Daemon supervisor startup failed: lock file is already being held (" err ")"))
+    (errorf "a runtime daemon is already running on %s: %s" dir err))
+  # The boot reap (boot_reap.rs): a holder that does not answer on this
+  # endpoint within 3 s is a wedged predecessor. It is stopped (TERM, then
+  # KILL after 2 s, each only while its pid keeps the start identity the
+  # lease records) once shown to be a daemon of this agent dir serving this
+  # endpoint: the lease names the daemon, and its command line is a daemon
+  # launch whose endpoint (--daemon-socket, else the launch environment's
+  # variable, else the default) is this one. Anything else refuses the boot.
+  (def lease
+    (try (lease/acquire dir (string dir "/daemon") "daemon")
+      ([err]
+        (def holder (lease/live-owner dir (string dir "/daemon")))
+        (def pid (get holder :pid))
+        (def words (when pid (string/split "\0" (or (try (slurp (string "/proc/" pid "/cmdline")) ([_] nil)) ""))))
+        (def vars (when pid (string/split "\0" (or (try (slurp (string "/proc/" pid "/environ")) ([_] nil)) ""))))
+        (def flagged (when-let [at (and words (index-of "--daemon-socket" words))] (get words (inc at))))
+        (def env-named (when vars (when-let [v (find |(string/has-prefix? (string socket-var "=") $) vars)]
+                                    (let [e (string/slice v (inc (length socket-var)))] (unless (empty? e) e)))))
+        (def holder-endpoint (or flagged env-named (string dir "/daemon")))
+        (unless (and holder (= "daemon" (holder :activeSessionId)) (holder :processStartId)
+                     (string/find "--mode\0daemon\0" (string/join words "\0"))
+                     (= holder-endpoint (or endpoint (string dir "/daemon")))
+                     (not (try (do (((ev/with-deadline 3 (connect dir endpoint)) :close)) true) ([_] false))))
+          (refuse err))
+        (defn gone-within [seconds]
+          (def deadline (+ (os/clock :monotonic) seconds))
+          (while (and (processes/running? pid) (< (os/clock :monotonic) deadline)) (ev/sleep 0.02))
+          (not (processes/running? pid)))
+        (def start-id (holder :processStartId))
+        (unless (or (and (processes/signal-process pid start-id "TERM") (gone-within 2))
+                    (and (processes/signal-process pid start-id "KILL") (gone-within 2)))
+          (errorf "a wedged runtime daemon (pid %d) holds the lock on %s and outlived SIGKILL" pid dir))
+        (note "warn" (string "boot reap: a wedged runtime daemon (pid " pid ") held the agent dir's lock"))
+        (try (lease/acquire dir (string dir "/daemon") "daemon") ([err2] (refuse err2))))))
+  # The test seam that holds a test build's boot after its lease is taken,
+  # until the named file exists: where a stop while booting lands.
+  (when-let [hold (and worker/test-build (get (or launch-env {}) "PRIME_AGENT_TEST_BOOT_HOLD"))]
+    (while (not (os/stat hold)) (ev/sleep 0.02)))
   (def rt (runtime/make-runtime dir :launch-env launch-env))
   (put rt :note note)
   # A store mostly of overwritten keys and trimmed bus events is rewritten
@@ -180,54 +272,3 @@
              (lease/release lease)
              (put d :stopped true)))))
   d)
-
-# ------------------------------------------------------------------
-# Client
-
-(defn connect
-  ```Connect to the daemon of agent dir `dir` (at `endpoint`, see
-  `endpoint-files`). Returns a client:
-  @{:call (fn [method params] result) :events <chan of events> :close f}.```
-  [dir &opt endpoint]
-  (def [port-path token-path] (endpoint-files dir endpoint))
-  (unless (os/stat port-path) (errorf "no daemon is running for %s" dir))
-  (def stream (net/connect "127.0.0.1" (string/trim (slurp port-path))))
-  (def next-line (rpc/line-reader stream))
-  (def pending @{})
-  (def events (ev/chan 4096))
-  (var seq 0)
-  (def lock (ev/lock))
-  (defn send [msg] (ev/with-lock lock (rpc/write-json stream msg)))
-  (def c @{:events events})
-  (send {:id 0 :method "hello" :params {:token (string/trim (slurp token-path)) :name "client"}})
-  (def hello (json/decode (or (next-line) (error "daemon closed the connection"))))
-  (when (hello :error) (errorf "daemon refused: %s" (hello :error)))
-  (put c :welcome (hello :result))
-  (put c :reader
-       (ev/go (fn []
-                (while (def line (next-line))
-                  (def m (json/decode line))
-                  (if (m :event)
-                    (unless (ev/full events) (ev/give events m))
-                    (when-let [ch (pending (m :id))]
-                      (put pending (m :id) nil)
-                      (ev/give ch m))))
-                (each ch (values pending) (ev/give ch {:error "daemon connection closed"}))
-                # A reader of the events learns the connection ended: after
-                # the events it was sent, a take answers nil (closing the
-                # channel would drop those still queued).
-                (ev/give events nil))
-              nil (ev/chan 1)))
-  (put c :call (fn [method &opt params]
-                 (def id (++ seq))
-                 (def ch (ev/chan 1))
-                 (put pending id ch)
-                 (send {:id id :method method :params (or params {})})
-                 (def r (ev/take ch))
-                 (cond
-                   # A refusal with its info raises both ({:message :info}).
-                   (r :info) (error {:message (r :error) :info (r :info)})
-                   (r :error) (error (r :error))
-                   (r :result))))
-  (put c :close (fn [] (try (ev/close stream) ([_] nil))))
-  c)

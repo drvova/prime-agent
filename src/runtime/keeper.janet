@@ -27,7 +27,9 @@
 #   the exit code of a death by signal n is 128 + n, as the process
 #   reports it) and handed to the next daemon in PRIME_AGENT_DAEMON_DEATH,
 #   whose welcome shows it; `status` and `doctor` read the log
-#   (`last-death`).
+#   (`last-death`). A keeper's first daemon is handed the log's last record
+#   when it is a give-up: no daemon was started after that death to report
+#   it.
 #
 # A kept launch is the daemon's command line with PRIME_AGENT_DAEMON_KEEPER
 # set: that process becomes the keeper and starts the daemon without it.
@@ -97,7 +99,9 @@
   (unless (os/stat dir) (os/mkdir dir))
   (spit owner-path owner)
   (var consecutive 0)
-  (var pending nil)
+  # A keeper's first daemon is told of the give-up a previous keeper
+  # recorded last, which no daemon was started after to report.
+  (var pending (when-let [d (last-death dir)] (when (= "gave_up" (d :outcome)) d)))
   (var outcome nil)
   (var stopping false)
   (var proc nil)

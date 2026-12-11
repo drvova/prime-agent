@@ -203,9 +203,19 @@
     "daemon"
     (if (get env keeper/keeper-env)
       (keeper/run dir [;(launch-command) "--mode" "daemon" "--agent-dir" dir ;(if endpoint ["--daemon-socket" endpoint] [])] env)
-      (let [d (daemon/start dir :launch-env env :endpoint endpoint)]
-        (os/sigaction :term (fn [] ((d :stop))) true)
-        (os/sigaction :int (fn [] ((d :stop))) true)
+      (do
+        # A stop signal while the daemon boots is its drain, not a death: it
+        # is heard from the start and acted on once the boot is done.
+        (var d nil)
+        (var stop-asked false)
+        (defn stop [] (if d ((d :stop)) (set stop-asked true)))
+        (os/sigaction :term stop true)
+        (os/sigaction :int stop true)
+        # A boot that fails ends the process (its fibers would keep it up).
+        (def [booted started] (protect (daemon/start dir :launch-env env :endpoint endpoint)))
+        (unless booted (eprint "Error: " started) (break 1))
+        (set d started)
+        (when stop-asked ((d :stop)))
         (while (not (d :finished)) (ev/sleep 0.05))
         0))
     "rpc"

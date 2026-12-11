@@ -24,12 +24,19 @@
 
 (defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
 
+(defn daemon-process
+  ```Start a daemon on agent dir `dir` (kept when `kept-launch`), with
+  `extra-env` and `extra-args` on its command line.```
+  [dir kept-launch &opt extra-env extra-args]
+  (os/spawn [janet bin "--mode" "daemon" "--agent-dir" dir ;(or extra-args [])] :pe
+            (merge (os/environ) {"HOME" tmp "PRIME_AGENT_DIR" dir} (if kept-launch {keeper/keeper-env "1"} {})
+                   (or extra-env {})
+                   {:out (os/open "/dev/null" :w) :err (os/open "/dev/null" :w)})))
+
 (defn kept
   "Start a kept daemon on agent dir `dir`: the keeper process."
-  [dir]
-  (os/spawn [janet bin "--mode" "daemon" "--agent-dir" dir] :pe
-            (merge (os/environ) {"HOME" tmp "PRIME_AGENT_DIR" dir keeper/keeper-env "1"}
-                   {:out (os/open "/dev/null" :w) :err (os/open "/dev/null" :w)})))
+  [dir &opt extra-env extra-args]
+  (daemon-process dir true extra-env extra-args))
 
 (defn answers? [dir]
   (if-let [c (and (os/stat (string dir "/daemon.port")) (try (daemon/connect dir) ([_] nil)))]
@@ -173,6 +180,50 @@
   (processes/signal-child bystander :kill)
   (os/proc-wait bystander)
   (os/proc-close bystander))
+
+(deftest a-kept-daemon-stopped-while-it-boots-drains-and-is-not-restarted
+  # TERM once the daemon holds its lease, before it serves: the drain it
+  # was sent for, not a death.
+  (def dir (fresh-dir "booting"))
+  (def hold (string tmp "/booting-go"))
+  (def k (kept dir {"PRIME_AGENT_TEST_BOOT_HOLD" hold}))
+  (def o (wait-for |(lease/live-owner dir (string dir "/daemon")) "the daemon to take its lease"))
+  (is (processes/signal-process (o :pid) (o :processStartId) "TERM"))
+  (spit hold "")
+  (is= [0 @[]] [(exit-code k) (deaths dir)]))
+
+(deftest a-daemon-that-dies-at-every-start-is-given-up-on-and-the-next-daemon-says-so
+  (def dir (fresh-dir "dies"))
+  # The endpoint's directory is a regular file: the daemon cannot write its
+  # port file and exits, every time.
+  (def blocker (string tmp "/blocked"))
+  (spit blocker "not a directory")
+  (def k (kept dir {} ["--daemon-socket" (string blocker "/daemon")]))
+  (is= 1 (exit-code k))
+  (is= @[[1 "restarted"] [2 "restarted"] [3 "restarted"] [4 "restarted"] [5 "gave_up"]]
+       (map |[($ :consecutive) ($ :outcome)] (deaths dir)))
+  # The give-up had no daemon after it to report it: the next keeper's
+  # first daemon does, in its welcome.
+  (def k2 (kept dir))
+  (serving dir)
+  (def c (daemon/connect dir))
+  (is= [5 "gave_up" true] (let [d (get-in c [:welcome :lastDeath])] [(d :consecutive) (d :outcome) (d :gaveUp)]))
+  ((c :close))
+  (processes/signal-child k2 :term)
+  (is= 0 (exit-code k2)))
+
+(deftest a-wedged-daemon-holding-the-lease-is-reaped-and-the-next-one-starts
+  (def dir (fresh-dir "wedged-holder"))
+  (def wedged (daemon-process dir false))
+  (def o (serving dir))
+  (is (processes/signal-process (o :pid) (o :processStartId) "STOP"))
+  (def next-daemon (daemon-process dir false))
+  (def o2 (serving dir (o :pid)))
+  (is= [(next-daemon :pid) 137] [(o2 :pid) (os/proc-wait wedged)])
+  (os/proc-close wedged)
+  (processes/signal-child next-daemon :term)
+  (is= 0 (os/proc-wait next-daemon))
+  (os/proc-close next-daemon))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
