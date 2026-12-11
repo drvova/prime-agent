@@ -525,3 +525,112 @@ rc=5
 [1,1]
 [2,1]
 [3,1]
+### jq's parse errors and numbers in jq 1.7's words
+for s in '{"a":1}}' '[1 2]' '{"a" 1}' '[1,]' '{,}' '[1}' '{"a":1]' '{1:2}' 'tru' '1.2.3' '"\q"' '[1,,2]' ':' '{"a":}' 'nul' '{"a":1,}' '"abc' '"a" "b' '1:2' '[1:2]' '1,2' 'nan1' "'a'" '"a\x01b"' '[1\x1e2]' '\xef\xbb[1]'; do printf "$s" | jq -c .; echo "rc=$?"; done; for s in '"\ud800x"' '"\u12zz"' '"\u12"' '"\ud800\u0041"'; do printf '%s' "$s" | jq .; done; printf '[%.0s' $(seq 300) | jq .; printf '01 00.5e1 1e2 1.000 -0 .5 +1 1. NaN -Infinity 12e-1 1e-7 [1e2]' | jq -c .; jq -nc '"1e2", " 1", "1 2", "0x10", "[1]", "" | try tonumber catch .'; echo '"[1,2"' | jq fromjson
+--- 5
+jq: parse error: Unmatched '}' at line 1, column 8
+{"a":1}
+rc=5
+jq: parse error: Expected separator between values at line 1, column 5
+rc=5
+jq: parse error: Expected separator between values at line 1, column 7
+rc=5
+jq: parse error: Expected another array element at line 1, column 4
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 2
+rc=5
+jq: parse error: Objects must consist of key:value pairs at line 1, column 3
+rc=5
+jq: parse error: Unmatched ']' at line 1, column 7
+rc=5
+jq: parse error: Object keys must be strings at line 1, column 3
+rc=5
+jq: parse error: Invalid literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 5
+rc=5
+jq: parse error: Invalid escape at line 1, column 4
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 4
+rc=5
+jq: parse error: Expected string key before ':' at line 1, column 1
+rc=5
+jq: parse error: Unmatched '}' at line 1, column 6
+rc=5
+jq: parse error: Invalid literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Expected another key-value pair at line 1, column 8
+rc=5
+jq: parse error: Unfinished string at EOF at line 1, column 4
+rc=5
+jq: parse error: Unfinished string at EOF at line 1, column 6
+"a"
+rc=5
+jq: parse error: Expected string key before ':' at line 1, column 2
+rc=5
+jq: parse error: ':' not as part of an object at line 1, column 3
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 2
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 4
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Invalid string: control characters from U+0000 through U+001F must be escaped at line 1, column 5
+rc=5
+jq: parse error: Invalid numeric literal at line 1, column 5
+rc=5
+jq: parse error: Malformed BOM
+rc=5
+jq: parse error: Invalid \uXXXX\uXXXX surrogate pair escape at line 1, column 9
+jq: parse error: Invalid characters in \uXXXX escape at line 1, column 8
+jq: parse error: Invalid \uXXXX escape at line 1, column 6
+jq: parse error: Invalid \uXXXX\uXXXX surrogate pair escape at line 1, column 14
+jq: parse error: Exceeds depth limit for parsing at line 1, column 257
+1
+5
+1E+2
+1.000
+-0
+0.5
+1
+1
+null
+-1.7976931348623157e+308
+1.2
+1E-7
+[1E+2]
+1E+2
+1
+"Unexpected extra JSON values (while parsing '1 2')"
+"Invalid numeric literal at EOF at line 1, column 4 (while parsing '0x10')"
+"string (\"[1]\") cannot be parsed as a number"
+"Expected JSON value (while parsing '')"
+jq: error (at <stdin>:1): Unfinished JSON term at EOF at line 1, column 4 (while parsing '[1,2')
+
+### jq --seq reads on after a parse error, and jq's JSON arguments
+for s in '\x1e1 }2\n\x1e3\n' '\x1e1 }2\x1e3\n' '\x1e[1]\n\x1e{"a" 1}\n\x1e4' '\x1e\xef\xbb\xbf1\n' '\x1e{"a":1}}\n\x1e2\n'; do printf "$s" | jq --seq -c . 2>&1 | tr '\036\n' '^|'; echo; done; jq -n --argjson x '1 2' '$x'; echo "rc=$?"; jq -n '$ARGS' --jsonargs 1 '['; echo "rc=$?"; printf '[1,' > bad.json; jq -n --slurpfile x bad.json '$x'; echo "rc=$?"; jq -n --rawfile x nope '$x'; echo "rc=$?"; printf '1 2 x' | jq -c '., error("e")'
+--- 5
+jq: ignoring parse error: Unmatched '}' at line 1, column 4 (need RS to resync)|^1|^2|^3|
+jq: ignoring parse error: Unmatched '}' at line 1, column 4 (need RS to resync)|jq: ignoring parse error: Potentially truncated top-level numeric value at line 1, column 6|^1|^3|
+jq: ignoring parse error: Expected separator between values at line 2, column 8 (need RS to resync)|^[1]|
+jq: ignoring parse error: Invalid numeric literal at line 2, column 0 (need RS to resync)|
+jq: ignoring parse error: Unmatched '}' at line 1, column 9 (need RS to resync)|^{"a":1}|^2|
+jq: invalid JSON text passed to --argjson
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+rc=2
+jq: invalid JSON text passed to --jsonargs
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+rc=2
+jq: Bad JSON in --slurpfile x bad.json: Unfinished JSON term at EOF at line 1, column 3
+rc=2
+jq: Bad JSON in --rawfile x nope: Could not open nope: No such file or directory
+rc=2
+jq: error (at <stdin>:0): e
+jq: error (at <stdin>:0): e
+jq: parse error: Invalid numeric literal at EOF at line 1, column 5
+1
+2
+
