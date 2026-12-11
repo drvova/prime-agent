@@ -79,7 +79,8 @@
   (def listed (map |{:name ($ :name) :kind ($ :kind) :file ($ :file) :base-dir ($ :base-dir)
                      :prompt-bytes (if ($ :disable-model-invocation) 0 (length (skills/inventory-block $)))
                      :removable (string/has-prefix? own-dir (or (os/realpath ($ :file)) ""))}
-                   (res :skills)))
+                   # A shipped skill is the product's surface, not tracked (reuse/mod.rs `tracked`).
+                   (filter |(not= "builtin" ($ :source)) (res :skills))))
   (defn listing [] (session-store/with-store dir "reuse.list" {:skills listed} |(reuse/listing $ listed)))
   (def [ok result]
     (protect

@@ -128,8 +128,8 @@
   (settings/persist-field m :global :packages [pkg "git:example.com/team/tools"])
   (def r (packages/resolve m))
   (is= @["pkg/skills/local-one/SKILL.md" "agent/git/example.com/team/tools/skills/from-git/SKILL.md"] (rel d (r :skills)))
-  (is= @[{:source pkg :type :local :installed pkg}
-         {:source "git:example.com/team/tools" :type :git :installed target}]
+  (is= @[{:source pkg :scope :user :type :local :filtered false :installed pkg}
+         {:source "git:example.com/team/tools" :scope :user :type :git :filtered false :installed target}]
        (packages/list-packages m))
   (is (packages/remove m "git:example.com/team/tools"))
   (is (nil? (os/stat target)))
@@ -145,25 +145,28 @@
   (write (string d "/latest") "1.0.0")
   (def npm (write (string d "/npm.sh") (string `#!/bin/sh
 echo "$*" >> ` d `/npm.log
+# -g NAME is the global root; NAME --prefix DIR is DIR/node_modules.
+if [ "$2" = "-g" ]; then name="$3"; dest="` npm-root `"; else name="$2"; dest="$4/node_modules"; fi
+name="${name%@*}"
 case "$1" in
   root) echo ` npm-root ` ;;
   view) printf '"%s"
 ' "$(cat ` d `/latest)" ;;
-  install) name="${3%@*}"; mkdir -p "` npm-root `/$name/skills/$name"
+  install) mkdir -p "$dest/$name/skills/$name"
            printf -- '---
 name: %s
 description: d
 ---
-x' "$name" > "` npm-root `/$name/skills/$name/SKILL.md"
-           printf '{"name": "%s", "version": "%s"}' "$name" "$(cat ` d `/latest)" > "` npm-root `/$name/package.json" ;;
-  uninstall) rm -rf "` npm-root `/$3" ;;
+x' "$name" > "$dest/$name/skills/$name/SKILL.md"
+           printf '{"name": "%s", "version": "%s"}' "$name" "$(cat ` d `/latest)" > "$dest/$name/package.json" ;;
+  uninstall) rm -rf "$dest/$name" ;;
 esac
 `)))
   (os/chmod npm 8r755)
   (def m (manager d (string `{"npmCommand": ["` npm `"]}`)))
   (is (packages/install m "npm:tool"))
   (is= @[(string npm-root "/tool/skills/tool/SKILL.md")] ((packages/resolve m) :skills))
-  (is= @[{:source "npm:tool" :type :npm :installed (string npm-root "/tool")}] (packages/list-packages m))
+  (is= @[{:source "npm:tool" :scope :user :type :npm :filtered false :installed (string npm-root "/tool")}] (packages/list-packages m))
   # Up to date: npm is asked, nothing is installed again.
   (is= @[] (packages/update m))
   (write (string d "/latest") "2.0.0")
@@ -171,7 +174,23 @@ esac
   (throws (packages/update m "tool") "No matching package found for tool. Did you mean npm:tool?")
   (is (packages/remove m "npm:tool"))
   (is= @["install -g tool" "root -g" "view tool version --json" "view tool version --json" "install -g tool@latest" "uninstall -g tool"]
-       (string/split "\n" (string/trim (slurp (string d "/npm.log"))))))
+       (string/split "\n" (string/trim (slurp (string d "/npm.log")))))
+  # A project's npm package lives under its `.prime/agent/npm` prefix: an
+  # update installs it there, the list finds it there, a project removal
+  # uninstalls it from there.
+  (os/rm (string d "/npm.log"))
+  (def project-root (string d "/proj/.prime/agent/npm"))
+  (write (string d "/proj/.prime/agent/settings.json") `{"packages": ["npm:tool"]}`)
+  (def mp (settings/open (string d "/agent") :cwd (string d "/proj")))
+  (is= @["npm:tool"] (packages/update mp "npm:tool"))
+  (is= @[{:source "npm:tool" :scope :project :type :npm :filtered false :installed (string project-root "/node_modules/tool")}]
+       (packages/list-packages mp))
+  (is (packages/remove mp "npm:tool" :scope :project))
+  (is= @[] (packages/list-packages (settings/open (string d "/agent") :cwd (string d "/proj"))))
+  (is= @["view tool version --json" (string "install tool@latest --prefix " project-root)
+         (string "uninstall tool --prefix " project-root)]
+       (string/split "\n" (string/trim (slurp (string d "/npm.log")))))
+  (is= "*\n!.gitignore\n" (string (slurp (string project-root "/.gitignore")))))
 
 (deftest a-git-package-updates-to-its-upstream
   (def d (fresh))
