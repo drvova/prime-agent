@@ -11,17 +11,23 @@
 #                         progress on runtime/traces {:completed :total};
 #                         one sweep at a time, ended by `cancel`
 #   cancel                stops a running sweep starting new uploads
-#   login <key>           keeps the key as the traces credential (auth.json)
+#   login                 the browser login (src/traces_login.janet) on its
+#                         own task: its progress, URL and outcome are
+#                         `notify` lines on the session's stream
+#   login <key>           checks the key's agent trace access and keeps it
+#                         as the traces credential (auth.json); a browser
+#                         login still waiting is stopped
 # Turning consent on re-arms continuous delivery: the session is noted
 # again, so what it saved while sharing was off is delivered.
 
 (import ../agent_traces :as traces)
+(import ../traces_login :as traces-login)
 (import ../auth :as auth)
 (import ../settings :as settings)
 (import ./bus :as bus)
 
 (def usage "The family's usage line."
-  "Usage: /traces [status|on|off|preview|upload|upload-current|upload-all|cancel|login <key>]")
+  "Usage: /traces [status|on|off|preview|upload|upload-current|upload-all|cancel|login [key]]")
 
 (defn- log-path [rt] (string (rt :dir) "/logs/agent-traces.log"))
 
@@ -86,9 +92,28 @@
                (do (put sweep :cancelled true) "Cancelling the trace upload.")
                "No trace upload is running.")
     "login" (if-let [key (get words 1)]
-              (do (auth/set-credential auth-path traces/provider-id {"type" "api_key" "key" key})
-                "Prime Agent Traces credential saved.")
-              "Usage: /traces login <key> (a Prime API key; PRIME_AGENT_TRACES_API_KEY also works)")
+              (do
+                # The pasted key wins the race with a browser login still waiting.
+                (when-let [waiting (rt :traces-login)]
+                  (put waiting :pasted true)
+                  (ev/cancel (waiting :fiber) "a key was pasted"))
+                (traces-login/paste scope (rt :dir) key))
+              (if (rt :traces-login)
+                "A Prime Agent Traces login is already waiting: finish it in the browser, or paste a key with /traces login <key>."
+                (let [topic (string "agent/" id "/stream")
+                      notify |(bus/publish (rt :bus) topic {:type "notify" :text $})
+                      login @{}]
+                  (put rt :traces-login login)
+                  (put login :fiber
+                       (ev/go (fn []
+                                (defer (put rt :traces-login nil)
+                                  (def [ok outcome] (protect (traces-login/browser scope (rt :dir) notify
+                                                                                   :poll-ms (rt :traces-poll-ms))))
+                                  # A pasted key ended it: the paste's answer is the outcome.
+                                  (unless (login :pasted)
+                                    (notify (if ok outcome (string "Failed to login to " traces-login/provider-name ": " outcome))))))
+                              nil (ev/chan 1)))
+                  "Starting Prime Agent Traces login...")))
     usage))
 
 (def methods

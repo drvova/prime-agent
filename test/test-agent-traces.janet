@@ -15,6 +15,7 @@
 (import ../src/runtime/bus :as bus)
 (import ../src/tui/commands :as commands)
 (import ../src/tui/traces_command)
+(import ../src/std/http :as http)
 
 (def root (string (os/getenv "TMPDIR" "/tmp") "/pa-traces-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir root)
@@ -166,6 +167,42 @@
   (traces/gate-finish gate 200)
   (is= true (ev/take admitted)))
 
+(defn prime-fixture
+  ```A loopback Prime API (auth/prime_traces.rs's scripted transport): whoami
+  grants agent trace writes to "good" only; the challenge answers pending
+  once, then "good" encrypted to the posted key (by the openssl program).
+  Returns [server base-url].```
+  [dir]
+  (var polls 0)
+  (var public nil)
+  (def server
+    (http/serve "127.0.0.1" 0
+                (fn [req]
+                  (def target (req :target))
+                  (cond
+                    (string/has-prefix? "/api/v1/user/whoami" target)
+                    {:status 200
+                     :body (json/encode-string
+                             {:data {:scope (if (= (get-in req [:headers "authorization"]) "Bearer good")
+                                              {:agent_traces {:write true}} {})}})}
+                    (string/has-prefix? "/api/v1/auth_challenge/generate" target)
+                    (do (set public ((json/decode (req :body)) :encryptionPublicKey))
+                      {:status 200 :body `{"challenge":"ABC-123","status_auth_token":"st"}`})
+                    (= target "/api/v1/auth_challenge/status?challenge=ABC-123")
+                    (if (zero? (-- polls))
+                      {:status 200 :body `{"result":null}`}
+                      (do
+                        (spit (string dir "/pub.pem") public)
+                        (spit (string dir "/plain") "good")
+                        (os/execute ["openssl" "pkeyutl" "-encrypt" "-pubin" "-inkey" (string dir "/pub.pem")
+                                     "-pkeyopt" "rsa_padding_mode:oaep" "-pkeyopt" "rsa_oaep_md:sha256"
+                                     "-pkeyopt" "rsa_mgf1_md:sha256" "-in" (string dir "/plain")
+                                     "-out" (string dir "/cipher")] :px)
+                        {:status 200 :body (json/encode-string {:result (http/base64 (slurp (string dir "/cipher")))})}))
+                    {:status 404 :body "not found"}))))
+  (set polls 1)
+  [server (string "http://127.0.0.1:" (in (net/localname server) 1))])
+
 (deftest the-traces-command-family-on-the-daemon
   (def [dir _] (agent-dir false))
   (def rt (runtime/make-runtime dir))
@@ -181,10 +218,13 @@
     (def action (commands/parse (string "/traces " text)))
     (commands/render-answer "traces" (call (action :method) (merge (action :params) {:id sid}))))
   (defer (runtime/shutdown rt)
-    (def bare ((call "session.create" {:cwd dir :model "faux" :script [] :env {}}) :id))
-    (is (string/has-prefix? "Trace sharing needs a Prime API key" (traces bare "on")))
-    (is= "Prime Agent Traces credential saved." (traces bare "login k1"))
-    (is (string/find "Credential: Prime Agent Traces credential" (traces bare "status")))
+    (def [server base] (prime-fixture dir))
+    (defer (:close server)
+      (def bare ((call "session.create" {:cwd dir :model "faux" :script []
+                                         :env {"PRIME_AGENT_TRACES_BASE_URL" base "HOME" dir}}) :id))
+      (is (string/has-prefix? "Trace sharing needs a Prime API key" (traces bare "on")))
+      (is= (string "Saved API key for Prime Agent Traces. Credentials saved to " dir "/auth.json") (traces bare "login good"))
+      (is (string/find "Credential: Prime Agent Traces credential" (traces bare "status"))))
     (def sid ((call "session.create" {:cwd dir :model "faux" :script [{:text "hi"}]
                                       :env {"PRIME_AGENT_TRACES_API_KEY" "tk"}}) :id))
     (runtime/wait-task rt ((call "session.prompt" {:id sid :text "hello"}) :id) 10)
@@ -201,4 +241,39 @@
     (is= "No trace upload is running." (traces sid "cancel"))
     (is (string/has-prefix? "Usage: /traces" (traces sid "sideways")))))
 
+(deftest the-browser-login-stores-the-issued-key-and-a-pasted-key-is-checked
+  # pa-cli traces_login.rs and auth/prime_traces.rs: a key without the
+  # agent_traces write scope is refused; the browser challenge's key is
+  # decrypted, checked and stored, its URL and outcome told as notify lines.
+  (def [dir _] (agent-dir false))
+  (def rt (runtime/make-runtime dir))
+  (put rt :traces-poll-ms 10)
+  (def [server base] (prime-fixture dir))
+  (defn call [method params]
+    (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (defer (do (:close server) (runtime/shutdown rt))
+    (def sid ((call "session.create" {:cwd dir :model "faux" :script []
+                                      :env {"PRIME_AGENT_TRACES_BASE_URL" base "HOME" dir}}) :id))
+    (def stream (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (defn traces [text]
+      (def action (commands/parse (string "/traces " text)))
+      (commands/render-answer "traces" (call (action :method) (merge (action :params) {:id sid}))))
+    (is= "Failed to login to Prime Agent Traces: Prime API key does not have Prime Agent trace access (Prime token is missing agent trace permissions)"
+         (traces "login weak"))
+    (is= "Starting Prime Agent Traces login..." (traces "login"))
+    (def told @[])
+    (ev/with-deadline 20
+      (while (not (string/has-prefix? "Saved API key" (or (last told) "")))
+        (def e ((ev/take (stream :chan)) :data))
+        (when (= (e :type) "notify") (array/push told (e :text)))))
+    (is= @["No Prime CLI API key found. Starting browser login..."
+           "Open https://app.primeintellect.ai/dashboard/tokens/challenge?code=ABC-123&scope=agent_traces to sign in (Code: ABC-123), or paste a Prime API key with /traces login <key>."
+           "Checking Prime Agent trace access..."
+           (string "Saved API key for Prime Agent Traces. Credentials saved to " dir "/auth.json")]
+         told)
+    (is= "good" (get-in (json/decode (slurp (string dir "/auth.json")) :string) ["prime-agent-traces" "key"]))))
+
+(os/execute ["rm" "-rf" root] :p)
 (report)

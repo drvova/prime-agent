@@ -13,13 +13,21 @@
  *   (tls/sha256 bytes)                  -> the 32-byte digest, as a string
  *
  * The digest is OpenSSL's too: the self-update checks a release archive of
- * several megabytes against its published SHA-256 with it.
+ * several megabytes against its published SHA-256 with it. So is the RSA
+ * the Prime Agent Traces browser login's challenge takes (a fresh 2048-bit
+ * key whose public half the server encrypts the issued API key to, with
+ * RSA-OAEP over SHA-256):
+ *
+ *   (tls/rsa-keypair)                   -> [private-pem public-pem]
+ *   (tls/rsa-oaep-decrypt private-pem ciphertext) -> the plaintext, as a string
  */
 #include <janet.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/x509v3.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <string.h>
 
 typedef struct {
@@ -257,12 +265,82 @@ static Janet cfun_sha256(int32_t argc, Janet *argv) {
     return janet_stringv(digest, (int32_t) len);
 }
 
+/* The PEM text a BIO holds, as a Janet string; the BIO is freed. */
+static Janet bio_string(BIO *bio) {
+    char *data = NULL;
+    long len = BIO_get_mem_data(bio, &data);
+    Janet out = janet_stringv((const uint8_t *) data, (int32_t) len);
+    BIO_free(bio);
+    return out;
+}
+
+static Janet cfun_rsa_keypair(int32_t argc, Janet *argv) {
+    (void) argv;
+    janet_fixarity(argc, 0);
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL);
+    int ok = ctx && EVP_PKEY_keygen_init(ctx) == 1 && EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 2048) == 1
+             && EVP_PKEY_keygen(ctx, &key) == 1;
+    EVP_PKEY_CTX_free(ctx);
+    if (!ok) {
+        ERR_clear_error();
+        janet_panic("tls/rsa-keypair: key generation failed");
+    }
+    BIO *priv = BIO_new(BIO_s_mem());
+    BIO *pub = BIO_new(BIO_s_mem());
+    ok = priv && pub && PEM_write_bio_PrivateKey(priv, key, NULL, NULL, 0, NULL, NULL) == 1
+         && PEM_write_bio_PUBKEY(pub, key) == 1;
+    EVP_PKEY_free(key);
+    if (!ok) {
+        BIO_free(priv);
+        BIO_free(pub);
+        ERR_clear_error();
+        janet_panic("tls/rsa-keypair: the key could not be written");
+    }
+    Janet pair[2] = { bio_string(priv), bio_string(pub) };
+    return janet_wrap_tuple(janet_tuple_n(pair, 2));
+}
+
+static Janet cfun_rsa_oaep_decrypt(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 2);
+    JanetByteView pem = janet_getbytes(argv, 0);
+    JanetByteView cipher = janet_getbytes(argv, 1);
+    BIO *bio = BIO_new_mem_buf(pem.bytes, (int) pem.len);
+    EVP_PKEY *key = bio ? PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL) : NULL;
+    BIO_free(bio);
+    if (!key) {
+        ERR_clear_error();
+        janet_panic("tls/rsa-oaep-decrypt: not a private key");
+    }
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(key, NULL);
+    size_t len = 0;
+    int ok = ctx && EVP_PKEY_decrypt_init(ctx) == 1
+             && EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) == 1
+             && EVP_PKEY_CTX_set_rsa_oaep_md(ctx, EVP_sha256()) == 1
+             && EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_sha256()) == 1
+             && EVP_PKEY_decrypt(ctx, NULL, &len, cipher.bytes, (size_t) cipher.len) == 1;
+    unsigned char *out = ok ? janet_smalloc(len ? len : 1) : NULL;
+    ok = ok && EVP_PKEY_decrypt(ctx, out, &len, cipher.bytes, (size_t) cipher.len) == 1;
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    if (!ok) {
+        if (out) janet_sfree(out);
+        ERR_clear_error();
+        janet_panic("tls/rsa-oaep-decrypt: the ciphertext could not be decrypted");
+    }
+    Janet text = janet_stringv(out, (int32_t) len);
+    janet_sfree(out);
+    return text;
+}
+
 static const JanetReg cfuns[] = {
     {"wrap", cfun_wrap, "(tls/wrap stream host &opt verify)\n\nStart a TLS client session over a connected socket stream."},
     {"read", cfun_read, "(tls/read tls n &opt buf)\n\nRead up to n decrypted bytes; nil at end of stream."},
     {"write", cfun_write, "(tls/write tls bytes)\n\nWrite all bytes."},
     {"close", cfun_close, "(tls/close tls)\n\nSend close_notify and close the underlying stream."},
     {"sha256", cfun_sha256, "(tls/sha256 bytes)\n\nThe SHA-256 digest of bytes (32 raw bytes)."},
+    {"rsa-keypair", cfun_rsa_keypair, "(tls/rsa-keypair)\n\nA fresh 2048-bit RSA key: [private-pem public-pem] (PKCS#8, SPKI)."},
+    {"rsa-oaep-decrypt", cfun_rsa_oaep_decrypt, "(tls/rsa-oaep-decrypt private-pem ciphertext)\n\nDecrypt RSA-OAEP (SHA-256, MGF1 SHA-256) ciphertext."},
     {NULL, NULL, NULL}
 };
 
