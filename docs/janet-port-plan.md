@@ -982,12 +982,13 @@ Done (branch `port/w9-rest`):
   that printed nothing; it now says which. Left open until it recurs.
 
 Remains:
-- `runtime_daemon_e2e` scenarios not ported: the inbound goldens over a
-  daemon connection, the replacements' golden stream (`replace.rs`; the
-  fork's job rebinding is ported), side questions' golden stream.
-- Stuck-cell detection on a session's stop (only an abort probes the
-  kernel; a stop of a session whose kernel thread is blocked waits on it),
-  and `runId`/`transient` on the user bash events.
+- `runId`/`transient` on the user bash events.
+- Subagent heartbeats of their own: a Janet child is a family session of
+  its parent, not a runtime session a fire can prompt, so a child's
+  `event-define :kind "heartbeat"` binds to its parent (W8). Rust's
+  children are runtime sessions with their own lanes; making the Janet
+  children runtime sessions is the change this needs.
+- keeper.rs's open scenarios (below).
 
 Done (branch `port/r8-runtime`):
 - Stuck cells: an abort sends the kernel its interrupt without waiting
@@ -1017,6 +1018,28 @@ Done (branch `port/r8-runtime`):
   the restarted daemon (`test-runtime-daemon-keeper`); a session replaced
   by a fork keeps its scheduled jobs and they fire in it
   (`test-cron-runtime`).
+- A session's stop interrupts its kernel too: a cell still on the engine
+  after the grace is reported (crash kind `stuck`) and the kernel let go,
+  so the stop never waits on a blocked thread (it hung before), and
+  nothing is rebuilt for a stopping session.
+- `session.import_jsonl {inputPath cwdOverride}`: the open session goes on
+  from a transcript file under its own id (its transcript before kept as a
+  saved session, `:archive`), refused with Rust's texts and errorInfo (a
+  missing file, a working directory that does not exist; `sessionFile` is
+  the session's own locator: the Janet store keeps no copy). A refusal with
+  info answers `{error info}` on the wire and raises `{:message :info}` in
+  the client. `session.last_assistant_text` serves the `/copy` text.
+- The kernel-reset notice is a harness row (`ipython_state_restored`
+  custom message, as Rust's), so the fork selector and the tree's user
+  rows no longer offer it.
+- The faux script's `delayMs` (a held reply, as Rust's faux script's).
+- e2e over a daemon connection: side_questions.rs's golden run (the
+  answers, refusals and runs, the `/better` learning on disk;
+  `test-runtime-daemon-side-runs`), replace.rs's golden
+  (`test-runtime-daemon-replace`), and pa-tui's five inbound recordings
+  run on the daemon (their faux scripts in Janet's forms) driving the Janet
+  TUI over its connection to committed frames
+  (`test-runtime-daemon-goldens`, `test/goldens/daemon-inbound/`).
 
 Review fixes (branch `port/w9-rest-review`): `session.compact` on a
 parked lane is refused at once (queue.rs's "queue is parked: resume it
