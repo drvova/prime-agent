@@ -19,6 +19,7 @@
 (import ./cache-warming :as cache-warming)
 (import ../ai/providers :as providers)
 (import ../ai/responses-websocket :as responses-websocket)
+(import ../ai/gemini-cache :as gemini-cache)
 
 (def- here
   (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
@@ -44,6 +45,8 @@
   (family/close-children (s :family))
   # So does its kept websocket connection (ai/responses-websocket).
   (responses-websocket/close-session (get-in s [:scope :session-id]))
+  # And its Gemini cache entry, deleted off its path (ai/gemini-cache).
+  (gemini-cache/end-session (get-in s [:scope :session-id]))
   (worker/close-kernel (s :kernel)))
 
 (defn open-session
