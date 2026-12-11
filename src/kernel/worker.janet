@@ -39,15 +39,29 @@
   (fn [fname] (get-in env [(symbol fname) :value])))
 
 (defn run
-  "The kernel thread's main loop (runs inside the new thread)."
-  [msg]
+  ```The kernel thread's main loop (runs inside the new thread). A spare
+  (:spare) builds the kernel's layout (its modules and tool modules loaded,
+  the sandbox's base built), says :spare-ready, and waits: an :adopt brings
+  the session's own part (its scope, policy, budget, ...) and the kernel
+  goes on as one opened for that session; a :close ends it unused.```
+  [launch]
   (def sandbox (require (string src-dir "/kernel/sandbox")))
   (def scheduler (require (string src-dir "/kernel/scheduler")))
   (def dsl (require (string src-dir "/dsl")))
   (def policy (require (string src-dir "/kernel/policy")))
   (defn S [env name] (get-in env [(symbol name) :value]))
-  (def in-ch (msg :in))
-  (def out-ch (msg :out))
+  (def in-ch (launch :in))
+  (def out-ch (launch :out))
+  (each m (or (launch :tool-modules) []) (require m))
+  (def api-help-call (S (require (string src-dir "/kernel/api_help")) "call"))
+  (def base ((S sandbox "make-safe-base")))
+  (def adopted (when (launch :spare)
+                 (ev/give out-ch {:op :spare-ready})
+                 (ev/take in-ch)))
+  (when (= :close (get adopted :op))
+    (ev/give out-ch {:op :closed})
+    (break))
+  (def msg (if adopted (merge launch (adopted :config)) launch))
   (def slice (load-native (msg :native-dir) "slice"))
   (def slice-id ((slice "register")))
   (def slicer {:start (fn [] ((slice "start") slice-id (S scheduler "slice-ms")))
@@ -55,7 +69,6 @@
   (def scope (merge (msg :scope)
                     {:log (fn [level text data]
                             (ev/give out-ch {:op :log :level level :text text :data data}))}))
-  (def base ((S sandbox "make-safe-base")))
   (def env ((S sandbox "make-session-env") base))
   (def K ((S scheduler "make-kernel") env slicer :step-budget (msg :step-budget)))
   # Ticketed calls to the host (stores the daemon owns): the calling fiber
@@ -113,7 +126,6 @@
   (each t all-tools
     (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
   # The session-bound eval and the API's own help.
-  (def api-help-call (S (require (string src-dir "/kernel/api_help")) "call"))
   (put env 'api-help
        @{:value (fn api-help [& args] (api-help-call all-tools args))
          :doc "(api-help [topic] :search query :limit n)"})
@@ -226,6 +238,32 @@
       (ev/give (msg :out) {:op :failed :error (string err)})
       (each hook on-crash (hook)))))
 
+(defn- kernel-launch
+  "What a kernel thread is started with, before any session's part."
+  [in-ch out-ch tool-modules]
+  {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
+   :native-dir (natives/native-dir) :tool-modules tool-modules})
+
+(defn open-spare
+  ```Build a spare kernel with `tool-modules` bound, ahead of any session
+  (AGENTS.md: a session never waits to build its kernel): its thread loads
+  the layout and waits for the session that takes it (`open-kernel`'s
+  :spare), or for `close-spare`. Returns {:in :out :tool-modules} once the
+  layout is built; raises when the build failed.```
+  [tool-modules]
+  (def in-ch (ev/thread-chan 1024))
+  (def out-ch (ev/thread-chan 1024))
+  (ev/thread thread-main (merge (kernel-launch in-ch out-ch tool-modules) {:spare true}) :n)
+  (def first-msg (ev/take out-ch))
+  (unless (= (first-msg :op) :spare-ready) (errorf "spare kernel failed to start: %q" first-msg))
+  {:in in-ch :out out-ch :tool-modules tool-modules})
+
+(defn close-spare
+  "End a spare kernel no session took."
+  [spare]
+  (ev/give (spare :in) {:op :close})
+  (ev/take (spare :out)))
+
 (defn open-kernel
   ```Start a session kernel thread. Options: :scope (a session scope), :policy
   (policy data), :tool-modules (absolute module paths whose def-tools to bind),
@@ -233,24 +271,29 @@
   host calls, :output-store (the host answers "output.keep" with a spill
   handle), :orphan-journal (where its commands' programs are journaled),
   :persistent-home (where its persistent shells are recorded), :shell (which
-  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts), :on-todo (fn [items], the todo list as a cell sets it), :on-notice (fn [name payload], its tools' notices: "bash.command" {:command}, "fs.read" and "fs.write" {:path}) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). Returns the kernel handle once the thread is ready.```
+  shell `bash` runs on, settings/shell-choice), :on-fact (fn [name props], the kernel's adoption facts), :on-todo (fn [items], the todo list as a cell sets it), :on-notice (fn [name payload], its tools' notices: "bash.command" {:command}, "fs.read" and "fs.write" {:path}) and :before-cell (fn [] data: what each cell is sent with, for the modules' `before-cell` hooks). :spare is a spare kernel (`open-spare`, built with the same :tool-modules) the session takes in place of starting a thread. Returns the kernel handle once the thread is ready.```
   [opts]
-  (def in-ch (ev/thread-chan 1024))
-  (def out-ch (ev/thread-chan 1024))
+  (def spare (opts :spare))
+  (when (and spare (not (deep= (spare :tool-modules) (opts :tool-modules))))
+    (error "open-kernel: a spare kernel binds other tool modules"))
+  (def in-ch (if spare (spare :in) (ev/thread-chan 1024)))
+  (def out-ch (if spare (spare :out) (ev/thread-chan 1024)))
   (def scope (or (opts :scope) (types/make-scope :cwd "/")))
   (def k @{:in in-ch :out out-ch :pending @{} :host-calls @{} :seq 0 :open true
            :log (scope :log) :host-handler (opts :host-handler) :on-fact (opts :on-fact) :on-todo (opts :on-todo)
            :on-notice (opts :on-notice)
            :before-cell (opts :before-cell)})
-  (ev/thread thread-main
-             {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
-              :native-dir (natives/native-dir) :scope (table/to-struct (put (merge scope) :log nil))
-              :policy (opts :policy) :tool-modules (opts :tool-modules)
-              :step-budget (opts :step-budget) :output-store (opts :output-store)
-              :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
-              :shell (opts :shell)
-              :extra (if test-build (opts :extra) (put (merge (opts :extra)) :test-seams nil))}
-             :n)
+  # The session's own part of the kernel: sent to a spare it takes, or
+  # started with a thread of its own.
+  (def config {:scope (table/to-struct (put (merge scope) :log nil))
+               :policy (opts :policy)
+               :step-budget (opts :step-budget) :output-store (opts :output-store)
+               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
+               :shell (opts :shell)
+               :extra (if test-build (opts :extra) (put (merge (opts :extra)) :test-seams nil))})
+  (if spare
+    (ev/give in-ch {:op :adopt :config config})
+    (ev/thread thread-main (merge (kernel-launch in-ch out-ch (opts :tool-modules)) config) :n))
   (def first-msg (ev/take out-ch))
   (unless (= (first-msg :op) :ready) (errorf "kernel failed to start: %q" first-msg))
   (put k :reader

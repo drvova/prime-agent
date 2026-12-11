@@ -5,6 +5,9 @@
 #   kernel-first-eval  a kernel built as a session builds it (every tool
 #                      module bound) -> its first cell's result: what a
 #                      session waits for without a spare kernel
+#   kernel-warm-first-eval  a spare kernel built ahead (untimed) taken by a
+#                      session -> its first cell's result: what a session
+#                      waits for with one (src/kernel/spares.janet)
 #   kernel-eval        a cell on a built kernel: the round trip alone
 #   kernel-compute     a numeric loop, and a list and table workload, on a
 #                      built kernel
@@ -68,6 +71,14 @@
   (for _ 0 runs
     (var k nil)
     (sample :kernel-first-eval (timed (fn [] (set k (open cwd)) (eval-ok k "(+ 1 2)"))))
+    (def spare (worker/open-spare engine/default-tool-modules))
+    (var warm nil)
+    (sample :kernel-warm-first-eval
+            (timed (fn []
+                     (set warm (worker/open-kernel {:scope (types/make-scope :cwd cwd) :spare spare
+                                                    :tool-modules engine/default-tool-modules}))
+                     (eval-ok warm "(+ 1 2)"))))
+    (worker/close-kernel warm)
     (defer (worker/close-kernel k)
       (sample :kernel-eval (timed (fn [] (eval-ok k "(+ 1 2)"))))
       (sample :kernel-compute (timed (fn [] (eval-ok k compute-cell))))

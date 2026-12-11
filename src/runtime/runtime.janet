@@ -36,6 +36,7 @@
 (import ./mcp_commands :as mcp-commands)
 (import ../events :as events)
 (import ../engine/family :as family)
+(import ../kernel/spares :as spares)
 (import ../types :as types)
 
 (import ../telemetry/session_events :as session-events)
@@ -285,6 +286,8 @@
                    (lanes/resume (ce :lane))))
        :delete (fn [c] (stop-session rt (c :id)))})
     (def sopts (merge opts {:dir (rt :dir) :script script :on-family (subagents/on-family rt id) :family-ops family-ops
+                            # Its kernel is a spare built ahead of time when the daemon keeps them.
+                            :spares (rt :spares)
                             :kept-nowhere (or (opts :kept-nowhere) (rt :kept-nowhere))
                             # A daemon launched with PRIME_AGENT_TEST_SEAMS gives its kernels
                             # the fault-injection seams (worker's `test-crash`), in a test
@@ -668,6 +671,7 @@
                         :attempts 0 :at 0 :trust (task :trust) :source "daemon" :continuation true})))))
   (events/stop-all (rt :events))
   (each id (keys (rt :sessions)) (stop-session rt id))
+  (when-let [pool (rt :spares)] (spares/close pool))
   (bus/close-all (rt :bus))
   # What the worker holds gets one last, bounded delivery.
   (tm/shutdown (rt :telemetry))

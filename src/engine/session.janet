@@ -4,6 +4,7 @@
 (import ../web_identity :as web-identity)
 (import ../prompt :as prompt)
 (import ../kernel/worker :as worker)
+(import ../kernel/spares :as spares)
 (import ../spill :as spill)
 (import ./family :as family)
 (import ./turn :as turn)
@@ -86,7 +87,9 @@
   continual harness a `refine` pass edits (none without it), and
   :harness-note (fn [event keys]) hears the entries a pass creates and
   deletes (the reuse ledger's); :auto-refine is the settings' `autoRefine`
-  block, whose review runs only when it is enabled (engine/auto_refine).```
+  block, whose review runs only when it is enabled (engine/auto_refine);
+  :spares is a pool of spare kernels (src/kernel/spares.janet) the
+  session's kernel is taken from when one fits.```
 
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
@@ -173,7 +176,11 @@
                  (if (opts :host-handler)
                    ((opts :host-handler) call payload)
                    (errorf "unknown host call %s" call)))))
+  (def tool-modules (or (opts :tool-modules) default-tool-modules))
+  (def tool-modules (or (opts :tool-modules) default-tool-modules))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
+                              # A spare built ahead of time, when the runtime keeps them.
+                              :spare (when-let [pool (opts :spares)] (spares/take pool tool-modules))
                               :step-budget (opts :step-budget) :output-store true :on-fact (opts :on-fact)
                               # The list reaches the user as a cell sets it (engine/turn checks the cell's copy too).
                               :on-todo (fn [items]
@@ -187,7 +194,7 @@
                                               (def r (family/family-call ops fam scope outer call payload))
                                               (if (= r :unhandled) (outer call payload) r))
                               :extra (opts :kernel-extra)
-                              :tool-modules (or (opts :tool-modules) default-tool-modules)}))
+                              :tool-modules tool-modules}))
   (def help ((worker/kernel-eval k "(api-help)") :value))
   (def info {:api-help (parse help) :cwd (scope :cwd) :session-id (scope :session-id)
              :role (get opts :role :root) :skills (get opts :skills [])

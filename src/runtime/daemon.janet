@@ -31,6 +31,8 @@
 (import ../agent_log :as agent-log)
 (import ../kernel/processes :as processes)
 (import ../kernel/worker :as worker)
+(import ../kernel/spares :as spares)
+(import ../agent :as agent)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -208,6 +210,9 @@
   (spit port-file (string (d :port)))
   (note "info" (string "Prime Agent daemon supervisor " platform/version " listening on 127.0.0.1:" (d :port)))
   (put d :accept (ev/go (fn [] (try (net/accept-loop server handle-conn) ([_] nil))) nil (ev/chan 1)))
+  # Spare kernels, built in the background from now on (src/kernel/spares.janet):
+  # a session that opens takes one instead of waiting for a build.
+  (put rt :spares (spares/fill (spares/make-pool agent/default-tool-modules)))
   # Scheduled jobs run before revival, so a revived session's jobs are served.
   (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
