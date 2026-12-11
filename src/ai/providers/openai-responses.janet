@@ -90,7 +90,7 @@
           (array/push out {:type "message" :role "assistant" :status "completed"
                            :id (if-let [id (and (turn/same-model? m model) (m :text-id))]
                                  (if (> (length id) 64)
-                                   (string "msg_" (string/slice (string/join (map |(string/format "%02x" $) (sha256/digest id))) 0 16))
+                                   (string "msg_" (string/slice (sha256/digest id) 0 16))
                                    id)
                                  (string "msg_" msg-index))
                            :content [{:type "output_text" :text (m :text) :annotations []}]}))

@@ -62,16 +62,14 @@
                     (string/ascii-lower model-id)))
   (when m (if (= (first m) "2.5") 2048 4096)))
 
-(defn- hex [bytes] (string/join (map |(string/format "%02x" $) bytes)))
-
 (defn- cache-key
   # The model, root and prefix, and the credential's digest (never the key itself).
   [model-id root prefix-text headers]
   (def credential (string/join (seq [[k v] :pairs headers
                                      :when (index-of (string/ascii-lower k) ["x-goog-api-key" "authorization"])]
                                  (string (string/ascii-lower k) "\0" v "\0"))))
-  (hex (sha256/digest (string (length model-id) ":" model-id (length root) ":" root
-                              (length prefix-text) ":" prefix-text (hex (sha256/digest credential))))))
+  (sha256/digest (string (length model-id) ":" model-id (length root) ":" root
+                         (length prefix-text) ":" prefix-text (sha256/digest credential))))
 
 (defn- send-json
   # One cache API request: its JSON reply ({} for an empty body), nil when it

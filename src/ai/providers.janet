@@ -9,6 +9,7 @@
 (import ./providers/azure-responses :as azure-responses)
 (import ./providers/google :as google)
 (import ./providers/mistral :as mistral)
+(import ./providers/bedrock :as bedrock)
 (import ./providers/faux :as faux)
 (import ./admission :as admission)
 
@@ -21,6 +22,7 @@
    "google-generative-ai" google/stream-turn
    "google-vertex" google/stream-turn
    "mistral-conversations" mistral/stream-turn
+   "bedrock-converse-stream" bedrock/stream-turn
    "faux" faux/stream-turn})
 
 (defn stream-turn

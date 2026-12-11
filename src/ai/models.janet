@@ -149,8 +149,9 @@
 
 (def- keyless
   ```Providers whose requests may go without a key: Vertex AI falls back to
-  an access token (see providers/google.janet).```
-  [:google-vertex])
+  an access token (see providers/google.janet), Bedrock to the AWS
+  credentials (providers/bedrock.janet).```
+  [:google-vertex :amazon-bedrock])
 
 (defn target
   ```How a scope reaches `model-id`: {:model entry :base url :key key :env env

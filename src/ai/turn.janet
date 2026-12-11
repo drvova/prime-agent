@@ -124,15 +124,20 @@
   appended to the target's base; a provider whose URL carries a query
   passes the whole URL as the base and an empty path. `(request
   :on-response)`, when given, receives {:status :headers} as the response
-  arrives, and `(request :on-payload)` the body before it is sent.```
-  [target path headers body request on-event parse &named error-text]
+  arrives, and `(request :on-payload)` the body before it is sent.
+
+  A provider whose stream is not SSE passes `events`, which turns the
+  response's next-chunk function into its next-event function (Bedrock's
+  event-stream frames); a body that is a string is sent as it is (a
+  request signed over its exact bytes).```
+  [target path headers body request on-event parse &named error-text events]
   (def url (string (string/trimr (target :base) "/") path))
   (def merged (merge-headers {"Content-Type" "application/json" "Accept" "text/event-stream"} headers))
   (def watch (stall-watch request))
   # The cache seam reads the payload's cache markers (engine/cache-warming).
   (when-let [hook (request :on-payload)] (hook body))
   (def res ((watch :read) |(http/open "POST" url {:headers merged
-                                                  :body (json/encode-string body)
+                                                  :body (if (string? body) body (json/encode-string body))
                                                   :proxy (http/proxy-for (target :env) (http/parse-url url))})))
   (defer ((res :close))
     # Admission reads the status and the rate-limit headers (ai/admission).
@@ -143,7 +148,7 @@
       (errorf "provider: %s returned %d%s: %s" url (res :status)
               (if wait (string " (retry after " wait " ms)") "")
               (if error-text (error-text (res :status) (res :headers) text) text)))
-    (screened-parse target request watch (sse/events (res :next-chunk)) on-event parse)))
+    (screened-parse target request watch ((or events sse/events) (res :next-chunk)) on-event parse)))
 
 # ------------------------------------------------------------------
 # Thinking levels (pa-types thinking_levels.rs)
