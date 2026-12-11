@@ -11,7 +11,9 @@
 # change of the threshold, the harness refinements or the web search
 # provider sends its adoption event (pa-cli `client_settings.rs`). The
 # theme row lists the built-in themes and the agent dir's themes/ files and
-# repaints in the kept one at once (an effect, [:theme name]).
+# repaints in the kept one at once (an effect, [:theme name]); Enter on it
+# opens the theme list, where moving previews each theme live, Enter keeps
+# the selected one and Esc restores the theme it opened on.
 
 (import ./keybindings :as kb)
 (import ./commands :as commands)
@@ -83,10 +85,21 @@
 (defn make "A menu over settings answer `s`." [s] @{:settings (table ;(kvs s)) :tab 0 :selected 0 :hint nil})
 
 (defn apply-key
-  "One key on menu `m`: :close, [:change row value], or nil."
+  ```One key on menu `m`: :close, [:change row value], [:preview theme] (the
+  theme list's selection moved), [:restore theme] (it closed unkept), or nil.```
   [m km k]
   (def rs (tab-rows (tabs (m :tab))))
   (def row (get rs (m :selected)))
+  (when-let [sub (m :sub)]
+    (def choices (sub :choices))
+    (defn move [d]
+      (put sub :selected (mod (+ (sub :selected) d) (length choices)))
+      [:preview (choices (sub :selected))])
+    (break (cond
+             (kb/bound? km "tui.select.cancel" k) (do (put m :sub nil) [:restore (sub :original)])
+             (kb/bound? km "tui.select.up" k) (move -1)
+             (kb/bound? km "tui.select.down" k) (move 1)
+             (kb/bound? km "tui.select.confirm" k) (do (put m :sub nil) [:change (sub :row) (choices (sub :selected))]))))
   (defn step [d]
     (def choices ((row :choices) (m :settings)))
     (def i (or (index-of (value-of row (m :settings)) choices) -1))
@@ -99,6 +112,11 @@
     (and (string? k) (= 1 (length k)) (<= (chr "1") (k 0) (+ (chr "0") (length tabs)))) (go-tab (- (k 0) (chr "1")))
     (kb/bound? km "tui.select.up" k) (do (put m :selected (mod (dec (m :selected)) (length rs))) nil)
     (kb/bound? km "tui.select.down" k) (do (put m :selected (mod (inc (m :selected)) (length rs))) nil)
+    (and (= (row :id) "theme") (kb/bound? km "tui.select.confirm" k))
+    (let [choices ((row :choices) (m :settings))
+          current (value-of row (m :settings))]
+      (put m :sub @{:row row :choices choices :original current :selected (or (index-of current choices) 0)})
+      nil)
     (or (kb/bound? km "tui.select.confirm" k) (= k " ") (kb/bound? km "tui.editor.cursorRight" k)) (step 1)
     (kb/bound? km "tui.editor.cursorLeft" k) (step -1)))
 
@@ -119,6 +137,11 @@
                      [(row :label) (if on :accent-bold :text)]
                      [(string/repeat " " (+ 2 (- label-w (length (row :label))))) nil]
                      [(if (nil? v) "—" ((row :show) v)) (if on :accent :muted)]]))
+  (when-let [sub (m :sub)]
+    (array/push out [["  Theme" :md-bold] ["  (moving previews it)" :dim]])
+    (eachp [i name] (sub :choices)
+      (def on (= i (sub :selected)))
+      (array/push out [[(if on "    › " "      ") :accent] [name (if on :accent-bold :text)]])))
   (when-let [[text role] (m :hint)] (array/push out [[(string "  " text) role]]))
   (array/push out (screens/footer app w [["move" "tui.select.up"] ["change" "tui.select.confirm"]
                                          ["tab" "app.settings.nextTab"] ["close" "tui.select.cancel"]]))
@@ -143,6 +166,8 @@
               (if-let [m (self :menu)]
                 (match (apply-key m (app :keymap) k)
                   :close :close
+                  [:preview name] (screens/effect app :theme name)
+                  [:restore name] (screens/effect app :theme name)
                   [:change row v]
                   (let [[method params] ((row :send) v)]
                     (screens/call app method params

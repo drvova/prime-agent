@@ -307,6 +307,18 @@
   (is= ["web-search-provider" "brave"] [(row4 :id) v4])
   (is= :close (press settings-menu/apply-key m "escape")))
 
+(deftest the-theme-list-previews-while-moving-and-esc-restores
+  (def m (settings-menu/make (merge settings-answer {:theme "prime" :availableThemes ["prime" "dark" "light"]})))
+  (press settings-menu/apply-key m "down" "down" "down" "down" "down" "down" "down")
+  (is= nil (settings-menu/apply-key m km "enter"))
+  (is= @[[:preview "dark"] [:preview "light"] [:restore "prime"]]
+       (map |(settings-menu/apply-key m km $) ["down" "down" "escape"]))
+  (settings-menu/apply-key m km "enter")
+  (settings-menu/apply-key m km "down")
+  (is (find |(= $ "    › dark") (texts (settings-menu/render m @{:keymap km} 80 30))))
+  (def [verb row v] (settings-menu/apply-key m km "enter"))
+  (is= [:change "theme" "dark" nil] [verb (row :id) v (m :sub)]))
+
 # A session tree: a chain, a branch at a2 (two user messages), a tool-only
 # assistant message and a model change on the first branch.
 (def tree-nodes
