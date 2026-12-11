@@ -67,6 +67,7 @@
 (defn- dispatch
   "Read the browser's messages: a command's answer goes to its waiter, an event to those waiting for it."
   [b]
+  (var lost nil)
   (try
     (while (def m (websocket/receive (b :ws)))
       (when (= (m :type) :text)
@@ -79,9 +80,10 @@
             (each w hit
               (ev/give (w :ch) {:params (msg :params)})
               (array/remove (b :waiters) (index-of w (b :waiters))))))))
-    ([_] nil))
+    ([err] (set lost err)))
   # Every command still waiting, and every event waiter, gets why.
-  (def why (string "the browser closed before " (or (b :doing) "the work") " was done"))
+  (def why (string "the browser closed before " (or (b :doing) "the work") " was done"
+                   (if lost (string " (" lost ")") "")))
   (put b :closed why)
   (eachp [_ ch] (b :pending) (ev/give ch {:error why}))
   (table/clear (b :pending))
