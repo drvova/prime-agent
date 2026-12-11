@@ -119,6 +119,19 @@
         # Letters and digits swapped still match, a little lower.
         (= (+ 5 (autocomplete/fuzzy-score "2fa" "2fa.md")) (autocomplete/fuzzy-score "fa2" "2fa.md"))]))
 
+(deftest the-at-index-leaves-out-what-the-ignore-files-ignore
+  # A repository whose root ignores build output at any depth, indexed from a
+  # folder below the root whose own .gitignore and .ignore add rules.
+  (def repo (string tmp "/mention-ignored"))
+  (each d ["" "/.git" "/app" "/app/build" "/app/src" "/app/logs"] (os/mkdir (string repo d)))
+  (spit (string repo "/.gitignore") "build/\n")
+  (spit (string repo "/app/.gitignore") "*.log\n!keep.log\n")
+  (spit (string repo "/app/.ignore") "/src/gen.janet\n")
+  (each f ["/app/build/out.js" "/app/src/main.janet" "/app/src/gen.janet" "/app/logs/a.log" "/app/logs/keep.log"]
+    (spit (string repo f) ""))
+  (is= @[".gitignore" ".ignore" "logs/" "logs/keep.log" "src/" "src/main.janet"]
+       (autocomplete/file-index (string repo "/app"))))
+
 (deftest an-at-word-searches-the-folders-index-built-off-the-paint-path
   (def root (string tmp "/mention"))
   (each d ["" "/src" "/src/tui" "/.git" "/node_modules"] (os/mkdir (string root d)))

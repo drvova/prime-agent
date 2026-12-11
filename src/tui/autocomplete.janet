@@ -6,6 +6,7 @@
 # the word from :start to the cursor with the item's :value.
 
 (import ./commands :as commands)
+(import ../std/gitignore :as gitignore)
 
 (def path-limit "The most entries a path completion lists." 200)
 
@@ -72,24 +73,61 @@
 (def mention-limit "The most `@` suggestions listed." 20)
 (def- pruned "Directories a walk never enters." {".git" true "node_modules" true})
 
+(def- ignore-files "The ignore files a walk reads in each directory, fd's set." [".gitignore" ".ignore" ".fdignore"])
+
+(defn- ignore-set
+  ```The rules of the ignore files in `dir`, or nil when it has none: {:rules
+  :up :down}, a path under it matched as `up` joined to the path's part
+  below `down` (`down` the directory relative to the index's root, `up` the
+  root relative to an ancestor the rules came from).```
+  [dir up down]
+  (def rules (seq [f :in ignore-files
+                   :let [text (try (slurp (string dir "/" f)) ([_] nil))] :when text
+                   line :in (string/split "\n" text)
+                   :let [r (gitignore/rule (string/trimr line "\r"))] :when r]
+               r))
+  (unless (empty? rules) {:rules rules :up up :down down}))
+
+(defn- ancestor-sets
+  ```The ignore sets of the directories above `cwd` up to its repository's
+  root (the one holding `.git`), outermost first; none outside a repository.```
+  [cwd]
+  (def sets @[])
+  (var dir (try (os/realpath cwd) ([_] cwd)))
+  (var up "")
+  (var root (os/stat (string dir "/.git")))
+  (while (and (not root) (not= dir "/") (not (empty? dir)))
+    (def cut (last (string/find-all "/" dir)))
+    (set up (string (string/slice dir (inc cut)) "/" up))
+    (set dir (if (zero? cut) "/" (string/slice dir 0 cut)))
+    (when-let [found (ignore-set dir up "")] (array/insert sets 0 found))
+    (set root (os/stat (string dir "/.git"))))
+  (if root sets @[]))
+
 (defn file-index
   ```The files and directories under `cwd`, relative, directories ending in
-  "/", sorted; hidden ones included, `.git` and `node_modules` pruned,
-  symbolic links not followed, at most `index-cap`.```
+  "/", sorted; hidden ones included, `.git` and `node_modules` pruned, what
+  the .gitignore, .ignore and .fdignore files of each directory (and of the
+  repository's directories above `cwd`) ignore left out, symbolic links not
+  followed, at most `index-cap`.```
   [cwd]
   (def out @[])
-  (def queue @[""])
+  (def queue @[["" (ancestor-sets cwd)]])
   (while (and (not (empty? queue)) (< (length out) index-cap))
-    (def rel (array/pop queue))
+    (def [rel inherited] (array/pop queue))
     (def dir (if (empty? rel) cwd (string cwd "/" rel)))
+    (def sets (if-let [own (ignore-set dir "" rel)] [;inherited own] inherited))
     (each e (sort (try (os/dir dir) ([_] @[])))
       (when (>= (length out) index-cap) (break))
       (def path (string rel e))
-      (if (= :directory (os/lstat (string dir "/" e) :mode))
-        (unless (pruned e)
-          (array/push out (string path "/"))
-          (array/insert queue 0 (string path "/")))
-        (array/push out path))))
+      (def is-dir (= :directory (os/lstat (string dir "/" e) :mode)))
+      (unless (or (and is-dir (pruned e))
+                  (find |(gitignore/ignored? ($ :rules) (string ($ :up) (string/slice path (length ($ :down)))) is-dir)
+                        sets))
+        (if is-dir
+          (do (array/push out (string path "/"))
+            (array/insert queue 0 [(string path "/") sets]))
+          (array/push out path)))))
   (sort out))
 
 (defn- match-query
