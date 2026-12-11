@@ -78,6 +78,24 @@
         (bedrock/endpoint standard {"AWS_REGION" "us-west-2"})
         (bedrock/endpoint {:base-url "https://gateway.example.com/"} {"AWS_REGION" "us-west-2"})]))
 
+(deftest the-credentials-come-from-the-keys-else-the-profiles-section-of-the-shared-file
+  (def dir (string (os/getenv "TMPDIR" "/tmp") "/pa-bedrock-creds-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
+  (os/mkdir dir)
+  (defer (os/execute ["rm" "-rf" dir] :p)
+    (spit (string dir "/credentials") "[default]\naws_access_key_id = AKD\naws_secret_access_key = SD\n\n[work]\naws_access_key_id=AKW\naws_secret_access_key=SW\naws_session_token = TW\n")
+    (spit (string dir "/config") "[profile work]\nregion = eu-west-1\n")
+    (def files {"AWS_SHARED_CREDENTIALS_FILE" (string dir "/credentials") "AWS_CONFIG_FILE" (string dir "/config")})
+    (is= [{:access-key-id "AKD" :secret-access-key "SD"}
+          {:access-key-id "AKW" :secret-access-key "SW" :session-token "TW"}
+          {:access-key-id "AKE" :secret-access-key "SE"}
+          nil
+          ["https://bedrock-runtime.eu-west-1.amazonaws.com" "eu-west-1"]]
+         [(bedrock/credentials files)
+          (bedrock/credentials (merge files {"AWS_PROFILE" "work"}))
+          (bedrock/credentials (merge files {"AWS_PROFILE" "work" "AWS_ACCESS_KEY_ID" "AKE" "AWS_SECRET_ACCESS_KEY" "SE"}))
+          (bedrock/credentials {"HOME" dir})
+          (bedrock/endpoint {:base-url "https://bedrock-runtime.us-east-1.amazonaws.com"} (merge files {"AWS_PROFILE" "work"}))])))
+
 (def claude {:id "anthropic.claude-sonnet-4-20250514-v1:0" :name "Claude Sonnet 4" :api "bedrock-converse-stream"
              :provider :amazon-bedrock :reasoning true :input ["text" "image"] :context 200000 :max-output 8192})
 
