@@ -92,6 +92,8 @@
   (is (< (- (hang :ready) (base :ready)) 1)
       (string/format "ready %.3f s with the hanging sink, %.3f s without" (hang :ready) (base :ready))))
 
+(def- read-bound "Seconds a launch's output and exit are waited for." 120)
+
 (defn launch
   ```Run bin/prime-agent with `args` on agent dir `dir` under launch
   environment `env`, writing `input` lines to its stdin (line i once
@@ -118,7 +120,10 @@
       (set open false)
       (:close (p :in))))
   (feed)
-  (def found (deadline/within 30
+  # The bounds only end a hung run: the guard compares a launch with its
+  # baseline, and under a loaded full suite a print run's turn has taken
+  # longer than 30 s (the read cut off then was the W13 "empty print run").
+  (def found (deadline/within read-bound
                (fn []
                  (var chunk true)
                  (while (and chunk (< (length marks) (length needles)))
@@ -128,13 +133,13 @@
                                (string/find (needles (length marks)) seen))
                      (array/push marks (- (os/clock :monotonic) t0))
                      (feed))))))
-  (def code (deadline/within 30 (fn [] (os/proc-wait p))))
+  (def code (deadline/within read-bound (fn [] (os/proc-wait p))))
   (def exit (- (os/clock :monotonic) t0))
   # A read cut off by its deadline says so: a launch slower than it (under
   # load) is not a run that exited without its output.
   (unless (= (length marks) (length needles))
     (errorf "%j printed %j of %j (%s, exit %v): %s" args (string seen) needles
-            (if (= found :timed-out) "read timed out after 30 s" "output ended") code (string (ev/read (p :err) :all))))
+            (if (= found :timed-out) (string "read timed out after " read-bound " s") "output ended") code (string (ev/read (p :err) :all))))
   {:marks marks :exit exit :code code})
 
 (def quiet-env {"DO_NOT_TRACK" "1"})
