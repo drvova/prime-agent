@@ -32,6 +32,7 @@
 (import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
+(import ../mcp_catalog :as mcp-catalog)
 (import ./mcp_commands :as mcp-commands)
 (import ../events :as events)
 (import ../types :as types)
@@ -66,8 +67,14 @@
   # names another catalog); nothing waits on it.
   (def catalog-stop (ev/chan 1))
   (live-catalog/start (live-catalog/make dir :url (get (settings/load dir) :catalogUrl)) env catalog-stop)
+  # So is the MCP service catalog's remote snapshot, for a daemon (a print
+  # run never lists it).
+  (unless (= execution-mode "print")
+    (mcp-catalog/start (mcp-catalog/make-refresher dir) env catalog-stop))
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
             :launch-env env :kept-nowhere kept-nowhere :catalog-stop catalog-stop
+            # The stdio MCP servers its sessions share (mcp_client's pool).
+            :mcp-pool @{}
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
   # Event sources and subscriptions: kept timers and watches run again.
   # A print run keeps nothing, so it listens for no webhook (no :dir).
@@ -231,6 +238,7 @@
                                             (merge (get opts :kernel-extra {}) {:test-seams true})
                                             (opts :kernel-extra))
                             :mcp-login-ui (mcp-commands/login-ui rt id)
+                            :mcp-pool (rt :mcp-pool)
                             # A daemon's session logs its warnings and errors to the
                             # daemon's diagnostic log (src/agent_log.janet).
                             :log (when (rt :note)

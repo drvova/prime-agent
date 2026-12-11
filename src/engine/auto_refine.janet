@@ -13,7 +13,11 @@
 # session makes no model request the user did not ask for.
 #
 # The round runs at the turn's end, after the reply settled and after a pass
-# the model scheduled; its notice is the conversation's next row.
+# the model scheduled; its notice is the conversation's next row. Under
+# `autoRefine.sharedPrefix` (on unless false) its two requests are forked
+# from the session's own request (session_engine/refine_prefix.rs): the
+# conversation is their history and the refiner's prompt one user message
+# after it, where the session's model serves the round and the history fits.
 
 (import ../refinement :as refinement)
 
@@ -22,19 +26,30 @@
 
 (defn gates
   ```The resolved gates of a settings `autoRefine` block (nil when the block
-  does not turn it on): {:turn-interval :compact :cooldown-ms :every-turn}.```
+  does not turn it on): {:turn-interval :compact :cooldown-ms :every-turn
+  :shared-prefix}.```
   [block]
   (when (= true (get block :enabled))
     {:turn-interval (max 1 (get block :turnInterval 25))
      :compact (get block :compact true)
      :cooldown-ms (get block :cooldownMs (* 20 60 1000))
-     :every-turn (get block :everyTurn false)}))
+     :every-turn (get block :everyTurn false)
+     :shared-prefix (not= false (get block :sharedPrefix))}))
 
 (defn make-state "A session's trigger state." []
   @{:compaction-pending false :settled 0 :last-review-at nil})
 
 (defn note-compaction "A compaction happened: the next settled turn may review." [state]
   (put state :compaction-pending true))
+
+(def instructions-reserve-tokens
+  "The input a shared-prefix round's appended instructions may take."
+  16384)
+
+(defn shared-prefix-instructions
+  "The one user message a shared-prefix request appends to the session's history."
+  [system prompt]
+  (string "<refiner_instructions>\n" system "\n</refiner_instructions>\n\n" prompt))
 
 (defn instructions
   "The instructions an approved review carries into its pass."
@@ -57,14 +72,15 @@
 
 (defn run
   ```Review the trajectory for `trigger` and, when approved, run a pass:
-  `ask` and `model` as refinement/review's, `note` as refinement/run's.
-  Resets the counts. Returns nil (declined) or the pass's result.```
-  [state store messages model ask trigger now &named note]
+  `ask` and `model` as refinement/review's, `note` as refinement/run's,
+  `forked` when `ask` forks the session's own request. Resets the counts.
+  Returns nil (declined) or the pass's result.```
+  [state store messages model ask trigger now &named note forked]
   (def reason (if (= trigger :compaction) compact-reason turns-reason))
   (def turns (state :settled))
   (put state :compaction-pending false)
   (put state :settled 0)
   (put state :last-review-at now)
-  (def review (refinement/review store messages model ask reason turns))
+  (def review (refinement/review store messages model ask reason turns :forked forked))
   (when (review :should-refine)
-    (refinement/run store messages model ask :instructions (instructions reason review) :note note)))
+    (refinement/run store messages model ask :instructions (instructions reason review) :note note :forked forked)))

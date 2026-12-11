@@ -126,7 +126,7 @@
 
 (deftest the-auto-refine-gates-arm-a-review-by-turns-or-a-compaction
   (is= nil (auto-refine/gates {:turnInterval 3}))
-  (is= {:turn-interval 1 :compact true :cooldown-ms 1200000 :every-turn false}
+  (is= {:turn-interval 1 :compact true :cooldown-ms 1200000 :every-turn false :shared-prefix true}
        (auto-refine/gates {:enabled true :turnInterval 0}))
   (def g (auto-refine/gates {:enabled true :turnInterval 2 :cooldownMs 1000}))
   (def st (auto-refine/make-state))
@@ -156,9 +156,31 @@
     (is= ["use tabs" "refinement_notice" 1]
          [(get (log/get-key st "harness/memory/tabs") :text) ((last (s :messages)) :custom) (length events)])
     # The pass is told why the review approved it.
-    (is (string/find "Automatic refine review triggered by turns." (get-in pass-request [:seen 0 :text])))
+    (is (string/find "Automatic refine review triggered by turns." ((last (pass-request :seen)) :text)))
     # A declined review runs no pass.
     (agent/run-turn s "thanks")
     (is= [1 "Again."] [(length events) ((last (s :messages)) :text)])))
+
+(deftest a-round-on-the-session-model-forks-the-sessions-own-request
+  # On the session's model the review and the pass are the session's request
+  # with the refiner's prompt appended; `sharedPrefix: false` keeps them
+  # standalone (session_engine/refine_prefix.rs).
+  (defn round [shared-prefix]
+    (def review @{:text (json/encode-string {:shouldRefine true :rationale "a durable preference"})})
+    (def pass @{:text (json/encode-string {:summary "s" :rationale "r" :edits []})})
+    (def s (agent/open-session
+             {:scope (types/make-scope :cwd tmp)
+              :harness-store (fresh) :auxiliary-model "session"
+              :auto-refine {:enabled true :everyTurn true :sharedPrefix shared-prefix}
+              :script @[{:text "Done."} review pass]}))
+    (defer (agent/close-session s)
+      (agent/run-turn s "always use tabs")
+      (map (fn [step] (map |[($ :role) (string/slice (get $ :text "") 0 (min 22 (length (get $ :text ""))))
+                              (truthy? (string/find refinement/in-history (get $ :text "")))]
+                           (step :seen)))
+           [review pass])))
+  (def forked @[[:user "always use tabs" false] [:assistant "Done." false] [:user "<refiner_instructions>" true]])
+  (is= @[forked forked] (round true))
+  (is= @[@[[:user "<trigger>\nturns; 1 ass" false]] @[[:user "<current_harness_state" false]]] (round false)))
 
 (report)

@@ -572,52 +572,85 @@
     false
     (do (settings/persist-field m :global :packages [;current source]) true)))
 
+(defn- npm-project-root
+  "Where a project's npm packages install (`npm install --prefix`)."
+  [cwd]
+  (string cwd "/" settings/config-dir "/npm"))
+
+(defn- scope-packages
+  "The `packages` a scope's settings configure (a project's as written)."
+  [m scope]
+  (or (get-in m (if (= scope :project) [:project-raw :packages] [:global :packages])) []))
+
+(defn- npm-path
+  "Where an npm source is installed for `scope` (nil when npm cannot say)."
+  [m parsed scope]
+  (if (= scope :project)
+    (string (npm-project-root (m :cwd)) "/node_modules/" (parsed :name))
+    (let [[ok root] (protect (npm-global-root m))] (when ok (string root "/" (parsed :name))))))
+
 (defn remove
-  ```Remove `source` from the global settings' `packages`, and its clone when
-  it is a git source. Returns true when settings named it.```
-  [m source &named home]
+  ```Remove `source` from the `scope` settings' `packages` (:user, the
+  default, or :project), and its installed files: an npm package uninstalled
+  globally (a project's from its `.prime/agent/npm` prefix), a git clone
+  deleted. Returns true when the settings named it.```
+  [m source &named home scope]
+  (default scope :user)
   (def parsed (parse-source source))
   (when (= (parsed :type) :npm)
-    (run [;(npm-command m) "uninstall" "-g" (parsed :name)]))
+    (if (= scope :project)
+      (let [root (npm-project-root (m :cwd))]
+        (when (os/stat root) (run [;(npm-command m) "uninstall" (parsed :name) "--prefix" root])))
+      (run [;(npm-command m) "uninstall" "-g" (parsed :name)])))
   (when (= (parsed :type) :git)
-    (def target (git-install-path parsed :user (m :cwd) (m :dir)))
+    (def target (git-install-path parsed scope (m :cwd) (m :dir)))
     (when (os/stat target)
       (run ["rm" "-rf" "--" target])
       # Prune the parents the clone left empty, up to the install root.
-      (def root (string (base-dir :user (m :cwd) (m :dir)) "/git"))
+      (def root (string (base-dir scope (m :cwd) (m :dir)) "/git"))
       (var dir (string/join (slice (string/split "/" target) 0 -2) "/"))
       (while (and (string/has-prefix? (string root "/") dir) (empty? (os/dir dir)))
         (os/rmdir dir)
         (set dir (string/join (slice (string/split "/" dir) 0 -2) "/")))))
-  (def current (or (get-in m [:global :packages]) []))
-  (def kept (filter |(not (same-source? (entry-source $) source (m :dir) (or home ""))) current))
+  (def base (base-dir scope (m :cwd) (m :dir)))
+  (def current (scope-packages m scope))
+  (def kept (filter |(not (same-source? (entry-source $) source base (or home ""))) current))
   (unless (= (length kept) (length current))
-    (settings/persist-field m :global :packages kept)
+    (def errors-before (length (m :errors)))
+    (settings/persist-field m (if (= scope :project) :project :global) :packages kept)
+    (when-let [e (get (m :errors) errors-before)] (error (e :message)))
     true))
 
 (defn list-packages
-  "The configured packages: [{:source :type :installed path-or-nil}]."
+  ```The configured packages, the user's then the project's: [{:source
+  :scope :type :filtered :installed path-or-nil}] (`:filtered` when the
+  entry names which of its resources load).```
   [m &named home]
-  (map (fn [e]
-         (def source (entry-source e))
-         (def parsed (parse-source source))
-         (def path (case (parsed :type)
-                     :git (git-install-path parsed :user (m :cwd) (m :dir))
-                     :local (resolve-from (parsed :path) (m :dir) (or home ""))
-                     :npm (let [[ok root] (protect (npm-global-root m))] (when ok (string root "/" (parsed :name))))))
-         {:source source :type (parsed :type) :installed (when (and path (mode path)) path)})
-       (or (get-in m [:global :packages]) [])))
+  (seq [scope :in [:user :project]
+        e :in (scope-packages m scope)
+        :let [source (entry-source e)
+              parsed (parse-source source)
+              path (case (parsed :type)
+                     :git (git-install-path parsed scope (m :cwd) (m :dir))
+                     :local (resolve-from (parsed :path) (base-dir scope (m :cwd) (m :dir)) (or home ""))
+                     :npm (npm-path m parsed scope))]]
+    {:source source :scope scope :type (parsed :type) :filtered (dictionary? e)
+     :installed (when (and path (mode path)) path)}))
 
 (defn update
-  ```Bring the configured packages up to date, or only those that are
-  `source` (an unknown one is an error naming a configured package it may
-  mean). An unpinned npm package is installed again at its latest version
-  when npm reports a newer one than it holds; an unpinned git package is
-  fetched and reset to its upstream (a missing clone is cloned); pinned and
-  local packages stay as they are. Returns the sources updated.```
+  ```Bring the configured packages (the user's and the project's) up to
+  date, or only those that are `source` (an unknown one is an error naming a
+  configured package it may mean). An unpinned npm package is installed
+  again at its latest version when npm reports a newer one than it holds
+  (globally, or a project's under its `.prime/agent/npm` prefix); an
+  unpinned git package is fetched and reset to its upstream (a missing clone
+  is cloned); pinned and local packages stay as they are. Returns the
+  sources updated.```
   [m &opt source &named home]
-  (def configured (map entry-source (or (get-in m [:global :packages]) [])))
-  (def chosen (if source (filter |(same-source? $ source (m :dir) (or home "")) configured) configured))
+  (def configured (seq [scope :in [:user :project] e :in (scope-packages m scope)] [scope (entry-source e)]))
+  (def chosen (if source
+                (filter (fn [[scope s]] (same-source? s source (base-dir scope (m :cwd) (m :dir)) (or home ""))) configured)
+                configured))
   (when (and source (empty? chosen))
     (def trimmed (string/trim source))
     (def near (find |(let [p (parse-source $)]
@@ -626,22 +659,30 @@
                          :git (or (= trimmed (string (p :host) "/" (p :path)))
                                   (= trimmed (string (p :host) "/" (p :path) "@" (p :ref))))
                          false))
-                    configured))
+                    (map last configured)))
     (errorf "No matching package found for %s.%s" source (if near (string " Did you mean " near "?") "")))
   (def updated @[])
-  (each s chosen
+  (each [scope s] chosen
     (def p (parse-source s))
     (unless (p :pinned)
       (case (p :type)
-        :npm (let [installed (string (npm-global-root m) "/" (p :name) "/package.json")
+        :npm (let [installed (string (npm-path m p scope) "/package.json")
                    have (when (os/stat installed) (get (json/decode (slurp installed) :string) "version"))
                    [ok latest] (protect (json/decode (capture [;(npm-command m) "view" (p :name) "version" "--json"])))]
                (unless (and have ok (= have latest))
-                 (run [;(npm-command m) "install" "-g" (string (p :name) "@latest")])
+                 (if (= scope :project)
+                   (let [root (npm-project-root (m :cwd))]
+                     # The prefix is a private npm project the checkout ignores.
+                     (make-dirs root)
+                     (unless (os/stat (string root "/.gitignore")) (spit (string root "/.gitignore") "*\n!.gitignore\n"))
+                     (unless (os/stat (string root "/package.json"))
+                       (spit (string root "/package.json") "{\n  \"name\": \"pi-extensions\",\n  \"private\": true\n}"))
+                     (run [;(npm-command m) "install" (string (p :name) "@latest") "--prefix" root]))
+                   (run [;(npm-command m) "install" "-g" (string (p :name) "@latest")]))
                  (array/push updated s)))
-        :git (let [dir (git-install-path p :user (m :cwd) (m :dir))]
+        :git (let [dir (git-install-path p scope (m :cwd) (m :dir))]
                (if (not (os/stat dir))
-                 (do (install-git p :user (m :cwd) (m :dir)) (array/push updated s))
+                 (do (install-git p scope (m :cwd) (m :dir)) (array/push updated s))
                  (let [upstream (try (capture ["git" "rev-parse" "--abbrev-ref" "@{upstream}"] dir) ([_] ""))
                        target (if (string/has-prefix? "origin/" upstream)
                                 "@{upstream}"

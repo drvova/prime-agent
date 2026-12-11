@@ -1,9 +1,9 @@
 # `prime-agent package <install|remove|list|update>` (pa-cli
 # `package_command.rs`) over src/packages.janet: installs and removals in the
-# user's settings, the configured list with each install path, and updating
-# git packages that are not pinned to a ref (a fast-forward pull of their
-# clone). `--local` install is refused as the Rust release refuses it;
-# `--local` remove takes the source out of the project's settings.
+# user's settings, the configured list (user, then project) with each
+# install path, and `packages/update` over both scopes. `--local` install is
+# refused as the Rust release refuses it; `--local` remove takes the source
+# out of the project's settings and its files out of `.prime/agent`.
 
 (import ../settings :as settings)
 (import ../packages :as packages)
@@ -52,36 +52,25 @@
     (case sub
       "install" (do (packages/install m source :home home) (print "Installed " source) 0)
       "remove"
-      (if (if local
-            (let [current (or (get-in m [:project-raw :packages]) [])
-                  kept (filter |(not= (if (dictionary? $) ($ :source) $) source) current)]
-              (when (< (length kept) (length current))
-                (def errors-before (length (m :errors)))
-                (settings/persist-field m :project :packages kept)
-                (when-let [e (get (m :errors) errors-before)] (error (e :message)))
-                true))
-            (packages/remove m source :home home))
+      (if (packages/remove m source :home home :scope (if local :project :user))
         (do (print "Removed " source) 0)
         (do (eprint "No matching package found for " source) 1))
       "list"
       (let [listed (packages/list-packages m :home home)]
         (if (empty? listed)
           (print "No packages installed.")
-          (do (print "User packages:")
-            (each p listed
-              (print "  " (p :source))
-              (when (p :installed) (print "    " (p :installed))))))
+          (each [scope title] [[:user "User packages:"] [:project "Project packages:"]]
+            (def mine (filter |(= ($ :scope) scope) listed))
+            (unless (empty? mine)
+              (when (and (= scope :project) (some |(= ($ :scope) :user) listed)) (print))
+              (print title)
+              (each p mine
+                (print "  " (p :source) (if (p :filtered) " (filtered)" ""))
+                (when (p :installed) (print "    " (p :installed)))))))
         0)
       "update"
-      (let [listed (packages/list-packages m :home home)
-            chosen (if source (filter |(= ($ :source) source) listed) listed)]
-        (when (and source (empty? chosen)) (errorf "No matching package found for %s" source))
-        (each p chosen
-          (def parsed (packages/parse-source (p :source)))
-          (when (and (= (parsed :type) :git) (not (parsed :pinned)) (p :installed))
-            # An unpinned clone is fast-forwarded to its remote's head.
-            (def code (os/execute ["git" "-C" (p :installed) "pull" "--ff-only" "--quiet"] :p))
-            (unless (zero? code) (errorf "updating %s: git pull exited with %d" (p :source) code))))
+      (do
+        (packages/update m source :home home)
         (print (if source (string "Updated " source) "Updated packages"))
         0))
     ([err] (report/fail err))))

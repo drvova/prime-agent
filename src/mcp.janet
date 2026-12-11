@@ -96,15 +96,28 @@
 
 (var- apply-changes nil)
 
+(defn unprinted
+  ```The [mcp] lines of `told` ({:lines :lines-base}, mcp_client's line log)
+  a kernel that has printed `seen` of them has not: {:notice :lines-seen}.
+  Lines the log no longer keeps are counted in one line.```
+  [told seen]
+  (def {:lines lines :lines-base base} told)
+  (def missed (- base seen))
+  (def shown [;(if (pos? missed) [(string/format "[mcp] %d earlier lines were not kept\n" missed)] [])
+              ;(slice lines (max 0 (- seen base)))])
+  {:notice (unless (empty? shown) (string/join shown)) :lines-seen (+ base (length lines))})
+
 (defn- operate
   ```Send one operation to the session's MCP client: apply the namespace
   changes and print the lines its reply carries, then return its value or
   raise its error as `who`'s.```
   [ctx who operation payload]
   (def k (ctx :kernel))
-  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)}))
+  (def r ((ctx :host-call) "mcp" {:operation operation :payload payload :seen (get k :mcp-seen 0)
+                                  :lines-seen (get k :mcp-lines-seen 0)}))
   (apply-changes ctx (get r :namespaces []))
   (put k :mcp-seen (r :seen))
+  (put k :mcp-lines-seen (r :lines-seen))
   (when-let [n (r :notice)] (prin n))
   (if-let [e (r :error)] (errorf "%s: %s" who e) (r :value)))
 
@@ -154,27 +167,32 @@
   [ctx]
   (def kept (get-in ctx [:extra :mcp-kept] []))
   (apply-changes ctx kept)
-  (put (ctx :kernel) :mcp-seen (length kept)))
+  (put (ctx :kernel) :mcp-seen (length kept))
+  # A child's kernel prints the lines from its own start.
+  (put (ctx :kernel) :mcp-lines-seen (get-in ctx [:extra :mcp-lines-from] 0)))
 
 (defn before-cell
   ```Apply what the MCP client says changed since this kernel's last cell
   (`pre`'s :mcp, mcp_client's between-cells: a server a background listing
   mounted or relisted, a resource that changed) and answer the `[mcp]` lines
-  the cell prints first.```
+  this kernel has not printed, which the cell prints first.```
   [ctx pre]
   (when-let [m (pre :mcp)]
     (def k (ctx :kernel))
     (def changes (m :changes))
     (apply-changes ctx (tuple/slice changes (min (get k :mcp-seen 0) (length changes))))
     (put k :mcp-seen (length changes))
-    (m :notice)))
+    (def {:notice notice :lines-seen seen} (unprinted m (get k :mcp-lines-seen 0)))
+    (put k :mcp-lines-seen seen)
+    notice))
 
 # ------------------------------------------------------------------
 # Kernel tools
 
 (def- kinds
   [["tools" [:tool :search :limit]] ["resources" [:uri :subscribe :remove]] ["templates" []]
-   ["prompts" [:name :arguments]] ["connections" [:timeout-ms]]])
+   ["prompts" [:name :arguments]] ["connections" [:timeout-ms]]
+   ["catalog" [:search :limit :cursor :connection-status]]])
 
 (def-tool mcp-list
   ```What `server` (or the user's MCP setup) offers, by :kind:
@@ -191,20 +209,28 @@
   - "connections": without `server`, every configured server and whether it is
     connected; with `server`, open it and list its tools within :timeout-ms
     (10000): [{:server :tools :error}].
+  - "catalog" (no server): the supported-service catalog and the user's own
+    servers, one page: {:plugins :nextCursor}; more entries exist while
+    nextCursor is a string, passed back as :cursor. :connection-status
+    filters to "connected" or "not_connected"; :limit defaults to 50. With
+    :search, the entries matching it (default 10): {:plugins}.
   An option the kind does not take is refused.```
   {:effect :exec}
   [&opt server :string &named kind [:string "tools"] tool [:maybe :string] search [:maybe :string]
    limit [:maybe :integer] uri [:maybe :string] name [:maybe :string] arguments [:maybe :any]
-   subscribe [:maybe :boolean] remove [:maybe :boolean] timeout-ms [:maybe :integer]]
+   subscribe [:maybe :boolean] remove [:maybe :boolean] timeout-ms [:maybe :integer]
+   cursor [:maybe :string] connection-status [:maybe :string]]
   (def takes (or (get (from-pairs kinds) kind)
-                 (error `mcp-list: :kind is "tools", "resources", "templates", "prompts" or "connections"`)))
+                 (error `mcp-list: :kind is "tools", "resources", "templates", "prompts", "connections" or "catalog"`)))
   (def given {:tool tool :search search :limit limit :uri uri :name name :arguments arguments
-              :subscribe subscribe :remove remove :timeout-ms timeout-ms})
+              :subscribe subscribe :remove remove :timeout-ms timeout-ms :cursor cursor
+              :connection-status connection-status})
   (each [option _] (sort (pairs given))
     (when (and (given option) (not (index-of option takes)))
       (errorf "mcp-list: %v does not apply to :kind %j, %s" option kind
               (if (empty? takes) "which takes no options"
                 (string "which takes " (string/join (map |(string/format "%v" $) takes) " "))))))
+  (when (and server (= kind "catalog")) (error `mcp-list: :kind "catalog" takes no server`))
   (when (and (not server) (index-of kind ["resources" "templates" "prompts"]))
     (errorf "mcp-list: :kind %j needs a server" kind))
   (defn op [operation payload] (operate ctx "mcp-list" operation payload))
@@ -235,7 +261,12 @@
     (cond
       server (op "status" {:servers [server] :timeout-ms (or timeout-ms 10000)})
       timeout-ms (error "mcp-list: :timeout-ms bounds opening the servers named")
-      (op "list_connections" {}))))
+      (op "list_connections" {}))
+    "catalog"
+    (cond
+      (and search (or connection-status cursor)) (error "mcp-list: :search takes no :connection-status or :cursor")
+      search (op "search_plugins" {:query search :limit (or limit 10)})
+      (op "list_plugins" {:connection-status connection-status :cursor cursor :limit (or limit 50)}))))
 
 (def-tool mcp-call
   ```Call `tool` on `server` with `arguments` (a struct or table; none by

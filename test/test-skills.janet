@@ -6,6 +6,7 @@
 (import ../src/kernel/worker :as worker)
 (import ../src/log :as log)
 (import ../src/reuse :as reuse)
+(import ../src/resources :as resources)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-skills-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -121,6 +122,16 @@
   (is= @[(string root "/tooling/janet/a.janet") (string root "/tooling/janet/b.janet") (string root "/tooling/skill.janet")]
        (skills/janet-source-files (string root "/tooling"))))
 
+(deftest the-built-in-skills-load-cleanly-and-speak-the-janet-kernel
+  # Every shipped skill is valid, and none still documents the Scheme
+  # kernel's API (its `scheme` code blocks and `name:` keyword calls).
+  (def r (skills/load-skills-from-dir resources/builtin-skills-dir "builtin"))
+  (def texts (map |(string (slurp ($ :file))) (r :skills)))
+  (is= [(sort (os/dir resources/builtin-skills-dir)) @[] @[]]
+       [(sort (map |($ :name) (r :skills))) (r :diagnostics)
+        (filter |(or (string/find "```scheme" $) (peg/find ~(* "(" (some (+ (range "az") "-")) " " (some (+ (range "az") "-")) ": ") $))
+                texts)]))
+
 (deftest the-inventory-lists-visible-skills
   (def root (fresh))
   (write-skill root "shown" "Use <this> & that")
@@ -230,7 +241,8 @@
     (def prefix (string/slice (s :system) 0 (s :system-prefix-len)))
     (is (string/find "Only false and nil are falsey" prefix))
     (is (not (string/find "Kernel reference:" prefix)))
-    (is (string/has-prefix? "\n\nKernel reference:" (string/slice (s :system) (s :system-prefix-len))))))
+    (def tail (string/slice (s :system) (s :system-prefix-len)))
+    (is (and (string/has-prefix? "\n\n" tail) (string/find "Kernel reference:" tail)) tail)))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -69,6 +69,26 @@
       (ev/sleep (min 0.05 delay))))
   waiting)
 
+(defn- request-view
+  ```The messages a request of the session sends: its conversation without
+  the failed requests' error rows, thinned, with the context edits and the
+  image budget applied.```
+  [s]
+  # A failed request's error row is the user's to read, never the model's.
+  (def answered (filter |(not (and (= ($ :role) :assistant) ($ :error))) (s :messages)))
+  # Only the newest re-read files row stays in the request view.
+  (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) answered))
+  (def thinned
+    (context-thinning/thin (if (> (length files-rows) 1)
+                             (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
+                                     answered)
+                             answered)
+                           (get (models/find-model (s :model-id)) :context 0)
+                           (s :thinning) (s :spill-dir) (s :preview-noise)))
+  # The images the request's provider takes, newest first.
+  (first (image-budget/view (context-edits/view (s :context-edits) (thinned :messages))
+                            (get (models/find-model (s :model-id)) :api) (s :images-max-in-context))))
+
 (defn- request-with-retries
   ```One model request under the session's retry policy. The reply that ends
   it is returned when it succeeded; a failure raises its error.```
@@ -95,21 +115,7 @@
                                             :text retry/stream-drop-continuation})))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
-             # A failed request's error row is the user's to read, never the model's.
-             (def answered (filter |(not (and (= ($ :role) :assistant) ($ :error))) (s :messages)))
-             # Only the newest re-read files row stays in the request view.
-             (def files-rows (filter |(= ($ :custom) compaction-files/custom-type) answered))
-             (def thinned
-               (context-thinning/thin (if (> (length files-rows) 1)
-                                        (filter |(or (not= ($ :custom) compaction-files/custom-type) (= $ (last files-rows)))
-                                                answered)
-                                        answered)
-                                      (get (models/find-model (s :model-id)) :context 0)
-                                      (s :thinning) (s :spill-dir) (s :preview-noise)))
-             # The images the request's provider takes, newest first.
-             (def [edited _]
-               (image-budget/view (context-edits/view (s :context-edits) (thinned :messages))
-                                  (get (models/find-model (s :model-id)) :api) (s :images-max-in-context)))
+             (def edited (request-view s))
              # The retry of a stream the loop guard cut carries the nudge, on
              # that one request only: it joins the last user or tool row.
              (def view
@@ -479,8 +485,29 @@
   (def now (math/floor (* 1000 (os/clock :realtime))))
   (when-let [g (and (s :harness-store) (s :auto-refine))
              trigger (auto-refine/due (s :auto-refine-state) g now)]
+    # The round forks the session's own request when its model serves the
+    # round and the history leaves room for the refiner's prompt and reply
+    # (a reply that ended on a tool call is left out: it has no result).
+    (def history (let [view (request-view s)
+                       tail (last view)]
+                   (if (and tail (= (tail :role) :assistant) (not (empty? (or (tail :calls) []))))
+                     (slice view 0 -2)
+                     view)))
+    (def shared (and (g :shared-prefix)
+                     (deep= (map |(get-in (refiner-target) [:model $]) [:provider :id :api])
+                        (map |(get-in target [:model $]) [:provider :id :api]))
+                     (<= (+ (compaction/estimate-tokens history (s :system)) auto-refine/instructions-reserve-tokens
+                            refinement/max-output-tokens)
+                         (get-in target [:model :context] 0))))
+    (defn ask-shared [system user max-tokens]
+      (def t (providers/stream-turn target {:system (s :system) :system-prefix-len (s :system-prefix-len)
+                                            :thinking (s :thinking-level) :max-tokens max-tokens :script (s :script)
+                                            :messages [;history {:role :user :text (auto-refine/shared-prefix-instructions system user)}]}))
+      (cost/record (s :meter) (models/cost (target :model) (get t :usage {})))
+      {:text (get-in t [:message :text] "") :stop (t :stop)})
     (def [ok r] (protect (auto-refine/run (s :auto-refine-state) (s :harness-store) (s :messages)
-                                          ((refiner-target) :model) ask trigger now :note (s :harness-note))))
+                                          ((refiner-target) :model) (if shared ask-shared ask) trigger now
+                                          :note (s :harness-note) :forked shared)))
     (when (or r (not ok)) (report-pass ok r)))
   # The settled turn is the boundary where a background summary may start,
   # and where armed acceptance checks run.

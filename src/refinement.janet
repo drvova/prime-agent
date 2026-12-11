@@ -349,6 +349,10 @@ Return JSON only:
     (error "Refinement prompt leaves no room for output in the model's context window; retry with a smaller request."))
   [max-tokens prompt])
 
+(def in-history
+  "The `<conversation>` section of a request forked from the session's own history."
+  "The conversation to review is this request's history, above this message.")
+
 (defn- reply-text [reply max-tokens failure]
   (when (= (reply :stop) :length)
     (errorf "%s: the model hit its output limit (%d tokens)" failure max-tokens))
@@ -357,9 +361,11 @@ Return JSON only:
 (defn plan
   ```Plan a pass without changing the store: a rollback of `:rollback` (a
   recorded pass's id), or the refiner's proposal over `messages`, focused by
-  `:instructions`. `model` is the session's {:context :max-output}. Returns
-  {:proposal :id :rollback-of}.```
-  [store messages model ask &named instructions rollback]
+  `:instructions`. `model` is the session's {:context :max-output}. Under
+  `:forked` the request is forked from the session's own history (`ask`
+  sends it there), so the prompt points at it instead of carrying the
+  conversation. Returns {:proposal :id :rollback-of}.```
+  [store messages model ask &named instructions rollback forked]
   (def id (new-id))
   (def past (history store))
   (if rollback
@@ -371,11 +377,12 @@ Return JSON only:
                   (string/join
                     [(string "<current_harness_state>\n" state "\n</current_harness_state>")
                      (string "<refinement_history>\n" hist "\n</refinement_history>")
-                     (string "<conversation>\n" conversation "\n</conversation>")
+                     (string "<conversation>\n" (if forked in-history conversation) "\n</conversation>")
                      ;(if instructions [(string "<user_refine_instructions>\n" instructions "\n</user_refine_instructions>")] [])
                      "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale."]
                     "\n\n"))
-          [max-tokens prompt] (fit-request model system-prompt (conversation-text messages conversation-chars)
+          [max-tokens prompt] (fit-request model system-prompt
+                                           (if forked "" (conversation-text messages conversation-chars))
                                            build max-output-tokens)
           reply (ask system-prompt prompt (min max-tokens max-output-tokens))]
       {:proposal (parse-proposal (reply-text reply max-tokens "Refinement failed")) :id id})))
@@ -384,26 +391,26 @@ Return JSON only:
   ```One pass: plan it, then apply it to the store as it is now (refusing
   edits to entries that changed meanwhile; `note` as `apply-proposal`'s).
   Returns the recorded result.```
-  [store messages model ask &named instructions rollback note]
+  [store messages model ask &named instructions rollback note forked]
   (def baseline (snapshot store))
-  (def p (plan store messages model ask :instructions instructions :rollback rollback))
+  (def p (plan store messages model ask :instructions instructions :rollback rollback :forked forked))
   (apply-proposal store (p :proposal) (p :id) :baseline baseline :rollback-of (p :rollback-of) :note note))
 
 (defn review
   ```The automatic review gate: whether this checkpoint (`reason`, after
-  `turns` model turns since the last review) should run a pass. Returns
-  {:should-refine :rationale :instructions}.```
-  [store messages model ask reason turns]
+  `turns` model turns since the last review) should run a pass (`:forked`
+  as `plan`'s). Returns {:should-refine :rationale :instructions}.```
+  [store messages model ask reason turns &named forked]
   (def state (overview store))
   (def hist (history-text (history store)))
   (def [max-tokens prompt]
-    (fit-request model review-system-prompt (conversation-text messages review-conversation-chars)
+    (fit-request model review-system-prompt (if forked "" (conversation-text messages review-conversation-chars))
                  (fn [conversation]
                    (string/join
                      [(string "<trigger>\n" reason "; " turns " assistant turns since last auto-refine review\n</trigger>")
                       (string "<current_harness_state>\n" state "\n</current_harness_state>")
                       (string "<refinement_history>\n" hist "\n</refinement_history>")
-                      (string "<conversation>\n" conversation "\n</conversation>")
+                      (string "<conversation>\n" (if forked in-history conversation) "\n</conversation>")
                       "Return shouldRefine=true when the trajectory contains evidence useful to future turns."]
                      "\n\n"))
                  review-max-output-tokens))

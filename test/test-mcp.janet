@@ -4,6 +4,7 @@
 (import ../src/types :as types)
 (import ../src/auth :as auth)
 (import ../src/mcp_client :as mcp)
+(import ../src/mcp :as kernel-mcp)
 (import ../src/mcp_oauth :as mcp-oauth)
 (import ../src/mcp_transforms :as transforms)
 (import ../src/std/http :as http)
@@ -34,9 +35,11 @@
 
 (defn op
   ```One host call to the manager from a kernel that has applied every
-  namespace change before it: {:value|:error :namespaces :seen :notice}.```
+  namespace change and printed every [mcp] line before it:
+  {:value|:error :namespaces :seen :notice :lines-seen}.```
   [m operation &opt payload]
-  (mcp/handle m "mcp" {:operation operation :payload (or payload {}) :seen (length (m :changes))}))
+  (mcp/handle m "mcp" {:operation operation :payload (or payload {}) :seen (length (m :changes))
+                       :lines-seen (mcp/lines-end m)}))
 
 (defn wait-for
   "Wait until (ready) holds, checking as the event loop turns; an error after `secs`."
@@ -127,21 +130,48 @@
     (is= ["fixture" :define] (slice (first (r :namespaces)) 0 2))
     (is (find |(= ($ :name) "added") (get-in r [:namespaces 0 2])))))
 
+(defn cell-reader
+  ```A kernel's view between cells: each call is one cell's
+  {:changes :notice}, the lines it has not printed before.```
+  [m]
+  (var seen 0)
+  (fn []
+    (def told (mcp/between-cells m))
+    (def u (kernel-mcp/unprinted told seen))
+    (set seen (u :lines-seen))
+    {:changes (told :changes) :notice (u :notice)}))
+
 (deftest a-changed-tool-list-is-relisted-in-the-background-and-told-between-cells
   (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log"))}))
+  (def next-cell (cell-reader m))
   (defer (mcp/close m)
-    (is= {:changes [] :notice nil} (mcp/between-cells m))
+    (is= {:changes [] :notice nil} (next-cell))
     (is= @[{:server "fixture" :tools @["echo" "pid" "fail" "hang" "shape" "ask" "secret"]}]
-         (map |{:server ($ :server) :tools (map (fn [t] (t :name)) ($ :tools))} (mcp/settle m 10)))
-    (def mounted (mcp/between-cells m))
+         (map |{:server ($ :server) :tools (map (fn [t] (t :name)) ($ :tools))} (mcp/settle m)))
+    (def mounted (next-cell))
     (is (string/has-prefix? "[mcp] fixture is mounted" (mounted :notice)) (mounted :notice))
-    (is= nil ((mcp/between-cells m) :notice))
+    (is= nil ((next-cell) :notice))
     (value (op m "call_tool" {:server "fixture" :tool "echo" :arguments {"message" "relist"}}))
     # No call follows: the server's notice alone has the tools listed again.
     (wait-for 10 |(= 2 (length (m :changes))))
-    (def relisted (mcp/between-cells m))
+    (def relisted (next-cell))
     (is (string/has-prefix? "[mcp] fixture changed its tools" (relisted :notice)) (relisted :notice))
     (is (find |(= ($ :name) "added") (get-in relisted [:changes 1 2])))))
+
+(deftest each-kernel-prints-every-mcp-line-once
+  # A parent's kernel and a child's share one client: a line one prints is
+  # still the other's to print, once; a kernel started later prints from its start.
+  (def m (mcp/manager (scope) {:fixture (stdio (string (fresh-dir) "/log"))}))
+  (def parent (cell-reader m))
+  (def child (cell-reader m))
+  (defer (mcp/close m)
+    (mcp/settle m)
+    (def mounted ((child) :notice))
+    (is (string/has-prefix? "[mcp] fixture is mounted" mounted) mounted)
+    (is= nil ((child) :notice))
+    (is= mounted ((parent) :notice))
+    (is= nil ((parent) :notice))
+    (is= {:notice nil :lines-seen 1} (kernel-mcp/unprinted (mcp/between-cells m) (mcp/lines-end m)))))
 
 (deftest a-call-past-its-time-is-cancelled
   (def log (string (fresh-dir) "/log"))
@@ -191,6 +221,21 @@
   (def pid (scan-number (first (log-lines log))))
   (is (not (os/stat (string "/proc/" pid "/status"))) "the mute server was killed"))
 
+(deftest the-background-listing-starts-every-server-at-once-within-its-startup-timeout
+  # Two servers that never answer: both start before either's startup
+  # timeout ends (one after the other, the second would start 6 s later),
+  # and each listing fails on its own timeout.
+  (def logs (map (fn [_] (string (fresh-dir) "/log")) [1 2]))
+  (def m (mcp/manager (scope) {:one (merge (stdio (logs 0) "mute") {:startupTimeoutMs 6000})
+                               :two (merge (stdio (logs 1) "mute") {:startupTimeoutMs 6000})}))
+  (def settled (ev/chan 1))
+  (ev/go (fn [] (ev/give settled (mcp/settle m))) nil (ev/chan 1))
+  (defer (mcp/close m)
+    (wait-for 5 (fn [] (all |(not (empty? (log-lines $))) logs)))
+    (is= @[["one" true] ["two" true]]
+         (map |[($ :server) (truthy? (string/find (string "MCP server '" ($ :server) "' did not finish starting within 6000 ms") ($ :error)))]
+              (ev/take settled)))))
+
 (defn running?
   "Whether process `pid` runs (a zombie waiting to be reaped has ended)."
   [pid]
@@ -210,6 +255,49 @@
   (is (running? pid) "the server's program runs")
   (mcp/close m)
   (wait-for 5 |(not (running? pid))))
+
+(deftest two-sessions-share-one-stdio-server-until-the-last-lets-it-go
+  (def log (string (fresh-dir) "/log"))
+  (def pool @{})
+  (def one (mcp/manager (scope) {:files (stdio log)} :pool pool))
+  (def two (mcp/manager (scope) {:files (stdio log)} :pool pool))
+  (defn pid [m] (value (op m "call_tool" {:server "files" :tool "pid"})))
+  (def pids [(pid one) (pid two)])
+  (mcp/close one)
+  (def after (pid two))
+  (mcp/close two)
+  (wait-for 5 |(not (running? (scan-number (pids 0)))))
+  (is= [(pids 0) (pids 0) 1 @{}]
+       [(pids 1) after (length (filter |(= $ "initialize") (log-lines log))) pool]))
+
+(deftest a-server-resolved-otherwise-or-not-shared-gets-its-own-process
+  (def log (string (fresh-dir) "/log"))
+  (def pool @{})
+  (defn pid-of [extra]
+    (def m (mcp/manager (scope) {:files (merge (stdio log) extra)} :pool pool))
+    [m (value (op m "call_tool" {:server "files" :tool "pid"}))])
+  (def opened (map pid-of [{} {:shared false} {:callTimeoutMs 30000} {}]))
+  (defer (each [m] opened (mcp/close m))
+    (def [shared unshared other joined] (map last opened))
+    (is= [false false true] [(= unshared shared) (= other shared) (= joined shared)])))
+
+(deftest a-shared-servers-resource-update-reaches-only-the-subscribed-session
+  (def log (string (fresh-dir) "/log"))
+  (def pool @{})
+  (def subscribed (mcp/manager (scope) {:files (stdio log)} :pool pool))
+  (def toucher (mcp/manager (scope) {:files (stdio log)} :pool pool))
+  (defer (do (mcp/close subscribed) (mcp/close toucher))
+    (value (op subscribed "subscribe_resource" {:server "files" :uri "memo://one"}))
+    (value (op toucher "subscribe_resource" {:server "files" :uri "memo://one"}))
+    (value (op toucher "unsubscribe_resource" {:server "files" :uri "memo://one"}))
+    (def touched (op toucher "call_tool" {:server "files" :tool "echo" :arguments {"message" "touch"}}))
+    (def listed "[mcp] files: its resource list changed; (mcp-list \"files\" :kind \"resources\") lists it\n")
+    (is= [listed
+          (string "[mcp] files: resource memo://one changed; read it again with (mcp-list \"files\" :kind \"resources\" :uri \"memo://one\")\n" listed)
+          1 0]
+         [(touched :notice) ((op subscribed "list_tools" {:server "files"}) :notice)
+          (length (filter |(= $ "resources/subscribe") (log-lines log)))
+          (length (filter |(= $ "resources/unsubscribe") (log-lines log)))])))
 
 (deftest a-settings-env-names-a-variable-of-the-session
   (def log (string (fresh-dir) "/log"))

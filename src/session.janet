@@ -40,7 +40,6 @@
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
 
-(def mcp-settle-seconds "How long the background listing waits on each MCP server." 10)
 
 (def kernel-reset-notice
   "The note a revived session's model gets once."
@@ -373,7 +372,7 @@
       (set parent entry-id)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
-                            :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh)
+                            :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh) :pool (opts :mcp-pool)
                             :read-servers |((settings/load (opts :dir) (rec :cwd)) :mcpServers)))
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
   (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
@@ -468,7 +467,8 @@
                         :kernel-extra (merge (get opts :kernel-extra {}) {:mcp-kept (mcp/kept servers)})
                         :mcp-prompt (mcp/prompt-section servers mcp-docs)
                         :before-cell (fn [] {:mcp (mcp/between-cells servers)})
-                        :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))}
+                        :child-extra (fn [] {:kernel-extra {:mcp-kept (tuple/slice (servers :changes))
+                                                            :mcp-lines-from (mcp/lines-end servers)}
                                              :mcp-prompt (mcp/prompt-section servers mcp-docs)
                                              :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
                         :project-card (project-card/render card (string (opts :dir) "/spill/" id))
@@ -496,7 +496,7 @@
   (put s :mcp-prompt-docs mcp-docs)
   # The configured servers open and list in the background: nothing waits on
   # it, and a cell that reaches a server first joins its open.
-  (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers mcp-settle-seconds))) nil (ev/chan 1)))
+  (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers))) nil (ev/chan 1)))
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
        (fn [cut summary carried]
