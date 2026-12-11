@@ -15,6 +15,9 @@
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-pickers-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
 (defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
+# The sessions' folder: apart from the agent dirs, so a session's workspace
+# checkpoints never copy the other tests' stores (they grew to gigabytes).
+(def work (fresh-dir "work"))
 
 (defn- caller [rt]
   (def conn (rpc/make-conn (fn [_] nil)))
@@ -34,7 +37,7 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script []}) :id))
     (def c (call "session.model_catalog" {:id sid}))
     (is= @[{:provider "faux" :id "faux"} "off" ["faux/faux"] [] []]
          (map |(if (indexed? $) (tuple/slice $) $) [(c :current) (c :thinkingLevel) (c :recentModels) (c :favoriteModels) (c :scopedModels)]))
@@ -70,7 +73,7 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:code "(+ 1 2)"} {:text "two"}
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "one"} {:code "(+ 1 2)"} {:text "two"}
                                                                        {:text "again"}]}) :id))
     (prompt call rt sid "first")
     (prompt call rt sid "second")
@@ -146,7 +149,7 @@
   (def call (caller rt))
   (defer (runtime/shutdown rt)
     # The second turn waits on a question; nothing is left in the script for the summary.
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:code "(ask \"Go?\")"}]}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "one"} {:code "(ask \"Go?\")"}]}) :id))
     (prompt call rt sid "first")
     (rpc/dispatch rt conn {:id 1 :method "session.attach" :params {:id sid :userQuestions true}})
     (def sub (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
@@ -164,7 +167,7 @@
   (def summary-step @{:text "never written" :gate gate})
   (def kept-step @{:text "kept"})
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux"
+    (def sid ((call "session.create" {:cwd work :model "faux"
                                       :script [{:text "one"} {:text "two"}]}) :id))
     # Steps that hold a channel or record what they saw go on the live script
     # (a created session's script is kept as JSON).
@@ -194,7 +197,7 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:text "two"} {:text "after"}]}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "one"} {:text "two"} {:text "after"}]}) :id))
     (prompt call rt sid "first")
     (prompt call rt sid "second")
     (def [u1 a1 u2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
@@ -221,7 +224,7 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"} {:text "two"}]}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "one"} {:text "two"}]}) :id))
     (prompt call rt sid "first")
     (def u1 (get-in (call "session.tree" {:id sid}) [:nodes 0 :id]))
     (is= {:session sid :entry u1 :label "start"} (call "session.label" {:id sid :entry u1 :label " start "}))
@@ -242,7 +245,7 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "one"}]}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "one"}]}) :id))
     (prompt call rt sid "first")
     # A running turn's prompt is in the session's messages before the turn saves it.
     (array/push (get-in rt [:sessions sid :session :messages]) {:role :user :text "still running"})
@@ -253,9 +256,9 @@
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
-    (def a ((call "session.create" {:cwd tmp :model "faux" :script [{:text "the Parser is fixed"}]}) :id))
+    (def a ((call "session.create" {:cwd work :model "faux" :script [{:text "the Parser is fixed"}]}) :id))
     (prompt call rt a "fix the parser, the PARSER")
-    (def b ((call "session.create" {:cwd tmp :model "faux" :script [{:text "done"}]}) :id))
+    (def b ((call "session.create" {:cwd work :model "faux" :script [{:text "done"}]}) :id))
     (prompt call rt b "rename a file")
     (is= {:hits @[{:id a :count 3}]} (call "sessions.search_text" {:text "parser"}))
     (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
@@ -272,7 +275,7 @@
   (def call (caller rt))
   (defer (do (os/setenv "PATH" path) (runtime/shutdown rt))
     (defn saved-file []
-      (def id ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+      (def id ((call "session.create" {:cwd work :model "faux" :script []}) :id))
       (def locator ((session/record (rt :store) id) :locator))
       (os/execute ["mkdir" "-p" (string/slice locator 0 (last (string/find-all "/" locator)))] :p)
       (spit locator "{}\n")
@@ -293,10 +296,10 @@
   (def sch (schedules/start rt))
   (def call (caller rt))
   (defer (do (schedules/stop sch) (runtime/shutdown rt))
-    (def sid ((call "session.create" {:cwd tmp :model "faux" :script [{:text "ok"}]}) :id))
+    (def sid ((call "session.create" {:cwd work :model "faux" :script [{:text "ok"}]}) :id))
     (prompt call rt sid "hello")
     (call "schedule.add" {:id sid :schedule "every 10m" :prompt "ping"})
-    (def keep ((call "session.create" {:cwd tmp :model "faux" :script []}) :id))
+    (def keep ((call "session.create" {:cwd work :model "faux" :script []}) :id))
     (is= {:session sid :deleted true :trash false} (call "session.delete" {:id sid}))
     (is= @[keep] (map |($ :id) ((call "sessions.summaries" {}) :sessions)))
     (is= nil (session/record (rt :store) sid))
@@ -308,4 +311,5 @@
     (is= nil (get-in again [:streams (string "jsonl/" sid)]))
     (log/close again)))
 
+(os/execute ["rm" "-rf" tmp] :p)
 (report)
