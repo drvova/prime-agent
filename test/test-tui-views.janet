@@ -315,6 +315,19 @@
                                             :edits {:enabled false} :compaction {:count 0}} {} 60 0)) 9))
         (context-view/ago 45999) (context-view/ago (* 1000 (+ 7200 780))) (context-view/ago (* 1000 (+ 273600 3540)))]))
 
+(deftest context-all-lists-every-sub-agent
+  (def b {:categories {:system 1 :user 0 :assistant 0 :results 0} :messages 0 :edits {:enabled false}
+          :agents (seq [i :range [0 10]] {:label (string "a" i) :depth 1 :status "done" :cost 0})})
+  (defn agent-rows [lines] (filter |(string/has-prefix? "a" $) (map string/trim (texts lines))))
+  (is= [8 "2 more · /context all lists every agent" 10]
+       [(length (agent-rows (context-view/render b {} 60 0)))
+        (string/trim ((texts (context-view/render b {} 60 0)) 17))
+        (length (agent-rows (context-view/render b {} 60 0 true)))])
+  (def a (attached))
+  (press a ;(map string/from-bytes "/context all") "enter")
+  (is= [true [:call "session.context_breakdown" {} {:screen "context"}]]
+       [((screens/top a) :every-agent) (last (app/take-effects a))]))
+
 (deftest the-bash-view-lists-tails-and-stops-jobs-and-shells
   (def a (attached))
   (press a ;(map string/from-bytes "/bash") "enter")
