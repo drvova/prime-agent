@@ -153,5 +153,24 @@
   (persistent-shells/kill home (shell :id))
   (runtime/shutdown rt))
 
+(deftest a-child-whose-session-stops-mid-turn-settles-as-failed
+  # A child's session stopped on its own while its turn runs (session.stop,
+  # the agents view): its stopped lane leaves the task running for a
+  # revival, so the parent's wait must end on the stop, not poll forever.
+  (def dir (string tmp "/e")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                       (json/encode-string [{:code `(bash "/bin/sleep 30")`} {:text "late"}])}
+                                 :script @[{:code `(rlm-spawn "wait" :name "sleeper" :background true)`} {:text "ok"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  (until "the child's turn" |(get-in rt [:sessions cid :lane :running]))
+  (runtime/stop-session rt cid)
+  (def child (get-in rt [:sessions "p1" :session :family :children cid]))
+  (until "the child to settle" |(not= :running (child :status)))
+  (is= [:failed "the child's session stopped"] [(child :status) (child :error)])
+  (runtime/shutdown rt))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

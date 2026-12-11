@@ -177,7 +177,6 @@
                    ((opts :host-handler) call payload)
                    (errorf "unknown host call %s" call)))))
   (def tool-modules (or (opts :tool-modules) default-tool-modules))
-  (def tool-modules (or (opts :tool-modules) default-tool-modules))
   (def k (worker/open-kernel {:scope scope :policy (opts :policy) :depth (opts :depth)
                               # A spare built ahead of time, when the runtime keeps them.
                               :spare (when-let [pool (opts :spares)] (spares/take pool tool-modules))

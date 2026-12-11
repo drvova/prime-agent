@@ -272,9 +272,13 @@
                 :session))
        :run (fn [s text]
               (def cid ((s :scope) :session-id))
-              (def t (lanes/submit (get-in rt [:sessions cid :lane]) "prompt" text))
+              (def lane (get-in rt [:sessions cid :lane]))
+              (def t (lanes/submit lane "prompt" text))
               (var r nil)
               (while (not (index-of (get r :status) ["done" "failed" "aborted"]))
+                # A stopped lane leaves its running task as it was, for a
+                # revival: the child's own stop ends the wait.
+                (unless (= lane (get-in rt [:sessions cid :lane])) (error "the child's session stopped"))
                 (ev/sleep 0.02)
                 (set r (log/get-key (rt :store) (string "task/" (t :id)))))
               (if (= (r :status) "done") (r :result) (error (or (r :error) (string "the child's turn was " (r :status))))))
