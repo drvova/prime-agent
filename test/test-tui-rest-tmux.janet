@@ -26,7 +26,8 @@
   (print "  skip tui-rest-in-tmux: tmux is not installed")
   (do
     (deftest a-window-reattaches-after-its-daemon-is-killed
-      (def t (launch "reconnect" [{:text "first answer"} {:code "(bash \"sleep 60\")"}] :rows 70))
+      (def t (launch "reconnect" [{:text "first answer"} {:code "(bash \"sleep 60\")"}
+                                     {:text "picked up"} {:text "answered after the restart"}] :rows 70))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "one" "Enter")
@@ -43,7 +44,11 @@
         (is (string/find "first answer" s1) (string "the chat was not re-read: " s1))
         (type-in t "!echo reattached-ok" "Enter")
         (def s2 ((t :wait-for) "✓ exit 0"))
-        (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))))
+        (is (string/find "reattached-ok" s2) (string "the command did not run: " s2))
+        # The revived session kept its faux script: a prompt is answered from what is left.
+        (type-in t "three" "Enter")
+        (def s3 ((t :wait-for) "answered after the restart"))
+        (is (string/find "answered after the restart" s3) (string "the prompt was not answered: " s3))))
 
     (deftest an-at-word-lists-the-folders-files-and-tab-takes-one
       (def t (launch "mention" [{:text "ok"}]))
