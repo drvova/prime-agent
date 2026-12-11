@@ -317,6 +317,14 @@ that closes it. Sizes are the Rust non-test lines it covers.
     (`scripts/package-janet.sh`) does not stage `models.bundled.json` yet.
   - A cancel key for the device flows in the TUI (the flows honour the
     UI's `cancelled?`; the CLI login ends on interrupt).
+  - A replayed assistant message's item id past 64 characters is shortened
+    with a SHA-256 prefix, not pa-ai's `short_hash` (ported as
+    `providers/mistral` `short-hash`); only its determinism is relied on.
+- Review (`port/r9-ai-review`): the claimed but untested behaviours got
+  tests: a prime-inference sign-in forces the catalog refresh the hour
+  would skip (`test-prime-inference`), and Bedrock's credentials come from
+  the keys, else the profile's section of the shared credentials file, with
+  the profile's region (`test-provider-bedrock`).
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
