@@ -221,6 +221,21 @@
   (def pid (scan-number (first (log-lines log))))
   (is (not (os/stat (string "/proc/" pid "/status"))) "the mute server was killed"))
 
+(deftest the-background-listing-starts-every-server-at-once-within-its-startup-timeout
+  # Two servers that never answer: both start before either's startup
+  # timeout ends (one after the other, the second would start 6 s later),
+  # and each listing fails on its own timeout.
+  (def logs (map (fn [_] (string (fresh-dir) "/log")) [1 2]))
+  (def m (mcp/manager (scope) {:one (merge (stdio (logs 0) "mute") {:startupTimeoutMs 6000})
+                               :two (merge (stdio (logs 1) "mute") {:startupTimeoutMs 6000})}))
+  (def settled (ev/chan 1))
+  (ev/go (fn [] (ev/give settled (mcp/settle m))) nil (ev/chan 1))
+  (defer (mcp/close m)
+    (wait-for 5 (fn [] (all |(not (empty? (log-lines $))) logs)))
+    (is= @[["one" true] ["two" true]]
+         (map |[($ :server) (truthy? (string/find (string "MCP server '" ($ :server) "' did not finish starting within 6000 ms") ($ :error)))]
+              (ev/take settled)))))
+
 (defn running?
   "Whether process `pid` runs (a zombie waiting to be reaped has ended)."
   [pid]
