@@ -249,7 +249,13 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - The Rust detector's linear-work test (`test/test-loop-guard.janet`: a
     4x stream costs under 8x the CPU time at both levels). The session side
     of the loop guard was already done in `port/w3-compaction`.
+  Review (`port/r8-ai-review`): compaction summaries, branch summaries
+  and refinement passes are admitted as `:helper` requests, as pa-core
+  sends them (they went as foreground); the unused `try-acquire` and
+  `pacing` view were dropped.
 - Remains:
+  - Admission: the `/usage` page's pacing rows (pa-ai `pacing()`, the
+    controller's learned view per key) are not shown.
   - Providers: the Codex websocket transport (`previous_response_id`
     continuation), the Gemini context cache, Bedrock (SigV4 or the bearer
     token, and the AWS event-stream framing), the Responses compaction
