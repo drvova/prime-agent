@@ -27,23 +27,32 @@
 (defn parse-daemon-command
   ```The options every agent command shares: --json and --help/-h (which makes
   the command do nothing, as the Rust release's fallthrough does); `--`
-  ends option scanning and is kept as an operand for `send` and `cron`.
-  Returns {:json :positionals :help}.```
+  ends option scanning and is kept as an operand for `send` and `cron`;
+  --socket or --daemon-socket <path> names the daemon's endpoint (as
+  given: the command routing resolves a global --daemon-socket).
+  Returns {:json :positionals :help :socket}.```
   [command args]
   (def positionals @[])
   (var json false)
   (var passthrough false)
   (var help false)
-  (each arg args
+  (var socket nil)
+  (var i 0)
+  (while (< i (length args))
+    (def arg (args i))
+    (++ i)
     (cond
       help nil
       passthrough (array/push positionals arg)
+      (index-of arg ["--socket" "--daemon-socket"])
+      (do (when (>= i (length args)) (errorf "%s requires a value" arg))
+        (set socket (args i)) (++ i))
       (= arg "--") (do (when (index-of command ["cron" "send"]) (array/push positionals arg))
                      (set passthrough true))
       (index-of arg ["--help" "-h"]) (set help true)
       (= arg "--json") (set json true)
       (array/push positionals arg)))
-  {:json json :positionals positionals :help help})
+  {:json json :positionals positionals :help help :socket socket})
 
 (defn parse-send-args
   ```The send command's arguments: {:target :message :from :delivery}. Raises with the
@@ -270,12 +279,14 @@
 
 (defn run
   ```Run agent command `command` ("list" "sessions" "kill" "rename" "send"
-  "cron") with `args` against the daemon of agent dir `dir`. Returns the exit
-  code; errors are reported as the Rust release reports them.```
-  [command args dir]
-  (def parsed (parse-daemon-command command args))
+  "cron") with `args` against the daemon of agent dir `dir` (at `endpoint`,
+  daemon/endpoint-files; a --socket in `args` names another). Returns the
+  exit code; errors are reported as the Rust release reports them.```
+  [command args dir &opt endpoint]
+  (def [parsed-ok parsed] (protect (parse-daemon-command command args)))
+  (unless parsed-ok (break (report/fail parsed)))
   (when (parsed :help) (break 0))
-  (def c (try (daemon/connect dir)
+  (def c (try (daemon/connect dir (or (parsed :socket) endpoint))
            ([err] (break (report/fail (string "Failed to connect to the Prime Agent daemon: " err))))))
   (def pos (parsed :positionals))
   (def json (parsed :json))

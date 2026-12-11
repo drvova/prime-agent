@@ -51,7 +51,15 @@
                             (truthy? (os/stat (string dir "/daemon.port")))])
     (def c (daemon/connect dir endpoint))
     (is= "prime-agent" (get-in c [:welcome :daemon]))
-    ((c :close)))
+    ((c :close))
+    # Every daemon command reaches it there: the global flag, or its own --socket.
+    (def none "{\n  \"sessions\": []\n}\n")
+    (is= [0 none 0 none (string endpoint ".port") false]
+         (let [l (run-cli ["--daemon-socket" endpoint "list" "--json"] dir)
+               s (run-cli ["sessions" "--json" "--socket" endpoint] dir)
+               st (json/decode ((run-cli ["status" "--json" "--daemon-socket" endpoint] dir) :out))]
+           [(l :code) (l :out) (s :code) (s :out) (get-in st [0 :socketPath]) (get-in st [0 :isDefault])]))
+    (is= 1 ((run-cli ["list"] dir) :code)))
   (is= [nil nil] [(os/stat (string endpoint ".port")) (os/stat (string endpoint ".token"))]))
 
 (deftest a-local-client-serves-the-daemon-methods-in-process
