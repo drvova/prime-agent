@@ -150,18 +150,20 @@
   ```Move an open session's leaf to the entry `target-id` by the navigation
   rules; its conversation becomes that branch. With :summarize the branch it
   leaves (back to the common ancestor) is summarized on the session's model
-  (`custom` adds a focus) into a `branch_summary` entry under the new leaf,
+  (`custom` adds a focus, or replaces the summary's instructions with
+  `replace`) into a `branch_summary` entry under the new leaf,
   which becomes the leaf; the call is billed to the session. Returns {:leaf
   :text}, the text handed back to the editor, and :summary when one was
   written.```
-  [store s target-id &named summarize custom]
+  [store s target-id &named summarize custom replace]
   (def rows (transcript-rows store (s :id)))
   (def target (or (find |(= ($ :id) target-id) rows) (errorf "Entry %s not found" target-id)))
   (def point (navigation/navigation-point target))
   (def entries (if summarize (branch-summary/collect rows (s :leaf) target-id) []))
   (if (empty? entries)
     (do (take-up-branch s rows (point :leaf)) point)
-    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :script (s :script))
+    (let [r (branch-summary/generate (agent/session-target s) entries :custom custom :replace replace
+                                       :script (s :script))
           model (models/find-model (s :model-id))
           usage (get r :usage {})
           spend (models/cost model usage)

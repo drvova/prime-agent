@@ -184,6 +184,14 @@
   (click 4 (+ 2 ((a :regions) :over-top)))
   (is= [@["two"] nil] [picked (screens/top a)]))
 
+(deftest esc-aborts-a-moves-summary
+  (def a (app/make {:cwd "/" :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :messages []})
+  (app/take-effects a)
+  (put a :summarizing true)
+  (app/key a "escape")
+  (is= @[[:call "session.abort_branch_summary" {} :silent]] (app/take-effects a)))
+
 (deftest a-rewind-is-counted-by-choice-and-by-what-its-files-did
   (def a @{})
   (tree-selector/count-rewind a {:restoreFiles true} {:restored 2 :removed ["x"] :conflicts []})

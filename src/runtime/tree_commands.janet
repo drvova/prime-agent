@@ -10,14 +10,21 @@
 #     the entry's one-line summary (at most `summary-chars` characters), and
 #     :label the newest label a `label` entry gave it, :labelTime its time.
 #   session.navigate_tree {id targetId summarize customInstructions
-#     restoreFiles filesOnly}  the open session's leaf moves onto the entry (a
-#     user or custom message is re-entered: the leaf goes to its parent and
-#     its text comes back as :editorText). A running turn is aborted first
-#     and the lane resumed after the move. With summarize the branch it
-#     leaves is summarized on the session's model (customInstructions adds a
-#     focus) into a branch_summary entry, the new leaf (:summaryEntry; see
-#     src/branch_summary.janet). Answers {:cancelled false :editorText
-#     :summaryEntry}; the target being the leaf already, {:cancelled false}.
+#     replaceInstructions label restoreFiles filesOnly}  the open session's
+#     leaf moves onto the entry (a user or custom message is re-entered: the
+#     leaf goes to its parent and its text comes back as :editorText). A
+#     running turn is aborted first and the lane resumed after the move.
+#     With summarize the branch it leaves is summarized on the session's
+#     model (customInstructions adds a focus, or with replaceInstructions
+#     stands in for the summary's own instructions) into a branch_summary
+#     entry, the new leaf (:summaryEntry; see src/branch_summary.janet),
+#     which `label` labels; without a summary `label` labels the target.
+#     Answers {:cancelled false :editorText :summaryEntry}; the target being
+#     the leaf already, {:cancelled false}; a summary aborted
+#     (session.abort_branch_summary) before it was written, {:cancelled true
+#     :aborted true}, the session left where it was.
+#   session.abort_branch_summary {id}  aborts the summary a navigation of
+#     the session runs, if one does.
 #     With restoreFiles the workspace goes back to the target's checkpoint
 #     (src/checkpoints.janet `rewind`): :files is {:restored n :removed
 #     [...] :conflicts [...]}, the conflicts the paths changed outside the
@@ -99,6 +106,32 @@
       (put labels (r :targetId) (let [l (r :label)] (when (and (string? l) (not (empty? l))) [l (r :timestamp)])))))
   {:leaf leaf :nodes (map |(node $ labels) (filter transcript/entry? rows))})
 
+(defn label
+  ```session.label (see above): a `label` entry under session `id`'s leaf
+  naming entry `target` (an empty or nil `text` removes its label); an open
+  session's leaf moves to it.```
+  [rt id target text]
+  (def s (get-in rt [:sessions id :session]))
+  (when s (session/save-new-messages (rt :store) s))
+  (unless (session/record (rt :store) id) (errorf "no saved session %s" id))
+  (def rows (session/transcript-rows (rt :store) id))
+  (def taken (if s (s :entry-ids) (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true)))
+  (unless (taken target) (errorf "the session has no entry %s" target))
+  (def text (when (and (string? text) (not (empty? (string/trim text)))) (string/trim text)))
+  (def entry (transcript/new-entry-id taken))
+  (session/append-line (rt :store) id
+                       (transcript/line {:type "label" :id entry :parentId (if s (s :leaf) (transcript/leaf rows))
+                                         :timestamp (transcript/iso-time (transcript/now-ms)) :targetId target :label text}))
+  (put taken entry true)
+  (when s (put s :leaf entry))
+  {:session id :entry target :label text})
+
+(defn- summaries
+  "The runtime's running branch summaries: session id -> {:fiber :aborted}."
+  [rt]
+  (or (rt :branch-summaries) (put rt :branch-summaries @{}))
+  (rt :branch-summaries))
+
 (defn navigate
   "session.navigate_tree (see above)."
   [rt id target p]
@@ -112,15 +145,29 @@
     (session/save-new-messages (rt :store) s)
     (def r (if (or files-only (= target (s :leaf)))
              {:cancelled false}
-             (let [point (session/navigate (rt :store) s target :summarize (p :summarize)
-                                           :custom (p :customInstructions))]
-               {:cancelled false :editorText (point :text)
-                :summaryEntry (when (point :summary) (point :leaf))})))
+             # The move runs on a fiber of its own: an abort cancels it while
+             # its summary is asked for, before anything is written.
+             (let [done (ev/chan 1)
+                   run @{:aborted false}
+                   _ (put run :fiber (ev/go (fn [] (session/navigate (rt :store) s target :summarize (p :summarize)
+                                                                     :custom (p :customInstructions)
+                                                                     :replace (p :replaceInstructions)))
+                                            nil done))
+                   _ (put (summaries rt) id run)
+                   [status f] (ev/take done)]
+               (put (summaries rt) id nil)
+               (cond
+                 (and (run :aborted) (= status :error)) {:cancelled true :aborted true}
+                 (= status :error) (propagate (fiber/last-value f) f)
+                 (let [point (fiber/last-value f)
+                       entry (when (point :summary) (point :leaf))]
+                   (when-let [text (p :label)] (label rt id (or entry target) text))
+                   {:cancelled false :editorText (point :text) :summaryEntry entry})))))
     # The files go back once the conversation moved: to the workspace as the
     # target's turn found it (a re-entered prompt) or settled it, else as the
     # nearest recorded entry before it.
     (def files
-      (when (p :restoreFiles)
+      (when (and (p :restoreFiles) (not (r :aborted)))
         (if-let [dir (s :checkpoints)]
           (try
             (let [rows (session/transcript-rows (rt :store) id)
@@ -151,26 +198,6 @@
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
-(defn label
-  ```session.label (see above): a `label` entry under session `id`'s leaf
-  naming entry `target` (an empty or nil `text` removes its label); an open
-  session's leaf moves to it.```
-  [rt id target text]
-  (def s (get-in rt [:sessions id :session]))
-  (when s (session/save-new-messages (rt :store) s))
-  (unless (session/record (rt :store) id) (errorf "no saved session %s" id))
-  (def rows (session/transcript-rows (rt :store) id))
-  (def taken (if s (s :entry-ids) (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true)))
-  (unless (taken target) (errorf "the session has no entry %s" target))
-  (def text (when (and (string? text) (not (empty? (string/trim text)))) (string/trim text)))
-  (def entry (transcript/new-entry-id taken))
-  (session/append-line (rt :store) id
-                       (transcript/line {:type "label" :id entry :parentId (if s (s :leaf) (transcript/leaf rows))
-                                         :timestamp (transcript/iso-time (transcript/now-ms)) :targetId target :label text}))
-  (put taken entry true)
-  (when s (put s :leaf entry))
-  {:session id :entry target :label text})
-
 (def methods
   "The tree methods."
   @{"session.tree"
@@ -185,6 +212,13 @@
     "session.navigate_tree" (fn [rt conn p] (navigate rt (need p :id) (need p :targetId) p))
     "session.fork_entry" (fn [rt conn p] (fork-entry rt (need p :id) (need p :entryId) (p :position)))
     "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
+    "session.abort_branch_summary"
+    (fn [rt conn p]
+      (when-let [run (get (summaries rt) (need p :id))
+                 _ (not= :dead (fiber/status (run :fiber)))]
+        (put run :aborted true)
+        (ev/cancel (run :fiber) "branch summary aborted"))
+      nil)
     "session.fork_messages"
     (fn [rt conn p]
       (def id (need p :id))

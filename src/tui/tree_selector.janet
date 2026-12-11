@@ -398,10 +398,18 @@
                                                  :feature_tree_rewind_conversation_only_count))
                     (when (params :summarize)
                       (screens/count-use app :feature_tree_summary_count)
-                      (screens/notice app "Summarizing the branch…" :dim))
+                      (put app :summarizing true)
+                      (screens/notice app (string "Summarizing the branch… (" (or (kb/hint (app :keymap) "app.input.clear") "Esc")
+                                                  " cancels)") :dim))
                     (screens/call app "session.navigate_tree" (merge {:targetId id} params)
                                   (fn [app ok r]
-                                    (if ok
+                                    (put app :summarizing nil)
+                                    (cond
+                                      # The summary was cancelled: the selector opens again.
+                                      (and ok (r :aborted))
+                                      (do (screens/notice app "Branch summarization cancelled" :dim)
+                                        (screens/open app "tree"))
+                                      ok
                                       (do (screens/count-use app :feature_tree_completed_count)
                                         (count-rewind app params (r :files))
                                         # The files' outcome is told in the chat the switch reads again.

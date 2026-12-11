@@ -29,10 +29,10 @@
 
 (defn request-text
   ```The summarizer's request for `entries`: the conversation, then the
-  instructions (`custom` added as an additional focus); nil when the
-  entries hold no message to summarize. A cell's result stays with the call
-  that made it, so results are left out.```
-  [entries custom]
+  instructions (`custom` added as an additional focus, or in their place
+  with `replace`); nil when the entries hold no message to summarize. A
+  cell's result stays with the call that made it, so results are left out.```
+  [entries custom &opt replace]
   (def parts
     (keep (fn [r]
             (when-let [m (transcript/row-message r)]
@@ -46,14 +46,17 @@
           entries))
   (unless (empty? parts)
     (string "<conversation>\n" (string/join parts "\n\n") "\n</conversation>\n\n"
-            prompt (if (and custom (not (empty? custom))) (string "\n\nAdditional focus: " custom) ""))))
+            (cond (and replace custom) custom
+                  (and custom (not (empty? custom))) (string prompt "\n\nAdditional focus: " custom)
+                  prompt))))
 
 (defn generate
-  ```Summarize `entries` on `target` (`script` drives the faux model).
+  ```Summarize `entries` on `target` (`script` drives the faux model;
+  `custom` and `replace` as `request-text` reads them).
   Returns {:summary :usage}; an empty branch's summary says there was
   nothing to summarize.```
-  [target entries &named custom script]
-  (if-let [text (request-text entries custom)]
+  [target entries &named custom replace script]
+  (if-let [text (request-text entries custom replace)]
     (let [turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096
                                               :messages [{:role :user :text text}] :script script})]
       {:summary (string preamble (get-in turn [:message :text] "")) :usage (turn :usage)})

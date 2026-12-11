@@ -156,6 +156,39 @@
     (throws (call "session.navigate_tree" {:id sid :targetId a1 :summarize true}) "faux script is exhausted")
     (is= false ((runtime/queue-view rt sid) :parked))))
 
+(deftest a-summary-can-be-aborted-and-a-move-labels-its-summary-or-its-target
+  (def dir (fresh-dir "summary-abort"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (def gate (ev/chan 1))
+  (def summary-step @{:text "never written" :gate gate})
+  (def kept-step @{:text "kept"})
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd tmp :model "faux"
+                                      :script [{:text "one"} {:text "two"}]}) :id))
+    # Steps that hold a channel or record what they saw go on the live script
+    # (a created session's script is kept as JSON).
+    (array/push (get-in rt [:sessions sid :session :script]) summary-step kept-step)
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (def [u1 a1 u2 a2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    # The summary waits on its gate; the abort ends the move with nothing written.
+    (def moved (ev/chan 1))
+    (ev/go (fn [] (ev/give moved (call "session.navigate_tree" {:id sid :targetId a1 :summarize true}))))
+    (while (nil? (summary-step :seen)) (ev/sleep 0.01))
+    (is= nil (call "session.abort_branch_summary" {:id sid}))
+    (is= {:cancelled true :aborted true} (ev/take moved))
+    (is= a2 ((call "session.tree" {:id sid}) :leaf))
+    # Replaced instructions stand alone; the label goes on the summary.
+    (def r (call "session.navigate_tree" {:id sid :targetId a1 :summarize true :customInstructions "only the files"
+                                          :replaceInstructions true :label "explored"}))
+    (def nodes ((call "session.tree" {:id sid}) :nodes))
+    (is= "explored" ((find |(= ($ :id) (r :summaryEntry)) nodes) :label))
+    (is (string/has-suffix? "</conversation>\n\nonly the files" ((first (kept-step :seen)) :text)))
+    # Without a summary the label goes on the target.
+    (call "session.navigate_tree" {:id sid :targetId u1 :label "start"})
+    (is= "start" ((find |(= ($ :id) u1) ((call "session.tree" {:id sid}) :nodes)) :label))))
+
 (deftest a-fork-at-an-entry-replaces-the-session-under-its-id
   (def dir (fresh-dir "fork-entry"))
   (def rt (runtime/make-runtime dir))

@@ -466,7 +466,11 @@
                               (app :was-armed) (effect app :quit "ctrl_c_twice")
                               (put app :exit-armed true))
                           true)
-            "app.input.clear" (do (if (app :running) (effect app :abort) (editor/clear ed)) true)
+            # Esc while a tree move summarizes the branch it leaves aborts the summary.
+            "app.input.clear" (do (cond (app :summarizing) (effect app :call "session.abort_branch_summary" {} :silent)
+                                        (app :running) (effect app :abort)
+                                        (editor/clear ed))
+                                true)
             "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
             "app.editor.external" (do (effect app :external-editor) true)
             "app.suspend" (do (effect app :suspend) true)
