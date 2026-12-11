@@ -31,7 +31,11 @@
   daemon/endpoint-files), else the default.```
   [dir &opt endpoint]
   (def port-file (first (daemon/endpoint-files dir endpoint)))
-  (def owner (lease/live-owner dir (string dir "/daemon")))
+  # The agent dir's daemon lease names the daemon at the default endpoint, or
+  # at a named one only where that endpoint has its files: else a running
+  # daemon of the dir would be reported (and force-killed) for a path it
+  # never served.
+  (def owner (when (or (nil? endpoint) (os/stat port-file)) (lease/live-owner dir (string dir "/daemon"))))
   # A daemon that does not answer its hello within 2 s (wedged, stopped) is unreachable.
   (def c (when (os/stat port-file) (try (ev/with-deadline 2 (daemon/connect dir endpoint)) ([_] nil))))
   (def version (when c (get-in c [:welcome :version])))

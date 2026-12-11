@@ -1431,6 +1431,23 @@ mentions attach no images; no selection inside screens; the `/usage`
 request pacing rows; the agents view's `?` search reads stored
 transcripts only (an open session's unsaved prompt is not searched).
 
+Review (branch `port/r8-ui-review`): the PNG decoder was checked against
+52 generated images (every colour type and depth, both interlace modes,
+tRNS, random filters, split IDAT) and 3000 corrupted ones (each an error,
+none slow); a clipboard program killed at its 5 s deadline raised "cannot
+wait twice on a process" (ending the TUI), now its wait runs on a fiber of
+its own (`clipboard/pipe-to` `:timeout`, regression in
+`test-tui-chrome`); `test-picker-commands` ran its sessions in the test's
+whole temporary tree, so their workspace checkpoints copied the other
+tests' agent dirs (1-2 GB a run, never removed: the disk filled), and the
+TUI chrome and rest tests left their trees; `status`, `doctor` and
+`shutdown --force` with a `--daemon-socket` that has no files reported
+(and force-killed) the agent dir's daemon by its lease, though it served
+another endpoint (regression in `test-cli-commands`). Remains: the
+single-use private helpers `autocomplete` `ancestor-sets` and
+`usage_view` `detail-spend-rows`; `tui inline images rendered` counts a
+half-block image once per width it was decoded at.
+
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
   send, schedule, mcp, package, config, login flows, export/import, prompt,

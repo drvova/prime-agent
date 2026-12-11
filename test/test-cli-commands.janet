@@ -636,6 +636,9 @@
   (defer (os/proc-close holder)
     (wait-for |(os/stat ready) "the lease holder")
     (def pid (holder :pid))
+    # An endpoint with no files of its own is no trace of the dir's daemon: it is left running.
+    (is= {:code 0 :out "No background services found.\n" :err ""}
+         (run-cli ["shutdown" "--force" "--daemon-socket" (string dir "/elsewhere")] dir))
     (is= {:code 0 :out (string "stopped " dir "/daemon.port: killed unreachable background service (pid " pid ")\n") :err ""}
          (run-cli ["shutdown" "--force"] dir))
     (os/proc-wait holder)
