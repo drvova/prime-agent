@@ -85,6 +85,32 @@
         (map |(get-in req [:headers $]) ["Authorization" "Content-Type" "X-Trace-Id" "X-Cwd" "X-Git-Repo" "X-Git-Commit" "X-Parent-Session"])
         (req :body)]))
 
+(deftest one-upload-of-a-session-runs-at-a-time
+  # pa-core continuous.rs delivery_lease: a competing delivery never sends
+  # twice; the delivery fiber's does not wait, a sweep's reads the new cursor.
+  (def [dir st] (agent-dir true))
+  (session/create st :cwd dir :id "s1")
+  (add-row st "s1" {:type "message" :id "m1" :parentId nil :message {:role "user" :content "hi"}})
+  (def requested (ev/chan 1))
+  (def release (ev/chan 1))
+  (var sent 0)
+  (defn put-fn [url headers body timeout]
+    (++ sent)
+    (ev/give requested true)
+    (ev/take release)
+    {:status 200 :headers {} :body "{}"})
+  (defn up [& opts]
+    (traces/upload st "s1" :scope (scope-in dir) :auth-path (auth/auth-path dir) :agent-dir dir :http-put put-fn ;opts))
+  (def results (ev/chan 2))
+  (ev/go (fn [] (ev/give results [:first (up)])))
+  (ev/take requested)
+  (ev/go (fn [] (ev/give results [:waiter (up)])))
+  (def busy (up :no-wait true))
+  (ev/give release true)
+  (def got (ev/with-deadline 10 (from-pairs [(ev/take results) (ev/take results)])))
+  (is= [{:status :busy} :uploaded {:status :unchanged} 1]
+       [busy (get-in got [:first :status]) (got :waiter) sent]))
+
 (deftest a-503-waits-as-told-and-a-final-failure-reports-its-message
   (def [dir st] (agent-dir true))
   (session/create st :cwd dir :id "s1")

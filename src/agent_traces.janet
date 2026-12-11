@@ -257,74 +257,94 @@
   holds the credentials and base URL), :auth-path, :require-enabled (the
   consent and the cursor apply: an automatic upload; default true),
   :agent-dir, :http-put (the HTTP seam), :sleep (fn [ms], the retry waits),
-  :gate (a `make-gate` each request waits on).
+  :gate (a `make-gate` each request waits on), :no-wait (return :busy
+  rather than wait while another upload of the session runs).
   Returns {:status s ...}: :uploaded {:session-id :trace-id :bytes-stored
-  :key}, :disabled, :unchanged, :missing-credentials, :no-session,
+  :key}, :disabled, :unchanged, :busy, :missing-credentials, :no-session,
   :empty-session, :invalid-session, :too-large {:size}, or :failed
-  {:status-code :message :retry-after-ms}.```
-  [store id &named scope auth-path require-enabled agent-dir http-put sleep gate]
-  (def require-enabled (if (nil? require-enabled) true require-enabled))
-  (def put-fn (or http-put default-put))
-  # Under a rate gate (an upload-all sweep's) every request waits its turn and reports how it went.
-  (defn send [url headers body timeout]
-    (if gate
-      (do (gate-acquire gate)
-        (def [ok r] (protect (put-fn url headers body timeout)))
-        (gate-finish gate (when ok (r :status)))
-        (if ok r (error r)))
-      (put-fn url headers body timeout)))
-  (def sleep (or sleep |(ev/sleep (/ $ 1000))))
-  (def lines (log/read-stream store (string "jsonl/" id)))
-  (def sig (signature lines))
-  (def header (header-of store id))
-  (defn consent [] (or (not require-enabled) (enabled? agent-dir (scope :cwd))))
-  (cond
-    (and require-enabled (not (enabled? agent-dir (scope :cwd)))) {:status :disabled}
-    (empty? lines) {:status :no-session}
-    (> (sig :bytes) max-trace-bytes) {:status :too-large :size (sig :bytes)}
-    (empty? (string/trim (string/join lines))) {:status :empty-session}
-    (and require-enabled (deep= sig (log/get-key store (outbox-key id)))) {:status :unchanged}
-    (nil? header) {:status :invalid-session :message "Session file is missing a valid session header"}
-    (let [cred (credential scope auth-path)]
-      (if (nil? cred)
-        {:status :missing-credentials}
-        (let [body (string/join lines)
-              [trace parent] (trace-context store id header)
-              [repo commit] (git-context (transcript/rows lines) header)
-              headers (merge {"Authorization" (string "Bearer " (cred :key))
-                              "Content-Type" "application/x-ndjson" "Accept" "application/json"
-                              "X-Trace-Id" trace "X-Cwd" (header :cwd) "X-Agent-Version" "janet"}
-                             (if parent {"X-Parent-Session" parent} {})
-                             (if repo {"X-Git-Repo" repo} {})
-                             (if commit {"X-Git-Commit" commit} {}))
-              url (string (base-url scope) "/api/v1/agent-traces/sessions/" (encode-uri-component (header :id)))]
-          # Retriable statuses and transport failures back off; a 503 honors Retry-After.
-          (var attempt 0)
-          (var outcome nil)
-          (while (nil? outcome)
-            (def [ok r] (if (consent) (protect (send url headers body request-timeout)) [true :withdrawn]))
-            (cond
-              (= r :withdrawn) (set outcome {:status :disabled})
-              (and ok (not (index-of (r :status) retriable-statuses))) (set outcome r)
-              (>= attempt max-retries) (set outcome (if ok r {:failed (string r)}))
-              (do
-                (sleep (or (when (and ok (= 503 (r :status)))
-                             (retry-after-ms (get-in r [:headers "retry-after"]) rate-limit-window-ms))
-                           (retry-delay attempt)))
-                (++ attempt))))
-          (cond
-            (outcome :failed) {:status :failed :message (outcome :failed)}
-            (= (outcome :status) :disabled) outcome
-            (not (<= 200 (outcome :status) 299))
-            {:status :failed :status-code (outcome :status)
-             :message (response-message (outcome :status) (outcome :body))
-             :retry-after-ms (retry-after-ms (get-in outcome [:headers "retry-after"]) (dec (math/pow 2 31)))}
-            (let [[ok data] (protect (json/decode (or (outcome :body) "")))
-                  data (if (and ok (dictionary? data)) data {})]
-              (log/put-key store (outbox-key id) sig)
-              {:status :uploaded :session-id (or (data :session_id) (header :id))
-               :trace-id (or (data :trace_id) trace)
-               :bytes-stored (or (data :bytes_stored) (sig :bytes)) :key (data :key)})))))))
+  {:status-code :message :retry-after-ms}.
+
+  One upload of a session runs at a time (pa-core's delivery lease and
+  outbox mutation lock: the daemon is the one writer, so the lease is the
+  store's `:trace-leases`, the waiters' channels by session id). A waiter
+  reads the cursor its predecessor wrote, so an automatic upload of an
+  unchanged transcript is not sent twice.```
+  [store id &named scope auth-path require-enabled agent-dir http-put sleep gate no-wait]
+  (unless (store :trace-leases) (put store :trace-leases @{}))
+  (def leases (store :trace-leases))
+  (while (and (leases id) (not no-wait))
+    (def ch (ev/chan 1))
+    (array/push (leases id) ch)
+    (ev/take ch))
+  (if (leases id)
+    {:status :busy}
+    (do
+      (put leases id @[])
+      (defer (let [waiters (leases id)]
+               (put leases id nil)
+               (each ch waiters (ev/give ch true)))
+        (def require-enabled (if (nil? require-enabled) true require-enabled))
+        (def put-fn (or http-put default-put))
+        # Under a rate gate (an upload-all sweep's) every request waits its turn and reports how it went.
+        (defn send [url headers body timeout]
+          (if gate
+            (do (gate-acquire gate)
+              (def [ok r] (protect (put-fn url headers body timeout)))
+              (gate-finish gate (when ok (r :status)))
+              (if ok r (error r)))
+            (put-fn url headers body timeout)))
+        (def sleep (or sleep |(ev/sleep (/ $ 1000))))
+        (def lines (log/read-stream store (string "jsonl/" id)))
+        (def sig (signature lines))
+        (def header (header-of store id))
+        (defn consent [] (or (not require-enabled) (enabled? agent-dir (scope :cwd))))
+        (cond
+          (and require-enabled (not (enabled? agent-dir (scope :cwd)))) {:status :disabled}
+          (empty? lines) {:status :no-session}
+          (> (sig :bytes) max-trace-bytes) {:status :too-large :size (sig :bytes)}
+          (empty? (string/trim (string/join lines))) {:status :empty-session}
+          (and require-enabled (deep= sig (log/get-key store (outbox-key id)))) {:status :unchanged}
+          (nil? header) {:status :invalid-session :message "Session file is missing a valid session header"}
+          (let [cred (credential scope auth-path)]
+            (if (nil? cred)
+              {:status :missing-credentials}
+              (let [body (string/join lines)
+                    [trace parent] (trace-context store id header)
+                    [repo commit] (git-context (transcript/rows lines) header)
+                    headers (merge {"Authorization" (string "Bearer " (cred :key))
+                                    "Content-Type" "application/x-ndjson" "Accept" "application/json"
+                                    "X-Trace-Id" trace "X-Cwd" (header :cwd) "X-Agent-Version" "janet"}
+                                   (if parent {"X-Parent-Session" parent} {})
+                                   (if repo {"X-Git-Repo" repo} {})
+                                   (if commit {"X-Git-Commit" commit} {}))
+                    url (string (base-url scope) "/api/v1/agent-traces/sessions/" (encode-uri-component (header :id)))]
+                # Retriable statuses and transport failures back off; a 503 honors Retry-After.
+                (var attempt 0)
+                (var outcome nil)
+                (while (nil? outcome)
+                  (def [ok r] (if (consent) (protect (send url headers body request-timeout)) [true :withdrawn]))
+                  (cond
+                    (= r :withdrawn) (set outcome {:status :disabled})
+                    (and ok (not (index-of (r :status) retriable-statuses))) (set outcome r)
+                    (>= attempt max-retries) (set outcome (if ok r {:failed (string r)}))
+                    (do
+                      (sleep (or (when (and ok (= 503 (r :status)))
+                                   (retry-after-ms (get-in r [:headers "retry-after"]) rate-limit-window-ms))
+                                 (retry-delay attempt)))
+                      (++ attempt))))
+                (cond
+                  (outcome :failed) {:status :failed :message (outcome :failed)}
+                  (= (outcome :status) :disabled) outcome
+                  (not (<= 200 (outcome :status) 299))
+                  {:status :failed :status-code (outcome :status)
+                   :message (response-message (outcome :status) (outcome :body))
+                   :retry-after-ms (retry-after-ms (get-in outcome [:headers "retry-after"]) (dec (math/pow 2 31)))}
+                  (let [[ok data] (protect (json/decode (or (outcome :body) "")))
+                        data (if (and ok (dictionary? data)) data {})]
+                    (log/put-key store (outbox-key id) sig)
+                    {:status :uploaded :session-id (or (data :session_id) (header :id))
+                     :trace-id (or (data :trace_id) trace)
+                     :bytes-stored (or (data :bytes_stored) (sig :bytes)) :key (data :key)}))))))))))
 
 (defn log-line
   "The trace log's line for an upload's result, or nil for one it does not record."
@@ -386,13 +406,15 @@
         (put-in d [:last-start id] now)
         (def scope (entry :scope))
         (def [ok r] (protect (upload store id :scope scope :auth-path (auth/auth-path agent-dir)
-                                     :agent-dir agent-dir :http-put (d :http-put) :sleep (d :sleep))))
+                                     :agent-dir agent-dir :http-put (d :http-put) :sleep (d :sleep) :no-wait true)))
         (def result (if ok r {:status :failed :message (string r)}))
-        (put-in d [:results id] result)
+        (unless (= (result :status) :busy) (put-in d [:results id] result))
         (when-let [line (log-line result id)] (append-log agent-dir line))
-        # A transient failure (no status, 429 or a retriable status) is tried again.
-        (when (and (= (result :status) :failed)
-                   (or (nil? (result :status-code)) (index-of (result :status-code) [429 ;retriable-statuses])))
+        # A transient failure (no status, 429 or a retriable status) is tried again, and so is
+        # a session another upload holds (the fiber never waits behind it).
+        (when (or (= (result :status) :busy)
+                  (and (= (result :status) :failed)
+                       (or (nil? (result :status-code)) (index-of (result :status-code) [429 ;retriable-statuses]))))
           (when-let [ms (result :retry-after-ms)] (put-in d [:not-before id] (+ (now-ms) ms)))
           (unless ((d :pending) id)
             (put (d :pending) id {:scope scope :due (deadline d id (now-ms))})))))))
