@@ -15,6 +15,7 @@
 (import ../cron/jobs :as cron-jobs)
 (import ./runtime :as runtime)
 (import ./agent_controls :as agent-controls)
+(import ../transcript :as transcript)
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
@@ -52,9 +53,39 @@
 
 (def- deliveries {"steer" "steer" "follow_up" "follow-up"})
 
+(def content-search-max-bytes
+  "A transcript past this size is skipped by the content search, so one huge transcript cannot hold it."
+  (* 32 1024 1024))
+
+(defn content-hits
+  ```How often `needle` (case ignored) occurs in the user and assistant text
+  of each of the saved sessions `ids` (pa-tui `agents_view/content_search.rs`):
+  [{:id :count}], a session without one left out. A line that cannot hold
+  the needle is never decoded.```
+  [store ids needle]
+  (def needle (string/ascii-lower needle))
+  (def hits @[])
+  (unless (empty? needle)
+    (each id ids
+      (def lines (try (session/lines store id) ([_] [])))
+      (when (<= (sum (map length lines)) content-search-max-bytes)
+        (var n 0)
+        (each line lines
+          (when (string/find needle (string/ascii-lower line))
+            (def row (transcript/parse-row line))
+            (def m (get row :message))
+            (when (and (= "message" (get row :type)) (dictionary? m) (index-of (m :role) ["user" "assistant"]))
+              (+= n (length (string/find-all needle (string/ascii-lower (transcript/content-text (m :content) "\n"))))))))
+        (when (pos? n) (array/push hits {:id id :count n})))))
+  hits)
+
 (def methods
   "The agent commands' methods: name -> (fn [rt conn params] result)."
-  @{"sessions.summaries"
+  @{"sessions.search_text"
+    # The agents view's `?` search: {:hits [{:id :count}]} over `ids` (every saved session when none).
+    (fn [rt conn p]
+      {:hits (content-hits (rt :store) (or (p :ids) (map |($ :id) (session/list-sessions (rt :store)))) (need p :text))})
+    "sessions.summaries"
     (fn [rt conn p]
       (def rows (map |(summary rt $) (session/list-sessions (rt :store))))
       {:sessions (if (p :open) (filter |($ :open) rows) rows)})

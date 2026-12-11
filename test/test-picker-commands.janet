@@ -248,6 +248,18 @@
     (array/push (get-in rt [:sessions sid :session :messages]) {:role :user :text "still running"})
     (is= @["first" "still running"] (map |($ :text) ((call "session.fork_messages" {:id sid}) :messages)))))
 
+(deftest the-conversation-search-counts-the-needle-in-prompts-and-replies
+  (def dir (fresh-dir "search-text"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def a ((call "session.create" {:cwd tmp :model "faux" :script [{:text "the Parser is fixed"}]}) :id))
+    (prompt call rt a "fix the parser, the PARSER")
+    (def b ((call "session.create" {:cwd tmp :model "faux" :script [{:text "done"}]}) :id))
+    (prompt call rt b "rename a file")
+    (is= {:hits @[{:id a :count 3}]} (call "sessions.search_text" {:text "parser"}))
+    (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
+
 (deftest a-saved-session-is-deleted-with-its-jobs
   (def dir (fresh-dir "delete"))
   (def rt (runtime/make-runtime dir))

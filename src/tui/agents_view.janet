@@ -22,7 +22,10 @@
 #   Enter open · → drill in · Space reply · …
 #
 # Keys: Up/Down select; typing searches the rows (name, id and folder, every
-# word matching; Backspace edits, Esc clears it, then closes); Enter opens the
+# word matching; Backspace edits, Esc clears it, then closes); a query
+# starting with `?` also matches inside each session's conversation (the
+# daemon's `sessions.search_text`, the newest query's answer applied; a row
+# found there shows its count, `3 matches`); Enter opens the
 # selected session (the TUI follows it); the open key (Right) scopes the
 # family to the selected agent's subtree and the back key (Left) returns; the
 # reply key (Space) types a prompt to the selected session (a saved one is
@@ -99,11 +102,31 @@
   (def hay (string/ascii-lower (string/join (map |(string (or $ "")) fields) " ")))
   (all |(string/find $ hay) (filter |(not (empty? $)) (string/split " " (string/ascii-lower query)))))
 
+(defn transcript-needle
+  ```The conversation text a query opts into with its `?` prefix (pa-tui
+  `content_search.rs`), or nil for a plain, empty or `re:` query.```
+  [query]
+  (def q (string/trim query))
+  (when (string/has-prefix? "?" q)
+    (def rest (string/trim (string/slice q 1)))
+    (unless (or (empty? rest) (string/has-prefix? "re:" rest)) rest)))
+
+(defn- search-content
+  ```A query edit: the last conversation answer drops, and a `?` query asks the
+  daemon to search the conversations; only the newest query's answer lands.```
+  [self app]
+  (put self :hits @{})
+  (put self :generation (inc (get self :generation 0)))
+  (when-let [needle (transcript-needle (self :query))]
+    (screens/call app "sessions.search_text" {:text needle}
+                  {:screen "agents" :what :content :generation (self :generation)})))
+
 (defn rows
   ```The view's rows: the family under the scope's root (each {:kind :family
   :id :title :depth :row}), then, unscoped, the saved sessions the family
   does not hold (each {:kind :saved :id :title :row}), in the folder scope,
-  every row matching the query.```
+  every row matching the query (the `?` prefix is not search text; a row
+  the conversation search found matches too).```
   [self app]
   (def root (app :sid))
   (def scope (last (self :scopes)))
@@ -119,16 +142,17 @@
                     (array/push out (merge r {:depth (- (r :depth) base)})))
                   out)
                 family))
-  (def q (self :query))
+  (def q (let [t (string/trim (self :query))] (if (string/has-prefix? "?" t) (string/slice t 1) t)))
+  (def hits (get self :hits {}))
   (def held (tabseq [r :in roster] (r :id) true))
   (put held root true)
-  [;(seq [r :in scoped :when (matches? q [(r :name) (r :id) (r :task)])]
+  [;(seq [r :in scoped :when (or (hits (r :id)) (matches? q [(r :name) (r :id) (r :task)]))]
       {:kind :family :id (r :id) :title (string (or (r :name) (r :id))) :depth (r :depth) :row r})
    ;(if scope []
       (seq [r :in (or (self :saved) [])
             :when (not (held (r :id)))
             :when (or (= (self :folder) :all) (= (r :cwd) (get-in app [:info :cwd])))
-            :when (matches? q [(saved-title r) (r :id) (r :cwd)])]
+            :when (or (hits (r :id)) (matches? q [(saved-title r) (r :id) (r :cwd)]))]
         {:kind :saved :id (r :id) :title (saved-title r) :row r}))])
 
 (defn- load-saved [app]
@@ -166,6 +190,7 @@
                         "cancelled" :warning "interrupted" :warning :dim)]
                 [(width/clean (e :title)) (if on :accent-bold :text)]
                 [(string "  " (r :status)) :dim]
+                ;(if-let [n (get-in self [:hits (r :id)])] [[(string "  " n (if (= n 1) " match" " matches")) :accent]] [])
                 ;(if (r :task) [[(string "  " (width/clean (r :task))) :text]] [])]
               w)
             (screens/spread w
@@ -174,7 +199,9 @@
                               (if (= (r :activity) "working") :warning :success)]
                              [(width/clean (e :title)) (if on :accent-bold :text)]
                              ;(if (= (self :folder) :all) [["  " nil] [(width/clean (or (r :cwd) "")) :muted]] [])]
-                            [[(string (or (r :messageCount) 0) " msgs  "
+                            [;(if-let [n (get-in self [:hits (r :id)])]
+                                [[(string n (if (= n 1) " match  " " matches  ")) :accent]] [])
+                             [(string (or (r :messageCount) 0) " msgs  "
                                       (let [iso (r :modified)]
                                         (if (and (string? iso) (>= (length iso) 16))
                                           (string (string/slice iso 0 10) " " (string/slice iso 11 16))
@@ -229,6 +256,12 @@
             :traffic (put app :traffic r)
             :paused (put app :messages-paused (r :paused))
             :saved (put self :saved (r :sessions))
+            :content (when (= (tag :generation) (self :generation))
+                       (put self :hits (tabseq [h :in (r :hits)] (h :id) (h :count)))
+                       # One adoption action per view run that found conversation matches.
+                       (when (and (not (empty? (r :hits))) (not (self :content-counted)))
+                         (put self :content-counted true)
+                         (screens/count-use app :tui_agents_action_count)))
             :cancel (put self :message (string (or (r :name) (r :id)) " " (r :status)))
             :renamed (do (when (= (r :session) (app :sid)) (put-in app [:status :name] (r :name)))
                        (put self :message (string "renamed to " (r :name)))
@@ -295,7 +328,7 @@
                 # Esc first dismisses the incident notice the view shows.
                 (and (app :incident) (incident-notices/dismiss (app :incident))) (put self :message "Incident notice dismissed")
                 (empty? (self :query)) :close
-                (do (put self :query "") (put self :selected 0)))
+                (do (put self :query "") (put self :selected 0) (search-content self app)))
               (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
               (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
               (kb/bound? km "tui.select.confirm" k)
@@ -327,6 +360,6 @@
               (screens/call app (if (app :messages-paused) "agent_messages.resume" "agent_messages.pause") {}
                             {:screen "agents" :what :paused})
               (= k "backspace") (do (put self :query (string/slice (self :query) 0 (max 0 (dec (length (self :query))))))
-                                  (put self :selected 0))
-              typed? (do (put self :query (string (self :query) k)) (put self :selected 0))
+                                  (put self :selected 0) (search-content self app))
+              typed? (do (put self :query (string (self :query) k)) (put self :selected 0) (search-content self app))
               nil))))}))

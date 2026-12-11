@@ -388,6 +388,27 @@
   (app/reply a {:screen "bash" :what :tail :open 1} true {:id "j1" :tail "stale"})
   (is= "  …" ((shown a 70 9) 2)))
 
+(deftest a-question-mark-query-searches-the-conversations
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (app/reply a {:screen "agents" :what :roster} true [{:id "s1" :root "s1" :status "active"}])
+  (app/reply a {:screen "agents" :what :saved} true
+             {:sessions [{:id "s2" :cwd tmp :sessionName "notes"} {:id "s3" :cwd tmp :sessionName "parser work"}]})
+  # A plain query matches the names only and asks nothing.
+  (press a "p" "a" "r")
+  (is= @[] (app/take-effects a))
+  (press a "backspace" "backspace" "backspace" "?" "p" "a" "r" "s")
+  # Each edit of a `?` query asks again; only the newest answer lands.
+  (is= [:call "sessions.search_text" {:text "pars"} {:screen "agents" :what :content :generation 11}]
+       (last (app/take-effects a)))
+  (app/reply a {:screen "agents" :what :content :generation 10} true {:hits [{:id "s2" :count 9}]})
+  (is= @["parser work"] (map |($ :title) (filter |(= ($ :kind) :saved) (agents-view/rows (screens/top a) a))))
+  (app/reply a {:screen "agents" :what :content :generation 11} true {:hits [{:id "s2" :count 2}]})
+  (is= @["notes" "parser work"] (map |($ :title) (filter |(= ($ :kind) :saved) (agents-view/rows (screens/top a) a))))
+  (is (string/find "2 matches" (string/join (shown a 70 12) "\n")))
+  (is= 1 (get-in a [:counters :tui_agents_action_count])))
+
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))
   (press a "alt+a")
