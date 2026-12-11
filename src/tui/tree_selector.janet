@@ -346,6 +346,20 @@
           (if (empty? (f :conflicts)) ""
             (string "; left alone (changed outside the session): " (string/join (f :conflicts) ", ")))))
 
+(defn count-rewind
+  ```Count a rewind on `tui rewinds used` (the app's :rewind-counts): its
+  choice by navigation `params`, and what its `files` answer did.```
+  [app params files]
+  (defn bump [k &opt n] (update-in app [:rewind-counts k] |(+ (or $ 0) (or n 1))))
+  (bump (cond (params :filesOnly) :code_only_count
+              (params :restoreFiles) :code_and_conversation_count
+              :conversation_only_count))
+  (when (params :restoreFiles)
+    (cond
+      (nil? files) (bump :no_checkpoint_count)
+      (files :error) (bump :failed_count)
+      (bump :files_restored_count (+ (files :restored) (length (files :removed)))))))
+
 (defn- after-move
   "The session moved to another point of its tree or a new session: follow `sid` and put `text` in the editor."
   [app sid text]
@@ -389,6 +403,7 @@
                                   (fn [app ok r]
                                     (if ok
                                       (do (screens/count-use app :feature_tree_completed_count)
+                                        (count-rewind app params (r :files))
                                         # The files' outcome is told in the chat the switch reads again.
                                         (when-let [f (r :files)]
                                           (def told (if (f :error)

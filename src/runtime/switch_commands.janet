@@ -15,7 +15,11 @@
 #     the model (models/clamp-service-tier)
 #   session.set_scoped_models {id scopedModels}  the list for the session's
 #     open life
-#   session.set_effort {id level}  a level the model takes (clamped)
+#   session.set_effort {id level unlisted}  a level the model takes
+#     (clamped); with unlisted a standard level its catalog entry does not
+#     list is applied as asked (pa-tui's unlisted levels), and the session's
+#     levels list it until a rebuild. Answers {:level :unlisted}, :unlisted
+#     when the model's entry does not list it
 #   session.cycle_effort {id}      the next level the model takes: {:level},
 #     nil for a model that does not think
 #   session.set_transport, session.set_steering_mode,
@@ -79,6 +83,13 @@
 
 (defn- entry-of [rt id]
   (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+
+(defn- session-levels
+  "The thinking levels session `s` takes: its model's, and the unlisted ones applied to it since it was built."
+  [s]
+  (def listed (supported-levels (models/find-model (s :model-id))))
+  (def extra (get s :unlisted-levels {}))
+  (filter |(or (index-of $ listed) (extra $)) settings/thinking-levels))
 
 (defn- level-of [s] (if-let [l (s :thinking-level)] (string l) "off"))
 
@@ -201,7 +212,7 @@
    :followUpMode (settings/get-setting m "followUpMode")
    :transport (settings/get-setting m "transport")
    :thinkingLevel (level-of s)
-   :availableThinkingLevels (supported-levels (models/find-model (s :model-id)))
+   :availableThinkingLevels (session-levels s)
    :compactionThreshold (settings/compaction-threshold-percent m)
    :compactionStrategy (settings/get-setting m "compaction.strategy")
    :treeFilterMode (settings/tree-filter-mode m)
@@ -235,9 +246,15 @@
       (def level (need p :level))
       (unless (index-of level settings/thinking-levels)
         (error "Invalid thinking level: expected one of off, minimal, low, medium, high, xhigh, max"))
-      (def l (set-level s (models/find-model (s :model-id)) level))
+      (def listed (index-of level (supported-levels (models/find-model (s :model-id)))))
+      (def l (if (and (p :unlisted) (not listed))
+               (do (unless (s :unlisted-levels) (put s :unlisted-levels @{}))
+                 (put (s :unlisted-levels) level true)
+                 (put s :thinking-level (when (not= level "off") (keyword level)))
+                 level)
+               (set-level s (models/find-model (s :model-id)) level)))
       (announce rt (p :id) s)
-      {:level l})
+      {:level l :unlisted (when (and (p :unlisted) (not listed)) true)})
     "session.cycle_effort"
     (fn [rt conn p]
       (def s ((entry-of rt (need p :id)) :session))

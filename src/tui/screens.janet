@@ -10,6 +10,9 @@
 #   :reply  (fn [self app tag ok r])     optional: the answer of a call it
 #                                        queued with `call` and a tag
 #                                        {:screen <its name> ...}
+#   :click  (fn [self app row col] outcome)  optional: a plain click on its
+#                                        `row`th rendered line (0 the first)
+#                                        at column `col`; outcome as :key's
 # The open screens are a stack on the app (:screens); the top one takes
 # every key first. `register` is the one place a screen is named, so a
 # command ({:screen name}) or a key opens it with `open`.
@@ -132,7 +135,8 @@
   ```A picker screen: {:title :items [{:label :detail ...}] :on-pick (fn [app
   item] ...) :empty text :match (fn [items query] shown)}. Typing filters
   the items (by default `matches`: label and detail,
-  case-insensitive); Enter picks and closes unless :on-pick returns :keep.```
+  case-insensitive); Enter, or a click on an item's row, picks and closes
+  unless :on-pick returns :keep.```
   [spec]
   (merge @{:query "" :selected 0
            :render
@@ -141,6 +145,9 @@
              (def sel (self :selected))
              (def rows (max 1 (- h 3)))
              (def first-row (window-start (length shown) sel rows))
+             # Where the rows went, for a click.
+             (put self :first-row first-row)
+             (put self :rows-shown (min rows (max 0 (- (length shown) first-row))))
              (def label-w (min (div w 2) (max 0 ;(map |(width/str-width ($ :label)) shown))))
              (def out @[[[(self :title) :accent-bold]
                          ;(if (empty? (self :query)) [["  type to filter" :dim]] [["  " nil] [(self :query) :text]])]])
@@ -158,6 +165,14 @@
                                    w))))
              (array/push out [["↑↓ move · Enter select · Esc close" :dim]])
              out)
+           :click
+           (fn picker-click [self app row col]
+             (def shown ((get self :match matches) (self :items) (self :query)))
+             (def i (+ (get self :first-row 0) (dec row)))
+             (when-let [_ (<= 1 row (get self :rows-shown 0))
+                        item (get shown i)]
+               (put self :selected i)
+               (if (= :keep ((self :on-pick) app item)) nil :close)))
            :key
            (fn picker-key [self app k]
              (def km (app :keymap))

@@ -468,6 +468,15 @@
                                                   :question_other_answer_count :question_decline_count :question_click_count]]
                                      k 0)
                                    c))))
+  # The tray's pickers and the tree's rewinds, each its own event (`tui
+  # exit` is at the backend's key cap); only when the run used them.
+  (when-let [c (a :toolbar-counts)]
+    (track "tui toolbar pickers used"
+           (table/to-struct (merge {:model_picker_open_count 0 :effort_picker_open_count 0 :unlisted_effort_count 0} c))))
+  (when-let [c (a :rewind-counts)]
+    (track "tui rewinds used"
+           (table/to-struct (merge {:code_and_conversation_count 0 :conversation_only_count 0 :code_only_count 0
+                                    :files_restored_count 0 :no_checkpoint_count 0 :failed_count 0} c))))
   (when-let [n (a :card-toggles)]
     (track "tui blocks toggled" {:card_toggle_count n :thinking_toggle_count 0 :diff_toggle_count 0}))
   # The screen is already left: the last delivery is bounded, never a hang.

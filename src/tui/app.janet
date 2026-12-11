@@ -384,6 +384,7 @@
                  (screens/switch-to app (r :id)))
         "abort" (do (put app :running false) (effect app :call "session.resume" {} :silent))
         nil)
+      (when-let [f (get-in commands/registry [name :on-reply])] (f app r))
       (chat/notice c (commands/render-answer name r) :text)))
   app)
 

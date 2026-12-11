@@ -50,6 +50,8 @@
         (string/trimr out))
       "\n")))
 
+(defn- in-span? [x span] (and span (<= (span 0) x) (< x (span 1))))
+
 (defn click
   ```A press, drag or release report `k` ({:mouse :press|:drag|:release :x :y
   :button ...}): a plain left press is remembered; a drag from one in the
@@ -84,10 +86,19 @@
         (do
           (update-in app [:counters :tui_click_count] |(inc (or $ 0)))
           (cond
-            # A click outside the open screen gives the prompt its keys back.
+            # A click outside the open screen gives the prompt its keys back;
+            # one on it goes to the screen's own targets (a picker's rows).
             (screens/top app)
-            (unless (and (>= y (get reg :over-top math/inf)) (< y (+ (get reg :over-top 0) (get reg :over-rows 0))))
+            (if (and (>= y (get reg :over-top math/inf)) (< y (+ (get reg :over-top 0) (get reg :over-rows 0))))
+              (let [s (screens/top app)]
+                (when-let [f (s :click)]
+                  (when (= :close (f s app (- y (reg :over-top)) x)) (screens/close app))))
               (while (screens/top app) (screens/close app)))
+            # The tray's model and thinking level open their pickers.
+            (and (app :connected) (= y (get reg :tray-row)) (in-span? x (get reg :tray-model)))
+            (do (screens/open app "model") (update-in app [:toolbar-counts :model_picker_open_count] |(inc (or $ 0))))
+            (and (app :connected) (= y (get reg :tray-row)) (some |(in-span? x $) (get reg :tray-effort [])))
+            (do (screens/open app "effort") (update-in app [:toolbar-counts :effort_picker_open_count] |(inc (or $ 0))))
             (and owner (= (owner :kind) :call) (>= chat-row 0))
             (do (chat/toggle-open owner) (update app :card-toggles |(inc (or $ 0))))
             (and (app :connected) (>= ed-row 0) (< ed-row (get reg :editor-rows 0)))

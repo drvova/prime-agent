@@ -89,7 +89,7 @@
       (for c (if (= r r0) c0 0) (min cols (if (= r r1) (inc c1) cols))
         (put cells c [((cells c) 0) (theme/style :selected)]))))
   # Where things are, for a click (src/tui/mouse.janet).
-  (put app :regions {:chat-top 1 :owners (window :owners) :chat-lines (window :lines)
+  (put app :regions @{:chat-top 1 :owners (window :owners) :chat-lines (window :lines)
                      :over-top over-top :over-rows (length over-lines)
                      :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
   # A decoded image's half-block cells paint its reserved rows (a sixel
@@ -139,7 +139,24 @@
               (let [follow (or (kb/hint (app :keymap) "tui.viewport.follow") "PageDown")]
                 (if (pos? (c :unseen)) (string "↓ " (c :unseen) " new · " follow " to follow")
                   (string "scrolled back · " follow " to follow")))))
-  (screen/put-line scr tray-row (status/tray (merge (app :status) {:hint hint}) cols))
+  (def tray (status/tray (merge (app :status) {:hint hint}) cols))
+  (screen/put-line scr tray-row tray)
+  # The tray's click targets: its model id and its thinking level (the
+  # glyph and the `:level` after the id), from the right.
+  (let [model (get-in app [:status :model])
+        effort (get-in app [:status :effort])
+        widths (map |(width/str-width ($ 0)) tray)]
+    (var col (sum widths))
+    (put (app :regions) :tray-row tray-row)
+    (loop [i :down-to [(dec (length tray)) 0] :let [[text] (tray i)]]
+      (-= col (widths i))
+      (when (and model (or (= text model) (= text (string model ":" effort))))
+        (def mw (width/str-width model))
+        (put (app :regions) :tray-model [col (+ col mw)])
+        (when (= text (string model ":" effort))
+          (def glyph-w (if (and (pos? i) (string/has-suffix? " " ((tray (dec i)) 0))) (widths (dec i)) 0))
+          (put (app :regions) :tray-effort [[(- col glyph-w) col] [(+ col mw) (+ col (widths i))]]))
+        (break))))
   # A screen that keeps the editor live (:editor, the /btw pane) keeps its cursor.
   (when (and connected (or (nil? top-screen) (top-screen :editor)))
     (put scr :cursor [(+ ed-top (- crow ed-first)) (min (dec cols) (+ 2 ccol))]))

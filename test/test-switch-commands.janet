@@ -41,6 +41,11 @@
   (is= nil (s :thinking-level))
   (is= {:level "high"} (call rt "session.set_effort" {:id "s1" :level "max"}))
   (throws (call rt "session.set_effort" {:id "s1" :level "huge"}) "Invalid thinking level")
+  # An unlisted standard level is applied as asked, and listed from then on.
+  (is= {:level "max" :unlisted true} (call rt "session.set_effort" {:id "s1" :level "max" :unlisted true}))
+  (is= [:max ["off" "minimal" "low" "medium" "high" "max"]]
+       [(s :thinking-level) (tuple ;(get (call rt "session.settings" {:id "s1"}) :availableThinkingLevels))])
+  (is= {:level "high"} (call rt "session.set_effort" {:id "s1" :level "high" :unlisted true}))
   # The queue modes, auto-compaction and auto-retry: written, and the running session follows.
   (throws (call rt "session.set_steering_mode" {:id "s1" :mode "some"})
           `set_steering_mode requires mode "all" or "one-at-a-time"`)
