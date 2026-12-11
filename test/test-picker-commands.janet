@@ -263,6 +263,17 @@
     (is= {:hits @[{:id a :count 3}]} (call "sessions.search_text" {:text "parser"}))
     (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
 
+(deftest a-session-created-under-a-parent-names-its-transcript
+  (def dir (fresh-dir "parent"))
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def p ((call "session.create" {:cwd work :model "faux" :script []}) :id))
+    (def c ((call "session.create" {:cwd work :model "faux" :script [] :parent p}) :id))
+    (def rows (tabseq [r :in ((call "sessions.summaries" {}) :sessions)] (r :id) r))
+    (is= [nil (get-in rows [p :path])] [(get-in rows [p :parentSessionPath]) (get-in rows [c :parentSessionPath])])
+    (throws (call "session.create" {:cwd work :model "faux" :parent "session_none"}) "no session session_none")))
+
 (deftest a-deleted-sessions-file-goes-to-the-trash-when-a-trash-program-is-there
   (def dir (fresh-dir "trash"))
   (def bin (fresh-dir "trash-bin"))

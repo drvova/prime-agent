@@ -16,6 +16,8 @@
 #                              it comes back to `file-index`
 #   [:clipboard text programs] copy through the machine's clipboard programs, tried in
 #                              turn; the answer comes back to clipboard/done
+#   [:after seconds f]         run (f app) on the run loop once `seconds` passed
+#                              (screens/later: a debounce)
 #   [:quit reason]             leave (`tui exit`'s exit_reason)
 #   [:track name props]        a telemetry event, handed to the worker
 #

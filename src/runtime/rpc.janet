@@ -31,6 +31,7 @@
 (import ./saved_list :as saved-list)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
+(import ../session :as session)
 (import ../types :as types)
 (import ../events :as events)
 
@@ -61,7 +62,12 @@
   @{"session.create"
     (fn [rt conn p]
       (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
+      # `parent` (a session id): the new session's header names that
+      # session's transcript as its parent (the agents view's scoped new key).
+      (def parent-session (when-let [pid (p :parent)]
+                            (get (or (session/record (rt :store) pid) (errorf "no session %s" pid)) :locator)))
       (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch (p :launch)
+                                   :parent-session parent-session
                                    :key-overrides (p :keyOverrides)
                                    :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})
       {:id id})

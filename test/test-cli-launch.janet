@@ -79,8 +79,10 @@
       (when (= "turn_end" (get-in e [:data :type])) (set ended (e :data))))
     (is= "hello back" (ended :text))
     ((c :close)))
-  # Nothing of the run is in the agent dir: no store, no workspace checkpoint.
-  (is= [nil nil] [(os/stat (string dir "/agent.wal")) (os/stat (string dir "/checkpoints"))]))
+  # Nothing of the run is in the agent dir: no store, no workspace
+  # checkpoint, no session lease.
+  (is= [nil nil nil] [(os/stat (string dir "/agent.wal")) (os/stat (string dir "/checkpoints"))
+                      (os/stat (string dir "/session-leases"))]))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

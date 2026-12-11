@@ -47,6 +47,12 @@
   [app method params answer]
   (effect app :call method params (if (function? answer) {:on-reply answer} answer)))
 
+(defn later
+  ```Run (f app) on the run loop once `seconds` have passed (the app's
+  [:after] effect): a debounce or a deadline, never a wait on the paint path.```
+  [app seconds f]
+  (effect app :after seconds f))
+
 (defn notice "Show `text` in the chat as a notice (role `kind`, default :text)." [app text &opt kind]
   (chat/notice (app :chat) text (or kind :text)))
 

@@ -359,6 +359,8 @@
         (do (put a :update-running nil)
           (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
+      # A screen's timer (screens/later): its function runs on this loop when due.
+      [:after seconds f] (ev/go (fn [] (ev/sleep seconds) (ev/give inbox [:later f])) nil tasks)
       # A copy through the machine's clipboard programs (src/tui/clipboard.janet), tried in turn.
       [:clipboard text programs]
       (ev/go (fn [] (ev/give inbox [:clipboard-done text (some |(when (clipboard/pipe-to $ text) ($ 0)) programs)]))
@@ -427,6 +429,7 @@
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
       [:tick] nil
+      [:later f] (f a)
       [:file-index entries] (app/file-index a entries)
       [:image-rendered key r] (put (a :image-renders) key r)
       [:clipboard-done text tool] (clipboard/done a text tool)
