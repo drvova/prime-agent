@@ -62,4 +62,25 @@
     (is= (string/format session/lost-programs-notice 1) ((last (s2 :messages)) :text))))
 
 (os/execute ["rm" "-rf" tmp] :p)
+
+# The flake a full suite showed in test-web-chromium: a stopped browser's
+# group still ran at the test's check, because a SIGKILL lands
+# asynchronously and the leader's children die after it. kill-group returns
+# only once nothing of the group runs, and a member that ended but is not
+# reaped (here the leader, a zombie until it is waited for) is not running.
+(deftest a-killed-group-runs-nothing-when-the-kill-returns
+  (def p (os/spawn ["/usr/bin/setsid" "/bin/sh" "-c" "/bin/sleep 600 & /bin/sleep 600 & wait"] :p))
+  (wait-until "the group's members started"
+              |(= 2 (length (filter |(= (string (p :pid)) (get (string/split " " (string/slice $ (+ 2 (last (string/find-all ")" $))))) 2))
+                                    (seq [e :in (os/dir "/proc") :when (scan-number e)
+                                          :let [s (try (slurp (string "/proc/" e "/stat")) ([_] nil))]
+                                          :when (and s (string/find "sleep" s))] s)))))
+  (def before (processes/group-alive? (p :pid)))
+  (def gone (processes/kill-group (p :pid)))
+  # The leader, unwaited, still answers a signal 0 as a zombie.
+  (def after [(processes/group-alive? (p :pid)) (processes/signal-group (p :pid) "0")])
+  (os/proc-wait p)
+  (os/proc-close p)
+  (is= [true true [false true]] [before gone after]))
+
 (report)

@@ -182,7 +182,7 @@
       (ev/go (fn [] (dispatch b)) nil (ev/chan 1))
       b)
     ([err f]
-      (processes/signal-group (proc :pid) "KILL")
+      (processes/kill-group (proc :pid))
       (try (os/proc-wait proc) ([_] nil))
       (when journal (orphans/record journal (proc :pid) false log))
       (try (remove-tree profile) ([_] nil))
@@ -192,7 +192,9 @@
   "Close the connection, kill the browser's whole group and remove its profile."
   [b]
   (when (b :ws) (try (websocket/close (b :ws)) ([_] nil)))
-  (processes/signal-group (b :pid) "KILL")
+  # The whole group is gone when this returns: the browser's renderers
+  # die after their leader, and a SIGKILL lands asynchronously.
+  (processes/kill-group (b :pid))
   (try (os/proc-wait (b :proc)) ([_] nil))
   (try (os/proc-close (b :proc)) ([_] nil))
   (when (b :journal) (orphans/record (b :journal) (b :pid) false (b :log)))
