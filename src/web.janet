@@ -369,8 +369,9 @@
   JavaScript. :format "text" or "html" shapes each page instead of
   markdown; :extract {name selector-or-list} gives each page :extract,
   every name's values (a CSS selector's matches, an XPath expression's
-  string value of what it selects first: `//a/@href`, `count(//li)`); :warc path appends every response to a WARC file
-  (relative: under the session's working directory) and :warc in the
+  string value of what it selects first: `//a/@href`, `count(//li)`);
+  :warc path appends every response to a WARC file (relative: under the
+  session's working directory) and :warc in the
   result is {:path :records}. :automate goal (with :render only) hands each
   page to the model the user's `web.crawl.ai` names for up to 3 rounds
   before it is read; each page then carries :automation {:llm-calls
