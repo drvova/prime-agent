@@ -378,6 +378,7 @@
 # Verification and the paste install (probe.rs, manager_catalog.rs)
 
 (def probe-timeout "Seconds the verification handshake may take." 15)
+(def- max-probe-reply "The most bytes of one handshake reply the probe reads." (* 8 1024 1024))
 
 (defn probe
   ```Verify `token` at `url` with a real handshake through `open` (std/http
@@ -395,7 +396,9 @@
                 ([_] (error [:error "network-unreachable"]))))
     (defer ((res :close))
       (def body @"")
-      (while (def chunk ((res :next-chunk))) (buffer/push body chunk))
+      (while (def chunk ((res :next-chunk)))
+        (buffer/push body chunk)
+        (when (> (length body) max-probe-reply) (error [:error "invalid-response"])))
       (def header (fn [name] (some (fn [[k v]] (when (= (string/ascii-lower k) name) v)) (pairs (res :headers)))))
       (def payload
         (if (string/find "text/event-stream" (or (header "content-type") ""))

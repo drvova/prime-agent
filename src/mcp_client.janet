@@ -1040,10 +1040,7 @@
           listed (tabseq [r :in catalog-rows] (r :connectionId) true)]
       (sort-by |($ :connectionId)
                (array/concat
-                 (seq [r :in catalog-rows]
-                   (merge r {:status (if (and (= "connected" (r :status)) (get-in m [:conns (r :connectionId)]))
-                                       "connected" (r :status))
-                             :error (get-in m [:errors (r :connectionId)])}))
+                 (seq [r :in catalog-rows] (merge r {:error (get-in m [:errors (r :connectionId)])}))
                  (seq [server :in (distinct [;(filter |(not (reserved-ids $)) (keys (m :specs))) ;(keys (m :client-specs))])
                        :unless (and (listed server) (not (get-in m [:client-specs server])))
                        :let [spec (spec-of m server)]]
