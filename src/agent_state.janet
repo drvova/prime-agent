@@ -60,6 +60,7 @@
 (import ./continual :as continual)
 (import ./kernel/orphan_journal :as orphans)
 (import ./checkpoints :as checkpoints)
+(import ./revival :as revival)
 (import ./types :as types)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt" "subagent"])
@@ -185,17 +186,24 @@
   the next boot. The programs the dead daemon's commands left running
   (its journal, runtime-daemon/<id>.orphans.jsonl, by that daemon's pid)
   are reaped here, since the session may be open already (a scheduled
-  job's wake): the revived turn's notice does not count them.
+  job's wake); their count is kept for the revived turn's notice.
   Each unfinished task becomes the Janet lanes' record (a running one with
   its run's start as :pickedUpMs, for the revival's verdict on how far it
   got); a task with an empty prompt, a Rust notice turn over the Rust
-  daemon's own inbox rows, has nothing to run here. Returns {:revive [ids
+  daemon's own inbox rows, is brought in only when it was running (its
+  revival judges it by its agent_message row), else it has nothing to run
+  here. Returns {:revive [ids
   with work brought in now] :notices [task ids left]}: a task an earlier,
   failed import brought in is the daemon's boot revival's (runtime/revive)
   by now, so its session is not revived again. Sessions go in id order.```
   [store agent-dir roster tasks]
   (def revive @[])
   (def notices @[])
+  # A notice turn (an empty prompt: the turn reads the inbox rows the Rust
+  # daemon delivered) is brought in when it was running, for its revival
+  # to judge by its transcript (its agent_message row); a queued one's rows
+  # are in the Rust daemon's inbox, nothing this build can run.
+  (defn runnable? [t] (or (not (empty? (t :prompt))) (= (t :state) "running")))
   # An entry without its transcript or daemon is passed over, as held.rs's `Held::of` does.
   (each [k held] (sort-by |(string (first $)) (filter (fn [[_ h]] (and (dictionary? h) (string? (h :path)) (int? (h :daemonPid))))
                                                        (pairs roster)))
@@ -205,11 +213,14 @@
       (unless (= (owner :pid) (lease/own-pid))
         (errorf "session %s is still held by a running daemon (pid %v)" id (owner :pid))))
     (def own (filter |(= ($ :session) id) tasks))
-    (array/concat notices (map |($ :id) (filter |(empty? ($ :prompt)) own)))
-    (def work (filter |(not (empty? ($ :prompt))) own))
+    (array/concat notices (map |($ :id) (filter |(not (runnable? $)) own)))
+    (def work (filter runnable? own))
     (unless (or (empty? work) (log/get-key store (string "session/" id)))
       (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
-    (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))
+    # Their count joins the revived turn's notice (revival/rust-reaped-key).
+    (def reaped (length (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))))
+    (when (pos? reaped)
+      (log/put-key store (revival/rust-reaped-key id) {:count (+ reaped (get (log/get-key store (revival/rust-reaped-key id)) :count 0))}))
     (def fresh (filter |(nil? (log/get-key store (string "task/" ($ :id)))) work))
     (each t fresh
       (log/put-key store (string "task/" (t :id))
@@ -322,7 +333,7 @@
                                        (agent-db/unfinished-tasks program db))]
                  (array/concat (report :revive) (held :revive))
                  (unless (empty? (held :notices))
-                   (array/push (report :kept) [scope (string "notice turns over the Rust daemon's inbox, with no prompt to run: "
+                   (array/push (report :kept) [scope (string "queued notice turns over the Rust daemon's inbox, with no prompt to run: "
                                                             (string/join (held :notices) ", "))])))
                "runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"
                "a cache that refills"))))

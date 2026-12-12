@@ -119,7 +119,10 @@
          (map |[(get-in $ [:message :role]) (let [c (get-in $ [:message :content])] (if (string? c) c (get-in c [0 :text])))]
               (filter |(= "message" ($ :type)) added)))
     # The global harness entry the Rust cell wrote reached the Janet harness.
-    (is= {:kind "memory" :name "fixture-note" :text "The fixture's global memory."}
+    # Its title, path, version and times came with it, as the Rust cell wrote them.
+    (is= {:kind "memory" :name "fixture-note" :text "The fixture's global memory." :title "fixture-note"
+          :path "general" :source "agent" :version 1
+          :created_at "2026-12-12T03:38:54.627Z" :updated_at "2026-12-12T03:38:54.627Z"}
          (table/to-struct (put (merge (log/get-key st "harness/memory/fixture-note")) :at nil)))))
 
 (deftest the-janet-daemon-opens-the-rust-agent-dir

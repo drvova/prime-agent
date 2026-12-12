@@ -48,6 +48,8 @@
      :runtimeKind (if (rec :subagentOf) "subagent" "top-level")}))
 
 (defn- run-job [rt sch job]
+  # The daemon's boot import runs first (src/runtime/daemon.janet): a closed gate.
+  (when-let [gate (rt :boot-import)] (ev/take gate))
   (def id (job :activeSessionId))
   (def rec (session/record (rt :store) id))
   (cond
