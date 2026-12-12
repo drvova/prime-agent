@@ -246,6 +246,28 @@
   (rpc/write-json aw {:jsonrpc "2.0" :id 2 :method "session/new" :params {:cwd tmp :mcpServers []}})
   (def acp-sid (get-in (json/decode (acp-line)) [:result :sessionId]))
   (is acp-sid)
+  # A prompt's session/update notifications come from the session events:
+  # the reply's text, its call as its block ends, the cell's result.
+  (runtime/open-session rt2 "acp-s" {:create true :cwd tmp :model "faux"
+                                     :script @[{:text "on it" :code "(+ 1 2)"} {:text "done"}]})
+  (runtime/stop-session rt2 "acp-s")
+  (rpc/write-json aw {:jsonrpc "2.0" :id 3 :method "session/load" :params {:sessionId "acp-s" :cwd tmp :mcpServers []}})
+  (is= :null (get (json/decode (acp-line)) :result :missing))
+  (rpc/write-json aw {:jsonrpc "2.0" :id 4 :method "session/prompt" :params {:sessionId "acp-s" :prompt [{:type "text" :text "go"}]}})
+  (def updates @[])
+  (var reply nil)
+  (while (nil? reply)
+    (def msg (json/decode (acp-line)))
+    (if (= 4 (msg :id)) (set reply msg) (array/push updates (get-in msg [:params :update]))))
+  (def call-id (get (find |(= "tool_call" ($ :sessionUpdate)) updates) :toolCallId))
+  (is= [{:sessionUpdate "agent_message_chunk" :content {:type "text" :text "on it"}}
+        {:sessionUpdate "tool_call" :toolCallId call-id :title "eval" :kind "execute" :status "in_progress"
+         :rawInput {:code "(+ 1 2)"}}
+        {:sessionUpdate "tool_call_update" :toolCallId call-id :status "completed"
+         :content [{:type "content" :content {:type "text" :text "3"}}]}
+        {:sessionUpdate "agent_message_chunk" :content {:type "text" :text "done"}}
+        "end_turn"]
+       [;updates (get-in reply [:result :stopReason])])
   (ev/close aw)
   (runtime/shutdown rt2))
 
