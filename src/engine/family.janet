@@ -20,6 +20,7 @@
 (import ../kernel/worker :as worker)
 (import ../worktree :as worktree)
 (import ../resources :as resources)
+(import ../kernel/hypotheses :as hypotheses)
 
 (def max-depth "How deep sub-agents may nest." 3)
 
@@ -194,11 +195,47 @@
   the hosts, with their subdomains, its web reads may reach (any when
   none); :model a catalog id. With :background true it returns the child's
   id at once: follow it with agent-list, agent-wait, agent-cancel,
-  agent-send and agent-receive.```
+  agent-send and agent-receive.
+
+  :approaches (2 to 6 distinct strings) instead tries each approach to
+  `task` at once, one child per approach in a worktree of its own, and
+  returns, once the children settle and :check has run in each checkout,
+  the ranked table {:task :rows :winner :text}: passing approaches first,
+  then those whose child finished, then the smaller diff. :check is
+  required with it: a shell command run from each checkout's root (exit 0
+  passes), or a function taking the checkout path (an integer is an exit
+  code, anything else passes unless false or nil). Each row is {:rank
+  :approach :name :passed :child-status :check-exit :check-tail
+  :answer-preview :diff :worktree}; :diff is {:name :files :lines :text
+  :label} with the whole patch in :text. Every worktree but the winner's is
+  removed (:worktree false on those rows); :winner is the first row when it
+  passed, else false. Bring it home with (worktree-merge ((winner :worktree)
+  :id)). Children still running after :timeout-ms (default 1800000) are
+  aborted and their approaches fail; :better true checks each child's brief
+  first (see better). The fan-out names each child and starts it in its
+  checkout on this session's model, so :name, :model, :agent, :reach,
+  :domains, :cwd and :background are refused with :approaches, and :check,
+  :timeout-ms and :better without it.```
   {:effect :spawn}
   [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
    domains [:maybe [:array :string]] cwd [:maybe :string]
-   max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]]
+   max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]
+   approaches [:maybe [:array :string]] check [:maybe :any] timeout-ms [:maybe :integer] better [:maybe :boolean]]
+  (when (and (nil? approaches) (or check timeout-ms better))
+    (error "rlm-spawn: :check, :timeout-ms and :better go with :approaches"))
+  (when approaches
+    (when (or name model agent reach domains cwd background)
+      (error "rlm-spawn: :approaches names each child and gives it its own worktree, so it takes no :name, :model, :agent, :reach, :domains, :cwd or :background"))
+    (def depth (get ctx :depth 0))
+    (when (> (inc depth) max-depth)
+      (errorf "rlm-spawn: :approaches needs one level of children, but this session is at rlm depth %d of max %d"
+              depth max-depth))
+    (break (hypotheses/run ctx task approaches check (or timeout-ms 1800000) better
+                           (fn [brief child-name path]
+                             ((ctx :host-call) "agent.spawn"
+                               {:task brief :depth (inc depth) :model (or (ctx :model) "faux") :reach :full
+                                :cwd path :max-turns (or max-turns 30) :name child-name :background true
+                                :policy (ctx :policy-spec) :tool-modules (ctx :tool-modules)})))))
   (when (and agent (not= (get agent :kind) :agent)) (error "rlm-spawn: :agent must be a def-agent value"))
   (def config (if agent (agent :config) {}))
   (def reach (or reach (config :reach) :full))
