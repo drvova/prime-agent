@@ -69,6 +69,23 @@
        [(length (catalog/read-snapshot dir)) (catalog/read-snapshot dir "https://other.example/catalog.json") asked
         (length ((catalog/resolve dir) :services))]))
 
+(deftest historical-locations-read-after-the-primary
+  # remote_source.rs: the primary path wins; only when it is unusable do the
+  # snapshots beside the agent files and under `catalog/` serve.
+  (def dir (fresh-dir))
+  (def agent (string dir "/agent"))
+  (os/mkdir agent)
+  (defn keep-in [d entries]
+    (catalog/refresh (catalog/make-refresher d :fetcher
+                       (fn [&] {:body (json/encode {:version 2 :counts {} :entries entries})}))
+                     {"PI_OFFLINE" "0"}))
+  (def none (catalog/read-snapshot agent))
+  (keep-in dir [(entry "beside")])
+  (def beside (catalog/read-snapshot agent))
+  (keep-in agent [(entry "primary")])
+  (is= [nil "beside" "primary"]
+       [none ((first beside) :server) ((first (catalog/read-snapshot agent)) :server)]))
+
 (deftest the-bundled-snapshot-serves-until-a-kept-one-exists
   # remote_source.rs remote_plugins_snapshot: the kept snapshot, then the
   # bundled asset in the package directory, then nothing.
