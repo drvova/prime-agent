@@ -615,8 +615,10 @@
   the interrupted-turn notice (its calls left without a result answered
   first), one with nothing saved runs again, and one a daemon died under
   before is settled as failed; the death is recorded in the crash log.
+  `only` (ids) limits it to those sessions: the ones a Rust daemon's
+  unfinished tasks were imported for after the boot (src/agent_state.janet).
   Returns the revived ids.```
-  [rt &opt opts]
+  [rt &opt opts only]
   (def ids @[])
   (def store (rt :store))
   # A sub-agent's unfinished turn is not run again: its parent lists it as
@@ -625,7 +627,7 @@
     (each t (lanes/pending store (rec :id))
       (log/put-key store (string "task/" (t :id))
                    (merge t {:status "failed" :error "interrupted: the daemon restarted while it ran"}))))
-  (each rec (session/list-sessions store)
+  (each rec (if only (filter |(index-of ($ :id) only) (session/list-sessions store)) (session/list-sessions store))
     (def id (rec :id))
     (def work @[])
     (var end nil)

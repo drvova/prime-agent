@@ -19,8 +19,7 @@
 (import ../std/json :as json)
 (import ../lease :as lease)
 (import ../log :as log)
-(import ../session_files :as session-files)
-(import ../agent_state :as agent-state)
+(import ../boot_import :as boot-import)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
 (import ./schedules :as schedules)
@@ -222,35 +221,25 @@
                                             :revived (length (d :revived))})
   (tm/flush-now (rt :telemetry))
   # A Rust install's transcripts, then its other state, come in once, on
-  # their own fiber: nothing the daemon serves waits on the copy. Its report
-  # arrives on (d :imported), the state's under :state.
+  # their own fiber (src/boot_import.janet): nothing the daemon serves waits
+  # on the copy. Its report arrives on (d :imported), the state's under
+  # :state; the report reaches the daemon log, as the Rust daemon writes it.
   (put d :imported (ev/chan 1))
-  # The report also reaches the daemon log, as the Rust daemon writes it: a
-  # transcript summary line when anything was found, one per failure.
   (put d :import
        (ev/go (fn []
                 (def report
-                  (try (merge (session-files/import-all (rt :store) dir :env (or launch-env {}))
-                              {:state (agent-state/import-all (rt :store) dir :env (or launch-env {})
-                                                              :cron-store (get-in d [:schedules :store])
-                                                              :registry (rt :events))})
+                  (try (boot-import/run (rt :store) dir :env (or launch-env {})
+                                        :cron-store (get-in d [:schedules :store]) :registry (rt :events))
                     ([err] {:error (string err)})))
-                (def state (report :state))
-                (cond
-                  (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error)))
-                  (do
-                    (unless (and (empty? (report :imported)) (empty? (report :failed)))
-                      (daemon-log/append dir (string/format "transcript import: %d session file(s) imported (%d bytes), %d already stored, %d failed"
-                                                            (length (report :imported)) (report :bytes)
-                                                            (length (report :skipped)) (length (report :failed)))))
-                    (each [locator reason] (report :failed)
-                      (daemon-log/append dir (string "transcript import skipped " locator " (retried on the next boot): " reason)))
-                    (unless (and (empty? (state :imported)) (empty? (state :failed)))
-                      (daemon-log/append dir (string/format "agent state import: %d file(s) imported, %d already held, %d failed"
-                                                            (length (state :imported)) (length (state :skipped))
-                                                            (length (state :failed)))))
-                    (each [name reason] (state :failed)
-                      (daemon-log/append dir (string "agent state import skipped " name ": " reason)))))
+                (when (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error))))
+                # The sessions a Rust daemon died holding with work unfinished
+                # are revived as this daemon's own were at its boot.
+                (def revive (get-in report [:state :revive] []))
+                (unless (empty? revive)
+                  (def [ok revived] (protect (runtime/revive rt {:env (or launch-env {})} revive)))
+                  (if ok
+                    (array/concat (d :revived) revived)
+                    (daemon-log/append dir (string "revival of the Rust daemon's sessions stopped: " revived))))
                 (ev/give (d :imported) report))
               nil (ev/chan 1)))
   (put d :stop

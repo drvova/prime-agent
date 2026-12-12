@@ -14,7 +14,6 @@
 (import ./log :as log)
 (import ./session :as session)
 (import ./transcript :as transcript)
-(import ./ai/models :as models)
 (import ./agent_db :as agent-db)
 (import ./agent_state :as agent-state)
 
@@ -41,18 +40,24 @@
           rows (transcript/rows lines)
           header (or (transcript/header rows) (errorf "%s does not start with a session header" locator))
           id (header :id)
-          # The transcript's last model, kept only when this build knows it.
-          model (last (keep |(case ($ :type)
-                               "model_change" ($ :modelId)
-                               "message" (when (= (get-in $ [:message :role]) "assistant") (get-in $ [:message :model]))
-                               nil)
+          # The transcript's last model, as "<provider>/<id>": one this
+          # build's catalog lacks is kept all the same, and the session runs
+          # on its provider's template (session/open), as Rust rebuilds an
+          # unlisted id.
+          model (last (keep |(let [[provider id] (case ($ :type)
+                                                   "model_change" [($ :provider) ($ :modelId)]
+                                                   "message" (if (= (get-in $ [:message :role]) "assistant")
+                                                               [(get-in $ [:message :provider]) (get-in $ [:message :model])]
+                                                               [])
+                                                   [])]
+                               (when (string? id) (if (string? provider) (string provider "/" id) id)))
                             rows))]
       (if (session/record store id)
         :skipped
         (do
           (each l lines (log/append store (string "jsonl/" id) l))
           (log/put-key store (string "session/" id)
-                       {:id id :cwd (header :cwd) :model (when (and model (try (models/find-model model) ([_] nil))) model) :locator locator
+                       {:id id :cwd (header :cwd) :model model :locator locator
                         :created (math/floor (/ (or (transcript/iso-ms (header :timestamp)) 0) 1000))})
           (log/put-key store marker {:session id :bytes (length bytes)})
           :imported)))))
@@ -62,10 +67,11 @@
   store does not have: agent.db's through sqlite3 (found on `env`'s PATH)
   when both are there, then the JSONL files under sessions/ the database did
   not hold. A transcript already marked is skipped by its locator alone: its
-  lines are never read again. Returns {:imported [locators] :skipped [...]
+  lines are never read again. :skip-db leaves the database unread (every
+  transcript it holds came in before: src/boot_import.janet). Returns {:imported [locators] :skipped [...]
   :failed [[locator reason] ...] :bytes n}, :bytes the imported transcripts'
   size.```
-  [store agent-dir &named env]
+  [store agent-dir &named env skip-db]
   (def report @{:imported @[] :skipped @[] :failed @[] :bytes 0})
   (def skipped @{})
   (defn wanted? [locator]
@@ -75,7 +81,7 @@
   (def db (string agent-dir "/agent.db"))
   (def program (agent-db/sqlite3-program (or env {})))
   (def from-db
-    (if (and program (os/stat db))
+    (if (and program (not skip-db) (os/stat db))
       (try (agent-db/transcripts program db agent-dir :wanted? wanted?)
         ([err] (array/push (report :failed) [db (string err)]) @{}))
       @{}))
@@ -148,7 +154,7 @@
   # Every transcript (`--all`) brings the agent's other state along, in the
   # files a Rust build reads, under their places in the agent dir.
   (when (and base (nil? session))
-    (each [path bytes] (agent-state/exported-files store)
+    (each [path bytes] (agent-state/exported-files store base)
       (write (string base "/" path) (string out "/" path) bytes)))
   (table/to-struct report))
 

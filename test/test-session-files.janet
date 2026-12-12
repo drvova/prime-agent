@@ -12,6 +12,7 @@
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/daemon_log :as daemon-log)
 (import ../src/agent_db :as agent-db)
+(import ../src/ai/models :as models)
 (import ./sqlite3_standin :as standin)
 
 (def here (string/slice (dyn :current-file) 0 (- (length (dyn :current-file)) (length "/test-session-files.janet"))))
@@ -125,12 +126,18 @@
   (is= {:written @[(string out1 "/" fixture-id ".jsonl")] :unchanged @[] :failed @[]}
        (files/export-jsonl st out1 :session "0198a2b4"))
   (is= fixture (string (slurp (string out1 "/" fixture-id ".jsonl"))))
-  # Resumed: the transcript's conversation and the one-time notice, on a
-  # model this build knows (the imported one it does not).
+  # Resumed: the transcript's conversation and the one-time notice, on the
+  # model it names, though this build's catalog lacks it: built on its
+  # provider's template (as Rust's build_fallback_model does), not the
+  # :model given for a session without one.
   (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Still `deploy`."}]}))
   (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}" "It exports `deploy`." session/kernel-reset-notice]
        (tuple/slice (map |($ :text) (s :messages))))
-  (is= "faux" (s :model-id))
+  (is= "anthropic/claude-x" (s :model-id))
+  (is= {:id "claude-x" :name "claude-x" :provider :anthropic :api "anthropic-messages"}
+       (let [m (models/find-model "anthropic/claude-x")] {:id (m :id) :name (m :name) :provider (m :provider) :api (m :api)}))
+  # The turn below runs offline, on the faux model the session switches to.
+  (put s :model-id "faux")
   # Written: the turn's rows hang under the imported leaf.
   (session/turn st s "and now?")
   (session/close s)
@@ -211,6 +218,7 @@
   (def st (log/open (string dir "/agent.wal")))
   (files/import-transcript st (string dir "/sessions/n.jsonl") fixture)
   (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Again."}]}))
+  (put s :model-id "faux")
   # Onto the tool result: it becomes the leaf, and the conversation ends there.
   (is= {:leaf "00000003"} (session/navigate st s "00000003"))
   (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}"]

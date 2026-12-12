@@ -27,10 +27,14 @@
 #                reported as kept)
 #   context-windows, mcp-catalog
 #                stay in the Rust store: caches that refill
-#   runtime-daemon, runtime-sources (no path)
-#                stay too: the Rust runtime daemon's held sessions and the
-#                timers it armed for the scheduled jobs, which the Janet
-#                daemon arms from the jobs themselves
+#   runtime-daemon (no path)
+#                the Rust runtime daemon's held sessions: the unfinished
+#                tasks of each (agent.db's `tasks`) become the Janet lanes'
+#                records, for the Janet daemon to revive (`:revive`), and
+#                the programs its commands left running are reaped
+#   runtime-sources (no path)
+#                stays: the timers the Rust daemon armed for the scheduled
+#                jobs, which the Janet daemon arms from the jobs themselves
 #
 # Each partition or file is marked by name once it came in (or was kept),
 # so it is never imported twice; the database and the files are left as
@@ -45,6 +49,7 @@
 (import ./cron/store :as cron-store)
 (import ./events :as events)
 (import ./continual :as continual)
+(import ./kernel/orphan_journal :as orphans)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
 
@@ -67,6 +72,22 @@
                                       extra)))))
   (sort kept))
 
+(def- own-harness-tail
+  "The end of a session's own harness store's path, its id captured."
+  ~(* "/session-artifacts/" (<- (some (if-not "/" 1))) "/harness/harness_state.json" -1))
+
+(defn session-artifact-dir
+  ```The artifact directory of the session whose transcript is at `locator`
+  (pa-core's `get_session_artifact_dir`): session-artifacts/<id> beside its
+  transcript's directory. A root session's transcript under
+  <agent dir>/sessions/ has <agent dir>/session-artifacts/<id>; a
+  sub-agent's, kept in its parent's artifact dir
+  (session-artifacts/<parent>/<child>/), has its own under its parent's
+  tree: session-artifacts/<parent>/session-artifacts/<child>.```
+  [locator id]
+  (def slashes (string/find-all "/" locator))
+  (string (string/slice locator 0 (get slashes (- (length slashes) 2) 0)) "/session-artifacts/" id))
+
 (defn- crash-record
   "A Rust crash log record ({sessionId kind message ...}) as the Janet crash log keeps one."
   [rec]
@@ -76,6 +97,67 @@
 (defn- import-crashes [store records]
   (each rec records
     (when (dictionary? rec) (log/append store "crashes" (crash-record rec)))))
+
+(def- rust-task-kinds
+  "A Rust lane priority as the Janet lane's task kind (an event's or background work's turn runs as a prompt)."
+  {"steer" "steer" "prompt" "prompt" "follow_up" "follow-up" "event" "prompt" "background" "prompt"})
+
+(defn- import-held
+  ```The Rust runtime daemon's held sessions (held.rs: `sessions` in the
+  `runtime-daemon` partition, {id {path cwd daemonPid dormant}}) and their
+  unfinished tasks (`tasks`, agent_db/unfinished-tasks), as the next Rust
+  daemon's boot revives them. A session a live daemon still holds (its
+  transcript's lease has a live owner) is not taken: an error, retried on
+  the next boot. The programs the dead daemon's commands left running
+  (its journal, runtime-daemon/<id>.orphans.jsonl, by that daemon's pid)
+  are reaped; for a session with unfinished work they move to the Janet
+  journal instead, so the revived session's open reaps and counts them.
+  Each unfinished task becomes the Janet lanes' record (a running one with
+  its run's start as :pickedUpMs, for the revival's verdict on how far it
+  got); a task with an empty prompt, a Rust notice turn over the Rust
+  daemon's own inbox rows, has nothing to run here. Returns {:revive [ids
+  with work] :notices [task ids left]}.```
+  [store agent-dir roster tasks]
+  (def revive @[])
+  (def notices @[])
+  # An entry without its transcript or daemon is passed over, as held.rs's `Held::of` does.
+  (eachp [k held] (tabseq [[k h] :pairs roster :when (and (dictionary? h) (string? (h :path)) (int? (h :daemonPid)))] k h)
+    (def id (string k))
+    (def path (held :path))
+    (when-let [owner (lease/live-owner agent-dir path)]
+      (unless (= (owner :pid) (lease/own-pid))
+        (errorf "session %s is still held by a running daemon (pid %v)" id (owner :pid))))
+    (def own (filter |(= ($ :session) id) tasks))
+    (array/concat notices (map |($ :id) (filter |(empty? ($ :prompt)) own)))
+    (def work (filter |(not (empty? ($ :prompt))) own))
+    (def journal (string agent-dir "/runtime-daemon/" id ".orphans.jsonl"))
+    (if (empty? work)
+      (orphans/reap journal (held :daemonPid))
+      (do
+        (unless (log/get-key store (string "session/" id))
+          (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
+        (def left (orphans/active journal (held :daemonPid)))
+        (unless (empty? left)
+          (def janet-journal (orphans/journal-path agent-dir id))
+          (def dir (string/slice janet-journal 0 (last (string/find-all "/" janet-journal))))
+          (unless (os/stat dir) (os/mkdir dir))
+          (with [f (file/open janet-journal :a)]
+            (each o left
+              (file/write f (string (json/encode (merge {:version 1 :pid (o :pid) :active true
+                                                         :recordedAt (os/strftime "%Y-%m-%dT%H:%M:%SZ" (os/time))}
+                                                        (if (o :processStartId) {:processStartId (o :processStartId)} {})))
+                                    "\n")))))
+        (each t work
+          (def key (string "task/" (t :id)))
+          (unless (log/get-key store key)
+            (def running (= (t :state) "running"))
+            (log/put-key store key
+                         (merge {:id (t :id) :session id :kind (get rust-task-kinds (t :priority) "prompt")
+                                 :text (t :prompt) :status (t :state) :attempts (t :attempts)
+                                 :at (/ (t :created) 1000) :trust (t :trust) :source "rust-daemon"}
+                                (if running {:pickedUpMs (t :updated)} {})))))
+        (array/push revive id))))
+  {:revive (sort revive) :notices notices})
 
 (defn- crash-lines
   ```The records of a session-crashes.jsonl's text; an unterminated last line
@@ -91,11 +173,15 @@
   on `env`'s PATH), then the files whose partition the database does not
   hold. `cron-store` is the scheduled-jobs store to fill (default: one over
   `store`); `registry` the running event registry an event bus's sources
-  and subscriptions join (events/import-rust-bus). Returns {:imported [names] :kept [[name reason]] :skipped [names]
-  :failed [[name reason]]}, each name a partition's scope or a file's path.```
-  [store agent-dir &named env cron-store registry]
+  and subscriptions join (events/import-rust-bus). :skip-db leaves the
+  database unread (each of its partitions came in before, marked:
+  src/boot_import.janet), its partitions' paths read from their markers.
+  Returns {:imported [names] :kept [[name reason]] :skipped [names]
+  :failed [[name reason]] :revive [ids]}, each name a partition's scope or
+  a file's path, :revive the sessions whose unfinished Rust tasks came in.```
+  [store agent-dir &named env cron-store registry skip-db]
   (def cron (or cron-store (cron-store/make-store store)))
-  (def report @{:imported @[] :kept @[] :skipped @[] :failed @[]})
+  (def report @{:imported @[] :kept @[] :skipped @[] :failed @[] :revive @[]})
   (def global-harness (lease/canonical-session-path (string agent-dir "/harness/harness_state.json")))
   (defn bring [name f]
     (cond
@@ -106,10 +192,10 @@
           (string? r) (do (array/push (report :kept) [name r]) (log/put-key store (marker name) {:kept r}))
           (do (array/push (report :imported) name) (log/put-key store (marker name) {:imported true}))))))
   (defn harness [path doc]
-    # A session's own store: <agent dir>/session-artifacts/<id>/harness/harness_state.json.
-    (def own (peg/match ~(* ,(lease/canonical-session-path (string agent-dir "/session-artifacts")) "/"
-                            (<- (some (if-not "/" 1))) "/harness/harness_state.json" -1)
-                        (lease/canonical-session-path path)))
+    # A session's own store: harness/harness_state.json in its artifact dir
+    # (session-artifact-dir: <agent dir>/session-artifacts/<id>/ for a root
+    # session, under its parent's tree for a sub-agent).
+    (def own (peg/match ~(* (any (if-not ,own-harness-tail 1)) ,own-harness-tail) (lease/canonical-session-path path)))
     (def kept
       (cond
         (= (lease/canonical-session-path path) global-harness) (import-harness store doc "" {})
@@ -120,11 +206,19 @@
       (do (array/push (report :kept) [path (string "not Janet: " (string/join kept ", "))]) nil)))
   (def db (string agent-dir "/agent.db"))
   (def program (agent-db/sqlite3-program (or env {})))
-  (def parts (if (and program (os/stat db))
+  (def parts (if (and program (not skip-db) (os/stat db))
                (try (agent-db/partitions program db)
                  ([err] (array/push (report :failed) [db (string err)]) @{}))
                @{}))
-  (def held @{})
+  # The files a partition replaced, by path: the database's, else (it is
+  # not read) those whose partition was marked.
+  (def held (if skip-db
+              (tabseq [k :in (log/keys-with-prefix store (marker ""))
+                       :let [scope (string/slice k (length (marker "")))
+                             colon (string/find ":" scope)]
+                       :when (and colon (not (string/has-prefix? "/" scope)))]
+                (string/slice scope (inc colon)) true)
+              @{}))
   (each scope (sort (keys parts))
     (def part (parts scope))
     # A scope with no path (`runtime-daemon`, `runtime-sources`) is the Rust
@@ -148,7 +242,13 @@
                                                              :registry registry)]
                              (unless (empty? kept)
                                (array/push (report :kept) [scope (string "not Janet: " (string/join kept "; "))])))
-               "runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"
+               "runtime-daemon"
+               (let [held (import-held store agent-dir (or (decode-text (get-in part [:values "sessions"])) {})
+                                       (agent-db/unfinished-tasks program db))]
+                 (array/concat (report :revive) (held :revive))
+                 (unless (empty? (held :notices))
+                   (array/push (report :kept) [scope (string "notice turns over the Rust daemon's inbox, with no prompt to run: "
+                                                            (string/join (held :notices) ", "))])))
                "runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"
                "a cache that refills"))))
   # The files whose partition the database does not hold.
@@ -186,9 +286,10 @@
   under the agent dir, bytes] ...], for the state it has. The scheduled jobs
   (scheduled-jobs.json), the reuse ledger (reuse/ledger.json), the memory
   and prompt harness entries (harness/harness_state.json, the Rust
-  HarnessState, and each session's own in
-  session-artifacts/<id>/harness/harness_state.json) and the crash log (runtime-daemon/session-crashes.jsonl).```
-  [store]
+  HarnessState, and each session's own in harness/harness_state.json of
+  its artifact dir, `session-artifact-dir`, relative to `base` when under
+  it, else under other/) and the crash log (runtime-daemon/session-crashes.jsonl).```
+  [store base]
   (def out @[])
   (when-let [jobs (log/get-key store "cron/jobs")]
     (array/push out ["scheduled-jobs.json" (string (json/encode {:jobs (get jobs :jobs []) :dispatches (get jobs :dispatches [])}) "\n")]))
@@ -196,9 +297,13 @@
     (array/push out ["reuse/ledger.json" (string (json/encode ledger) "\n")]))
   # The agent dir's harness store, then each session's own.
   (def sessions (distinct (map |(get (string/split "/" $) 1) (log/keys-with-prefix store "harness-local/"))))
+  (defn own-file [id]
+    (def locator (get (log/get-key store (string "session/" id)) :locator))
+    (def dir (if locator (session-artifact-dir locator id) (string base "/session-artifacts/" id)))
+    (string (if (string/has-prefix? (string base "/") dir) (string/slice dir (inc (length base))) (string "other" dir))
+            "/harness/harness_state.json"))
   (each [prefix file] [["" "harness/harness_state.json"]
-                       ;(map |[(continual/local-prefix $) (string "session-artifacts/" $ "/harness/harness_state.json")]
-                             sessions)]
+                       ;(map |[(continual/local-prefix $) (own-file $)] sessions)]
     (def by-kind (tabseq [k :in harness-kinds] k @{}))
     (each key (log/keys-with-prefix store (string prefix "harness/"))
       (def e (log/get-key store key))

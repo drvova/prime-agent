@@ -189,3 +189,15 @@
     (each row (query program db crashes-query)
       (array/push ((part (row :scope)) :crashes) (row :record))))
   found)
+
+(def unfinished-tasks-query
+  ```The query that reads the Rust runtime daemon's unfinished tasks (its
+  lanes' `tasks` table), oldest first: what a daemon that died left queued
+  or running.```
+  (string "SELECT id, session, priority, state, prompt, trust, attempts, created, updated FROM tasks "
+          "WHERE state IN ('queued','running') ORDER BY seq;"))
+
+(defn unfinished-tasks
+  "The unfinished tasks `db` holds (unfinished-tasks-query's rows), none for a database without the table."
+  [program db]
+  (if ((tables program db) "tasks") (query program db unfinished-tasks-query) @[]))

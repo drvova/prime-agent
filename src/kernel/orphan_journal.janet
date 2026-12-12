@@ -37,8 +37,11 @@
     ([err] (when log (log "orphan journal not written" {:path path :error (string err)})))))
 
 (defn active
-  "The processes a journal still records as running: [{:pid :processStartId} ...] by pid."
-  [path]
+  ```The processes a journal still records as running: [{:pid :processStartId}
+  ...] by pid. With `owner`, only the records of that owner pid (a Rust
+  runtime daemon's journal, `runtime-daemon/<id>.orphans.jsonl`, names the
+  daemon that wrote each record as :ownerPid).```
+  [path &opt owner]
   (def latest @{})
   (when (os/stat path)
     (each line (string/split "\n" (slurp path))
@@ -46,7 +49,7 @@
         # A crash can truncate only the last append.
         (when-let [r (try (json/decode line) ([_] nil))]
           (when (and (dictionary? r) (= 1 (r :version)) (int? (r :pid)) (pos? (r :pid))
-                     (boolean? (r :active)))
+                     (boolean? (r :active)) (or (nil? owner) (= owner (r :ownerPid))))
             (put latest (r :pid) r))))))
   (sort-by |($ :pid)
            (seq [r :in (values latest) :when (r :active)]
@@ -54,12 +57,12 @@
 
 (defn reap
   ```Kill the program groups journal `path` still records as running, and
-  spend the journal. Returns the pids killed.```
-  [path]
+  spend the journal. Returns the pids killed. `owner` as `active`'s.```
+  [path &opt owner]
   (def killed @[])
   (var failed false)
   (var retry-safe true)
-  (each o (active path)
+  (each o (active path owner)
     (def recorded (o :processStartId))
     (unless recorded (set retry-safe false))
     # Identity-free records: the best-effort kill; else only the same process.

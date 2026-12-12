@@ -14,10 +14,8 @@
 (import ./tui :as tui)
 (import ./catalog :as catalog)
 (import ./session :as session)
-(import ./session_files :as session-files)
-(import ./agent_state :as agent-state)
+(import ./boot_import :as boot-import)
 (import ./lease :as lease)
-(import ./runtime/daemon_log :as daemon-log)
 (import ./transcript :as transcript)
 (import ./autonomous :as autonomous)
 (import ./cli/commands :as commands)
@@ -89,6 +87,14 @@
         (or c (errorf "the daemon for %s did not start" dir)))))
 
 
+(defn- own-boot-import
+  ```The boot imports (src/boot_import.janet) for a run that keeps the store
+  of agent dir `dir` itself (print, json, rpc, acp), on runtime `rt`'s
+  store, unless a daemon, which imports at its boot, holds it.```
+  [rt dir env]
+  (unless (lease/live-owner dir (string dir "/daemon"))
+    (boot-import/run (rt :store) dir :env env)))
+
 (defn- print-run
   ```A print (or json) run: the session chosen, forked or created, each
   prompt a turn in order, then the last answer on stdout (json: every
@@ -103,13 +109,8 @@
                                 :store-path (when scratch (string scratch "/agent.wal"))))
   (defer (do (runtime/shutdown rt) (when scratch (remove-scratch scratch)))
     # The first run after an upgrade from a Rust install sees its sessions
-    # and harness, as the Rust print run reads agent.db: their one-time
-    # import, unless a daemon (which imports at its boot) holds the store.
-    (unless (or scratch (lease/live-owner dir (string dir "/daemon")))
-      (each [locator reason] ((session-files/import-all (rt :store) dir :env env) :failed)
-        (daemon-log/append dir (string "transcript import skipped " locator " (retried on the next boot): " reason)))
-      (each [name reason] ((agent-state/import-all (rt :store) dir :env env) :failed)
-        (daemon-log/append dir (string "agent state import skipped " name ": " reason))))
+    # and harness, as the Rust print run reads agent.db.
+    (unless scratch (own-boot-import rt dir env))
     # A session the flags cannot name or open is the run's error, as in the
     # Rust release: one line on stderr, exit 1.
     (def [opened id entry]
@@ -250,11 +251,13 @@
         0))
     "rpc"
     (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "rpc")]
+      (own-boot-import rt dir env)
       (rpc/run-stdio rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w))
       (runtime/shutdown rt)
       0)
     "acp"
     (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")]
+      (own-boot-import rt dir env)
       (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
       (runtime/shutdown rt)
       0)

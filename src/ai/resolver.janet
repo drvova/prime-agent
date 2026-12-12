@@ -39,7 +39,10 @@
    "nvidia" "nvidia/nemotron-3-ultra-550b-a55b" "siliconflow-cn" "deepseek-ai/DeepSeek-V4-Pro"
    "stepfun" "step-5-preview" "venice" "z-ai-glm-5-3" "zhipu-coding-plan" "glm-5.2"
    "meta" "muse-spark-1.1" "minimax-code" "MiniMax-M3.1-Flash" "minimax-code-cn" "MiniMax-M3.1-Flash"
-   "sakana" "fugu-max" "synthetic" "hf:zai-org/GLM-5.3" "umans" "umans-coder"})
+   "sakana" "fugu-max" "synthetic" "hf:zai-org/GLM-5.3" "umans" "umans-coder"
+   # The offline provider's one model: a Rust faux transcript's `faux-1`
+   # is built on it.
+   "faux" "faux"})
 
 (defn- lower [s] (string/ascii-lower (string s)))
 (defn- name-of [m] (or (m :name) (m :id)))

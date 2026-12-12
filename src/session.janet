@@ -34,6 +34,7 @@
 (import ./transcript :as transcript)
 (import ./navigation :as navigation)
 (import ./ai/models :as models)
+(import ./ai/resolver :as resolver)
 (import ./resources :as resources)
 (import ./skills :as skills)
 (import ./skill_reload :as skill-reload)
@@ -347,8 +348,8 @@
   a fresh kernel, the transcript's messages, the stored skills loaded, and
   the kernel-reset notice when it had history. Options as agent/open-session,
   plus :dir (the agent dir), :env, :script. A session whose record names no
-  model (one imported from a model this build does not know) runs on
-  :model, else the settings' default. :launch is a new session's launch
+  model, or one whose provider this build does not know, runs on :model,
+  else the settings' default. :launch is a new session's launch
   options (the CLI's flags; kept in its record): :profile, :system-prompt,
   :append-prompt (texts or files), :skill-paths, :prompt-paths, :no-skills,
   :no-prompt-templates, :no-context-files, and for its first open
@@ -406,7 +407,18 @@
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh) :pool (opts :mcp-pool)
                             :read-servers |((settings/load (opts :dir) (rec :cwd)) :mcpServers)))
   (when-let [client (opts :client-mcp)] (mcp/set-client-servers servers (client :owner) (client :servers)))
-  (def model-id (or (rec :model) (opts :model) (conf :defaultModel)))
+  # A model the catalog lacks (one an imported Rust transcript names) runs
+  # on its provider's template, as Rust rebuilds an unlisted id
+  # (resolver/fallback-model, added to the catalog); one whose provider has
+  # no template either runs on :model, else the settings' default.
+  (def model-id (or (when-let [m (rec :model)]
+                      (if (try (models/find-model m) ([_] nil))
+                        m
+                        (when-let [slash (string/find "/" m)
+                                   built (resolver/fallback-model (string/slice m 0 slash) (string/slice m (inc slash))
+                                                                  models/catalog)]
+                          (models/adopt built))))
+                    (opts :model) (conf :defaultModel)))
   # What the session reads from disk, as it opens and as `(session-info "reload")` asks again.
   (defn read-resources []
     (resources/load (settings/open (opts :dir) :cwd (rec :cwd) :profile (launch :profile))

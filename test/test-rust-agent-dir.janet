@@ -17,6 +17,7 @@
 (import ../src/agent_db :as agent-db)
 (import ../src/cron/scheduler :as scheduler)
 (import ../src/runtime/daemon :as daemon)
+(import ../src/kernel/processes :as processes)
 
 (def here (let [f (dyn :current-file)
                 abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
@@ -67,11 +68,13 @@
   [home agent])
 
 (defn- run-cli
-  "Run the Janet build with `args` in `cwd` under `home`: {:code :out :err}."
-  [args home cwd]
+  ```Run the Janet build with `args` in `cwd` under `home` (`path` the PATH it
+  launches with, the test's own by default): {:code :out :err}.```
+  [args home cwd &opt path]
   (def p (os/spawn ["sh" "-c" `cd "$0" && exec "$@"` cwd (or (dyn *executable*) "janet") bin ;args] :pe
                    (merge (tabseq [[k v] :pairs (os/environ) :unless (index-of k ["PRIME_AGENT_DIR" "PRIME_AGENT_CODING_AGENT_DIR"])] k v)
-                          {"HOME" home :out :pipe :err :pipe :in :pipe})))
+                          {"HOME" home :out :pipe :err :pipe :in :pipe}
+                          (if path {"PATH" path} {}))))
   (:close (p :in))
   (def out (ev/read (p :out) :all))
   (def err (ev/read (p :err) :all))
@@ -131,15 +134,15 @@
     (def report (ev/take (d :imported)))
     (def scope |(string $0 ":" agent $1))
     (is= @{:imported (sort (map locator ["alpha" "delegate" "kid"])) :skipped @[] :failed @[]
-          :bytes (sum (map length (values rust)))
+          :bytes (sum (map length (values rust))) :unchanged false
           :state {:imported @[(scope "crashes" "/runtime-daemon/session-crashes.jsonl")
                               (scope "cron" (string "/session-artifacts/" (ids "alpha") "/scheduled-jobs.json"))
                               (scope "harness" "/harness/harness_state.json")
                               (scope "harness" (string "/session-artifacts/" (ids "alpha") "/harness/harness_state.json"))
-                              (scope "reuse" "/reuse/ledger.json")]
-                  :kept @[["runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"]
-                          ["runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"]]
-                  :skipped @[] :failed @[]}}
+                              (scope "reuse" "/reuse/ledger.json")
+                              "runtime-daemon"]
+                  :kept @[["runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"]]
+                  :skipped @[] :failed @[] :revive @[]}}
          report)
     (def c (daemon/connect agent))
     (def call (c :call))
@@ -178,6 +181,78 @@
       (is= @[true true true] (map |(truthy? ($ :lastRunAt)) (jobs)))
       (is (string/find "run the nightly check"
                        (string/join (map |(get $ :text "") (call "session.messages" {:id (ids "alpha")})) "\n"))))))
+
+(defn- sql
+  "Run the statement `text` on agent dir `agent`'s agent.db with sqlite3."
+  [agent text]
+  (def p (os/spawn [sqlite3 "-batch" "-init" "/dev/null" (string agent "/agent.db") text] :p {:out :pipe}))
+  (ev/read (p :out) :all)
+  (assert (zero? (os/proc-wait p)) (string "sqlite3 " text)))
+
+(deftest the-janet-daemon-revives-the-tasks-a-dead-rust-daemon-left
+  (def [home agent] (materialize))
+  (def alpha (session-id-named (rust-lines agent) "alpha"))
+  # The Rust daemon that held alpha (its roster names pid 345) died with a
+  # turn running and another queued, its tasks as its lanes keep them, and
+  # a program its commands started still running (its orphan journal).
+  (def now (math/floor (* 1000 (os/clock :realtime))))
+  (sql agent (string/format (string "INSERT INTO tasks (id, session, priority, state, trigger, prompt, trust, attempts, created, updated) VALUES "
+                                    "('rust-running', '%s', 'prompt', 'running', 'evt-1', 'pick it up again', 'owner', 1, %d, %d), "
+                                    "('rust-queued', '%s', 'follow_up', 'queued', 'evt-2', 'then this', 'owner', 0, %d, %d);")
+                            alpha now now alpha (inc now) (inc now)))
+  (def leftover (os/spawn ["setsid" "sleep" "600"] :p))
+  (def leftover-pid (leftover :pid))
+  (os/mkdir (string agent "/runtime-daemon"))
+  (spit (string agent "/runtime-daemon/" alpha ".orphans.jsonl")
+        (string (json/encode {:version 1 :pid leftover-pid :ownerPid 345 :active true
+                              :processStartId (processes/start-id leftover-pid) :recordedAt "2026-12-12T03:38:58Z"})
+                "\n"))
+  # The session's faux replies, kept in the Janet store as a session's script
+  # is: enough for its scheduled jobs' turns (due since the fixture was made)
+  # beside the two tasks.
+  (def st (log/open (string agent "/agent.wal")))
+  (log/put-key st (string "faux/" alpha) (seq [_ :range [0 8]] {:text "answered"}))
+  (log/close st)
+  (def d (daemon/start agent :launch-env (merge env {"HOME" home})))
+  (defer (do ((d :stop))
+           # Never left behind, whatever the test found.
+           (when (processes/running? leftover-pid) (processes/signal-group leftover-pid "KILL"))
+           (os/proc-wait leftover))
+    (def report (ev/take (d :imported)))
+    (is= @[alpha] (get-in report [:state :revive]))
+    (def c (daemon/connect agent))
+    (def call (c :call))
+    (defer ((c :close))
+      # Its running turn is run again (nothing of it was saved) and its
+      # queued one after it, as the same tasks.
+      (is= @[["done" "answered"] ["done" "answered"]]
+           (map |(let [t (call "task.wait" {:id $})] [(t :status) (get-in t [:result :text])]) ["rust-running" "rust-queued"]))
+      # The death is alpha's crash, beside the one the Rust daemon recorded.
+      (is= @[{:kind "daemon_restart" :session alpha} {:kind "daemon_restart" :session alpha}]
+           (map |{:kind ($ :kind) :session ($ :session)} (call "crashes.list" {})))
+      # The dead daemon's program was stopped as the session opened.
+      (is= false (processes/running? leftover-pid)))))
+
+(deftest a-print-run-leaves-an-unchanged-agent-db-unread
+  (def [home agent] (materialize))
+  # sqlite3 as the runs find it on PATH: the real one, each run counted.
+  (def bin-dir (string home "/bin"))
+  (os/mkdir bin-dir)
+  (def runs (string home "/sqlite3-runs"))
+  (spit (string bin-dir "/sqlite3") (string "#!/bin/sh\necho run >> " runs "\nexec " sqlite3 ` "$@"` "\n"))
+  (os/chmod (string bin-dir "/sqlite3") 8r755)
+  (def path (string bin-dir ":" (os/getenv "PATH")))
+  (def count-runs |(if (os/stat runs) (length (string/split "\n" (string/trimr (slurp runs)))) 0))
+  (def script (string home "/script.json"))
+  (spit script (json/encode [{:text "first"} {:text "second"}]))
+  (def args ["-p" "hello" "--model" "faux" "--script" script])
+  (is= {:code 0 :out "first\n" :err ""} (run-cli args home (string home "/work") path))
+  (def first-runs (count-runs))
+  (is (pos? first-runs) "the first run reads agent.db")
+  # Nothing changed in agent.db since: the second run does not ask sqlite3.
+  (spit script (json/encode [{:text "second"}]))
+  (is= {:code 0 :out "second\n" :err ""} (run-cli args home (string home "/work") path))
+  (is= first-runs (count-runs)))
 
 # The Rust print and json runs of the faux conversation in the fixture,
 # the Janet build's of the same conversation: equal but for what each run
