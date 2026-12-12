@@ -98,20 +98,25 @@
       (do (defn text [n] (if (string? n) n (string/join (map text (n :children)) " ")))
         (string/join (filter |(not= $ "") (string/split " " (string/replace-all "\n" " " (string/replace-all "\t" " " (wr/decode-entities (text el)))))) " "))))
 
-(defn select
-  "The values each complex selector of `selectors` (parsed) finds in `root`, in document order."
-  [root selectors]
+(defn matching
+  "The elements under `root` any complex selector of `selectors` (parsed) matches, in document order, at most `limit`."
+  [root selectors &opt limit]
   (def out @[])
   (defn walk [node path]
     (def kids (filter table? (node :children)))
     (each el kids
       (def here [;path [el kids]])
-      (when (and (< (length out) max-values) (some |(matches? $ here) selectors))
-        (def v (value-of el))
-        (array/push out (string/slice v 0 (min (length v) max-value-chars))))
+      (when (and (or (nil? limit) (< (length out) limit)) (some |(matches? $ here) selectors))
+        (array/push out el))
       (walk el here)))
   (walk root [])
   out)
+
+(defn select
+  "The values each complex selector of `selectors` (parsed) finds in `root`, in document order."
+  [root selectors]
+  (seq [el :in (matching root selectors max-values) :let [v (value-of el)]]
+    (string/slice v 0 (min (length v) max-value-chars))))
 
 (defn extract
   ```The values `spec` ({name selector-or-list-of-them}) finds in `html`:

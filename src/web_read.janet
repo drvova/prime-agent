@@ -83,11 +83,17 @@
   t)
 
 (defn parse-html
-  "The tree of `html`: the root element @{:tag :attrs :children}, children elements and text strings."
-  [html]
+  ```The tree of `html`: the root element @{:tag :attrs :children :nesting},
+  children elements and text strings. Elements nested deeper than `depth`
+  (default `max-depth`) are flattened into their parent; :nesting is how
+  deep the page nests, those included.```
+  [html &opt depth]
+  (default depth max-depth)
   (def lower (string/ascii-lower html))
-  (def root @{:tag "#root" :attrs @{} :children @[]})
+  (def root @{:tag "#root" :attrs @{} :children @[] :nesting 0})
   (def stack @[root])
+  # Elements opened past the bound and not yet closed.
+  (var beyond 0)
   (var pos 0)
   (def n (length html))
   (defn top [] (last stack))
@@ -113,13 +119,16 @@
               (set pos (if (< end n) (+ 1 (or (string/find ">" html end) (dec n))) n)))
             (index-of tag void-tags) nil
             # Past the depth bound an element's content goes to its parent.
-            (< (length stack) max-depth) (array/push stack el)))
+            (< (length stack) depth) (array/push stack el)
+            (++ beyond))
+          (put root :nesting (max (root :nesting) (+ (length stack) beyond -1))))
         :close
         (let [tag (tok 1)
               at (find-index |(= ($ :tag) tag) (reverse stack))]
-          # A stray end tag is ignored.
-          (when (and at (< at (dec (length stack))))
-            (array/remove stack (- (length stack) at 1) (inc at)))))))
+          # A stray end tag is ignored (or closes one opened past the bound).
+          (cond
+            (and at (< at (dec (length stack)))) (array/remove stack (- (length stack) at 1) (inc at))
+            (and (nil? at) (pos? beyond)) (-- beyond))))))
   root)
 
 (defn- find-all-tag [node tag out]

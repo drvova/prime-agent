@@ -17,6 +17,7 @@
 (import ./web_automate :as automate)
 (import ./web_crawl :as crawler)
 (import ./web_identity :as identity)
+(import ./web_shape :as shape)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
 (def default-text-chars "How much of a page's text web-read returns by default." 20000)
@@ -395,15 +396,39 @@
   before it is read, each a one-entry struct or a name ({:Click "css"},
   {:Fill {:selector "css" :value "text"}}, {:Evaluate "js"}, {:Wait ms},
   {:WaitFor "css"}, {:ScrollY px}, {:InfiniteScroll times},
-  "WaitForNavigation", ...); a step that fails is a note. :retry (0-3)
-  asks again for a page that timed out, failed or answered 5xx.```
+  "WaitForNavigation", {:Screenshot {:full_page true :omit_background
+  false :output "shot.png"}} (saved under the session's directory), ...); a
+  step that fails is a note. Also with :render true or :mode :smart only:
+  :wait-dom (CSS) waits for the DOM under it to stop changing, :viewport
+  [width height] sizes the window, :javascript false keeps the pages'
+  scripts from running, :scripts {url-or-path js} evaluates JavaScript on
+  that page before its actions, :block lists what the browser refuses to
+  load (kinds "images" (and media and fonts), "stylesheets", "scripts",
+  "analytics", "ads", and URL patterns: substrings or `*` globs),
+  :init-script runs JavaScript in every document first, :locale ("de-DE")
+  and :timezone ("Europe/Berlin") are what the pages see. A rendered page
+  is read once its network went idle after the load (at most 15 s).
+  :retry (0-3) asks again for a page that timed out, failed or answered
+  5xx. :full-resources true also follows the stylesheet, script and media
+  links a crawl skips; :normalize true counts URLs differing only in a
+  trailing slash, case or query order as one page; :throttle :auto paces
+  the pages by the last one's response time (never faster than the fixed
+  pause of 250 ms between pages). :format also takes "html2text" (laid out
+  as a terminal browser shows it), and :transform {...} runs on each page's
+  HTML first: :readability (the article only), :main-content (no
+  navigation, header, footer or side panels), :filter-images,
+  :filter-svg, :clean-html (no scripts, styles or attributes), each true or
+  false, :root "css" (only the first match), :exclude "css" (drop every
+  match).```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
    format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
    include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]
    wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string] actions :any
-   retry [:maybe :integer]]
+   retry [:maybe :integer] transform :any normalize [:maybe :boolean] full-resources [:maybe :boolean]
+   throttle :any wait-dom [:maybe :string] viewport [:maybe [:tuple :integer :integer]] javascript [:maybe :boolean]
+   scripts :any block :any init-script [:maybe :string] locale [:maybe :string] timezone [:maybe :string]]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -415,8 +440,7 @@
     (when (and v (not (<= (if (= name ":max-depth") 0 1) v most)))
       (errorf "web-crawl: %s must be %d to %d" name (if (= name ":max-depth") 0 1) most)))
   (when (and timeout (not (pos? timeout))) (error "web-crawl: :timeout must be positive"))
-  (when (and format (not (index-of format crawler/formats)))
-    (errorf "web-crawl: :format is one of %s" (string/join crawler/formats ", ")))
+  (def shaping (shape/parse "web.crawl" format transform))
   (when (and extract (not (dictionary? extract)))
     (error "web-crawl: :extract is {name selector} (CSS or XPath, or a list of them)"))
   (when automate
@@ -424,11 +448,21 @@
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
     (when (or (empty? (string/trim automate)) (> (length automate) automate/max-prompt-chars))
       (errorf "web-crawl: :automate is the goal, 1 to %d chars" automate/max-prompt-chars)))
-  (each [v name] [[wait-idle ":wait-idle"] [wait-delay ":wait-delay"] [wait-selector ":wait-selector"]]
+  (each [v name] [[wait-idle ":wait-idle"] [wait-delay ":wait-delay"] [wait-selector ":wait-selector"]
+                  [wait-dom ":wait-dom"] [viewport ":viewport"] [(not (nil? javascript)) ":javascript"]
+                  [scripts ":scripts"] [block ":block"] [init-script ":init-script"] [locale ":locale"]
+                  [timezone ":timezone"]]
     (when v
       (when (= mode :http) (errorf "web-crawl: %s works with :render true or :mode :smart" name))
       (when (and (number? v) (not (<= 0 v crawler/max-wait)))
         (errorf "web-crawl: %s must be 0 to %d seconds" name crawler/max-wait))))
+  (when (and viewport (some |(not (<= 1 $ crawler/max-viewport)) viewport))
+    (errorf "web.crawl viewport sides must be 1 to %d pixels" crawler/max-viewport))
+  (when (and scripts (not (and (dictionary? scripts) (all string? (values scripts)))))
+    (error "web.crawl scripts must map URLs or paths to their JavaScript"))
+  (def blocking (when block (crawler/blocking block)))
+  (def auto-throttle (case throttle nil false :fixed false "fixed" false :auto true "auto" true
+                       (errorf "web.crawl throttle must be fixed or auto; got %j" throttle)))
   (when actions
     (when (= mode :http) (error "web-crawl: :actions works with :render true or :mode :smart"))
     (unless (and (dictionary? actions)
@@ -437,6 +471,16 @@
                                               $))
                       (values actions)))
       (error "web-crawl: :actions is {url-or-path [step ...]}, each step a one-entry struct or an action's name")))
+  # A screenshot step writes where the session works: a relative output
+  # is taken under its directory.
+  (def actions
+    (when actions
+      (tabseq [[target steps] :pairs actions]
+        target (seq [step :in steps]
+                 (if-let [shot (and (dictionary? step) (get step :Screenshot))
+                          out (and (dictionary? shot) (string? (shot :output)) (shot :output))]
+                   {:Screenshot (merge shot {:output (if (string/has-prefix? "/" out) out (string ((ctx :scope) :cwd) "/" out))})}
+                   step)))))
   (when (and retry (not (<= 0 retry 3))) (error "web.crawl retry must be 0 to 3"))
   (def includes (crawler/patterns ":include" include))
   (def excludes (crawler/patterns ":exclude" exclude))
@@ -478,16 +522,19 @@
                      {:max-pages (or max-pages crawler/default-pages) :max-depth (or max-depth crawler/default-depth)
                       :subdomains subdomains :max-chars (or max-chars crawler/default-chars)
                       :timeout (min (or timeout crawler/default-timeout) crawler/max-timeout)
-                      :mode mode :format format :extract extract :warc warc-path :automate automate
+                      :mode mode :shaping shaping :resolve resolve-url :extract extract :warc warc-path :automate automate
+                      :normalize normalize :full-resources full-resources :auto-throttle auto-throttle :scripts scripts
+                      :browsing {:viewport viewport :javascript javascript :block blocking :init-script init-script
+                                 :locale locale :timezone timezone}
                       :include includes :exclude excludes :budget budgets :external-domains others
-                      :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector}
+                      :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector :dom wait-dom}
                       :actions actions :retry retry
                       :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
                       # The user's proxies, taken in turn.
                       :fetch (fn [u site]
                                (def ps (id :proxies))
-                               (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site
+                               (fetch scope "GET" u :headers {"User-Agent" (identity/plain-agent id)} :site site
                                       :proxy (unless (empty? ps) (ps (% (++ proxy-turn) (length ps))))))
                       :read (fn [html base]
                               (def md (wr/html->markdown html |(resolve-url base $)))

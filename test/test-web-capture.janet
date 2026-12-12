@@ -276,8 +276,8 @@
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
   (def result (defer (:close s)
                 (crawl (string base "/") :format "text" :extract {"heads" "h1"} :warc "out/site.warc")))
-  (is= @[[(string base "/") "Home" "Home\na p" {"heads" ["Home"]}]
-         [(string base "/a") "A" "Page A\none" {"heads" ["Page A"]}]]
+  (is= @[[(string base "/") "Home" "Home\nHome a p" {"heads" ["Home"]}]
+         [(string base "/a") "A" "A\nPage A one" {"heads" ["Page A"]}]]
        (map |[($ :url) ($ :title) ($ :markdown) ($ :extract)] (result :pages)))
   (is= [{:path (string work "/out/site.warc") :records 2} @["/" "/a" "/robots.txt"]]
        [(result :warc) (sort heard)])
@@ -349,14 +349,14 @@
                      (fn [req]
                        (case (req :target)
                          "/" {:status 200 :headers {"Content-Type" "text/html"}
-                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img.png\">i</a>"}
-                         "/img.png" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
+                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img\">i</a>"}
+                         "/img" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
                          {:status 404 :body "no"}))))
   (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
   (def result (defer (:close s) (crawl (string base "/"))))
   (is= [@[(string base "/")] [{:url (string base "/missing") :status 404}]
-        [(string base "/img.png: not HTML or text (image/png)")]]
+        [(string base "/img: not HTML or text (image/png)")]]
        [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
   (array/clear facts))
 
