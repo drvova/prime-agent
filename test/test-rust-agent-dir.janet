@@ -69,12 +69,14 @@
 
 (defn- run-cli
   ```Run the Janet build with `args` in `cwd` under `home` (`path` the PATH it
-  launches with, the test's own by default): {:code :out :err}.```
-  [args home cwd &opt path]
+  launches with, the test's own by default; `input` its stdin, else none):
+  {:code :out :err}.```
+  [args home cwd &opt path input]
   (def p (os/spawn ["sh" "-c" `cd "$0" && exec "$@"` cwd (or (dyn *executable*) "janet") bin ;args] :pe
                    (merge (tabseq [[k v] :pairs (os/environ) :unless (index-of k ["PRIME_AGENT_DIR" "PRIME_AGENT_CODING_AGENT_DIR"])] k v)
                           {"HOME" home :out :pipe :err :pipe :in :pipe}
                           (if path {"PATH" path} {}))))
+  (when input (ev/write (p :in) input))
   (:close (p :in))
   (def out (ev/read (p :out) :all))
   (def err (ev/read (p :err) :all))
@@ -236,6 +238,24 @@
            (map |{:kind ($ :kind) :session ($ :session)} (call "crashes.list" {})))
       # The dead daemon's program was stopped as the session opened.
       (is= false (processes/running? leftover-pid)))))
+
+(deftest the-rpc-and-acp-modes-see-the-rust-sessions
+  # Each mode keeps the store itself, so it runs the boot imports first.
+  (def [home agent] (materialize))
+  (def alpha (session-id-named (rust-lines agent) "alpha"))
+  (def rpc (run-cli ["--mode" "rpc"] home (string home "/work") nil
+                    (string (json/encode {:id 1 :method "sessions.list" :params {}}) "\n")))
+  (is= 0 (rpc :code))
+  (is (index-of alpha (map |($ :id) (get (json/decode (first (string/split "\n" (rpc :out)))) :result)))
+      "the rpc mode lists the Rust session")
+  # The acp mode's store holds it too (its runs share the agent dir's store).
+  (def [home2 agent2] (materialize))
+  (def acp (run-cli ["--mode" "acp"] home2 (string home2 "/work") nil
+                    (string (json/encode {:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion 1}}) "\n")))
+  (is= 0 (acp :code))
+  (def st (log/open (string agent2 "/agent.wal")))
+  (defer (log/close st)
+    (is (session/record st alpha) "the acp mode imported the Rust session")))
 
 (deftest a-print-run-leaves-an-unchanged-agent-db-unread
   (def [home agent] (materialize))
