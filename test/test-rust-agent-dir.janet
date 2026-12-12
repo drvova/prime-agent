@@ -135,10 +135,9 @@
           :state {:imported @[(scope "crashes" "/runtime-daemon/session-crashes.jsonl")
                               (scope "cron" (string "/session-artifacts/" (ids "alpha") "/scheduled-jobs.json"))
                               (scope "harness" "/harness/harness_state.json")
+                              (scope "harness" (string "/session-artifacts/" (ids "alpha") "/harness/harness_state.json"))
                               (scope "reuse" "/reuse/ledger.json")]
-                  :kept @[[(scope "harness" (string "/session-artifacts/" (ids "alpha") "/harness/harness_state.json"))
-                           "a session's own harness store (the Janet harness is the agent dir's)"]
-                          ["runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"]
+                  :kept @[["runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"]
                           ["runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"]]
                   :skipped @[] :failed @[]}}
          report)

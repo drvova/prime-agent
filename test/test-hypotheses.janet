@@ -55,6 +55,8 @@
    heard])
 
 (def facts @[])
+# The record each run sends (a check on the built-in shell also sends its shell.fact).
+(defn hypothesis-facts [] (filter |(= "hypotheses.record" ($ 0)) facts))
 (defn open [cwd handler]
   (w/open-kernel {:scope (types/make-scope :cwd cwd :env env)
                   :tool-modules [(string test-dir "/../src/engine/family") (string test-dir "/../src/tools")]
@@ -98,7 +100,7 @@
          {:call "agent.spawn" :lane "4" :approach "marker" :names-its-checkout true :background true}
          {:call "agent.cancel" :lane "3"}]
        heard)
-  (is= @[["hypotheses.record" {:approaches 4 :passed 2 :winner true}]] facts)
+  (is= @[["hypotheses.record" {:approaches 4 :passed 2 :winner true}]] (hypothesis-facts))
   (w/close-kernel k))
 
 (deftest a-function-check-decides-each-checkout-and-no-pass-keeps-nothing
@@ -119,7 +121,7 @@
        tables)
   (is= @[["hypotheses.record" {:approaches 2 :passed 1 :winner true}]
          ["hypotheses.record" {:approaches 2 :passed 0 :winner false}]]
-       facts)
+       (hypothesis-facts))
   (w/close-kernel k))
 
 (deftest a-stopped-run-aborts-its-children-and-removes-their-worktrees
