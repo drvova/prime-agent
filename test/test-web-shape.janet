@@ -119,4 +119,40 @@
         ((select/extract (string "<p>a" whole "</p>") {"p" "p"}) "p")
         (length ((select/extract many {"p" "p"}) "p"))]))
 
+
+# XPath 1.0's rest, on the page as pa-core's to_xml makes it for spider:
+# the following and preceding axes in document order (preceding counted
+# nearest first), id by the `id` attribute, lang by the nearest `lang`,
+# the namespace axis and namespace-uri from an `xmlns` default declaration
+# (no attribute then, and an unprefixed name test does not match an
+# element in it), comment() and processing-instruction() reading nothing
+# (to_xml keeps none), script content dropped and a prefixed element left
+# out with its text kept.
+(deftest xpath-reads-every-axis-and-core-function-on-the-page-as-xml
+  (def html (string `<html><body><div id="a" lang="en-GB"><p>one</p><p id="b">two</p></div><section><p>three</p></section>`
+                    `<!-- a note --><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg><script>var x=1</script><x:y>kept</x:y></body></html>`))
+  (is= {"following" ["three"] "preceding" ["two"] "precount" ["3"] "folcount" ["7"] "id" ["onetwo"] "idn" ["2"]
+        "lang" ["2"] "langgb" ["0"] "ns" ["http://www.w3.org/2000/svg"] "nsplain" [] "nscount" ["2"]
+        "nsprefix" ["xml"] "svgname" ["0"] "svgany" ["1"] "xmlns" ["0"] "comment" ["0"] "pi" ["0"] "script" ["0"]
+        "prefixed" ["kept"]}
+       (select/extract html {"following" "string(//p[@id='b']/following::p)"
+                             "preceding" "string(//section/preceding::p[1])"
+                             "precount" "count(//section/preceding::*)"
+                             "folcount" "count(//div/following::node())"
+                             "id" "string(id('b a')[1])"
+                             "idn" "count(id('b  a nope'))"
+                             "lang" "count(//p[lang('en')])"
+                             "langgb" "count(//p[lang('en-US')])"
+                             "ns" "namespace-uri(//*[local-name()='svg'])"
+                             "nsplain" "namespace-uri(//div)"
+                             "nscount" "count(//*[local-name()='rect']/namespace::*)"
+                             "nsprefix" "name(//div/namespace::*)"
+                             "svgname" "count(//svg)"
+                             "svgany" "count(//*[local-name()='svg'])"
+                             "xmlns" "count(//*/@xmlns)"
+                             "comment" "count(//comment())"
+                             "pi" "count(//processing-instruction('x'))"
+                             "script" "string-length(//script)"
+                             "prefixed" "string(//body/text())"})))
+
 (report)

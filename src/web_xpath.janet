@@ -5,19 +5,27 @@
 # it selects first (`//a/@href`, `string(//h1)`, `count(//li)`), nil when
 # it selects nothing.
 #
-# Read: location paths (`/`, `//`, `.`, `..`, `@name`, `*`, names,
-# `text()`, `node()`, the axes child, descendant, descendant-or-self, self,
-# parent, ancestor, ancestor-or-self, attribute, following-sibling and
-# preceding-sibling), predicates (a number is a position), `|`, `or`,
-# `and`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `div`, `mod`,
-# unary minus, string and number literals, and the functions last,
-# position, count, string, concat, contains, starts-with,
-# substring-before, substring-after, substring, string-length,
-# normalize-space, translate, name, local-name, boolean, not, true, false,
-# number, sum, floor, ceiling, round. Not read: the following, preceding
-# and namespace axes, comment() and processing-instruction() tests, and
-# the functions id, lang and namespace-uri. Element names compare in lower
-# case, as the HTML parser writes them.
+# Read: XPath 1.0 whole: location paths (`/`, `//`, `.`, `..`, `@name`,
+# `*`, names, `text()`, `node()`, `comment()`,
+# `processing-instruction(['name'])`, and every axis), predicates (a
+# number is a position), `|`, `or`, `and`, `=`, `!=`, `<`, `<=`, `>`, `>=`,
+# `+`, `-`, `*`, `div`, `mod`, unary minus, string and number literals,
+# and the core functions. Element names compare in lower case, as the HTML
+# parser writes them.
+#
+# The page is read as pa-core's web_read `to_xml` makes it for spider's
+# XPath: one `html` root (the page's own, else one around everything), an
+# element or attribute whose name XML cannot carry (a namespace prefix)
+# left out with its children kept, script and style content dropped, and no
+# comments or processing instructions (so `comment()` and
+# `processing-instruction()` select nothing there). An `xmlns` attribute
+# declares its element's default namespace, as an XML parser reads it: it
+# is no attribute, it is on the namespace axis with `xml`, it is what
+# `namespace-uri` answers, and an unprefixed name test does not match an
+# element in it (`*` does), as sxd-xpath on pa-core's page. `id` finds
+# elements by their `id` attribute and `lang` reads the nearest `lang` or
+# `xml:lang`, as XPath reads them on an HTML document (sxd-xpath has
+# neither: spider gives no value for an expression that calls them).
 
 (import ./web_read :as wr)
 
@@ -46,11 +54,13 @@
 # Parser: an expression as nested tuples.
 
 (def- axes ["child" "descendant" "descendant-or-self" "self" "parent" "ancestor" "ancestor-or-self"
-            "attribute" "following-sibling" "preceding-sibling"])
+            "attribute" "following-sibling" "preceding-sibling" "following" "preceding" "namespace"])
 (def- functions
-  ["last" "position" "count" "string" "concat" "contains" "starts-with" "substring-before"
-   "substring-after" "substring" "string-length" "normalize-space" "translate" "name" "local-name"
-   "boolean" "not" "true" "false" "number" "sum" "floor" "ceiling" "round"])
+  ["last" "position" "count" "id" "local-name" "namespace-uri" "name" "string" "concat" "contains"
+   "starts-with" "substring-before" "substring-after" "substring" "string-length" "normalize-space"
+   "translate" "boolean" "not" "true" "false" "lang" "number" "sum" "floor" "ceiling" "round"])
+(def- node-types ["text" "node" "comment" "processing-instruction"])
+(def- xml-namespace "http://www.w3.org/XML/1998/namespace")
 
 (defn parse
   "XPath `expr` as its tree; raises naming it when this reads no such expression."
@@ -80,8 +90,10 @@
                        "child")
             test (cond
                    (op? "*") (do (++ i) [:any])
-                   (and (= :name (get (peek) 0)) (index-of ((peek) 1) ["text" "node"]) (op? "(" 1) (op? ")" 2))
-                   (let [t ((peek) 1)] (+= i 3) (if (= t "text") [:text] [:node]))
+                   (and (= :name (get (peek) 0)) (index-of ((peek) 1) node-types) (op? "(" 1) (op? ")" 2))
+                   (let [t ((peek) 1)] (+= i 3) [(keyword t)])
+                   (and (= (peek) [:name "processing-instruction"]) (op? "(" 1) (= :literal (get (peek 2) 0)) (op? ")" 3))
+                   (let [target ((peek 2) 1)] (+= i 4) [:processing-instruction target])
                    (= :name (get (peek) 0)) (let [n ((peek) 1)] (++ i) [:name (string/ascii-lower n)])
                    (fail))]
         [:step axis test (predicates)])))
@@ -98,7 +110,7 @@
       (= :literal (get t 0)) (do (++ i) [:literal (t 1)])
       (= :number (get t 0)) (do (++ i) [:number (t 1)])
       (op? "(") (do (++ i) (def e (parse-expr)) (expect ")") e)
-      (and (= :name (get t 0)) (op? "(" 1) (not (index-of (t 1) ["text" "node"])))
+      (and (= :name (get t 0)) (op? "(" 1) (not (index-of (t 1) node-types)))
       (do (unless (index-of (t 1) functions) (fail))
         (+= i 2)
         (def args @[])
@@ -152,26 +164,61 @@
 # ------------------------------------------------------------------
 # Nodes: the parsed page with parents, kinds and document order.
 
+(defn- xml-name? [n]
+  (truthy? (peg/match '(* (+ (range "az" "AZ") "_") (any (+ (range "az" "AZ" "09") (set "-_."))) -1) n)))
+
 (defn- document
-  "The page tree `root` (parse-html's) as XPath nodes; the root node."
+  ```The page tree `root` (parse-html's) as XPath nodes, read as pa-core's
+  to_xml writes it (see the top); the root node, its :ids the first
+  element of each `id`.```
   [root]
   (var order 0)
-  (defn wrap [n parent]
-    (++ order)
-    (if (string? n)
-      @{:kind :text :value (wr/decode-entities n) :parent parent :order order}
-      (let [node @{:kind (if (= (n :tag) "#root") :root :element) :name (n :tag) :parent parent :order order}]
-        (put node :attributes (seq [[k v] :pairs (n :attrs)]
-                                (++ order)
-                                @{:kind :attribute :name k :value v :parent node :order order}))
-        (put node :children (seq [c :in (n :children)] (wrap c node)))
-        node)))
-  (wrap root nil))
+  (def ids @{})
+  (def doc @{:kind :root :order 0 :ids ids})
+  (var wrap nil)
+  (defn kids-of [n parent raw]
+    (def out @[])
+    (each c (n :children)
+      (cond
+        (string? c) (unless raw (array/push out (wrap c parent)))
+        (xml-name? (c :tag)) (array/push out (wrap c parent))
+        # A name XML cannot carry: the element goes, its children stay.
+        (array/concat out (kids-of c parent (index-of (c :tag) ["script" "style"])))))
+    out)
+  (set wrap
+    (fn [n parent]
+      (++ order)
+      (if (string? n)
+        @{:kind :text :value (wr/decode-entities n) :parent parent :order order}
+        (let [attrs (n :attrs)
+              declared (attrs "xmlns")
+              ns (if declared (when (not= declared "") declared) (get parent :ns))
+              node @{:kind :element :name (n :tag) :ns ns :parent parent :order order}]
+          (when-let [id (attrs "id")] (unless (ids id) (put ids id node)))
+          (put node :namespaces (seq [[prefix uri] :in [["xml" xml-namespace] ;(if ns [["" ns]] [])]]
+                                  (++ order)
+                                  @{:kind :namespace :name prefix :value uri :parent node :order order}))
+          (put node :attributes (seq [[k v] :pairs attrs :when (and (xml-name? k) (not= k "xmlns"))]
+                                  (++ order)
+                                  @{:kind :attribute :name k :value v :parent node :order order}))
+          # Only for lang(): XML reads xml:lang, which to_xml has no attribute for.
+          (put node :xml-lang (attrs "xml:lang"))
+          (put node :children (kids-of n node (index-of (n :tag) ["script" "style"])))
+          node))))
+  (def top (filter table? (root :children)))
+  (def only-html (and (= 1 (length top)) (= "html" ((first top) :tag))
+                      (all |(or (table? $) (= "" (string/trim $))) (root :children))))
+  (put doc :children
+       (if only-html
+         @[(wrap (first top) doc)]
+         @[(wrap @{:tag "html" :attrs @{} :children (root :children)} doc)]))
+  doc)
 
 (defn- string-value [n]
   (case (n :kind)
     :text (n :value)
     :attribute (n :value)
+    :namespace (n :value)
     (string/join (map string-value (n :children)))))
 
 (defn- descendants [n out]
@@ -187,6 +234,32 @@
 (defn- siblings [n]
   (if-let [p (n :parent)] (p :children) []))
 
+(defn- tree-node? [n] (not (index-of (n :kind) [:attribute :namespace])))
+
+(defn- following
+  "The nodes after `n` in document order that are not its descendants (from an attribute or namespace node, after its element's)."
+  [n]
+  (def out @[])
+  (var at (if (tree-node? n) n (n :parent)))
+  (while (at :parent)
+    (def s (siblings at))
+    (each sib (slice s (inc (index-of at s))) (array/push out sib) (descendants sib out))
+    (set at (at :parent)))
+  out)
+
+(defn- preceding
+  "The nodes before `n` in document order that are not its ancestors, nearest first."
+  [n]
+  (def out @[])
+  (var at (if (tree-node? n) n (n :parent)))
+  (while (at :parent)
+    (def s (siblings at))
+    (each sib (reverse (slice s 0 (index-of at s)))
+      (array/concat out (reverse (descendants sib @[])))
+      (array/push out sib))
+    (set at (at :parent)))
+  out)
+
 (defn- along
   "The nodes `axis` reaches from `n`, nearest first."
   [axis n]
@@ -199,17 +272,27 @@
     "ancestor" (ancestors n)
     "ancestor-or-self" [n ;(ancestors n)]
     "attribute" (or (n :attributes) [])
-    "following-sibling" (if (= (n :kind) :attribute) []
-                          (let [s (siblings n)] (slice s (inc (index-of n s)))))
-    "preceding-sibling" (if (= (n :kind) :attribute) []
-                          (let [s (siblings n)] (reverse (slice s 0 (index-of n s)))))))
+    "namespace" (or (n :namespaces) [])
+    "following-sibling" (if (tree-node? n)
+                          (let [s (siblings n)] (slice s (inc (index-of n s))))
+                          [])
+    "preceding-sibling" (if (tree-node? n)
+                          (let [s (siblings n)] (reverse (slice s 0 (index-of n s))))
+                          [])
+    "following" (following n)
+    "preceding" (preceding n)))
 
 (defn- passes? [test axis n]
+  # The axis's principal node type is what a name test names.
+  (def principal (case axis "attribute" :attribute "namespace" :namespace :element))
   (case (test 0)
     :node true
     :text (= (n :kind) :text)
-    :any (= (n :kind) (if (= axis "attribute") :attribute :element))
-    :name (and (= (n :kind) (if (= axis "attribute") :attribute :element)) (= (n :name) (test 1)))))
+    :comment (= (n :kind) :comment)
+    :processing-instruction (and (= (n :kind) :processing-instruction) (or (nil? (get test 1)) (= (n :name) (test 1))))
+    :any (= (n :kind) principal)
+    # An unprefixed name names no namespace: an element in a default one is not it.
+    :name (and (= (n :kind) principal) (= (n :name) (test 1)) (nil? (n :ns)))))
 
 (defn- in-order [nodes]
   (def seen @{})
@@ -287,6 +370,19 @@
     "last" (ctx :size)
     "position" (ctx :position)
     "count" (length (a 0))
+    "id" (let [ids ((last [(ctx :node) ;(ancestors (ctx :node))]) :ids)
+               words |(peg/match '(any (+ (<- (some (if-not (set " \t\r\n") 1))) 1)) $)]
+           (in-order (keep ids (if (array? (a 0))
+                                 (mapcat |(words (string-value $)) (a 0))
+                                 (words (string-of (a 0)))))))
+    "lang" (let [want (string/ascii-lower (string-of (a 0)))
+                 holder (find |(and (= ($ :kind) :element) (or ($ :xml-lang) (find |(= ($ :name) "lang") ($ :attributes))))
+                              [(ctx :node) ;(ancestors (ctx :node))])
+                 has (when holder (string/ascii-lower (or (holder :xml-lang)
+                                                          ((find |(= ($ :name) "lang") (holder :attributes)) :value))))]
+             (truthy? (and has (or (= has want) (string/has-prefix? (string want "-") has)))))
+    "namespace-uri" (let [ns (if (empty? a) [(ctx :node)] (a 0))]
+                      (if (empty? ns) "" (or ((first ns) :ns) "")))
     "string" (arg-string)
     "concat" (string/join (map string-of a))
     "contains" (truthy? (string/find (string-of (a 1)) (string-of (a 0))))
