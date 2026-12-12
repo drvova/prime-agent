@@ -1948,6 +1948,19 @@ Remains:
   `ROLLBACK_CHECK` knobs.
 - The telemetry launch guards' 1 s bounds fail under CPU load.
 
+Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
+were read on a thread was sent after a prompt typed behind it (the session
+ran them swapped); one sender fiber now sends the prompts in the order
+typed (`prompts-reach-the-session-in-the-order-typed-while-a-mentions-image-is-read`,
+red without it). `model_catalog`'s `accountChoices` listed a provider
+whose one named credential is its only one; as pa-core's `account_choices`,
+only a provider holding several credentials has the row. The run loop's
+sign-in effects had no test: a tmux test drives the first run's welcome to
+an API key's save and the `onboardingShown` write. Not changed: the
+subscription sign-ins report their telemetry flow as `browser` (Copilot's
+and xAI's are device codes); the welcome left by Esc from the login screen
+is not recorded, so it shows again on the next run.
+
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
 2. W5: the importer run against a real Rust `agent.db` with the real
