@@ -249,7 +249,8 @@
 
 (set parse-word-text
      (fn [text]
-       (def p @{:src text :pos 0 :heredocs @[]})
+       # Its own parser state, whole: a `$(...)` in the text parses its body.
+       (def p @{:src text :pos 0 :heredocs @[] :depth 0 :line-at [0 1] :first-line 1 :uncounted @[]})
        (def parts @[])
        (while (< (p :pos) (length text))
          (def c (ch p))
@@ -332,7 +333,7 @@
 (defn parse-word-text-heredoc
   "A here-document body's parts: $ and ` expand, nothing splits."
   [text]
-  (def p @{:src (string text "\"") :pos 0 :heredocs @[]})
+  (def p @{:src (string text "\"") :pos 0 :heredocs @[] :depth 0 :line-at [0 1] :first-line 1 :uncounted @[]})
   (def parts @[])
   (def src (p :src))
   # Read it as a double-quoted string whose quotes are literal.

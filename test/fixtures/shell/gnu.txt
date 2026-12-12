@@ -763,6 +763,19 @@ n
 deep
 paren
 
+### $(...) in a here-document, a ${...:-...} default and $((...)), whose text is parsed as it expands
+cat <<E
+a $(echo in
+echo $LINENO) b
+E
+x=${y:-$(echo dflt)}; echo $x; echo "${z:-$(echo q)}"; echo $(( $(echo 4) + 1 ))
+--- 0
+a in
+2 b
+dflt
+q
+5
+
 ### sed's M flag: . and [^...] off newlines, buffer anchors, and -z matching each NUL-separated piece
 printf 'a\nb\0c\nd\0' | sed -z 's/^/X/Mg' | tr '\0' '|'; echo
 printf 'a\nb\0c\nd\0' | sed -z 's/$/Y/Mg' | tr '\0' '|'; echo
