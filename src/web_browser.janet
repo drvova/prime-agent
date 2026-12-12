@@ -22,6 +22,7 @@
 
 (import ./std/websocket :as websocket)
 (import ./std/http :as http)
+(import ./std/socks_relay :as socks-relay)
 (import ./std/json :as json)
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
@@ -141,7 +142,7 @@
   (def log |(types/scope-log scope :warn $0 $1))
   (when journal (orphans/record journal (proc :pid) true log))
   (def b @{:proc proc :pid (proc :pid) :profile profile :journal journal :log log
-           :next-id 0 :pending @{} :waiters @[] :listeners @[] :contexts @{}})
+           :next-id 0 :pending @{} :waiters @[] :listeners @[] :contexts @{} :relays @[]})
   (try
     (do
       (ev/close (proc :in))
@@ -192,6 +193,7 @@
   "Close the connection, kill the browser's whole group and remove its profile."
   [b]
   (when (b :ws) (try (websocket/close (b :ws)) ([_] nil)))
+  (each relay (b :relays) ((relay :close)))
   # The whole group is gone when this returns: the browser's renderers
   # die after their leader, and a SIGKILL lands asynchronously.
   (processes/kill-group (b :pid))
@@ -377,11 +379,19 @@
   (def identity (or (setup :identity) {}))
   (def proxies (or (identity :proxies) []))
   (def proxy (unless (empty? proxies) (proxy-parts (proxies (% turn (length proxies))))))
+  # Chrome answers no SOCKS proxy's challenge: such a proxy is reached
+  # through a relay on loopback that answers it.
+  (def socks-auth (and proxy (proxy 1) (string/has-prefix? "socks5://" (proxy 0))))
   (def context
     (when proxy
       (def k (% turn (length proxies)))
       (or (get-in b [:contexts k])
-          (let [id ((command b "Target.createBrowserContext" {:proxyServer (proxy 0) :disposeOnDetach false}) :browserContextId)]
+          (let [server (if socks-auth
+                         (let [relay (socks-relay/start (proxies k) (b :log))]
+                           (array/push (b :relays) relay)
+                           (relay :url))
+                         (proxy 0))
+                id ((command b "Target.createBrowserContext" {:proxyServer server :disposeOnDetach false}) :browserContextId)]
             (put (b :contexts) k id)
             id))))
   (def target ((command b "Target.createTarget" (if context {:url "about:blank" :browserContextId context} {:url "about:blank"})) :targetId))
@@ -415,7 +425,7 @@
   # Requests are held for a verdict only when something is refused or a
   # proxy asks for credentials.
   (def block (setup :block))
-  (def credentials (when (and proxy (proxy 1)) proxy))
+  (def credentials (when (and proxy (proxy 1) (not socks-auth)) proxy))
   (when (or block credentials)
     (def continue |(command b "Fetch.continueRequest" {:requestId $} session))
     (array/push (b :listeners)

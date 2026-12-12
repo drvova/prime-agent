@@ -13,6 +13,8 @@
 (import ../src/types :as types)
 (import ../src/std/json :as json)
 (import ../src/std/http :as http)
+(import ../src/std/socks_relay :as socks-relay)
+(import ./socks_proxy :as socks-proxy)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-crawl-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -143,36 +145,14 @@
                                   (def path (string/slice (req :target) (length base)))
                                   (case path "/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")
                                     {:status 404 :body "no"}))))
-    # A SOCKS5 proxy asks for a user and password (RFC 1929) and relays to
-    # the host and port it is asked for.
-    (def via-socks @[])
-    (def socks (net/listen "127.0.0.1" "0"))
-    (ev/go (fn []
-             (try
-               (net/accept-loop socks
-                 (fn [c]
-                   (defn take-n [n] (def b @"") (while (< (length b) n) (ev/read c (- n (length b)) b)) b)
-                   (def methods (take-n ((take-n 2) 1)))
-                   (ev/write c (string/from-bytes 5 (if (index-of 2 methods) 2 0xff)))
-                   (def user (string (take-n ((take-n 2) 1))))
-                   (def password (string (take-n ((take-n 1) 0))))
-                   (ev/write c (string/from-bytes 1 0))
-                   (def head (take-n 5))
-                   (def host (string (take-n (head 4))))
-                   (def pb (take-n 2))
-                   (def port (+ (* 256 (pb 0)) (pb 1)))
-                   (array/push via-socks [user password host port])
-                   (def up (net/connect host (string port) :stream))
-                   (ev/write c (string/from-bytes 5 0 0 1 127 0 0 1 0 0))
-                   (ev/go (fn [] (try (while (def b (ev/read c 4096)) (ev/write up b)) ([_] nil)) (try (ev/close up) ([_] nil))))
-                   (try (while (def b (ev/read up 4096)) (ev/write c b)) ([_] nil))
-                   (ev/close c)))
-               ([_] nil))))
+    # A SOCKS5 proxy asks for a user and password (RFC 1929) and relays.
+    (def socks (socks-proxy/serve))
+    (def via-socks (socks :heard))
     (def port-of |(in (net/localname $) 1))
     (def crawl (crawler {:web {:crawl {:proxies [(string "http://user:pw@127.0.0.1:" (port-of http-proxy))
-                                                 (string "socks5h://su:spw@127.0.0.1:" (port-of socks))]}}}))
+                                                 (string "socks5h://su:spw@127.0.0.1:" (socks :port))]}}}))
     (def site-port (port-of s))
-    (def result (defer (do (:close s) (:close http-proxy) (:close socks)) (crawl (string base "/"))))
+    (def result (defer (do (:close s) (:close http-proxy) ((socks :close))) (crawl (string base "/"))))
     (is= [@["Home" "A" "B"]
           @[[(string base "/robots.txt") "Basic dXNlcjpwdw=="] [(string base "/a") "Basic dXNlcjpwdw=="]]
           @[["su" "spw" "127.0.0.1" site-port] ["su" "spw" "127.0.0.1" site-port]]
@@ -270,6 +250,21 @@
       (crawl (string base "/") :max-pages 2 ;options)
       (- (arrivals 1) (arrivals 0)))
     (defn seen [g] (cond (<= 2.2 g 2.75) :fixed (<= 2.95 g 3.5) :auto g))
-    (is= [:fixed :auto] (defer (:close s) [(seen (gap)) (seen (gap :throttle :auto))]))))
+    (is= [:fixed :auto] (defer (:close s) [(seen (gap)) (seen (gap :throttle :auto))])))
+  # Chrome has no SOCKS proxy authentication, so a rendered crawl reaches
+  # a `socks5://user:pass@` proxy through a relay on loopback that asks
+  # for nothing and answers the proxy's challenge: a request through the
+  # relay arrives at the proxy with the user's credentials and the host
+  # as named, and the relay's tunnels end when it is closed.
+  (deftest a-socks-relay-answers-the-upstreams-challenge
+    (def heard @[])
+    (def [s base] (site {"/" (html "Relayed")} heard))
+    (def socks (socks-proxy/serve))
+    (def relay (socks-relay/start (string "socks5://su:spw@127.0.0.1:" (socks :port)) (fn [& _] nil)))
+    (def site-port (in (net/localname s) 1))
+    (def r (defer (do ((relay :close)) ((socks :close)) (:close s))
+             (http/request "GET" (string "http://made-up.test:" site-port "/") {:proxy (relay :url)})))
+    (is= [200 true @[["su" "spw" "made-up.test" site-port]] @["/"]]
+         [(r :status) (truthy? (string/find "Relayed" (string (r :body)))) (socks :heard) heard])))
 
 (report)

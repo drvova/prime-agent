@@ -303,7 +303,7 @@
     (unless (ev/read stream (- n (length buf)) buf) (error "http: the SOCKS proxy closed the connection")))
   buf)
 
-(defn- socks5-connect
+(defn socks5-connect
   ```Ask the SOCKS5 proxy on `stream` (`pu`, parse-proxy's) for a tunnel to
   `host`:`port` (RFC 1928, the name resolved by the proxy; RFC 1929's
   user and password when `pu` has them).```
