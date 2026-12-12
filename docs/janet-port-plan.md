@@ -668,17 +668,52 @@ Status (branch `port/w4-tools4`):
   the OpenAI chat-completions shape and sets no tool calling, second text
   model, memory or skills: so does pa-core's (`web_crawl/automate.rs`,
   "an OpenAI-compatible chat-completions URL").
-- Remains. `web-crawl` takes no `:normalize`,
-  `:full-resources`, `:throttle`, `:viewport`, `:javascript`, `:scripts`,
-  `:block`, `:init-script`, `:locale`, `:timezone`, `:wait-dom` or
-  `:transform`; `:format` has no `html2text`; an `:actions` Screenshot step
-  saves no file; a rendered page is read at its load event unless
-  `:wait-idle` asks for quiet; the rendered browser takes the first proxy
-  only. `web-read` takes no `select:` (CSS or XPath) of its own. The
-  rotating user agent picks from a short fixed list; stealth and
-  fingerprint settings are not applied. `grep -r` walks a directory in
-  name order (GNU grep: the directory's order). XPath in `:extract` does
-  not read the following, preceding and namespace axes, `comment()` and
+- Done (branch `port/r11-shell-web`). `web-crawl` takes every option
+  pa-core's does: `:normalize`, `:full-resources` (without it a link that
+  names a resource by its extension is skipped, as spider skips it),
+  `:throttle :fixed|:auto`, and with `:render`/`:smart` only `:viewport`,
+  `:javascript false`, `:scripts`, `:block` (kinds and URL patterns, Fetch
+  interception), `:init-script`, `:locale`, `:timezone` and `:wait-dom`, each
+  checked with pa-core's words before anything is fetched. `:format` and
+  `:transform` are pa-core's shaping (`src/web_shape.janet`: markdown,
+  commonmark, text as spider's `extract_text`, html2text
+  (`src/web_html2text.janet`, the plain decorator's layout), html, xml;
+  readability, main-content, filter-images, filter-svg, clean-html, root,
+  exclude; the 2000-deep nesting bound). An `:actions` Screenshot step
+  saves its png under the session's directory. A rendered page is read once
+  Chrome reports its network idle after the load (at most 15 s), as spider
+  waits. A rendered crawl takes every proxy in turn, page by page, each in
+  a browser context of its own with its credentials answered on
+  `Fetch.authRequired`. The browser starts as chromey starts it for spider
+  (`--disable-blink-features=AutomationControlled`), the rotating user
+  agent picks from ua_generator's lists (plain requests per request, the
+  browser per load), and the user's `stealth` and `fingerprint` run
+  spider_fingerprint's scripts with its GPU profiles and hardware
+  concurrency (`src/web_stealth.janet`). `web-read` takes `:format` and
+  `:transform` (a code view fenced, its section a line range; a page that
+  is not HTML noted) and `:select` (`web.extract`: HTML given as text or a
+  one-page crawl with `:render`, `:mode`, `:timeout`, `:cookies`; its
+  telemetry counts). Extraction keeps pa-core's bounds (100 names, 20
+  selectors each, values cut at 10000 with "…", 400000 in all, the nesting
+  bound) and spider_utils' `[src]("alt")` for an image. `grep -r` walks
+  each directory in name order, as pa-shell's grep sorts it (the corpus's
+  `grep recursive` case). Tests: `test/test-web-shape.janet`,
+  `test/test-web-crawl.janet`, `test/test-web-capture.janet` (proxy
+  rotation in the fake browser), `test/test-web-chromium.janet` (blocking,
+  init script, locale and time zone, scripts, viewport, the DOM wait, a
+  saved screenshot, JavaScript off, stealth in a real Chromium).
+- Remains. `:format "commonmark"` is this reader's markdown made
+  CommonMark, not fast_html2md's output byte for byte, and `"xml"` has no
+  DOCTYPE or XHTML namespace; readability is a heuristic (the article or
+  main element, the densest block), not Mozilla's scoring; html2text lays
+  tables out as cells joined by `│` and wraps no line. Stealth sets no user
+  agent client hints and spoofs no WebGPU adapter or screen; `:block "ads"`
+  is a short built-in host list, not spider's ad-block engine; `:throttle
+  :auto` paces by the last page's response time, not per host. Chrome has
+  no SOCKS proxy authentication, so a `socks5://user:pass@` proxy's pages
+  fail to load in a rendered crawl. Extraction counts its bounds in bytes
+  (pa-core: chars). XPath in `:extract` does not read the following,
+  preceding and namespace axes, `comment()` and
   `processing-instruction()`, or `id`, `lang` and `namespace-uri`.
   Fixed in review (`port/r10-shell-web-review`): an extraction kept an
   empty value and an untrimmed XPath one, and gave a list's values in its
