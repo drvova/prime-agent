@@ -526,7 +526,8 @@
   autonomous run's (decided now from the last settled reply, its gates
   included; dropped while a goal is active, whose own continuation owns the
   wake-up). Returns its text, the next turn's prompt, or nil. Nothing is
-  taken while a sub-agent still runs.```
+  taken while a sub-agent still runs. A goal's continuation is returned
+  after its backoff window.```
   [s]
   (def g (s :goal))
   (def run (s :autonomous))
@@ -534,8 +535,14 @@
     (family/unsettled? (s :family)) nil
     (g :owed-for-rlm-work)
     (do (put g :owed-for-rlm-work nil)
-      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
-        (goals/continuation g msg (s :goal-backoff-base))))
+      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))
+                 text (goals/continuation g msg (s :goal-backoff-base))]
+        # A reply without output armed the backoff window: the continuation
+        # waits it out, as the in-turn one does, and goes only to a goal
+        # still active then (goal_driver mints nothing inside the window).
+        (when-let [until (g :backoff-until)]
+          (ev/sleep (max 0 (- until (os/clock :monotonic)))))
+        (when (= (g :status) "active") text)))
     (= true (get run :awaits-rlm-work))
     # Taken while its gates run (they may yield): a second settle takes
     # nothing, and a headless run (main) still sees it owed until the

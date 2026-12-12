@@ -257,6 +257,25 @@
     (is= [:answered 1 nil] [(r :stop) (get-in s [:goal :continuations-used]) (agent/take-owed-continuation s)])
     (is (string/has-prefix? "[goal: continuation]" text) text)))
 
+(deftest an-owed-goal-continuation-waits-out-its-backoff-window
+  # goal_driver: a consult inside the no-progress backoff window mints
+  # nothing; the owed continuation follows once the window ends.
+  (def s (agent/open-session {:scope (types/make-scope :cwd tmp :env env) :goal-backoff-base 0.3
+                              :script @[{:text ""}]}))
+  (defer (agent/close-session s)
+    (goals/start (s :goal) "ship it")
+    (def child @{:id "agent-1" :status :running})
+    (put-in s [:family :children "agent-1"] child)
+    (agent/run-turn s "go")
+    (put child :status :done)
+    (def started (os/clock :monotonic))
+    (def text (agent/take-owed-continuation s))
+    (def waited (- (os/clock :monotonic) started))
+    (is= [true 1 1] [(string/has-prefix? "[goal: continuation]" text) (get-in s [:goal :no-progress-streak])
+                     (get-in s [:goal :continuations-used])])
+    # Timers may wake a fraction of a millisecond early; without the wait it is at once.
+    (is (>= waited 0.25) (string "the continuation came after " waited " s"))))
+
 (def- small ((models/register {:id "faux-threshold" :provider :faux :context 10000 :max-output 100
                                 :input-price 0 :output-price 0}) :id))
 
