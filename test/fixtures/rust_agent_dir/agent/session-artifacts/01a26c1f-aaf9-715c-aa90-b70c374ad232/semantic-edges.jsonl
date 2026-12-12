@@ -1,0 +1,15 @@
+{"type":"session_registered","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_started","request_id":"7c52a873152941e3a66847273aa8f72f","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"7c52a873152941e3a66847273aa8f72f"}
+{"type":"request_started","request_id":"c9f834ee3ef144fab75dffd6459165a6","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"c9f834ee3ef144fab75dffd6459165a6"}
+{"type":"request_started","request_id":"aaf8bcf6488643509f1a675638e84b4b","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"aaf8bcf6488643509f1a675638e84b4b"}
+{"type":"request_started","request_id":"cf88954e860f4ffd9a8a8c807b2badc0","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"cf88954e860f4ffd9a8a8c807b2badc0"}
+{"type":"request_started","request_id":"2858464af81144bc877502a75291a3e8","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"2858464af81144bc877502a75291a3e8"}
+{"type":"request_started","request_id":"0221edb9750e48ab9452568e485561b8","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"0221edb9750e48ab9452568e485561b8"}
+{"type":"request_started","request_id":"cf3cafee76af46439f045906d362e145","session_id":"01a26c1f-aaf9-715c-aa90-b70c374ad232"}
+{"type":"request_finished","request_id":"cf3cafee76af46439f045906d362e145"}

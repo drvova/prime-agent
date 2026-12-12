@@ -1,0 +1,9 @@
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	worktree = /tmp/pa-rust-agent-dir-0000000000/work
+	autocrlf = false
+[gc]
+	auto = 0

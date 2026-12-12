@@ -1,0 +1,8 @@
+{"type":"session_registered","session_id":"01a26c1f-aea7-7070-992a-8f68d01a43c7"}
+{"type":"request_started","request_id":"c0d471defc974ca8b980e97f28bc5974","session_id":"01a26c1f-aea7-7070-992a-8f68d01a43c7"}
+{"type":"request_finished","request_id":"c0d471defc974ca8b980e97f28bc5974"}
+{"type":"request_started","request_id":"de93d2681d9c442db787be2fb74a3508","session_id":"01a26c1f-aea7-7070-992a-8f68d01a43c7"}
+{"type":"request_finished","request_id":"de93d2681d9c442db787be2fb74a3508"}
+{"type":"child_returned","session_id":"01a26c1f-aea7-7070-992a-8f68d01a43c7","child_session_id":"01a26c1f-afd8-7603-a148-aaa50a1b69a8","request_id":"929bb8b65ce74ff09d56a5213a7c9c97"}
+{"type":"request_started","request_id":"7dbca9c1c0f04559bd672445b593ebc0","session_id":"01a26c1f-aea7-7070-992a-8f68d01a43c7"}
+{"type":"request_finished","request_id":"7dbca9c1c0f04559bd672445b593ebc0"}

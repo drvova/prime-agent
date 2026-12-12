@@ -20,6 +20,8 @@
 (import ../src/session_files :as session-files)
 (import ../src/agent_state :as agent-state)
 (import ../src/kernel/processes :as processes)
+(import ../src/checkpoints :as checkpoints)
+(import ../src/types :as types)
 
 (def here (let [f (dyn :current-file)
                 abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
@@ -55,6 +57,10 @@
   (def agent (string home "/.prime/agent"))
   (copy-tree (string fixture "/agent") agent)
   (os/chmod (string agent "/auth.json") 8r600)
+  # The Rust checkpoints' shadow store is named for its workspace's path:
+  # the generator's ~/work, this HOME's now.
+  (def [rust-store] (os/dir (string agent "/checkpoints")))
+  (os/rename (string agent "/checkpoints/" rust-store) (checkpoints/rust-store-dir agent (string home "/work")))
   (def dump (string home "/agent.sql"))
   (spit dump (swap (slurp (string fixture "/agent.sql"))))
   (def db (string agent "/agent.db"))
@@ -97,6 +103,23 @@
             (get (json/decode (first (string/split "\n" text))) :id)))
         (pairs lines-by-locator)))
 
+(defn- sql
+  "Run the statement `text` on agent dir `agent`'s agent.db with sqlite3; returns its output."
+  [agent text]
+  (def p (os/spawn [sqlite3 "-batch" "-init" "/dev/null" (string agent "/agent.db") text] :p {:out :pipe}))
+  (def out (string (ev/read (p :out) :all)))
+  (assert (zero? (os/proc-wait p)) (string "sqlite3 " text))
+  out)
+
+(defn- wait-for-jobs
+  "Wait (60 s at most) until each job whose prompt is in `prompts` has run, over the daemon connection's `call`."
+  [call prompts]
+  (def deadline (+ (os/clock :monotonic) 60))
+  (defn ran? [] (all (fn [p] (find |(and (= p ($ :prompt)) ($ :lastRunAt)) (call "schedules.list" {}))) prompts))
+  (while (not (ran?))
+    (when (> (os/clock :monotonic) deadline) (errorf "timed out waiting for the jobs %j" prompts))
+    (ev/sleep 0.05)))
+
 (deftest a-print-run-after-the-upgrade-continues-a-rust-session
   (def [home agent] (materialize))
   (def rust (rust-lines agent))
@@ -122,7 +145,7 @@
     # Its title, path, version and times came with it, as the Rust cell wrote them.
     (is= {:kind "memory" :name "fixture-note" :text "The fixture's global memory." :title "fixture-note"
           :path "general" :source "agent" :version 1
-          :created_at "2026-12-12T03:38:54.627Z" :updated_at "2026-12-12T03:38:54.627Z"}
+          :created_at "2026-12-12T21:19:04.792Z" :updated_at "2026-12-12T21:19:04.792Z"}
          (table/to-struct (put (merge (log/get-key st "harness/memory/fixture-note")) :at nil)))))
 
 (deftest the-janet-daemon-opens-the-rust-agent-dir
@@ -135,6 +158,9 @@
                                                         (os/dir (string agent "/session-artifacts/" (ids "delegate")))))
                                          "/" (ids "kid") ".jsonl")
                                  (string "/sessions/" (ids $) ".jsonl"))))
+  # The turn the last Rust daemon died under is the next test's: settled
+  # here, nothing is revived.
+  (sql agent "UPDATE tasks SET state = 'done' WHERE state = 'running';")
   (def d (daemon/start agent :launch-env (merge env {"HOME" home})))
   (defer ((d :stop))
     # The boot import: every transcript and every partition, once.
@@ -147,7 +173,9 @@
                               (scope "harness" "/harness/harness_state.json")
                               (scope "harness" (string "/session-artifacts/" (ids "alpha") "/harness/harness_state.json"))
                               (scope "reuse" "/reuse/ledger.json")
-                              "runtime-daemon"]
+                              "runtime-daemon"
+                              ;(map |(string (checkpoints/rust-store-dir agent (string home "/work")) "/sessions/" (ids $) ".jsonl")
+                                    ["alpha" "delegate"])]
                   :kept @[["runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"]]
                   :skipped @[] :failed @[] :revive @[]}}
          report)
@@ -155,7 +183,7 @@
     (def call (c :call))
     (defer ((c :close))
       # Listed: each session with its name, first prompt and parent.
-      (is= @[{:name "alpha" :first "set things up" :messages 11 :parent nil}
+      (is= @[{:name "alpha" :first "set things up" :messages 12 :parent nil}
              {:name "delegate" :first "delegate the work" :messages 5 :parent nil}
              {:name "kid" :first "" :messages 1 :parent (locator "delegate")}]
            (sort-by |($ :name) (map |{:name ($ :sessionName) :first ($ :firstMessage) :messages ($ :messageCount)
@@ -193,34 +221,23 @@
       (is (string/find "run the nightly check"
                        (string/join (map |(get $ :text "") (call "session.messages" {:id (ids "alpha")})) "\n"))))))
 
-(defn- sql
-  "Run the statement `text` on agent dir `agent`'s agent.db with sqlite3."
-  [agent text]
-  (def p (os/spawn [sqlite3 "-batch" "-init" "/dev/null" (string agent "/agent.db") text] :p {:out :pipe}))
-  (ev/read (p :out) :all)
-  (assert (zero? (os/proc-wait p)) (string "sqlite3 " text)))
-
 (deftest the-janet-daemon-revives-the-tasks-a-dead-rust-daemon-left
+  # The fixture's last Rust daemon died under alpha's notice turn (a `send`:
+  # an empty-prompt steer task, running), whose cell had started a program
+  # (its orphan journal) and was waiting: a call without a result. Alpha's
+  # scheduled jobs are due, so the boot's first pass wakes it as the import runs.
   (def [home agent] (materialize))
   (def alpha (session-id-named (rust-lines agent) "alpha"))
-  # The Rust daemon that held alpha (its roster names pid 345) died with a
-  # turn running and another queued, its tasks as its lanes keep them, and
-  # a program its commands started still running (its orphan journal).
-  (def now (math/floor (* 1000 (os/clock :realtime))))
-  (sql agent (string/format (string "INSERT INTO tasks (id, session, priority, state, trigger, prompt, trust, attempts, created, updated) VALUES "
-                                    "('rust-running', '%s', 'prompt', 'running', 'evt-1', 'pick it up again', 'owner', 1, %d, %d), "
-                                    "('rust-queued', '%s', 'follow_up', 'queued', 'evt-2', 'then this', 'owner', 0, %d, %d);")
-                            alpha now now alpha (inc now) (inc now)))
+  (def held (string/trim (sql agent "SELECT id FROM tasks WHERE state = 'running';")))
+  # The program the journal lists, alive again (the generator stopped its own).
   (def leftover (os/spawn ["setsid" "sleep" "600"] :p))
   (def leftover-pid (leftover :pid))
-  (os/mkdir (string agent "/runtime-daemon"))
-  (spit (string agent "/runtime-daemon/" alpha ".orphans.jsonl")
-        (string (json/encode {:version 1 :pid leftover-pid :ownerPid 345 :active true
-                              :processStartId (processes/start-id leftover-pid) :recordedAt "2026-12-12T03:38:58Z"})
-                "\n"))
+  (def journal (string agent "/runtime-daemon/" alpha ".orphans.jsonl"))
+  (spit journal (string (json/encode (merge (json/decode (string/trim (slurp journal)))
+                                            {:pid leftover-pid :processStartId (processes/start-id leftover-pid)}))
+                        "\n"))
   # The session's faux replies, kept in the Janet store as a session's script
-  # is: enough for its scheduled jobs' turns (due since the fixture was made)
-  # beside the two tasks.
+  # is: the continued turn's and its due jobs' turns.
   (def st (log/open (string agent "/agent.wal")))
   (log/put-key st (string "faux/" alpha) (seq [_ :range [0 8]] {:text "answered"}))
   (log/close st)
@@ -229,20 +246,53 @@
            # Never left behind, whatever the test found.
            (when (processes/running? leftover-pid) (processes/signal-group leftover-pid "KILL"))
            (os/proc-wait leftover))
-    (def report (ev/take (d :imported)))
-    (is= @[alpha] (get-in report [:state :revive]))
+    (is= @[alpha] (get-in (ev/take (d :imported)) [:state :revive]))
     (def c (daemon/connect agent))
     (def call (c :call))
     (defer ((c :close))
-      # Its running turn is run again (nothing of it was saved) and its
-      # queued one after it, as the same tasks.
-      (is= @[["done" "answered"] ["done" "answered"]]
-           (map |(let [t (call "task.wait" {:id $})] [(t :status) (get-in t [:result :text])]) ["rust-running" "rust-queued"]))
+      # The notice turn continues (its inbox row was saved), as the same task.
+      (is= ["done" "answered"] (let [t (call "task.wait" {:id held})] [(t :status) (get-in t [:result :text])]))
+      # Its call is answered first, naming the program the import stopped;
+      # the jobs' wakes waited for the revival, so the continuation comes
+      # before their prompts.
+      # The due job ran after it.
+      (wait-for-jobs call ["do the thing"])
+      (def messages (call "session.messages" {:id alpha}))
+      (def at |(find-index $ messages))
+      (def result (at |(and (= "tool" ($ :role))
+                            (string/find "1 program the session's commands left running was stopped with the session" ($ :text)))))
+      (def notice (at |(string/has-prefix? "[turn-interrupted]" ($ :text))))
+      (def job (at |(= "do the thing" ($ :text))))
+      (is= [true true] [(< result notice) (< notice job)])
       # The death is alpha's crash, beside the one the Rust daemon recorded.
       (is= @[{:kind "daemon_restart" :session alpha} {:kind "daemon_restart" :session alpha}]
            (map |{:kind ($ :kind) :session ($ :session)} (call "crashes.list" {})))
-      # The dead daemon's program was stopped as the session opened.
       (is= false (processes/running? leftover-pid)))))
+
+(def- empty-tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+
+(deftest a-rust-checkpoint-rewinds-the-workspace
+  # Alpha's jobs turn wrote notes.txt in ~/work, which the Rust daemon's
+  # workspace checkpoints recorded: the empty workspace before the turn, the
+  # file as it settled. The workspace is put back as that turn left it.
+  (def [home agent] (materialize))
+  (def work (string home "/work"))
+  (spit (string work "/notes.txt") "the jobs' turn wrote this")
+  (def alpha (session-id-named (rust-lines agent) "alpha"))
+  (def st (log/open (string agent "/agent.wal")))
+  (defer (log/close st)
+    (session-files/import-all st agent :env env)
+    (agent-state/import-all st agent :env env)
+    # The turn's records: the one before the record of a non-empty tree.
+    (def records (map json/decode (string/split "\n" (string/trimr (slurp (string (checkpoints/rust-store-dir agent work) "/sessions/" alpha ".jsonl"))))))
+    (def turn (find-index |(and (string/has-prefix? "at:" ($ 0)) (not= empty-tree ($ 1))) records))
+    (def [before tree] (records (dec turn)))
+    # A rewind onto the turn's first entry: the file it made goes (the
+    # settings this test wrote are not the session's, so they stay).
+    (def r (checkpoints/rewind agent (types/make-scope :cwd work :env env) alpha [(string/slice before 7)]))
+    (is= {:checkpoint tree :restored 0 :removed ["notes.txt"] :kept [".prime/agent/settings.json"]}
+         (table/to-struct (put (merge r) :undo nil)))
+    (is= nil (os/stat (string work "/notes.txt")))))
 
 (deftest an-import-retried-after-a-failure-does-not-revive-what-it-brought-in-before
   # The Rust roster's second session has unfinished work and no transcript:
