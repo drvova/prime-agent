@@ -553,21 +553,53 @@ Status (branch `port/w4-tools4`):
   (a loopback server), `test/test-web-capture.janet` (a fake DevTools
   endpoint, `test/fake_browser.janet`), `test/test-web-chromium.janet` (a
   real headless Chromium when `/opt/pw-browsers/chromium` exists).
-- Remains. The port's JSON parse errors in jq word some failures
-  differently from jq 1.7 (`Unmatched '}'`, a missing separator), so a
-  `--seq` resync message after one differs; bash's `$LINENO` quirks in a
-  multi-line `eval` or substitution body are not all copied. `sed -z` with
-  the `M` flag still matches `^`/`$` at a newline inside a NUL-ended line,
-  where GNU sed does not. On the web: `web-crawl` has
-  no rendered or smart mode, `automate:`, WARC, `format:`/`extract:` or
-  robots.txt handling, so its rendered/smart/warc/transformed/extract and
-  crawl-automate counters stay zero; `web-automate` speaks its own round
-  protocol to the model (spider_agent's prompt and step set are not copied)
-  and sends no screenshot to a vision model; the rotating user agent picks
-  from a short fixed list; stealth and fingerprint settings are not applied;
-  a `web-crawl` read that fails is recorded as that page's error, a stopped
-  cell included (pre-existing); a plain `web-crawl` does not go through the
-  `web.crawl.proxies` (pa-core takes them in turn). Fixed in review
+- Done (branch `port/r9-shell-web`). jq's JSON parse errors are worded as
+  jq 1.7 words them, and `--seq` resyncs after one as it does; `$LINENO`
+  counts from the body's own lines inside a multi-line `eval` and
+  substitution; `sed -z` with `M` matches `^`/`$` at a NUL-ended line's ends
+  only. A pure-Janet PNG encoder (`src/std/deflate.janet`: LZ77 and fixed
+  Huffman in a zlib stream; `src/std/png.janet` `encode`, a filter per row
+  by the minimum-sum rule) beside the decoder the TUI reads PNGs with, so
+  `web-read :save :marks` draws pa-core's `marks.rs` overlay (outlines,
+  3x5-digit labels placed off other boxes) on the decoded screenshot.
+  `web-automate` runs spider_agent's engine (`src/web_automate.janet`
+  `rounds`): its system and extraction prompts, the run context and cleaned
+  HTML as the user message, the screenshot as an image for a vision model
+  (`src/web_vision_models.janet`, llm_models_spider's list), its step set,
+  three tries with backoff, the failed steps told to the next round, the
+  stagnation and stuck-loop guards. `web-crawl` (`src/web_crawl.janet`)
+  has the rendered (`:render`/`:mode :render`) and smart modes over the
+  DevTools client, `:automate` on each rendered page, `:format` and
+  `:extract` (CSS selectors, `src/web_select.janet`), robots.txt (the
+  user's `respectRobotsTxt`), WARC 1.1 output asked of the call policy, its
+  counters, and a stopped cell's cancel ends the crawl instead of being a
+  page's error.
+- Remains. `$LINENO` inside a command substitution whose body bash
+  re-prints (a compound command) is counted from the original text. The
+  automation speaks only the OpenAI chat-completions shape (no Anthropic
+  endpoint shape, tool calling, a second text model, memory or skills).
+  `web-crawl` takes no `budget`, include/exclude patterns, sitemap,
+  `actions:` or proxy rotation, its `:format` has markdown, text and html
+  (not commonmark, html2text or xml), `:extract` refuses XPath, smart mode
+  starts one browser per page that needs JavaScript, a rendered page is read
+  at its load event rather than at network idle, and a crawl's output is
+  not spilled to a file past a budget. The rotating user agent picks from a
+  short fixed list; stealth and fingerprint settings are not applied; a
+  plain `web-crawl` does not go through the `web.crawl.proxies` (pa-core
+  takes them in turn). Fixed in review (`port/r9-shell-web-review`): a
+  plain or smart crawl took a page the site answered with an error, or one
+  neither HTML nor text, for an HTML page and ended with an error; they are
+  in `:failed` and `:notes` now. The marks overlay (decode, draw, encode:
+  seconds on a long page) held the kernel's thread, past the stuck-cell
+  grace on a long page; it runs on a thread of its own now, so a cancel
+  ends the capture at once. A `$(...)` in a here-document, a `${...:-...}`
+  default or `$((...))` raised (the body parser needed line state the
+  word parser's state lacked); jq read each input file as a stream of its
+  own, where jq reads them as one (a value or a raw line runs on into the
+  next file, the parser's line and column go on); a CSS selector's space
+  before a comma or at its end read as a descendant combinator (`h1 , p`
+  gave h1's children); a rendered crawl loaded a start page robots.txt
+  disallows. Each has a regression test. Fixed in review
   (`port/r8-shell-web-review`): `web-crawl` sent the user's headers,
   cookies and Basic credentials to every host it reached (a link with
   `:same-host false`, a redirect off the site); they now go to the crawled

@@ -95,7 +95,8 @@
 
 (deftest jq-fails-as-a-command-with-its-reason-and-jqs-exit-code
   # On a machine with no jq program: each failure is that command's, with
-  # jq's exit code, and the script goes on. A filter that recurses runs
+  # jq's exit code and jq 1.7's words (its output written at exit, after
+  # its errors), and the script goes on. A filter that recurses runs
   # here; one that recurses without end fails at the call bound.
   (def script ```
 echo '{"a":[1,2]}' > f.json
@@ -105,18 +106,18 @@ echo '[1] {"a":' | jq -c .; echo "input rc=$?"
 jq '.a.b' f.json; echo "filter rc=$?"
 jq -c '.a[] | if . == 1 then error({code: .}) else . end' f.json; echo "thrown rc=$?"
 printf '[%.0s' {1..10001} | jq .; echo "depth rc=$?"
-jq -n '"[" * 10001 | fromjson'; echo "fromjson rc=$?"
+jq -n '"[" * 300 | fromjson'; echo "fromjson rc=$?"
 jq -c 'def walk_all: .[]? | walk_all; [walk_all], ([.a[] | def up: if . < 5 then . + 1 | up else . end; up])' f.json; echo "recursion rc=$?"
 jq -n 'def f: 1 + f; f'; echo "endless rc=$?"
 jq -a . f.json; echo "option rc=$?"```)
   (is= [0 (string "jq: error: syntax error: unexpected end of the filter\njq: 1 compile error\nsyntax rc=3\n"
                   "jq: error: nosuch/1 is not defined\njq: error: $undefined is not defined\njq: 2 compile errors\nundefined rc=3\n"
-                  "[1]\njq: parse error: Unfinished JSON term at line 2, column 0\ninput rc=5\n"
+                  "jq: parse error: Unfinished JSON term at EOF at line 2, column 0\n[1]\ninput rc=5\n"
                   "jq: error (at f.json:1): Cannot index array with string \"b\"\nfilter rc=5\n"
                   "jq: error (at f.json:1) (not a string): {\"code\":1}\nthrown rc=5\n"
-                  "jq: parse error: Exceeds depth limit for parsing (10000)\ndepth rc=5\n"
-                  "jq: error (at <unknown>): Exceeds depth limit for parsing (10000) at line 1, column 10000 (while parsing '"
-                  (string/repeat "[" 37) "...')\nfromjson rc=5\n"
+                  "jq: parse error: Exceeds depth limit for parsing at line 1, column 257\ndepth rc=5\n"
+                  "jq: error (at <unknown>): Exceeds depth limit for parsing at line 1, column 257 (while parsing '"
+                  (string/repeat "[" 300) "')\nfromjson rc=5\n"
                   "[]\n[5,5]\nrecursion rc=0\n"
                   "jq: error (at <unknown>): the filter's functions call each other more than 50000 deep\nendless rc=5\n"
                   "jq: option -a is not supported by Prime Agent's built-in jq, and no jq program is installed on this machine\noption rc=2\n")]

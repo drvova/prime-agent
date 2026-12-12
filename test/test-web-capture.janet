@@ -19,6 +19,12 @@
 (import ../src/std/json :as json)
 (import ../src/kernel/facts :as facts)
 (import ../src/std/http :as http)
+(import ../src/std/png :as png)
+(import ../src/web_capture :as capture)
+(import ../src/web_select :as select)
+
+# What the fake browser's screenshot is: a white 160x90 PNG.
+(def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-capture-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -59,9 +65,9 @@
   (def got (read "https://example.test/a" :save "shots/a.png" :viewport [320 200] :full-page true
                  :init-script "window.x = 1"))
   (is= {:url "https://example.test/a" :final-url "https://example.test/a" :title "Fake page"
-        :path (string work "/shots/a.png") :bytes (length "png bytes")}
+        :path (string work "/shots/a.png") :bytes (length white-shot)}
        got)
-  (is= "png bytes" (string (slurp (string work "/shots/a.png"))))
+  (is= white-shot (string (slurp (string work "/shots/a.png"))))
   (is= @["web-read" "web-read save"] asked)
   (def sent (browser-log))
   # Headless on a profile of its own, which is gone, and on loopback.
@@ -133,7 +139,38 @@
         {:mark 2 :tag "input" :role "text" :name "Search" :selector "form > input:nth-of-type(1)" :x 121 :y 61}]
        ((read "https://example.test/m" :save "m.png" :marks true :cookies false) :marks))
   (def evaluated (map |(get-in $ [:params :expression]) (filter |(= ($ :method) "Runtime.evaluate") (browser-log))))
-  (is= [true true] [(string/has-suffix? ")(false, 150)" (evaluated 0)) (string/has-prefix? "((marks, fullPage)" (evaluated 1))]))
+  (def saved (png/decode (slurp (string work "/m.png"))))
+  (defn at [x y] (def o (* 4 (+ x (* y 160)))) (string/slice (saved :pixels) o (+ o 4)))
+  # The page is asked for the marks only, and they are drawn on the PNG: mark
+  # 1's outline at (10, 20).
+  (is= [true 3 "\xE6\x19\x4B\xFF"]
+       [(string/has-suffix? ")(false, 150)" (evaluated 0)) (length evaluated) (at 10 20)]))
+
+(deftest marks-are-outlined-and-numbered-without-covering-labels
+  # Each mark is outlined in its colour with its number on a label above
+  # its box; a label that would cover an earlier one moves inside its box.
+  (def mark |{:tag "a" :role :null :name "" :href :null :selector "" :left $0 :top $1 :width $2 :height $3})
+  (def blank (png/encode 100 60 (buffer/new-filled (* 100 60 4) 255)))
+  (def image (png/decode (capture/overlay blank [(mark 10 20 30 15) (mark 10 20 50 30)])))
+  (defn at [x y] (def o (* 4 (+ x (* y 100)))) (string/slice (image :pixels) o (+ o 4)))
+  (def [first second ink white] ["\xE6\x19\x4B\xFF" "\x00\x6E\xC8\xFF" "\xFF\xFF\xFF\xFF" "\xFF\xFF\xFF\xFF"])
+  (is= [first first ink second white second ink ink]
+       # Mark 1's label above its box, at (10, 6): its margin, then the top
+       # row of "1" (010) from x 12; mark 2's bottom edge and the page below
+       # it; mark 2's label inside its box, at (10, 20): the top row of "2".
+       [(at 11 7) (at 12 8) (at 14 8) (at 40 49) (at 40 55) (at 11 21) (at 12 22) (at 16 22)]))
+
+# Drawing the marks decodes and re-encodes the whole screenshot, seconds
+# of work on a large page: it runs off the kernel's thread, so a stopped
+# cell's cancel ends the capture at once (a regression: it held the thread
+# until the drawing was done, past the stuck-cell grace on a long page).
+(deftest drawing-the-marks-leaves-the-thread-free-for-a-cancel
+  (def shot (png/encode 640 360 (buffer/new-filled (* 640 360 4) 255)))
+  (def done (ev/chan 1))
+  (def drawing (ev/go (fn [] (capture/overlay shot [{:left 10 :top 20 :width 30 :height 15}])) nil done))
+  (ev/sleep 0)
+  (ev/cancel drawing "stopped")
+  (is= [:error "stopped"] [(first (ev/take done)) (let [v (fiber/last-value drawing)] (if (string? v) v (type v)))]))
 
 (deftest the-options-a-capture-cannot-take-are-refused-before-it-starts
   (def read (dsl/bind-tool web/web-read with-browser))
@@ -190,7 +227,8 @@
 
 # pa-core's site_headers_never_follow_a_redirect_off_the_site: the user's
 # headers, cookies and Basic credentials go to the crawled site only, never
-# to another host it links or redirects to; the user agent goes everywhere.
+# to another host it redirects to (nor to robots.txt); the user agent goes
+# everywhere. A link to another host is not followed.
 (deftest a-crawl-sends-the-users-site-headers-to-the-site-only
   (def heard @[])
   (defn- listen [answer]
@@ -208,21 +246,125 @@
                                     {:status 200 :headers {"Content-Type" "text/html"}
                                      :body (string "<a href=\"/moved\">m</a> <a href=\"" elsewhere "/linked\">l</a>")}))))
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
-  (def pages (defer (do (:close site) (:close away))
-               (crawl (string "http://127.0.0.1:" site-port "/") :same-host false)))
-  (is= @[nil nil nil] (map |($ :error) pages))
+  (def result (defer (do (:close site) (:close away))
+                (crawl (string "http://127.0.0.1:" site-port "/"))))
+  (is= [0 2] [(length (result :failed)) (length (result :pages))])
   (def on-site ["pref=dark" "Basic dTpw" "blue" "Custom UA"])
   (def off-site [nil nil nil "Custom UA"])
-  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/linked" ;off-site] ["/moved" ;on-site]]
+  (is= @[["/" ;on-site] ["/landing" ;off-site] ["/moved" ;on-site] ["/robots.txt" ;off-site]]
        (sort heard))
+  (array/clear facts))
+
+# pa-core's crawl_obeys_robots / crawl_shapes_and_extracts / crawl_writes_warc:
+# robots.txt's Disallow keeps a page unread, :format and :extract shape each
+# page, and every response the crawl read is a WARC record in the file.
+(deftest a-crawl-obeys-robots-shapes-and-extracts-pages-and-archives-responses
+  (def heard @[])
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (case (req :target)
+                         "/robots.txt" {:status 200 :headers {"Content-Type" "text/plain"}
+                                        :body "User-agent: *\nDisallow: /private\n"}
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><h1>Home</h1><a href=\"/a\">a</a> <a href=\"/private\">p</a>"}
+                         "/a" {:status 200 :headers {"Content-Type" "text/html"}
+                               :body "<title>A</title><h1 class=\"t\">Page A</h1><p>one</p>"}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s)
+                (crawl (string base "/") :format "text" :extract {"heads" "h1"} :warc "out/site.warc")))
+  (is= @[[(string base "/") "Home" "Home\na p" {"heads" ["Home"]}]
+         [(string base "/a") "A" "Page A\none" {"heads" ["Page A"]}]]
+       (map |[($ :url) ($ :title) ($ :markdown) ($ :extract)] (result :pages)))
+  (is= [{:path (string work "/out/site.warc") :records 2} @["/" "/a" "/robots.txt"]]
+       [(result :warc) (sort heard)])
+  (def warc (slurp (string work "/out/site.warc")))
+  (is= 2 (length (string/find-all "WARC-Type: response" warc)))
+  (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
+  (array/clear facts))
+
+# A space before a comma or at a selector's end is no descendant
+# combinator (a regression: "h1 , p" read as "h1 *, p" and gave h1's
+# children), and a combinator with nothing after it is no selector.
+(deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
+  (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
+  (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
+        [false "extract k: \"div >\" is not a CSS selector"]]
+       [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
+        (protect (select/extract html {"k" "div >"}))]))
+
+# A rendered crawl whose start page robots.txt disallows starts no browser
+# (a regression: the browser loaded the start page before robots.txt was
+# asked about it).
+(deftest a-rendered-crawl-never-loads-a-start-page-robots-disallows
+  (def heard @[])
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (if (= (req :target) "/robots.txt")
+                         {:status 200 :headers {"Content-Type" "text/plain"} :body "User-agent: *\nDisallow: /\n"}
+                         {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true)))
+  (is= [[] [(string "read no page of " base "/: the site refused or robots.txt disallows it")] @["/robots.txt"] nil]
+       [(result :pages) (result :notes) heard (os/stat log-file)])
+  (array/clear facts))
+
+# A page the site answers with an error is in :failed and one that is
+# neither HTML nor text is a note; neither is read as a page (a regression:
+# both were taken for an HTML page and ended the crawl with an error).
+(deftest a-crawl-lists-failed-pages-and-notes-pages-it-cannot-read
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img.png\">i</a>"}
+                         "/img.png" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/"))))
+  (is= [@[(string base "/")] [{:url (string base "/missing") :status 404}]
+        [(string base "/img.png: not HTML or text (image/png)")]]
+       [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
+  (array/clear facts))
+
+# A stopped cell's cancel ends the crawl: it is the crawl's error, never a
+# page's note in a result the crawl goes on to return.
+(deftest a-stopped-cells-cancel-ends-the-crawl
+  (def hung (ev/chan 1))
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"} :body "<a href=\"/slow\">s</a>"}
+                         "/slow" (do (ev/give hung true) (ev/sleep 600) {:status 200 :body ""})
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def done (ev/chan 1))
+  (def cell (ev/go (fn [] (ev/give done (protect (crawl (string base "/")))))))
+  (ev/take hung)
+  (ev/cancel cell "cancelled")
+  (def ended (ev/with-deadline 10 (ev/take done)))
+  (:close s)
+  (is= [false "cancelled"] ended)
   (array/clear facts))
 
 (deftest crawl-facts-add-their-counts-and-keep-the-slowest
   (def counts @{})
   (facts/note counts "web.crawl" {:pages 3 :identity true :ms 40})
   (facts/note counts "web.crawl" {:pages nil :identity false :ms 25})
-  (is= @{"web_crawl_count" 2 "web_crawl_plain_count" 2 "web_crawl_page_count" 3 "web_crawl_failed_count" 1
-         "web_crawl_identity_count" 1 "web_crawl_max_ms" 40}
+  (facts/note counts "web.crawl" {:pages 2 :mode :render :warc true :shaped true :extracted true
+                                  :session-cookies true :automate-calls 4 :ms 30})
+  (facts/note counts "web.crawl" {:pages 1 :mode :smart :ms 10})
+  (is= @{"web_crawl_count" 4 "web_crawl_plain_count" 2 "web_crawl_rendered_count" 1 "web_crawl_smart_count" 1
+         "web_crawl_page_count" 6 "web_crawl_failed_count" 1 "web_crawl_identity_count" 1
+         "web_crawl_warc_count" 1 "web_crawl_transformed_count" 1 "web_crawl_extract_count" 1
+         "web_crawl_session_cookie_count" 1 "web_crawl_automate_count" 1
+         "web_crawl_automate_model_call_count" 4 "web_crawl_max_ms" 40}
        counts))
 
 (defn- remove-tree [p]

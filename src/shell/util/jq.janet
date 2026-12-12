@@ -30,6 +30,10 @@
   {"r" "raw-output" "j" "join-output" "c" "compact-output" "n" "null-input" "s" "slurp"
    "e" "exit-status" "S" "sort-keys" "R" "raw-input" "M" "monochrome-output" "f" "from-file" "L" "library-path"})
 
+(def- usage-hint
+  "What jq 1.7 says after an argument it cannot use."
+  "Use jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq")
+
 (defn jq
   "`jq [OPTIONS] [FILTER] [FILES...]`"
   [u]
@@ -73,7 +77,7 @@
           "from-file" (put o :from-file true)
           "tab" (put o :indent "\t")
           "monochrome-output" nil
-          "unbuffered" nil
+          "unbuffered" (put o :unbuffered true)
           "seq" (put o :seq true)
           "stream" (put o :stream true)
           "library-path" (if-let [d (next-word)] (array/push library d) (set misuse "-L takes a parameter: (e.g. -L /search/path or -L/search/path)"))
@@ -165,16 +169,16 @@
             (case flag
               "arg" value
               "argjson" (try (v/parse-json value)
-                          ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "Invalid JSON text passed to --argjson: " m)) nil)
+                          ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "invalid JSON text passed to --argjson\n" usage-hint)) nil)
                                    (propagate e f))))
-              "rawfile" (let [[text why] (read-file value)] (if why (do (set misuse why) nil) text))
+              "rawfile" (let [[text why] (read-file value)] (if why (do (set misuse (string "Bad JSON in --rawfile " name " " value ": " why)) nil) text))
               "slurpfile" (let [[text why] (read-file value)]
-                            (if why (do (set misuse why) nil)
+                            (if why (do (set misuse (string "Bad JSON in --slurpfile " name " " value ": " why)) nil)
                               (try (let [next-value (v/reader (let [left @[text]] |(array/pop left)))
                                          out @[]]
                                      (while (def x (next-value)) (array/push out x))
                                      (tuple ;out))
-                                ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "--slurpfile " name ": " m)) nil)
+                                ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "Bad JSON in --slurpfile " name " " value ": " m)) nil)
                                          (propagate e f))))))))
           (unless misuse
             (put vars name bound)
@@ -183,11 +187,11 @@
         (seq [p :in positionals :until misuse]
           (if (tuple? p)
             (try (v/parse-json (p 1))
-              ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "Invalid JSON text passed to --jsonargs: " m)) :null)
+              ([e f] (if-let [m (v/jq-error e)] (do (set misuse (string "invalid JSON text passed to --jsonargs\n" usage-hint)) :null)
                        (propagate e f))))
             p)))
       (if misuse
-        (do (inv/err u "jq: error: " misuse "\n") 2)
+        (do (inv/err u "jq: " misuse "\n") 2)
         (do
           (def environment ((u :environment)))
           (put vars "ENV" (v/make-obj (map |[$ (environment $)] (sort (keys environment)))))
@@ -203,12 +207,34 @@
               (when-let [in (inv/open-input u f (fn [why] (inv/err u "jq: error: Could not open " f ": " why "\n") (set unopened true)))]
                 (array/push sources [f in]))))
           # The newlines read of the current input, for input_line_number.
-          (var lines @{:count 0})
+          (def lines @{:count 0})
           (def ctx @{:filename :null :stderr |(inv/err u $) :tz ((u :env) "TZ")
                      :line-number (fn [] (lines :count))
                      :locate locate})
           (var at 0)
-          (var current nil)
+          # The inputs are one stream, read as jq reads them: a value or a
+          # raw line may run on from one file into the next, the parser's
+          # line and column go on across them, and input_filename and
+          # input_line_number name the file being read.
+          (var open-in nil)
+          (def joined @{:pending @"" :pos 0
+                        :read (fn []
+                                (var chunk nil)
+                                (while (and (nil? chunk) (or open-in (< at (length sources))))
+                                  (unless open-in
+                                    (def [name in] (sources at))
+                                    (++ at)
+                                    (put ctx :filename name)
+                                    (put lines :count 0)
+                                    (set open-in in))
+                                  (set chunk (io/read-chunk open-in))
+                                  (unless chunk (set open-in nil)))
+                                chunk)})
+          (def current (if (o :raw-input)
+                         (fn [] (when-let [[line] (io/read-line-raw joined)] line))
+                         (v/reader |(io/read-chunk joined) :lines lines :seq (o :seq)
+                                   :warn |(inv/err u "jq: ignoring parse error: " $ "\n"))))
+          (var current-done false)
           (var broken false)
           # With --stream, the events of the value read last, not yet given.
           (def events @[])
@@ -216,34 +242,35 @@
           (def to-stream (when (o :stream) (parse/parse "tostream")))
           (defn next-value []
             (var out nil)
-            (while (and (nil? out) (not broken) (or (< events-at (length events)) current (< at (length sources))))
+            (while (and (nil? out) (not broken) (or (< events-at (length events)) (not current-done)))
               (if (< events-at (length events))
                 (do (set out (events events-at)) (++ events-at))
                 (do
-                  (unless current
-                    (def [name in] (sources at))
-                    (++ at)
-                    (put ctx :filename name)
-                    (set lines @{:count 0})
-                    (set current (if (o :raw-input)
-                                   (fn [] (when-let [[line] (io/read-line-raw in)] line))
-                                   (if (o :seq)
-                                     (v/seq-reader |(io/read-chunk in) |(inv/err u "jq: ignoring parse error: " $ "\n") :lines lines)
-                                     (v/reader |(io/read-chunk in) :lines lines)))))
                   (def got (try (current) ([e f] (set broken true) (propagate e f))))
                   (cond
-                    (nil? got) (set current nil)
+                    (nil? got) (set current-done true)
                     to-stream (do (array/clear events) (set events-at 0)
                                 (jq-eval/run-filter to-stream got @{} @{:stderr |(inv/err u $)} |(array/push events $)))
                     (set out got)))))
             out)
           (put ctx :next-input next-value)
+          # jq's output is a stdio stream on a pipe: written a 4096-byte
+          # block at a time and at exit (each value with --unbuffered), so
+          # its errors come out ahead of the values printed before them.
+          (def pending-out @"")
+          (defn flush-out [upto]
+            (when (pos? upto)
+              (inv/out u (string/slice pending-out 0 upto))
+              (def rest (buffer/slice pending-out upto))
+              (buffer/clear pending-out)
+              (buffer/push pending-out rest)))
           (defn print-value [x]
-            (when (o :seq) (inv/out u "\x1e"))
+            (when (o :seq) (buffer/push pending-out "\x1e"))
             (if (and (o :raw) (string? x))
-              (inv/out u x)
-              (inv/out u (v/write-value @"" x (o :indent) (o :sort))))
-            (unless (o :join) (inv/out u "\n")))
+              (buffer/push pending-out x)
+              (v/write-value pending-out x (o :indent) (o :sort)))
+            (unless (o :join) (buffer/push pending-out "\n"))
+            (flush-out (if (o :unbuffered) (length pending-out) (* 4096 (div (length pending-out) 4096)))))
           (var failure nil)
           (var last-truth nil)
           (var halted false)
@@ -262,7 +289,8 @@
                 (while (def x (next-value)) (array/push all x))
                 (tuple ;all))
               (next-value)))
-          (while (not halted)
+          (defer (flush-out (length pending-out))
+           (while (not halted)
             (def input (try (next-main)
                          ([e f] (if-let [m (v/jq-error e)]
                                   (do (inv/err u "jq: parse error: " (v/to-text m) "\n") (set failure 5) nil)
@@ -296,4 +324,4 @@
             (not (o :exit-status)) 0
             (= last-truth true) 0
             (= last-truth false) 1
-            4))))))
+            4)))))))

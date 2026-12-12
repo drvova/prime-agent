@@ -513,10 +513,10 @@
 (defn- to-number [x]
   (cond
     (v/num? x) x
-    (string? x) (if (peg/match ~(* (? "-") (+ (* (some (range "09")) (? (* "." (any (range "09"))))) (* "." (some (range "09"))))
-                                  (? (* (set "eE") (? (set "+-")) (some (range "09")))) -1) x)
-                  (v/number-of-text x)
-                  (fail (string "Cannot parse '" x "' as JSON")))
+    # jq 1.7 reads the string as JSON text (jv_parse).
+    (string? x) (let [y (try (v/parse-json x)
+                          ([e f] (if-let [m (v/jq-error e)] (fail (string m " (while parsing '" x "')")) (propagate e f))))]
+                  (if (v/num? y) y (fail (string (show x) " cannot be parsed as a number"))))
     (fail (string (show x) " cannot be parsed as a number"))))
 
 (defn- math1 [f] (fn [x] (unless (v/num? x) (fail (string (show x) " number required"))) (f (n x))))
@@ -610,7 +610,7 @@
     "tojson/0" v/to-json
     "fromjson/0" (fn [x] (need-string x "parsed as JSON")
                    (try (v/parse-json x)
-                     ([e f] (if-let [m (v/jq-error e)] (fail (string m " (while parsing '" (if (> (length x) 40) (string (string/slice x 0 37) "...") x) "')")) (propagate e f)))))
+                     ([e f] (if-let [m (v/jq-error e)] (fail (string m " (while parsing '" x "')")) (propagate e f)))))
     "_match_impl/3" (fn [x re flags test]
                       (def [ms names] (matches x re flags))
                       (if (v/truthy test) (not (empty? ms)) (tuple ;(map |(match-object x $ names) ms))))

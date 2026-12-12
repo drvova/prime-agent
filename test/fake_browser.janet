@@ -7,6 +7,7 @@
 (import ./ws_server :as wss)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/std/png :as png)
 
 (def log-path (os/getenv "FAKE_BROWSER_LOG"))
 (defn log [v] (with [f (file/open log-path :a)] (file/write f (string (json/encode v) "\n"))))
@@ -23,7 +24,7 @@
                       (ev/go (fn [] (send-event {:method "Page.loadEventFired" :sessionId "S1" :params {:timestamp 1}})))
                       {:frameId "F1"})
     "Page.getLayoutMetrics" {:cssContentSize {:width 800 :height 2400}}
-    "Page.captureScreenshot" {:data (http/base64 "png bytes")}
+    "Page.captureScreenshot" {:data (http/base64 (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255)))}
     "Page.printToPDF" {:data (http/base64 "%PDF bytes")}
     "Network.getCookies" {:cookies [{:name "sid" :value "s1" :domain "example.test" :path "/" :expires -1
                                      :secure false :httpOnly true :sameSite "Lax"}]}

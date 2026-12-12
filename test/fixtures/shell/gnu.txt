@@ -525,3 +525,322 @@ rc=5
 [1,1]
 [2,1]
 [3,1]
+### jq's parse errors and numbers in jq 1.7's words
+for s in '{"a":1}}' '[1 2]' '{"a" 1}' '[1,]' '{,}' '[1}' '{"a":1]' '{1:2}' 'tru' '1.2.3' '"\q"' '[1,,2]' ':' '{"a":}' 'nul' '{"a":1,}' '"abc' '"a" "b' '1:2' '[1:2]' '1,2' 'nan1' "'a'" '"a\x01b"' '[1\x1e2]' '\xef\xbb[1]'; do printf "$s" | jq -c .; echo "rc=$?"; done; for s in '"\ud800x"' '"\u12zz"' '"\u12"' '"\ud800\u0041"'; do printf '%s' "$s" | jq .; done; printf '[%.0s' $(seq 300) | jq .; printf '01 00.5e1 1e2 1.000 -0 .5 +1 1. NaN -Infinity 12e-1 1e-7 [1e2]' | jq -c .; jq -nc '"1e2", " 1", "1 2", "0x10", "[1]", "" | try tonumber catch .'; echo '"[1,2"' | jq fromjson
+--- 5
+jq: parse error: Unmatched '}' at line 1, column 8
+{"a":1}
+rc=5
+jq: parse error: Expected separator between values at line 1, column 5
+rc=5
+jq: parse error: Expected separator between values at line 1, column 7
+rc=5
+jq: parse error: Expected another array element at line 1, column 4
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 2
+rc=5
+jq: parse error: Objects must consist of key:value pairs at line 1, column 3
+rc=5
+jq: parse error: Unmatched ']' at line 1, column 7
+rc=5
+jq: parse error: Object keys must be strings at line 1, column 3
+rc=5
+jq: parse error: Invalid literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 5
+rc=5
+jq: parse error: Invalid escape at line 1, column 4
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 4
+rc=5
+jq: parse error: Expected string key before ':' at line 1, column 1
+rc=5
+jq: parse error: Unmatched '}' at line 1, column 6
+rc=5
+jq: parse error: Invalid literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Expected another key-value pair at line 1, column 8
+rc=5
+jq: parse error: Unfinished string at EOF at line 1, column 4
+rc=5
+jq: parse error: Unfinished string at EOF at line 1, column 6
+"a"
+rc=5
+jq: parse error: Expected string key before ':' at line 1, column 2
+rc=5
+jq: parse error: ':' not as part of an object at line 1, column 3
+rc=5
+jq: parse error: Expected value before ',' at line 1, column 2
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 4
+rc=5
+jq: parse error: Invalid numeric literal at EOF at line 1, column 3
+rc=5
+jq: parse error: Invalid string: control characters from U+0000 through U+001F must be escaped at line 1, column 5
+rc=5
+jq: parse error: Invalid numeric literal at line 1, column 5
+rc=5
+jq: parse error: Malformed BOM
+rc=5
+jq: parse error: Invalid \uXXXX\uXXXX surrogate pair escape at line 1, column 9
+jq: parse error: Invalid characters in \uXXXX escape at line 1, column 8
+jq: parse error: Invalid \uXXXX escape at line 1, column 6
+jq: parse error: Invalid \uXXXX\uXXXX surrogate pair escape at line 1, column 14
+jq: parse error: Exceeds depth limit for parsing at line 1, column 257
+1
+5
+1E+2
+1.000
+-0
+0.5
+1
+1
+null
+-1.7976931348623157e+308
+1.2
+1E-7
+[1E+2]
+1E+2
+1
+"Unexpected extra JSON values (while parsing '1 2')"
+"Invalid numeric literal at EOF at line 1, column 4 (while parsing '0x10')"
+"string (\"[1]\") cannot be parsed as a number"
+"Expected JSON value (while parsing '')"
+jq: error (at <stdin>:1): Unfinished JSON term at EOF at line 1, column 4 (while parsing '[1,2')
+
+### jq --seq reads on after a parse error, and jq's JSON arguments
+for s in '\x1e1 }2\n\x1e3\n' '\x1e1 }2\x1e3\n' '\x1e[1]\n\x1e{"a" 1}\n\x1e4' '\x1e\xef\xbb\xbf1\n' '\x1e{"a":1}}\n\x1e2\n'; do printf "$s" | jq --seq -c . 2>&1 | tr '\036\n' '^|'; echo; done; jq -n --argjson x '1 2' '$x'; echo "rc=$?"; jq -n '$ARGS' --jsonargs 1 '['; echo "rc=$?"; printf '[1,' > bad.json; jq -n --slurpfile x bad.json '$x'; echo "rc=$?"; jq -n --rawfile x nope '$x'; echo "rc=$?"; printf '1 2 x' | jq -c '., error("e")'
+--- 5
+jq: ignoring parse error: Unmatched '}' at line 1, column 4 (need RS to resync)|^1|^2|^3|
+jq: ignoring parse error: Unmatched '}' at line 1, column 4 (need RS to resync)|jq: ignoring parse error: Potentially truncated top-level numeric value at line 1, column 6|^1|^3|
+jq: ignoring parse error: Expected separator between values at line 2, column 8 (need RS to resync)|^[1]|
+jq: ignoring parse error: Invalid numeric literal at line 2, column 0 (need RS to resync)|
+jq: ignoring parse error: Unmatched '}' at line 1, column 9 (need RS to resync)|^{"a":1}|^2|
+jq: invalid JSON text passed to --argjson
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+rc=2
+jq: invalid JSON text passed to --jsonargs
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+rc=2
+jq: Bad JSON in --slurpfile x bad.json: Unfinished JSON term at EOF at line 1, column 3
+rc=2
+jq: Bad JSON in --rawfile x nope: Could not open nope: No such file or directory
+rc=2
+jq: error (at <stdin>:0): e
+jq: error (at <stdin>:0): e
+jq: parse error: Invalid numeric literal at EOF at line 1, column 5
+1
+2
+
+### jq's input files are one stream: a value or a raw line runs on into the next file
+printf '[1,' > a.json; printf '\n2]\n3' > b.json; jq -c '[., input_filename, input_line_number]' a.json b.json; printf 'a' > x; printf 'b\nc' > y; jq -R . x y; printf '[1]\n[2' > c.json; printf '{}' > d.json; jq -c . c.json d.json; echo "rc=$?"
+--- 0
+[[1,2],"b.json",2]
+[3,"b.json",2]
+"ab"
+"c"
+jq: parse error: Expected separator between values at line 2, column 3
+[1]
+rc=5
+
+### $LINENO in multi-line commands, eval bodies and $(...) bodies, as bash counts it
+echo "a $LINENO"
+eval 'echo "e1 $LINENO"
+echo "e2 $LINENO"
+
+echo "e4 $LINENO"'
+x=$(echo "s1 $LINENO"
+echo "s2 $LINENO"
+echo "s3 $LINENO")
+echo "$x"
+echo "b $LINENO"
+y=`echo "t1 $LINENO"
+echo "t2 $LINENO"`
+echo "$y"
+f() {
+  eval 'echo "fe1 $LINENO"
+echo "fe2 $LINENO"'
+  echo "$(echo "fs1 $LINENO"
+  echo "fs2 $LINENO")"
+}
+f
+echo "c $LINENO"
+eval "eval 'echo nested \$LINENO
+echo nested2 \$LINENO'"
+echo $(
+echo "p $LINENO"
+)
+z=$(cat <<X
+h $LINENO
+X
+)
+echo "$z"
+(
+echo "sub $LINENO"
+echo "sub2 $LINENO"
+)
+echo "$( (echo "q1 $LINENO"; echo "q2 $LINENO") )"
+eval '
+f2() {
+echo "f2 $LINENO"
+}'
+f2
+echo "d $LINENO"
+a=$LINENO b='x
+y' c=$LINENO; echo $a $c
+d='x
+y' e=$LINENO; echo $e
+f=$(echo $LINENO
+echo $LINENO) g=$LINENO; echo $f $g
+h=$LINENO
+echo $h
+x=1 \
+y=$LINENO; echo "y=$y"
+x=1 \
+y=$LINENO
+echo "y=$y"
+if true; then echo H1 'x
+y' $LINENO; fi
+if true; then eval 'echo I1 $LINENO
+echo I2 $LINENO'; fi
+--- 0
+a 1
+e1 5
+e2 6
+e4 8
+s1 8
+s2 9
+s3 10
+b 10
+t1 12
+t2 13
+fe1 16
+fe2 17
+fs1 18
+fs2 19
+c 21
+nested 24
+nested2 25
+p 26
+h 30
+sub 33
+sub2 34
+q1 36
+q2 36
+f2 42
+d 42
+43 43
+46
+48 49 48
+49
+y=51
+y=53
+H1 x
+y 56
+I1 59
+I2 60
+
+### $(...) ends where its parsed body ends: a case pattern's ) or one in a comment or here-document does not end it
+echo "$(case a in a) echo yes;; esac)"
+echo $(echo a # comment )
+)
+x=$(cat <<X
+a ) b
+X
+); echo "$x"
+echo $(echo "(" ')' \) )
+echo "$( (echo n) )"
+echo $(echo $(echo deep))
+echo $(case b in (b) echo paren;; esac)
+--- 0
+yes
+a
+a ) b
+( ) )
+n
+deep
+paren
+
+### $(...) in a here-document, a ${...:-...} default and $((...)), whose text is parsed as it expands
+cat <<E
+a $(echo in
+echo $LINENO) b
+E
+x=${y:-$(echo dflt)}; echo $x; echo "${z:-$(echo q)}"; echo $(( $(echo 4) + 1 ))
+--- 0
+a in
+2 b
+dflt
+q
+5
+
+### sed's M flag: . and [^...] off newlines, buffer anchors, and -z matching each NUL-separated piece
+printf 'a\nb\0c\nd\0' | sed -z 's/^/X/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 's/$/Y/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/^/X/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/$/Y/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/b.c/Q/M' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/b$/Q/M' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z '/^b/Mp' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;/^c/Ms/^/Z/' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/`/A/Mg;s/a\x27/E/M' | tr '\0' '|'; echo
+printf 'ab\0cd\0' | sed -z 'N;s/.\x27/E/Mg;s/\`./S/Mg' | tr '\0' '|'; echo
+printf 'a\nb\0c\nd\0' | sed -z 'N;s/a.b/W/M;s/b.c/V/' | tr '\0' '|'; echo
+printf 'a\nb\n' | sed 'N;s/a.b/X/'
+printf 'a\nb\n' | sed 'N;s/a.b/X/M'
+printf 'a\0b\n' | sed 's/a.b/X/' | tr "\0\n" "@~"; echo
+printf 'a\nb\0' | sed -z 's/a.b/X/' | tr "\0\n" "@~"; echo
+printf 'a\nb\0' | sed -z 's/a[^x]b/X/M' | tr "\0\n" "@~"; echo
+printf 'a\nb\0c\0' | sed -z 'N;s/b\nc/X/M' | tr "\0\n" "@~"; echo
+printf 'a\nb\0c\0' | sed -z 'N;s/b\x00c/X/' | tr "\0\n" "@~"; echo
+printf 'ab\ncd\n' | sed 'N;s/\`./S/Mg;s/.\'"'"'/E/Mg'
+printf 'ab\ncd\n' | sed 'N;s/^./S/Mg;s/.$/E/Mg'
+printf 'ab\ncd\n' | grep -c 'b\'"'"''
+--- 0
+Xa
+b|Xc
+d|
+a
+bY|c
+dY|
+Xa
+b|Xc
+d|
+a
+bY|c
+dY|
+a
+b|c
+d|
+a
+Q|c
+d|
+a
+b|c
+d|
+Za
+b|c
+d|
+a
+b|c
+d|
+Sb|Sd|
+a
+V
+d|
+X
+a
+b
+X~
+X@
+a~b@
+a~b@c@
+a~X@
+Sb
+cE
+SE
+SE
+1
+

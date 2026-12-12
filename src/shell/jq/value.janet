@@ -13,7 +13,6 @@
 #
 # Values are never changed in place: an update makes a new value.
 
-(def data-depth "The deepest nesting of JSON read: jq's own limit." 10000)
 
 (defn fail
   "Raise a jq error carrying `v` (a message string, or any value `error` gave)."
@@ -175,13 +174,6 @@
           (string (string/slice digits 0 decpt) "." (string/slice digits decpt))))
       (if neg (string "-" out) out))))
 
-(defn number-of-text
-  "The jq number `text` (valid JSON number syntax) reads as: kept as written when jq would print it otherwise."
-  [text]
-  (def n (scan-number text))
-  (unless n (fail (string "Invalid numeric literal " text)))
-  (if (= (format-number n) text) n {:num n :lit text}))
-
 # ------------------------------------------------------------------
 # Printing
 
@@ -258,301 +250,349 @@
 
 (def- ws {32 true 9 true 10 true 13 true})
 
-(defn parse-json
-  ```The one JSON value `text` holds (whitespace around it allowed), or a jq
-  error saying where it is not JSON. Nesting past `data-depth` is refused.```
-  [text]
+(def parse-depth "The deepest nesting jq 1.7 parses (its MAX_PARSING_DEPTH)." 256)
+
+# What follows is jq 1.7's parser (src/jv_parse.c) without its streaming
+# mode: a state machine fed one byte at a time, so a value is given the
+# moment it completes and an error names the line and column where the
+# byte that broke the text was read, in jq's words.
+
+(def- bom "\xEF\xBB\xBF")
+
+(defn- new-parser
+  "A parser; `seq` reads an RFC 7464 text sequence (`jq --seq`)."
+  [seq]
+  @{:stack @[] :next nil :token @"" :line 1 :column 0 :st (if seq :wait :normal) :ws false
+    :seq seq :bom 0 :buf nil :pos 0 :partial true :eof false})
+
+(defn- reset-parser [p]
+  (array/clear (p :stack))
+  (put p :next nil)
+  (buffer/clear (p :token))
+  (put p :st :normal))
+
+(defn- give
+  "jq's value(): `v` becomes the parser's next value."
+  [p v]
+  (if (nil? (p :next)) (do (put p :next v) nil) "Expected separator between values"))
+
+(defn- unhex4 [s i]
+  (when (and (<= (+ i 4) (length s))
+             (peg/match ~(* (4 (range "09" "af" "AF")) -1) (string/slice s i (+ i 4))))
+    (scan-number (string/slice s i (+ i 4)) 16)))
+
+(defn- found-string
+  "jq's found_string(): the string the token's bytes spell, given as the next value."
+  [p]
+  (def t (p :token))
+  (def end (length t))
+  (def out @"")
   (var i 0)
-  (def n (length text))
-  (defn bad [what]
-    (def before (string/slice text 0 (min i n)))
-    (def line-start (if-let [nl (last (string/find-all "\n" before))] (inc nl) 0))
-    (fail (string what " at line " (inc (length (string/find-all "\n" before))) ", column " (- (min i n) line-start))))
-  (defn skip [] (while (and (< i n) (ws (text i))) (++ i)))
-  (var value nil)
-  (defn str []
+  (var fault nil)
+  (while (and (nil? fault) (< i end))
+    (def c (t i))
     (++ i)
-    (def buf @"")
-    (while (not= (get text i) 34)
-      (def c (get text i))
-      (cond
-        (nil? c) (bad "Unfinished string")
-        (= c 92)
-        (let [e (get text (inc i))]
-          (+= i 2)
-          (case e
-            34 (buffer/push buf "\"") 92 (buffer/push buf "\\") 47 (buffer/push buf "/")
-            98 (buffer/push buf "\b") 102 (buffer/push buf "\f") 110 (buffer/push buf "\n")
-            114 (buffer/push buf "\r") 116 (buffer/push buf "\t")
-            117 (let [h (scan-number (string/slice text i (min n (+ i 4))) 16)]
-                  (unless (and h (<= (+ i 4) n)) (bad "Invalid escape"))
-                  (+= i 4)
-                  (if (and (<= 0xD800 h 0xDBFF) (= (get text i) 92) (= (get text (inc i)) 117))
-                    (let [lo (scan-number (string/slice text (+ i 2) (min n (+ i 6))) 16)]
-                      (if (and lo (<= 0xDC00 lo 0xDFFF))
-                        (do (+= i 6) (buffer/push buf (utf8 (+ 0x10000 (blshift (- h 0xD800) 10) (- lo 0xDC00)))))
-                        (buffer/push buf (utf8 0xFFFD))))
-                    (buffer/push buf (utf8 (if (<= 0xD800 h 0xDFFF) 0xFFFD h)))))
-            (bad "Invalid escape")))
-        (< c 0x20) (bad "Invalid string: control characters from U+0000 through U+001F must be escaped")
-        (do (buffer/push-byte buf c) (++ i))))
-    (++ i)
-    (string buf))
-  (defn val [depth]
-    (skip)
-    (def c (get text i))
-    (cond
-      (nil? c) (bad "Unfinished JSON term")
-      (= c 34) (str)
-      (or (= c 91) (= c 123))
-      (do
-        (when (>= depth data-depth) (bad (string "Exceeds depth limit for parsing (" data-depth ")")))
-        (++ i)
-        (def close (if (= c 91) 93 125))
-        (def items @[])
-        (skip)
-        (if (= (get text i) close)
+    (if (= c 92)
+      (if (>= i end)
+        (set fault "Expected escape character at end of string")
+        (let [e (t i)]
           (++ i)
-          (do
-            (var going true)
-            (while going
-              (if (= c 91)
-                (array/push items (val (inc depth)))
-                (do (skip)
-                  (unless (= (get text i) 34) (bad "Object keys must be strings"))
-                  (def k (str))
-                  (skip)
-                  (unless (= (get text i) 58) (bad "Objects must consist of key:value pairs"))
-                  (++ i)
-                  (array/push items [k (val (inc depth))])))
-              (skip)
-              (case (get text i)
-                44 (++ i)
-                close (do (++ i) (set going false))
-                (bad (if (= c 91) "Expected separator between values" "Expected separator between values"))))))
-        (if (= c 91) (tuple ;items) (make-obj items)))
-      (let [m (peg/match ~(* (<- (* (? "-") (+ "0" (* (range "19") (any (range "09"))))
-                                     (? (* "." (some (range "09")))) (? (* (set "eE") (? (set "+-")) (some (range "09")))))))
-                          text i)]
+          (case e
+            92 (buffer/push out "\\") 34 (buffer/push out "\"") 47 (buffer/push out "/")
+            98 (buffer/push out "\b") 102 (buffer/push out "\f") 110 (buffer/push out "\n")
+            114 (buffer/push out "\r") 116 (buffer/push out "\t")
+            117 (cond
+                  (> (+ i 4) end) (set fault "Invalid \\uXXXX escape")
+                  (nil? (unhex4 t i)) (set fault "Invalid characters in \\uXXXX escape")
+                  (let [h (unhex4 t i)]
+                    (+= i 4)
+                    (if (<= 0xD800 h 0xDBFF)
+                      (let [lo (when (and (<= (+ i 6) end) (= (t i) 92) (= (t (inc i)) 117)) (unhex4 t (+ i 2)))]
+                        (if (and lo (<= 0xDC00 lo 0xDFFF))
+                          (do (+= i 6) (buffer/push out (utf8 (+ 0x10000 (blshift (- h 0xD800) 10) (- lo 0xDC00)))))
+                          (set fault "Invalid \\uXXXX\\uXXXX surrogate pair escape")))
+                      (buffer/push out (utf8 (if (<= 0xDC00 h 0xDFFF) 0xFFFD h))))))
+            (set fault "Invalid escape"))))
+      (if (< c 0x20)
+        (set fault "Invalid string: control characters from U+0000 through U+001F must be escaped")
+        (buffer/push-byte out c))))
+  (buffer/clear t)
+  (or fault (give p (string out))))
+
+(def- decimal
+  (peg/compile ~(* (<- (? (set "+-")))
+                   (+ (* (<- (some (range "09"))) (+ (* "." (<- (any (range "09")))) (constant "")))
+                      (* (constant "") "." (<- (some (range "09")))))
+                   (+ (* (set "eE") (<- (* (? (set "+-")) (between 1 9 (range "09"))))) (constant "0"))
+                   -1)))
+
+(defn- decimal-number
+  ```The number decNumber reads `text` as (jq 1.7 reads JSON numbers with
+  it: a sign, leading zeros, a bare point side, Infinity and NaN in any
+  case), kept as decNumber writes it back when jq would print it
+  otherwise; nil when it is not a number.```
+  [text]
+  (def lower (string/ascii-lower text))
+  (def unsigned (if (index-of (get lower 0) [43 45]) (string/slice lower 1) lower))
+  (cond
+    (index-of unsigned ["inf" "infinity"]) (if (= (get text 0) 45) math/-inf math/inf)
+    (index-of unsigned ["nan" "snan"]) math/nan
+    (when-let [[sign int frac exp] (peg/match decimal text)]
+      (def e (- (scan-number exp) (length frac)))
+      (def stripped (string/triml (string int frac) "0"))
+      (def c (if (empty? stripped) "0" stripped))
+      (def adj (+ e (dec (length c))))
+      (def body
         (cond
-          m (let [t (m 0)] (+= i (length t)) (number-of-text t))
-          (= "true" (string/slice text i (min n (+ i 4)))) (do (+= i 4) true)
-          (= "false" (string/slice text i (min n (+ i 5)))) (do (+= i 5) false)
-          (= "null" (string/slice text i (min n (+ i 4)))) (do (+= i 4) :null)
-          (= "nan" (string/slice text i (min n (+ i 3)))) (do (+= i 3) math/nan)
-          (bad "Invalid literal")))))
-  (def v (val 0))
-  (skip)
-  (when (< i n) (bad "Unexpected extra JSON values"))
+          (zero? e) c
+          (and (< e 0) (>= adj -6))
+          (if (>= (- e) (length c))
+            (string "0." (string/repeat "0" (- (- e) (length c))) c)
+            (string (string/slice c 0 (+ (length c) e)) "." (string/slice c (+ (length c) e))))
+          (string (string/slice c 0 1) (if (> (length c) 1) (string "." (string/slice c 1)) "")
+                  "E" (if (< adj 0) "-" "+") (math/abs adj))))
+      (def canonical (string (if (= sign "-") "-" "") body))
+      (def n (scan-number (string sign (if (empty? int) "0" int) "." (if (empty? frac) "0" frac) "e" exp)))
+      (if (= (format-number n) canonical) n {:num n :lit canonical}))))
+
+(defn number-of-text
+  "The jq number `text` reads as (see `decimal-number`); an error for text that is not a number."
+  [text]
+  (def v (decimal-number text))
+  (when (nil? v) (fail (string "Invalid numeric literal " text)))
   v)
 
-(defn reader
-  ```A reader of the JSON values in a stream: `next-chunk` (fn [] string or
-  nil) gives more text. Returns (fn [] value), nil at the end; a value that
-  is not JSON raises a jq error, after which the reader gives nothing more.
-  Each value's text is found first (brackets and strings counted as chunks
-  arrive), then parsed whole, so a long stream is never held at once.
-  `lines`, when given, is kept at the newlines read so far as jq counts
-  them for `input_line_number`: through the end of the line a value ends
-  on, as jq reads a line at a time.```
-  [next-chunk &named lines]
-  (def buf @"")
-  (var pos 0)
-  (var eof false)
-  (var broken false)
-  # Up to where in `buf` the newlines are counted.
-  (var counted 0)
-  (defn count-lines [to]
-    (when lines
-      (for k counted to (when (= (buf k) 10) (put lines :count (inc (lines :count)))))
-      (set counted (max counted to))))
-  (defn more []
-    (if eof false
-      (if-let [c (next-chunk)]
-        (do (buffer/push buf c) true)
-        (do (set eof true) false))))
-  (fn []
-    (unless broken
-      # What was read before is dropped; a scan below only appends.
-      (when (> pos 0)
-        (def rest (buffer/slice buf pos))
-        (buffer/clear buf) (buffer/push buf rest)
-        (set counted (max 0 (- counted pos)))
-        (set pos 0))
-      (while (and (do (while (and (< pos (length buf)) (ws (buf pos))) (++ pos)) (>= pos (length buf))) (more)))
-      (when (< pos (length buf))
-        (def start pos)
-        (var i pos)
-        (var depth 0)
-        (var in-str false)
-        (var done false)
-        (def scalar (not (index-of (buf start) [91 123 34])))
-        (while (not done)
-          (if (>= i (length buf))
-            (unless (more) (set done true))
-            (let [c (buf i)]
-              (cond
-                in-str (cond (= c 92) (++ i) (= c 34) (do (set in-str false) (when (= depth 0) (set done true))))
-                scalar (if (or (ws c) (index-of c [91 123 34 93 125 44 58])) (do (set done true) (-- i)))
-                (= c 34) (set in-str true)
-                (or (= c 91) (= c 123)) (do (++ depth)
-                                          (when (> depth data-depth)
-                                            (set broken true)
-                                            (fail (string "Exceeds depth limit for parsing (" data-depth ")"))))
-                (or (= c 93) (= c 125)) (do (-- depth) (when (<= depth 0) (set done true)))
-                (and (= depth 0) (index-of c [44 58])) (set done true))
-              (++ i))))
-        (def text (string/slice buf pos (min i (length buf))))
-        (set pos (min i (length buf)))
-        # jq reads a line at a time: the line the value ends on is counted whole.
-        (def last-read (if scalar pos (dec pos)))
-        (var nl (string/find "\n" buf last-read))
-        (while (and (nil? nl) (more)) (set nl (string/find "\n" buf last-read)))
-        (count-lines (if nl (inc nl) (length buf)))
-        (try (parse-json text)
-          ([e f] (set broken true) (propagate e f)))))))
+(defn- check-literal
+  "jq's check_literal(): the literal token read so far, given as the next value."
+  [p]
+  (def t (p :token))
+  (unless (empty? t)
+    # A word starting `nu` must be null; `nan` and the rest are numbers.
+    (def pattern (case (t 0) 116 ["true" true] 102 ["false" false] 110 (when (= (get t 1) 117) ["null" :null])))
+    (def fault
+      (cond
+        pattern (if (= (string t) (pattern 0)) (give p (pattern 1)) "Invalid literal")
+        (if-let [v (decimal-number (string t))] (give p v) "Invalid numeric literal")))
+    (unless fault (buffer/clear t))
+    fault))
 
-(defn seq-reader
-  ```A reader of an RFC 7464 JSON text sequence (`jq --seq`), as jq 1.7's
-  parser reads one: text before the first record separator (0x1e) is
-  abandoned; a separator that cuts a value off abandons it, with `warn`
-  (fn [message]) told "Truncated value at line L, column C" (or
-  "Potentially truncated top-level numeric value") unless the cut text
-  ended in whitespace, which is dropped silently (and, as jq's line reader
-  has it, ends the input when no newline follows); text that is not JSON
-  is reported "... (need RS to resync)" and skipped to the next separator;
-  what is left unfinished at the end is reported "... at EOF at line L,
-  column C". None of these fails the command. `next-chunk` and `lines`
-  are as for `reader`, `lines` counting through the end of the line a value
-  ends on (jq reads its input a line at a time). Returns (fn [] value), nil
-  at the end.```
-  [next-chunk warn &named lines]
-  (def rs 0x1e)
-  (def buf @"")
-  (var eof false)
-  (var waiting true)
-  (var done false)
-  # The line and column jq has counted at buf's start, and the newlines
-  # counted for `lines` (as an offset into buf).
-  (var line 1) (var column 0)
-  (def queue @[])
-  (defn more []
-    (if eof false
-      (if-let [c (next-chunk)] (do (buffer/push buf c) true) (do (set eof true) false))))
-  (defn position
-    "jq's line and column after the first `k` bytes of buf."
-    [k]
-    (def nls (string/find-all "\n" buf 0))
-    (var l line) (var c column) (var last-nl nil)
-    (each at nls (when (< at k) (++ l) (set last-nl at)))
-    [l (if last-nl (- k last-nl 1) (+ c k))])
-  (defn consume
-    "Drop the first `k` bytes of buf, keeping its position."
-    [k]
-    (def [l c] (position k))
-    (set line l) (set column c)
-    (def rest (buffer/slice buf k))
-    (buffer/clear buf) (buffer/push buf rest))
-  (defn find-byte [b from]
-    (var at nil)
-    (while (and (nil? at) (do (set at (string/find (string/from-bytes b) buf from)) (nil? at)) (more)))
-    at)
-  (defn count-to-line-end
-    "Count, for input_line_number, the newlines through the end of the line holding byte `k`."
-    [k]
-    (when lines
-      (def nl (find-byte 10 k))
-      (def upto (if nl (inc nl) (length buf)))
-      (def [l _] (position upto))
-      (put lines :count (dec l))))
-  (defn at-eof [what]
-    (def [l c] (position (length buf)))
-    (array/push queue [:warn (string what " at EOF at line " l ", column " c)]))
-  (defn rebase
-    "A parse error's message with its position counted from byte `k` of buf."
-    [msg k]
-    (if-let [[what l c] (peg/match ~(* (<- (to " at line ")) " at line " (number (some (range "09"))) ", column " (number (some (range "09"))) -1) msg)]
-      (let [[l0 c0] (position k)]
-        (string what " at line " (+ l0 l -1) ", column " (if (= l 1) (+ c0 c) c)))
-      msg))
-  (defn segment
-    "Read the values of the text up to the next separator (or the end) into the queue."
-    []
-    (def cut (find-byte rs 0))
-    (def end (or cut (length buf)))
-    (var i 0)
-    (var going true)
-    # How the record ended: nil (quietly), :said (a truncation reported) or
-    # :resync (text that is not JSON).
-    (var outcome nil)
-    (while going
-      (while (and (< i end) (ws (buf i))) (++ i))
-      (if (>= i end)
-        (set going false)
+(defn- token
+  "jq's token(): a structural byte."
+  [p ch]
+  (def stack (p :stack))
+  (def top (last stack))
+  (def nxt (p :next))
+  (defn close [] (put p :next (let [done (array/pop stack)] (if (array? done) (tuple ;done) (make-obj (done :pairs))))) nil)
+  (case ch
+    91 (cond (>= (length stack) parse-depth) "Exceeds depth limit for parsing"
+             (not= nil nxt) "Expected separator between values"
+             (do (array/push stack @[]) nil))
+    123 (cond (>= (length stack) parse-depth) "Exceeds depth limit for parsing"
+              (not= nil nxt) "Expected separator between values"
+              (do (array/push stack @{:pairs @[]}) nil))
+    58 (cond (nil? nxt) "Expected string key before ':'"
+             (not (table? top)) "':' not as part of an object"
+             (not (string? nxt)) "Object keys must be strings"
+             (do (array/push stack nxt) (put p :next nil) nil))
+    44 (cond (nil? nxt) "Expected value before ','"
+             (empty? stack) "',' not as part of an object or array"
+             (array? top) (do (array/push top nxt) (put p :next nil) nil)
+             (string? top) (do (array/pop stack) (array/push ((last stack) :pairs) [top nxt]) (put p :next nil) nil)
+             "Objects must consist of key:value pairs")
+    93 (cond (not (array? top)) "Unmatched ']'"
+             (not= nil nxt) (do (array/push top nxt) (close))
+             (not (empty? top)) "Expected another array element"
+             (close))
+    125 (cond (empty? stack) "Unmatched '}'"
+              (not= nil nxt) (if (string? top)
+                               (do (array/pop stack) (array/push ((last stack) :pairs) [top nxt]) (close))
+                               "Objects must consist of key:value pairs")
+              (not (table? top)) "Unmatched '}'"
+              (not (empty? (top :pairs))) "Expected another key-value pair"
+              (close))))
+
+(defn- take-done
+  "jq's check_done(): the next value when it is a whole top-level one."
+  [p]
+  (when (and (empty? (p :stack)) (not= nil (p :next)))
+    (def v (p :next))
+    (put p :next nil)
+    [:value v]))
+
+(defn- number-value? [v] (or (number? v) (lit? v)))
+
+(defn- scan
+  "jq's scan(): one byte. A message, [:value v] for a value completed, or nil."
+  [p ch]
+  (++ (p :column))
+  (when (= ch 10) (++ (p :line)) (put p :column 0))
+  (if (and (= ch 0x1e) (p :seq))
+    (if (and (not (p :ws))
+             (or (not (empty? (p :stack))) (not (empty? (p :token))) (number-value? (p :next))))
+      (if (and (nil? (check-literal p)) (empty? (p :stack)) (number-value? (p :next)))
+        "Potentially truncated top-level numeric value"
+        "Truncated value")
+      (or (check-literal p)
+          (and (= (p :st) :normal) (take-done p))
+          (do (reset-parser p) :reset)))
+    (do
+      (put p :ws false)
+      (if (= (p :st) :normal)
+        (let [cls (cond (ws ch) :ws (= ch 34) :quote (index-of ch [91 44 93 123 58 125]) :structure :literal)]
+          (when (= cls :ws) (put p :ws true))
+          # A literal a structural byte ends is taken as a value before
+          # the byte is read, and dropped if the byte is an error.
+          (def literal-fault (when (not= cls :literal) (check-literal p)))
+          (def ended (when (and (nil? literal-fault) (not= cls :literal)) (take-done p)))
+          (or literal-fault
+              (case cls
+                :literal (do (buffer/push-byte (p :token) ch) nil)
+                :quote (do (put p :st :string) nil)
+                :ws nil
+                :structure (token p ch))
+              (take-done p)
+              ended))
+        (if (and (= ch 34) (= (p :st) :string))
+          (or (found-string p) (do (put p :st :normal) (take-done p)))
+          (do (buffer/push-byte (p :token) ch)
+            (put p :st (if (and (= ch 92) (= (p :st) :string)) :escape :string))
+            nil))))))
+
+(defn- set-buf
+  "jq's jv_parser_set_buf(): the next text to read, a UTF-8 byte order mark stripped from the first."
+  [p text partial]
+  (var text text)
+  (while (and (> (length text) 0) (number? (p :bom)) (< (p :bom) 3))
+    (if (= (text 0) (bom (p :bom)))
+      (do (set text (string/slice text 1)) (put p :bom (inc (p :bom))))
+      (do (put p :bom (if (zero? (p :bom)) 3 :malformed)) (break))))
+  (put p :buf text)
+  (put p :pos 0)
+  (put p :partial partial))
+
+(defn- remaining [p] (if (p :buf) (- (length (p :buf)) (p :pos)) 0))
+
+(defn- parser-next
+  ```jq's jv_parser_next(): [:value v], [:error message] or nil (more text
+  needed, or nothing left).```
+  [p]
+  (defn at [what] (string what " at line " (p :line) ", column " (p :column)))
+  (defn fail-at-eof [what]
+    (def m (at (string what " at EOF")))
+    (reset-parser p) (put p :st :wait)
+    [:error m])
+  (cond
+    (p :eof) nil
+    (nil? (p :buf)) nil
+    (and (= (p :bom) :malformed) (not (p :seq))) [:error "Malformed BOM"]
+    (do
+      (when (= (p :bom) :malformed) (put p :bom 3) (reset-parser p))
+      (def buf (p :buf))
+      (var got nil)
+      (var ch nil)
+      (while (and (nil? got) (< (p :pos) (length buf)))
+        (set ch (buf (p :pos)))
+        (put p :pos (inc (p :pos)))
+        (if (= (p :st) :wait)
+          (do (if (= ch 10) (do (++ (p :line)) (put p :column 0)) (++ (p :column)))
+            (when (= ch 0x1e) (put p :st :normal)))
+          (set got (scan p ch))))
+      (cond
+        (= got :reset) nil
+        (tuple? got) got
+        (string? got)
+        (if (and (not= ch 0x1e) (p :seq))
+          # jq sets its parser to wait for the next separator and then
+          # resets it, so reading goes on at the next byte.
+          (let [m (at got)] (reset-parser p)
+            [:error (string m " (need RS to resync)")])
+          (let [m (at got)]
+            (reset-parser p)
+            (unless (p :seq) (put p :buf nil) (put p :pos 0))
+            [:error m]))
+        (p :partial) nil
         (do
-          (def start i)
-          (var depth 0) (var in-str false) (var complete false)
-          (def scalar (not (index-of (buf start) [91 123 34])))
-          (while (and (not complete) (< i end))
-            (def c (buf i))
-            (cond
-              in-str (cond (= c 92) (++ i) (= c 34) (do (set in-str false) (when (= depth 0) (set complete true))))
-              scalar (when (or (ws c) (index-of c [91 123 34 93 125 44 58])) (set complete true) (-- i))
-              (= c 34) (set in-str true)
-              (index-of c [91 123]) (++ depth)
-              (index-of c [93 125]) (do (-- depth) (when (<= depth 0) (set complete true)))
-              (and (= depth 0) (index-of c [44 58])) (set complete true))
-            (++ i))
-          (def text (string/slice buf start (min i end)))
+          (put p :eof true)
+          (def literal-fault (when (= (p :st) :normal) (check-literal p)))
           (cond
-            complete
-            (let [parsed (try [:value (parse-json text)]
-                           ([e f] (if-let [m (jq-error e)] [:bad (rebase m start)] (propagate e f))))]
-              (if (= (parsed 0) :value)
-                (do (count-to-line-end (dec i)) (array/push queue parsed))
-                # Not JSON: what is left of the record is skipped.
-                (do (array/push queue [:warn (string (parsed 1) " (need RS to resync)")])
-                  (set outcome :resync) (set going false))))
-            # Cut off by the separator: abandoned, and said unless it
-            # ended in whitespace.
-            cut
-            (do (unless (ws (buf (dec cut)))
-                  (def number (and scalar (truthy? (peg/match ~(* (? "-") (some (range "09")) (? (* "." (any (range "09")))) (? (* (set "eE") (? (set "+-")) (some (range "09")))) -1) text))))
-                  (def [l c] (position (inc cut)))
-                  (array/push queue [:warn (string (if number "Potentially truncated top-level numeric value" "Truncated value")
-                                                   " at line " l ", column " c)])
-                  (set outcome :said))
-              (set going false))
-            (do
+            (= (p :st) :wait) [:error (at "Unfinished abandoned text at EOF")]
+            (not= (p :st) :normal) (fail-at-eof "Unfinished string")
+            literal-fault (fail-at-eof literal-fault)
+            (not (empty? (p :stack))) (fail-at-eof "Unfinished JSON term")
+            (let [v (p :next)]
+              (put p :next nil)
               (cond
-                in-str (at-eof "Unfinished string")
-                (> depth 0) (at-eof "Unfinished JSON term")
-                (try (do (parse-json text) (at-eof "Potentially truncated top-level numeric value"))
-                  ([e f] (if-let [m (jq-error e)]
-                           (at-eof (or (first (peg/match ~(<- (to " at line ")) m)) m))
-                           (propagate e f)))))
-              (set going false))))))
-    (case outcome
-      :resync (do (consume end) (set waiting true))
-      :said (consume (inc cut))
-      (if (nil? cut)
-        (set done true)
-        # A separator after whitespace or nothing: jq resets quietly, and
-        # its line reader ends the input on a line without a newline.
-        (do (unless (find-byte 10 (inc cut)) (set done true))
-          (consume (inc cut))))))
-  (defn fill []
-    (cond
-      waiting (if-let [at (find-byte rs 0)]
-                (do (consume (inc at)) (set waiting false))
-                (do (at-eof "Unfinished abandoned text") (set done true)))
-      (segment)))
-  (fn []
+                (and (p :seq) (not (p :ws)) (number-value? v))
+                [:error (at "Potentially truncated top-level numeric value at EOF")]
+                (not= nil v) [:value v]))))))))
+
+(defn parse-json
+  ```The one JSON value `text` holds (whitespace around it allowed), or a jq
+  error in jq 1.7's words (jv_parse_sized) for anything else.```
+  [text]
+  (def p (new-parser false))
+  (set-buf p text false)
+  (match (parser-next p)
+    [:value v] (match (parser-next p)
+                 [:value _] (fail "Unexpected extra JSON values")
+                 [:error m] (fail m)
+                 _ v)
+    [:error m] (fail m)
+    _ (fail "Expected JSON value")))
+
+(defn reader
+  ```A reader of the JSON values in a stream, as jq 1.7 reads its input:
+  `next-chunk` (fn [] string or nil) gives more text, handed to the parser
+  a line at a time (at most 4095 bytes, as jq's fgets). Returns (fn []
+  value), nil at the end. Text that is not JSON raises a jq error, after
+  which the reader gives nothing more; with `seq` (an RFC 7464 text
+  sequence, `jq --seq`) each such error goes to `warn` (fn [message])
+  instead and reading goes on, as jq's "ignoring parse error". `lines`,
+  when given, counts the newline-ended lines read so far for
+  `input_line_number`.```
+  [next-chunk &named lines seq warn]
+  (def p (new-parser seq))
+  (def pending @"")
+  (var taken 0)
+  (var source-done false)
+  (var broken false)
+  (defn read-more
+    "jq_util_input_read_more(): the next line as [text last?]."
+    []
+    (when (> taken 65536)
+      (def rest (buffer/slice pending taken))
+      (buffer/clear pending) (buffer/push pending rest) (set taken 0))
+    (var nl (string/find "\n" pending taken))
+    (while (and (nil? nl) (< (- (length pending) taken) 4095) (not source-done))
+      (if-let [c (next-chunk)]
+        (do (buffer/push pending c) (set nl (string/find "\n" pending taken)))
+        (set source-done true)))
+    (def upto (min (+ taken 4095) (if nl (inc nl) (length pending))))
+    (def text (string/slice pending taken upto))
+    (set taken upto)
+    (def ended (string/find "\n" text))
+    (when (and lines ended) (put lines :count (inc (lines :count))))
+    [text (and (nil? ended) (< (length text) 4095))])
+  (defn next-input
+    "jq_util_input_next_input(): the next value or error, nil at the end."
+    []
     (var out nil)
-    (while (and (nil? out) (or (not (empty? queue)) (not done)))
-      (if (empty? queue)
-        (fill)
-        (let [[kind x] (first queue)]
-          (array/remove queue 0)
-          (if (= kind :warn) (warn x) (set out x)))))
-    out))
+    (var last-read false)
+    (var going true)
+    (while going
+      (when (zero? (remaining p))
+        (def [text last] (read-more))
+        (set last-read last)
+        (set-buf p text (not last)))
+      (set out (parser-next p))
+      (when (or out last-read) (set going false)))
+    out)
+  (fn []
+    (var v nil)
+    (var going (not broken))
+    (while going
+      (match (next-input)
+        [:value x] (do (set v x) (set going false))
+        [:error m] (if seq (warn m) (do (set broken true) (fail m)))
+        _ (set going false)))
+    v))

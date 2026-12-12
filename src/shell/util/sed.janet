@@ -290,16 +290,38 @@
   [s mode]
   (case mode :upper (string/ascii-upper s) :lower (string/ascii-lower s) s))
 
+(defn- search
+  ```The first match of `rx` in `ps` at or after `at`. With -z (`delim` a
+  NUL) an M regex is matched as GNU sed does, against each NUL-separated
+  piece of the pattern space on its own: `^` and `$` hold at a piece's
+  ends (not at a newline) and no match crosses a NUL.```
+  [rx ps at delim]
+  (if (and (= delim "\0") (rx :multiline))
+    (do
+      (def rx (merge rx {:multiline false}))
+      (var found nil)
+      (var start at)
+      (var beg (if-let [nul (last (string/find-all "\0" (string/slice ps 0 (min at (length ps)))))] (inc nul) 0))
+      (while (and (nil? found) start)
+        (def end (or (string/find "\0" ps start) (length ps)))
+        (when-let [m (re/find rx (string/slice ps beg end) (- start beg))]
+          (set found {:start (+ beg (m :start)) :end (+ beg (m :end))
+                      :groups (map |(when $ [(+ beg ($ 0)) (+ beg ($ 1))]) (m :groups))}))
+        (set start (when (< end (length ps)) (inc end)))
+        (set beg start))
+      found)
+    (re/find rx ps at)))
+
 (defn- replace-matches
-  "Apply an `s` instruction with regex `rx` to `ps`: [new changed?]."
-  [ins rx ps]
+  "Apply an `s` instruction with regex `rx` to `ps` (lines ended by `delim`): [new changed?]."
+  [ins rx ps delim]
   (def out @"")
   (var at 0) (var count 0) (var changed false) (var going true)
   # Where the last non-empty match ended: an empty match there is not a
   # match (`s/b*/X/g` on abc is XaXcX).
   (var last-end nil)
   (while (and going (<= at (length ps)))
-    (def m (re/find rx ps at))
+    (def m (search rx ps at delim))
     (cond
       (nil? m)
       (set going false)
@@ -406,7 +428,7 @@
     (case (a 0)
       :line (= (ctx :line) (a 1))
       :last (last?)
-      :re (truthy? (re/find (regex (a 1)) ps))
+      :re (truthy? (search (regex (a 1)) ps 0 delim))
       :step (let [[_ first step] a ln (ctx :line)]
               (if (= step 0) (= ln first) (and (>= ln first) (= 0 (% (- ln first) step)))))))
   (defn selected? [ins ps]
@@ -479,7 +501,7 @@
           :block nil
           :end nil
           :comment nil
-          :s (let [[nps changed] (replace-matches ins (regex (ins :re)) ps)]
+          :s (let [[nps changed] (replace-matches ins (regex (ins :re)) ps delim)]
                (when changed
                  (set ps (if (ins :exec) (string/trimr ((ctx :run-command) nps) "\n") nps))
                  (put ctx :replaced true)

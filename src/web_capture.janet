@@ -8,17 +8,17 @@
 # A screenshot is the viewport, or with :full-page the whole page; with
 # :marks it also carries a set-of-marks overlay: the page's visible
 # interactive elements, read from its DOM just before the screenshot
-# (`collect`), each outlined and numbered on the page, and their legend in
-# the reply, so a model names an element ("mark 7") instead of guessing
-# pixel coordinates. The overlay is drawn by the page itself, above
-# everything and taking no events, so the PNG is the browser's own. A PDF
+# (`collect`), each outlined and numbered on the decoded screenshot
+# (`overlay`, pure Janet, so the page is never changed), and their legend
+# in the reply, so a model names an element ("mark 7") instead of guessing
+# pixel coordinates. A PDF
 # is the page printed, :landscape and :background (its colours and images)
 # as asked. A relative `path` is under the session's working directory;
 # the file is written only once the browser handed all of it over.
 
 (import ./web_browser :as browser)
 (import ./std/http :as http)
-(import ./std/json :as json)
+(import ./std/png :as png)
 
 (def default-timeout "A capture's deadline in seconds unless asked otherwise." 30)
 (def max-timeout "The longest deadline a capture may ask for, in seconds." 120)
@@ -99,46 +99,73 @@
   return marks;
 }``)
 
-(def- draw
-  ```The page function that draws the marks: each box outlined in its colour
-  (five in turn, distinct on light and dark pages), its number on a label
-  above its top-left corner, else at the first of a few other corners where
-  it covers no earlier label.```
-  ``(marks, fullPage) => {
-  const colours = ['rgb(230,25,75)', 'rgb(0,110,200)', 'rgb(200,100,0)', 'rgb(30,140,60)', 'rgb(145,30,180)'];
-  const ratio = window.devicePixelRatio || 1;
-  const layer = document.createElement('div');
-  layer.style.cssText = 'position:' + (fullPage ? 'absolute' : 'fixed') + ';left:0;top:0;width:0;height:0;overflow:visible;z-index:2147483647;pointer-events:none;margin:0;padding:0;border:0';
-  document.documentElement.appendChild(layer);
-  const placed = [];
-  const areaWidth = fullPage ? document.documentElement.scrollWidth : window.innerWidth;
-  const areaHeight = fullPage ? document.documentElement.scrollHeight : window.innerHeight;
-  marks.forEach((mark, index) => {
-    const colour = colours[index % colours.length];
-    const left = mark.left / ratio, top = mark.top / ratio;
-    const width = Math.max(1, mark.width / ratio), height = Math.max(1, mark.height / ratio);
-    const box = document.createElement('div');
-    box.style.cssText = 'position:absolute;box-sizing:border-box;border:2px solid ' + colour + ';left:' + left + 'px;top:' + top + 'px;width:' + width + 'px;height:' + height + 'px';
-    layer.appendChild(box);
-    const label = document.createElement('div');
-    label.textContent = String(index + 1);
-    label.style.cssText = 'position:absolute;background:' + colour + ';color:#fff;font:bold 10px/1 monospace;padding:2px;white-space:nowrap';
-    layer.appendChild(label);
-    const w = label.offsetWidth, h = label.offsetHeight;
-    const at = ([x, y]) => {
-      x = Math.max(0, Math.min(x, areaWidth - w));
-      y = Math.max(0, Math.min(y, areaHeight - h));
-      return [x, y, x + w, y + h];
-    };
-    const corners = [[left, top - h], [left, top], [left, top + height], [left + width - w, top]].map(at);
-    const free = corners.find(([x0, y0, x1, y1]) => !placed.some(([a0, b0, a1, b1]) => x0 < a1 && a0 < x1 && y0 < b1 && b0 < y1));
-    const spot = free || corners[0];
-    placed.push(spot);
-    label.style.left = spot[0] + 'px';
-    label.style.top = spot[1] + 'px';
-  });
-  return marks.length;
-}``)
+(def- colours "The colours marks take in turn: distinct on light and dark pages."
+  [[230 25 75] [0 110 200] [200 100 0] [30 140 60] [145 30 180]])
+(def- ink "A label's digits." [255 255 255])
+(def- digits "A 3x5 bitmap of each digit, one row per entry, the high bit leftmost."
+  [[2r111 2r101 2r101 2r101 2r111] [2r010 2r110 2r010 2r010 2r111] [2r111 2r001 2r111 2r100 2r111]
+   [2r111 2r001 2r111 2r001 2r111] [2r101 2r101 2r111 2r001 2r001] [2r111 2r100 2r111 2r001 2r111]
+   [2r111 2r100 2r111 2r101 2r111] [2r111 2r001 2r001 2r001 2r001] [2r111 2r101 2r111 2r101 2r111]
+   [2r111 2r101 2r111 2r001 2r111]])
+(def- scale "Screen pixels per bitmap pixel." 2)
+(def- edge "A box's outline and a label's margin around its digits, in pixels." 2)
+
+(defn overlay
+  ```The screenshot `png` with each of `marks` (as `collect` lists them)
+  drawn on it as an outlined box and a label holding its number (its index
+  plus one): the label above its box's top-left corner, else at the first
+  of a few other corners where it covers no earlier label. Re-encoded as a
+  PNG. The work (seconds on a long page) runs on a thread of its own, so
+  the caller's thread stays free and a cancel of the caller ends the wait.```
+  [png marks]
+  (def done (ev/thread-chan 1))
+  (ev/thread
+   (fn []
+     (ev/give done (protect (do
+      (def {:width width :height height :pixels pixels} (png/decode png))
+      (defn fill [[left top right bottom] [r g b]]
+        (for y (max 0 top) (min height bottom)
+          (for x (max 0 left) (min width right)
+            (def o (* 4 (+ x (* y width))))
+            (put pixels o r) (put pixels (+ o 1) g) (put pixels (+ o 2) b) (put pixels (+ o 3) 255))))
+      (def boxes
+        (seq [m :in marks]
+          (def left (math/round (m :left)))
+          (def top (math/round (m :top)))
+          [left top (+ left (max 1 (math/round (m :width)))) (+ top (max 1 (math/round (m :height))))]))
+      (eachp [i [left top right bottom]] boxes
+        (def colour (colours (% i 5)))
+        (fill [left top right (min bottom (+ top edge))] colour)
+        (fill [left (max top (- bottom edge)) right bottom] colour)
+        (fill [left top (min right (+ left edge)) bottom] colour)
+        (fill [(max left (- right edge)) top right bottom] colour))
+      (def placed @[])
+      (eachp [i [left top right bottom]] boxes
+        (def number (map |(- $ 48) (string (inc i))))
+        (def label-width (+ (- (* (length number) 4 scale) scale) (* 2 edge)))
+        (def label-height (+ (* 5 scale) (* 2 edge)))
+        (def corners
+          (seq [[x y] :in [[left (- top label-height)] [left top] [left bottom] [(- right label-width) top]]]
+            (def x (max 0 (min x (- width label-width))))
+            (def y (max 0 (min y (- height label-height))))
+            [x y (+ x label-width) (+ y label-height)]))
+        (def spot (or (find (fn [[x0 y0 x1 y1]]
+                               (not (some (fn [[px0 py0 px1 py1]] (and (< x0 px1) (< px0 x1) (< y0 py1) (< py0 y1))) placed)))
+                             corners)
+                       (corners 0)))
+        (array/push placed spot)
+        (fill spot (colours (% i 5)))
+        (def [x0 y0] [(+ (spot 0) edge) (+ (spot 1) edge)])
+        (eachp [position digit] number
+          (eachp [row bits] (digits digit)
+            (for column 0 3
+              (unless (zero? (band bits (brshift 2r100 column)))
+                (def x (+ x0 (* scale (+ column (* position 4)))))
+                (def y (+ y0 (* row scale)))
+                (fill [x y (+ x scale) (+ y scale)] ink))))))
+      (png/encode width height pixels))))))
+  (def [ok drawn] (ev/take done))
+  (if ok drawn (error drawn)))
 
 (defn- nullable [v] (if (= v :null) nil v))
 
@@ -156,14 +183,13 @@
   [scope url path kind &named full-page marks landscape background viewport wait init-script timeout
    identity jar journal]
   (def target (if (string/has-prefix? "/" path) path (string (scope :cwd) "/" path)))
-  (def [[bytes listed title final-url] session-cookies]
+  (def [[shot listed title final-url] session-cookies]
     (browser/with-page scope {:url url :identity identity :jar jar :viewport viewport
                               :init-script init-script :timeout (or timeout default-timeout)
                               :journal journal :doing "capturing"}
       (fn [page]
         (when wait (ev/sleep wait))
         (def listed (when marks (browser/evaluate page (string "(" collect ")(" (if full-page "true" "false") ", " max-marks ")"))))
-        (when listed (browser/evaluate page (string "(" draw ")(" (json/encode listed) ", " (if full-page "true" "false") ")")))
         (def data
           (if (= kind "pdf")
             ((browser/call page "Page.printToPDF" {:landscape (truthy? landscape) :printBackground (truthy? background)}) :data)
@@ -176,6 +202,7 @@
                 :data))))
         [(http/base64-decode data) listed
          (browser/evaluate page "document.title") (browser/evaluate page "location.href")])))
+  (def bytes (if listed (overlay shot listed) shot))
   (def parent (string/slice target 0 (last (string/find-all "/" target))))
   (unless (empty? parent)
     (var at "")
