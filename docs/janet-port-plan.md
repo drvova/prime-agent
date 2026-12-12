@@ -325,6 +325,13 @@ that closes it. Sizes are the Rust non-test lines it covers.
   would skip (`test-prime-inference`), and Bedrock's credentials come from
   the keys, else the profile's section of the shared credentials file, with
   the profile's region (`test-provider-bedrock`).
+  Fixed: a Codex websocket transport failure after output now pins the
+  session to SSE as well (pa-ai `record_failure` pins on every transport
+  failure; the port pinned only before output), with a regression test in
+  `test-codex-websocket`. The daemon goldens' context estimate reads 4.2k
+  in place of 4.1k when the checkout sits inside a directory whose parents
+  hold an AGENTS.md or skills (an agent worktree under the repository); it
+  passes from a checkout elsewhere, on the base as on this branch.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
