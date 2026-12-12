@@ -2466,6 +2466,22 @@ by the Janet build.
   tests add the tasks to its database and build a Rust-layout store).
 - Review (branch `port/r10-cutover-review`): a subagent's header depth
   (`rlmDepth` 1) now has its own check in test-subagents.
+- Review (branch `port/r11-runtime-review`): the revival of imported Rust
+  tasks (`runtime/revive`'s `only`) runs while the daemon serves, so it
+  takes only the import's tasks (`:source "rust-daemon"`) of the named
+  sessions; it had failed every sub-agent's pending task and could judge a
+  session's own running turn dead
+  (`a-revival-of-imported-rust-tasks-leaves-the-serving-daemons-own-work-alone`,
+  test-revival). An import retried after a failure revives only the
+  sessions it brought tasks in for now: the boot revival already runs what
+  the failed one stored, and a second revival queued it twice
+  (`an-import-retried-after-a-failure-does-not-revive-what-it-brought-in-before`).
+  Remains: the rpc and acp modes run the boot import before they read
+  their first frame, so a first launch over a large Rust history answers
+  `initialize` only after the copy, and an import error ends the mode
+  (the daemon logs it and serves); the stamp has one-second resolution, so
+  a write that keeps agent.db's and its WAL's sizes within the second of
+  the last read is missed until the next change.
 
 Done (branch `port/r10-ui-release`): the telemetry launch guards no
 longer fail under load (see W12); a turn's checkpoint is noted by the
