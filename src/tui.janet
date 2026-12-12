@@ -298,14 +298,14 @@
              (def [ok r] (protect ((c :call) method (merge {:id sid} params))))
              (ev/give inbox [:reply tag ok r]))
            nil tasks))
-  # A prompt: the @file images ride the first, and the images its `@`
-  # mentions are read on a thread of their own before it is sent.
-  (defn send-prompt [text kind]
-    (def c client)
-    (def sid (a :sid))
-    (def given (or (take-images) []))
-    (def cwd (info :cwd))
-    (ev/go (fn []
+  # The prompts, sent one at a time in the order they were typed by one
+  # fiber: the @file images ride the first, and the images a prompt's `@`
+  # mentions are read on a thread of their own before it is sent (a prompt
+  # typed after one whose images are still being read waits for it).
+  (def prompts (ev/chan 256))
+  (ev/go (fn []
+           (forever
+             (def [c sid text kind given cwd] (ev/take prompts))
              (def mentioned
                (if (empty? (mention-images/paths text))
                  []
@@ -316,12 +316,12 @@
              (def all [;given ;mentioned])
              (def [ok r] (protect ((c :call) "session.prompt" {:id sid :text text :kind kind
                                                                 :images (unless (empty? all) all)})))
-             (ev/give inbox [:reply :silent ok r]))
-           nil tasks))
+             (ev/give inbox [:reply :silent ok r])))
+         nil tasks)
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text & kind] (send-prompt text (first kind))
+      [:prompt text & kind] (ev/give prompts [client (a :sid) text (first kind) (or (take-images) []) (info :cwd)])
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))
