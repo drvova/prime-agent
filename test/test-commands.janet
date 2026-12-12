@@ -126,5 +126,22 @@
                (array/concat @[] (events :before) (events :after))))
   (w/close-kernel k))
 
+(deftest edit-check-outcomes-and-hypotheses-runs-ride-their-own-events
+  # pa-core's edit_checks_ride_their_own_event and hypotheses_runs_ride_their_own_event.
+  (def counts @{})
+  (each outcome [:late :found :clean :skipped :skipped]
+    (kfacts/note counts "edit_check.fact" {:outcome outcome :kind "cargo"}))
+  (each [approaches passed winner] [[2 1 true] [3 0 false]]
+    (kfacts/note counts "hypotheses.record" {:approaches approaches :passed passed :winner winner}))
+  (throws (kfacts/note counts "edit_check.fact" {:outcome :exploded}) "edit check outcome :exploded is not counted")
+  (def events (kfacts/capability-events counts "s-1"))
+  (is= @[["agent repl hypotheses" {"session_id" "s-1" "hypotheses_run_count" 2 "hypotheses_approach_count" 5
+                                   "hypotheses_passed_count" 1 "hypotheses_no_winner_count" 1}]
+         ["agent edit checks" {"session_id" "s-1" "edit_check_run_count" 2 "edit_check_found_count" 1
+                               "edit_check_late_count" 1 "edit_check_skipped_count" 2
+                               "edit_check_failed_count" 0}]]
+       (filter |(index-of ($ 0) ["agent repl hypotheses" "agent edit checks"])
+               (array/concat @[] (events :before) (events :after)))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -461,6 +461,7 @@
                    # A tier the settings name is the session's preference.
                    :service-tier (when (conf :defaultServiceTier) (settings/service-tier {:merged conf}))
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   :edit-check-dir (string (opts :dir) "/edit-checks")
                    # What the kernel's tools did, heard beside the turn: the
                    # project card learns its commands; the reuse ledger a read
                    # of a tracked skill's file (a use) and a new skill's

@@ -209,6 +209,7 @@
                                            ((s :on-event) {:type :todo-update :items items})))
                               :on-notice (opts :on-notice)
                               :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home)
+                              :edit-check-dir (opts :edit-check-dir)
                               :shell (opts :shell) :model model-id :before-cell (opts :before-cell)
                               :host-handler (fn [call payload]
                                               (def r (family/family-call ops fam scope outer call payload))

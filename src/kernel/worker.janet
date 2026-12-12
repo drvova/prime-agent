@@ -106,6 +106,8 @@
             :step-budget (msg :step-budget)
             :output-store (msg :output-store) :orphan-journal (msg :orphan-journal)
             :persistent-home (msg :persistent-home) :shell (msg :shell)
+            # Where edit-then-check keeps what it learned (kernel/edit_checks).
+            :edit-check-dir (msg :edit-check-dir)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
             # The todo list as a cell sets it, never waited on.
@@ -162,7 +164,10 @@
     (def m (ev/take in-ch))
     (case (m :op)
       :eval
-      (let [first-lines (when-let [pre (m :pre)] (string ;(keep |($ ctx pre) before-cell-hooks)))
+      (let [hooked (when-let [pre (m :pre)] (string ;(keep |($ ctx pre) before-cell-hooks)))
+            # A late edit check's diagnostics come first, then the hooks' lines.
+            late (when-let [xs (K :late-notices)] (put K :late-notices nil) (string/join xs "\n"))
+            first-lines (when (or late hooked) (string (or late "") (or hooked "")))
             cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
         # The cell's task has not run yet: these lines come first in its output.
         (when first-lines (buffer/push (cell :output) first-lines))
@@ -291,6 +296,7 @@
                :policy (opts :policy)
                :step-budget (opts :step-budget) :output-store (opts :output-store)
                :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
+               :edit-check-dir (opts :edit-check-dir)
                :shell (opts :shell)
                :extra (if test-build (opts :extra) (put (merge (opts :extra)) :test-seams nil))})
   (if spare
