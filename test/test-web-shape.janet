@@ -25,6 +25,12 @@
         page]
        [(shaped "text" nil) ((shaped "html2text" nil) :text) ((shaped "html" nil) :text)]))
 
+# Text is the words as the page shows them: its character references
+# decoded (a regression: they came back as written in the HTML).
+(deftest text-decodes-the-pages-character-references
+  (is= {:text "a <b> & c"}
+       (shape/shape "<html><body><p>a &lt;b&gt; &amp; c</p></body></html>" identity (shape/parse "web.read" "text" nil))))
+
 # A root and an exclude selector leave the article without its aside, under
 # the page's own title, and readability keeps the article's words only.
 (deftest a-transform-runs-before-the-format

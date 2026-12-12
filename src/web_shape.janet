@@ -167,7 +167,7 @@
   (def out @"")
   (defn walk [n raw-line]
     (if (string? n)
-      (let [t (string/triml n)]
+      (let [t (string/triml (wr/decode-entities n))]
         (unless (empty? t)
           (unless (or (empty? out) (string/has-suffix? " " out)) (buffer/push out " "))
           (buffer/push out t))
