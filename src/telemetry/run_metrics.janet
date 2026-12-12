@@ -7,7 +7,8 @@
 # `:model-request` (one settled request: its usage, cost and latency),
 # `:retry` (a failed request the policy retries, and the delay it waits),
 # `:text`/`:call` (the first model output; the longest gap between two
-# stream events of one request), `:result` (an eval cell's end) and
+# stream events of the run, across its requests as pa-core's
+# `max_stream_gap_ms`), `:result` (an eval cell's end) and
 # `:compaction` (its start and end time its duration).
 # An eval cell's duration is the time since the previous request or cell
 # ended, since the cells of a reply run one after another right after it.
@@ -53,8 +54,6 @@
       (update m :latency-ms + latency)
       (put m :max-latency-ms (max (m :max-latency-ms) latency))
       (when (< (length (m :latencies)) latency-samples) (array/push (m :latencies) latency))
-      # A stream's gaps are within one request.
-      (put m :last-stream nil)
       (update m :cost + (or (e :cost) 0))
       (unless (e :usage) (put m :usage-complete false))
       (each k [:input :output :cache-read :cache-write] (update m k + (get u k 0)))

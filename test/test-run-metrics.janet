@@ -39,8 +39,10 @@
         :usage_complete true :estimated_cost_usd 0.03
         :end_reason "stop"
         # The run's timing aggregates: the cells' time, the retry's wait, the
-        # compaction's, the longest gap in a stream, the median request, its place.
-        :tool_duration_ms 700 :retry_wait_ms 1500 :compaction_duration_ms 50 :max_stream_gap_ms 150
+        # compaction's, the longest gap between stream events (across
+        # requests, as pa-core's: the first request's call to the answer's
+        # first text), the median request, its place.
+        :tool_duration_ms 700 :retry_wait_ms 1500 :compaction_duration_ms 50 :max_stream_gap_ms 1400
         :model_latency_p50_ms 500 :run_index 2}
        (run-metrics/finish m :outcome "success" :stop :answered :final-text "done" :run-index 2)))
 
