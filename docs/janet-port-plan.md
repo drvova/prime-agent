@@ -1095,6 +1095,12 @@ Status (branch `port/w6-mcp`):
   paste prompt for a token (pa-cli `mcp_login` `paste_inner`): the daemon
   method is there, the TUI does not offer it yet (a token typed on the
   command line would show and land in history).
+- Review (`port/r12-mcp-providers-review`): the handshake probe checked
+  by hand against a loopback server for each category (SSE reply, a
+  rejected handshake, a 5xx, an unparseable body, an unreachable port, the
+  15 s timeout) and found to match pa-core's `probe.rs`; the records
+  reader, the cap, the pinned definition, `is_authed` and the enabled set
+  read against pa-core and found to match. Two single-use helpers inlined.
   Found in review, closed in `port/r10-engine`: the snapshot is read from
   the primary path, then the historical locations beside the agent files
   and under `catalog/` (`historical-locations-read-after-the-primary`); a
