@@ -59,7 +59,8 @@
                                                  (string "event-bus:" dir "/event-bus.json")
                                                  (string "harness:" dir "/harness/harness_state.json")
                                                  (string "harness:" dir "/session-artifacts/s1/harness/harness_state.json")
-                                                 (string "reuse:" dir "/reuse/ledger.json")]))]
+                                                 (string "reuse:" dir "/reuse/ledger.json")
+                                                 "runtime-daemon"]))]
      [agent-db/sources-query
       (standin/json-output ["scope" "id" "kind" "spec" "claim"]
                            [[(string "cron:" jobs-path) "job-1" "timer" (json/encode-string (job "job-1" "2026-10-02T00:00:00.000Z" "newer"))
@@ -76,7 +77,9 @@
                            [[(string "harness:" dir "/harness/harness_state.json") "document" (json/encode-string harness-doc)]
                             [(string "harness:" dir "/session-artifacts/s1/harness/harness_state.json") "document" (json/encode-string harness-doc)]
                             [(string "reuse:" dir "/reuse/ledger.json") "document"
-                             (json/encode-string {:schema 1 :entries {"harness/memory/m1" {:createdAt "2026-10-01T00:00:00.000Z" :recent []}}})]])]
+                             (json/encode-string {:schema 1 :entries {"harness/memory/m1" {:createdAt "2026-10-01T00:00:00.000Z" :recent []}}})]
+                            # The Rust runtime daemon's own partition: a scope with no path.
+                            ["runtime-daemon" "sessions" (json/encode-string {"s1" {:path (string dir "/sessions/s1.jsonl")}})]])]
      [agent-db/crashes-query
       (standin/json-output ["scope" "record"] [[(string "crashes:" dir "/runtime-daemon/session-crashes.jsonl") (json/encode-string crash-db)]])]])
   dir)
@@ -97,7 +100,8 @@
                  "not Janet: subscription sub-2: a worker subscription (the Janet bus runs no event workers)"]
                 [(string dir "/harness/harness_state.json") "not Janet: harness/skill/s1"]
                 [(scope "harness" "/session-artifacts/s1/harness/harness_state.json")
-                 "a session's own harness store (the Janet harness is the agent dir's)"]]
+                 "a session's own harness store (the Janet harness is the agent dir's)"]
+                ["runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"]]
         :skipped @[] :failed @[]}
        (agent-state/import-all st dir :env env :cron-store cron))
   # A job updated later in the database takes the stale copy's place, claim and all.
@@ -122,7 +126,7 @@
   # Once: everything is marked.
   (def again (agent-state/import-all st dir :env env :cron-store cron))
   (is= [@[] @[] @[]] [(again :imported) (again :kept) (again :failed)])
-  (is= 7 (length (again :skipped)))
+  (is= 8 (length (again :skipped)))
   (log/close st))
 
 (deftest export-jsonl-writes-the-state-as-the-files-a-rust-build-reads

@@ -26,6 +26,10 @@
 #                reported as kept)
 #   context-windows, mcp-catalog
 #                stay in the Rust store: caches that refill
+#   runtime-daemon, runtime-sources (no path)
+#                stay too: the Rust runtime daemon's held sessions and the
+#                timers it armed for the scheduled jobs, which the Janet
+#                daemon arms from the jobs themselves
 #
 # Each partition or file is marked by name once it came in (or was kept),
 # so it is never imported twice; the database and the files are left as
@@ -113,9 +117,11 @@
   (def held @{})
   (each scope (sort (keys parts))
     (def part (parts scope))
+    # A scope with no path (`runtime-daemon`, `runtime-sources`) is the Rust
+    # runtime daemon's own: its held sessions and its timers.
     (def colon (string/find ":" scope))
-    (def [kind path] [(string/slice scope 0 colon) (string/slice scope (inc colon))])
-    (put held path true)
+    (def [kind path] (if colon [(string/slice scope 0 colon) (string/slice scope (inc colon))] [scope nil]))
+    (when path (put held path true))
     (def document |(decode-text (get-in part [:values "document"])))
     (bring scope
            (fn []
@@ -132,6 +138,8 @@
                                                              :registry registry)]
                              (unless (empty? kept)
                                (array/push (report :kept) [scope (string "not Janet: " (string/join kept "; "))])))
+               "runtime-daemon" "the Rust runtime daemon's held sessions (its revival roster)"
+               "runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"
                "a cache that refills"))))
   # The files whose partition the database does not hold.
   (def files @[[:harness (string agent-dir "/harness/harness_state.json")]
