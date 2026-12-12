@@ -23,6 +23,7 @@
 (import ./keybindings :as kb)
 (import ./todo_panel :as todo-panel)
 (import ./queue_strip :as queue-strip)
+(import ./queue_browse :as queue-browse)
 (import ./mouse :as mouse)
 (import ./theme :as theme)
 (import ./images :as images)
@@ -69,7 +70,7 @@
   (def todo (todo-panel/render (app :todos) (app :todos-expanded) (kb/hint (app :keymap) "app.todos.toggle") cols rows))
   (def todo-lines (array/slice todo 0 (min (length todo) (max 0 (- over-top 2)))))
   # The queued messages dock above the todo tray, in what is left.
-  (def queued (queue-strip/render (app :queue) cols))
+  (def queued (queue-strip/render (app :queue) cols (queue-browse/selected app) (queue-browse/header app)))
   (def queue-lines (array/slice queued 0 (min (length queued) (max 0 (- over-top (length todo-lines) 2)))))
   (def queue-top (- over-top (length todo-lines) (length queue-lines)))
   (eachp [i l] queue-lines (screen/put-line scr (+ queue-top i) l))

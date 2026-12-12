@@ -61,6 +61,7 @@
 (import ./prompt_stash :as prompt-stash)
 (import ./history_search)
 (import ./new_session)
+(import ./queue_browse :as queue-browse)
 (import ./autonomous_command)
 (import ./traces_command)
 (import ./update_command)
@@ -192,14 +193,19 @@
   [app &opt kind]
   (def ed (app :editor))
   (def text (editor/submit-text ed))
-  (unless (empty? (string/trim text))
-    (editor/history-add ed (editor/text ed))
-    (editor/clear ed)
-    (put app :complete nil)
-    (if (app :connected)
-      (run-text app text kind)
-      (array/push (app :pending) text))
-    (prompt-stash/restore app)))
+  (cond
+    # A browsed queued message: the text replaces it (empty deletes it).
+    (queue-browse/selected app)
+    (queue-browse/apply-edit app text (if (= kind "follow-up") "followUp" "steering"))
+    (not (empty? (string/trim text)))
+    (do
+      (editor/history-add ed (editor/text ed))
+      (editor/clear ed)
+      (put app :complete nil)
+      (if (app :connected)
+        (run-text app text kind)
+        (array/push (app :pending) text))
+      (prompt-stash/restore app))))
 
 # ------------------------------------------------------------------
 # The daemon side
@@ -216,7 +222,7 @@
              (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated true}))
     "turn_end" (do (put app :running false) (effect app :call "session.usage" {} :usage))
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
-    "queue_update" (put app :queue (d :queue))
+    "queue_update" (do (put app :queue (d :queue)) (queue-browse/refresh app))
     "todo_update" (put app :todos (d :items))
     "bash_start" (put app :bash-running true)
     "bash_end" (put app :bash-running false)
@@ -471,7 +477,7 @@
         (when (case id
             "tui.input.submit" (do (submit app) true)
             # Alt+Enter queues the draft behind the running turn as a follow-up.
-            "app.message.followUp" (do (submit app (when (app :running) "follow-up")) true)
+            "app.message.followUp" (do (submit app (when (or (app :running) (queue-browse/selected app)) "follow-up")) true)
             "tui.input.tab" (do (path-complete app) true)
             # A selection is copied, not cut, by the copy keys; the cut key
             # takes it out of the editor too.

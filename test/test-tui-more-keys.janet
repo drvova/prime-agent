@@ -8,6 +8,7 @@
 (import ../src/tui/screens :as screens)
 (import ../src/tui/app :as app)
 (import ../src/tui/new_session :as new-session)
+(import ../src/tui/queue_browse :as queue-browse)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-more-keys-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -128,5 +129,43 @@
   (app/take-effects a)
   (press a "alt+c")
   (is= @[:terminal] (map first (filter |(not= (first $) :call) (app/take-effects a)))))
+
+(defn- call-of [effects method] (find |(and (= (first $) :call) (= ($ 1) method)) effects))
+
+(deftest queued-messages-are-browsed-reordered-and-edited-in-the-editor
+  (def a (attached {:isStreaming true :queue {:steering ["steer one"] :followUp ["later one" "later two"]}}))
+  (editor/set-text (a :editor) "my draft")
+  (press a "alt+up")
+  (is= "later two" (editor/text (a :editor)))
+  (is= "Follow-up 2 · Alt+Up/Alt+Down browse · Ctrl+Alt+Up/Ctrl+Alt+Down reorder · enter steers · Alt+Enter queues · empty deletes"
+       (queue-browse/header a))
+  (press a "alt+up")
+  # The first follow-up has no earlier neighbour in its lane: nothing is sent.
+  (press a "ctrl+alt+up")
+  (is= nil (call-of (app/take-effects a) "session.mutate_queued_message"))
+  (press a "ctrl+alt+down")
+  (def move (call-of (app/take-effects a) "session.mutate_queued_message"))
+  (is= {:list "followUp" :index 0 :expected "later one" :edit {:action "move" :direction 1}} (move 2))
+  ((get-in move [3 :on-reply]) a true {:status "applied"})
+  (is= {:list "followUp" :index 1 :text "later one" :position 1} (queue-browse/selected a))
+  # Enter steers the edited text in its place; the draft comes back.
+  (editor/set-text (a :editor) "later one, edited")
+  (press a "enter")
+  (def edit (call-of (app/take-effects a) "session.mutate_queued_message"))
+  (is= {:list "followUp" :index 1 :expected "later one" :edit {:action "replace" :text "later one, edited" :list "steering"}}
+       (edit 2))
+  ((get-in edit [3 :on-reply]) a true {:status "applied"})
+  (is= ["my draft" nil] [(editor/text (a :editor)) (queue-browse/selected a)])
+  # A rejected edit keeps its text in the editor.
+  (press a "alt+up")
+  (editor/set-text (a :editor) "")
+  (press a "alt+enter")
+  (def delete (call-of (app/take-effects a) "session.mutate_queued_message"))
+  (is= {:action "delete"} (get-in delete [2 :edit]))
+  ((get-in delete [3 :on-reply]) a true {:status "rejected"})
+  (is= "Queue changed; edit kept in the editor" (get (last (get-in a [:chat :entries])) :text))
+  # A queue update that drops the selected message ends the browse.
+  (app/event a {:type "queue_update" :queue {:steering [] :followUp []}})
+  (is= [nil "my draft"] [(queue-browse/selected a) (editor/text (a :editor))]))
 
 (os/rmdir tmp)
