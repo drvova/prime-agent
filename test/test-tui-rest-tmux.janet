@@ -78,7 +78,11 @@
         ((t :wait-for) "draft stashed")
         (type-in t "/usage" "Enter")
         ((t :wait-for) "Spend · local sessions")
+        # The editor shows under the page, so the stash is back before the
+        # page closes: wait for the page to go, or the keys typed next reach
+        # it (an Escape read together with Ctrl+U decodes as Alt+Ctrl+U).
         (type-in t "Escape")
+        ((t :wait-gone) "Spend · local sessions")
         ((t :wait-for) "> half a thought")
         # Ctrl+R finds an earlier prompt by its words.
         (type-in t "C-u" "C-r" "lat")
