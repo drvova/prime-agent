@@ -332,6 +332,15 @@ that closes it. Sizes are the Rust non-test lines it covers.
   in place of 4.1k from a checkout with a long path (the built-in skills'
   `<location>` paths are in the prompt); from a shorter checkout path it
   passes, on the base as on this branch.
+  Second review pass: the Gemini cache now deletes an entry whose create
+  or extension was still answering when its session ended (pa-ai
+  google_cache `store`; the port kept it in the dropped session state
+  until its TTL), with a regression test in `test-gemini-cache`. Checked
+  against the Rust and found faithful: prime-inference's reasoning
+  controls and template build, Bedrock's endpoint and region resolution
+  and stop reasons, the compact endpoint's body and reply reading. Not
+  ported, minor: google_cache's `explicit_cache: false` request option,
+  and the compact request's `prompt_cache_retention`.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
