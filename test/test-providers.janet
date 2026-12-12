@@ -483,6 +483,13 @@ data: {"type":"message_stop"}`
     (is= "/responses" ((first seen) :target))
     (is= "Bearer k" (get-in (first seen) [:headers "authorization"]))))
 
+(deftest a-replayed-message-id-past-64-characters-is-its-short-hash
+  # pa-ai openai_responses_shared: `msg_` + short_hash of the item id.
+  (def id (string "msg_" (string/repeat "x" 70)))
+  (def input (responses/convert-messages nil [{:role :assistant :text "ok" :calls [] :text-id id :model "gpt-5" :api "openai-responses"}]
+                                         gpt5 false))
+  (is= "msg_1f43gnm1wcb1pr" ((first input) :id)))
+
 (deftest a-long-cache-retention-asks-the-responses-api-for-a-day
   # pa-ai openai_responses get_prompt_cache_retention: long (the request's,
   # else PI_CACHE_RETENTION) on a model whose compat allows it.

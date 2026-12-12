@@ -17,7 +17,7 @@
 
 (import ../turn :as turn)
 (import ../../std/json :as json)
-(import ../../std/sha256 :as sha256)
+(import ../../std/short_hash :as short-hash)
 (import ../../std/http :as http)
 
 (defn- split-id [id]
@@ -90,7 +90,7 @@
           (array/push out {:type "message" :role "assistant" :status "completed"
                            :id (if-let [id (and (turn/same-model? m model) (m :text-id))]
                                  (if (> (length id) 64)
-                                   (string "msg_" (string/slice (sha256/digest id) 0 16))
+                                   (string "msg_" (short-hash/short-hash id))
                                    id)
                                  (string "msg_" msg-index))
                            :content [{:type "output_text" :text (m :text) :annotations []}]}))

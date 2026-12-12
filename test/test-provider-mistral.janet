@@ -6,6 +6,7 @@
 (import ../src/ai/providers/mistral :as mistral)
 (import ../src/ai/models :as models)
 (import ../src/std/json :as json)
+(import ../src/std/short_hash :as short-hash)
 
 (defn mistral-model [id &opt fields]
   (merge {:id id :provider :mistral :api "mistral-conversations" :base-url "https://api.mistral.ai"
@@ -14,10 +15,10 @@
 
 (deftest short-hash-matches-the-reference
   (is= @["k4n83c7h0j2b" "y0biex7f9bbh" "9b5zes1cwdux1"]
-       (map mistral/short-hash ["" "abc" "call_123|item_456"])))
+       (map short-hash/short-hash ["" "abc" "call_123|item_456"])))
 
 (deftest call-ids-keep-the-mistral-shape-or-are-hashed
-  (is= ["abcDEF123" (string/slice (mistral/short-hash "call123item456") 0 9) (string/slice (mistral/short-hash "abcDEF123:1") 0 9)]
+  (is= ["abcDEF123" (string/slice (short-hash/short-hash "call123item456") 0 9) (string/slice (short-hash/short-hash "abcDEF123:1") 0 9)]
        [(mistral/derive-call-id "abc-DEF-123" 0) (mistral/derive-call-id "call_123|item_456" 0)
         (mistral/derive-call-id "abcDEF123" 1)]))
 
