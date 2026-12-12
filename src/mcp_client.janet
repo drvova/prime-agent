@@ -23,6 +23,14 @@
 # listed under, so the next session's kernel defines the server's functions
 # and its prompt names them without opening the server.
 #
+# The service catalog's services are connections too (src/mcp_connections.janet):
+# each service with an endpoint, under its id, and each other account its
+# connection records name (`acme-2`), opened at the endpoint its verified
+# record pins. A user's server owns its name, except a legacy built-in's
+# (linear, notion), which its entry can only disable or block. A catalog
+# service the user connected (a usable grant or pasted token bound to its
+# endpoint, or a public no-login service) is enabled like a declared server.
+#
 # The kernel reaches the client through the host call "mcp" (src/mcp.janet):
 # each reply carries the operation's value or error, the namespace changes
 # the calling kernel has not seen and the `[mcp]` lines waiting for the cell.
@@ -45,6 +53,7 @@
 (import ./mcp_oauth :as mcp-oauth)
 (import ./mcp_transforms :as transforms)
 (import ./mcp_catalog :as mcp-catalog)
+(import ./mcp_connections :as connections)
 
 # A stdio server that exits before reading its input leaves a pipe with no
 # reader; a write to it must be that server's "closed its connection" error,
@@ -446,7 +455,34 @@
 
 (defn- log [m level text data] (types/scope-log (m :scope) level text data))
 
-(defn- spec-of [m name] (or (get-in m [:client-specs name]) (get-in m [:specs name])))
+(def- reserved-ids (tabseq [e :in mcp-catalog/builtins :when (e :legacyBuiltin)] (e :server) true))
+
+(defn- auth-file [m] (when (m :agent-dir) (string (m :agent-dir) "/auth.json")))
+
+(defn- credentials [m] (if-let [path (auth-file m)] (auth/load path) {}))
+
+(defn- catalog
+  ```The service catalog as this session resolves it, kept until a reload,
+  login, logout or install: {:resolved (mcp_catalog `resolve`)
+  :integrations (mcp_connections `integrations`)}.```
+  [m]
+  (or (m :catalog)
+      (let [resolved (mcp-catalog/resolve (m :agent-dir) (get-in m [:scope :env] {}))
+            state {:resolved resolved
+                   :integrations (connections/integrations (resolved :services) (resolved :records) (m :specs))}]
+        (put m :catalog state)
+        state)))
+
+(defn- spec-of
+  ```What `name` is declared as: a client's server, else a legacy built-in's
+  catalog connection, else the user's server, else a catalog connection;
+  a blocked catalog connection is none.```
+  [m name]
+  (defn integration [] (when-let [i (get-in (catalog m) [:integrations name])] (unless (i :blocked) (i :config))))
+  (or (get-in m [:client-specs name])
+      (if (reserved-ids name)
+        (integration)
+        (or (get-in m [:specs name]) (integration)))))
 
 (defn- server-config
   "What `name` resolves to: its configuration with its :type, or the failure that says why not."
@@ -477,8 +513,6 @@
     (put (m :defined) name tools)
     (array/push (m :changes) [name :define tools]))
   (tuple/slice (m :changes)))
-
-(defn- auth-file [m] (when (m :agent-dir) (string (m :agent-dir) "/auth.json")))
 
 (defn- stored-credential [m name url]
   (when-let [path (auth-file m)
@@ -873,9 +907,16 @@
               :when (some |(string/find needle (string/ascii-lower (string (t $)))) [:name :description])]
           {:connectionId (conn :server) :name (t :name) :description (t :description)})))
 
-(defn- enabled-servers "Configured servers not disabled, sorted." [m]
+(defn- enabled-servers
+  "Configured servers not disabled and the catalog connections the user connected, sorted."
+  [m]
+  (def stored (credentials m))
+  (def connected (seq [[name i] :pairs (get (catalog m) :integrations)
+                       :when (and (connections/generic-name? name) (not (get-in i [:service :legacyBuiltin]))
+                                  (nil? (get-in m [:specs name])) (connections/authed? i stored))]
+                   name))
   (sort (filter |(not= false (get (spec-of m $) :enabled))
-                (distinct [;(keys (m :specs)) ;(keys (m :client-specs))]))))
+                (distinct [;(filter |(not (reserved-ids $)) (keys (m :specs))) ;(keys (m :client-specs)) ;connected]))))
 
 (def- search-summaries
   {:credentials "credentials for this connection are not available; the user must connect it"
@@ -910,9 +951,9 @@
   "The service catalog's cards for this session: its servers, credentials and PATH."
   [m]
   (def scope (m :scope))
-  (mcp-catalog/cards (mcp-catalog/resolve (m :agent-dir) (get scope :env {}))
+  (mcp-catalog/cards ((catalog m) :resolved)
                      (merge (m :specs) (m :client-specs))
-                     (if-let [path (auth-file m)] (auth/load path) {})
+                     (credentials m)
                      (get scope :env {})
                      (fn [program]
                        (some |(= :file (os/stat (string $ "/" program) :mode))
@@ -995,13 +1036,22 @@
     "search_plugins"
     {:plugins (mcp-catalog/search (plugin-cards m) (named payload :query) (bounded payload :limit 50))}
     "list_connections"
-    (seq [server :in (sort (distinct [;(keys (m :specs)) ;(keys (m :client-specs))]))
-          :let [spec (spec-of m server)]]
-      (table/to-struct
-        @{:connectionId server :transport (if (get spec :url) "http" "stdio")
-          :status (cond (= false (get spec :enabled)) "disabled" (get-in m [:conns server]) "connected" "not_connected")
-          :source (if (get-in m [:client-specs server]) "client" "settings")
-          :error (get-in m [:errors server])}))
+    (let [catalog-rows (mcp-catalog/connection-rows ((catalog m) :resolved) (m :specs) (credentials m))
+          listed (tabseq [r :in catalog-rows] (r :connectionId) true)]
+      (sort-by |($ :connectionId)
+               (array/concat
+                 (seq [r :in catalog-rows]
+                   (merge r {:status (if (and (= "connected" (r :status)) (get-in m [:conns (r :connectionId)]))
+                                       "connected" (r :status))
+                             :error (get-in m [:errors (r :connectionId)])}))
+                 (seq [server :in (distinct [;(filter |(not (reserved-ids $)) (keys (m :specs))) ;(keys (m :client-specs))])
+                       :unless (and (listed server) (not (get-in m [:client-specs server])))
+                       :let [spec (spec-of m server)]]
+                   (table/to-struct
+                     @{:connectionId server :transport (if (get spec :url) "http" "stdio")
+                       :status (cond (= false (get spec :enabled)) "disabled" (get-in m [:conns server]) "connected" "not_connected")
+                       :source (if (get-in m [:client-specs server]) "client" "settings")
+                       :error (get-in m [:errors server])})))))
     # The servers are opened and listed at once. Without :timeout-ms each is
     # bounded by its own startup timeout (the background listing's case).
     "status"
@@ -1033,10 +1083,12 @@
           (outcome "failed" (string "the login did not complete; ask the user to run /mcp login " server " in Prime Agent")))
         (= (r :status) "unavailable") (outcome "unavailable" (r :message))
         # A connection opened before the credential existed is not the one to keep.
-        (do (close-server m server) (put (m :errors) server nil) (outcome "logged_in" (string "logged in to " server)))))
+        (do (close-server m server) (put (m :errors) server nil) (put m :catalog nil)
+          (outcome "logged_in" (string "logged in to " server)))))
     "reload"
     (let [server (when (payload :server) (named payload :server))]
       (when-let [read (m :read-servers)] (put m :specs (named-servers (read))))
+      (put m :catalog nil)
       (each name (if server [server] (keys (m :conns))) (close-server m name))
       # A namespace whose server the settings no longer declare, or disable, is retired.
       (each name (if server [server] (keys (m :defined)))
@@ -1160,14 +1212,30 @@
   true)
 
 (defn logout
-  ```Forget the stored credential of `server` and close its connection: the
-  next call needs a login again. Returns whether one was stored.```
+  ```Forget the stored credential of `server` and its connection record (the
+  endpoint pin) and close its connection: the next call needs a login
+  again. Returns whether a credential was stored.```
   [m server]
-  (def path (or (auth-file m) (errorf "no agent dir keeps the credentials of '%s'" server)))
-  (def stored (not (nil? (get (auth/load path) (string "mcp:" server)))))
-  (when stored (auth/remove-credential path (string "mcp:" server)))
+  (unless (m :agent-dir) (errorf "no agent dir keeps the credentials of '%s'" server))
+  (def stored (connections/remove-connection (m :agent-dir) server))
+  (put m :catalog nil)
   (close-server m server)
   stored)
+
+(defn install-token
+  ```Install `token`, pasted for the catalog service `server` that collects
+  one (mcp_connections `install-static-token`): stored bound to the
+  service's endpoint, verified, kept as its record; the session then
+  dispatches it. {:endpoint :verified :toolCount :error}.```
+  [m server token]
+  (unless (m :agent-dir) (errorf "no agent dir keeps the credentials of '%s'" server))
+  (def e (or (find |(= ($ :server) server) (get-in (catalog m) [:resolved :services]))
+             (errorf "%s is not a resolved MCP service." server)))
+  (def outcome (connections/install-static-token (m :agent-dir) (m :open) e token))
+  (put m :catalog nil)
+  (close-server m server)
+  (put (m :errors) server nil)
+  outcome)
 
 (defn connections-view
   ```The /mcp page: each configured server (the settings' and a client's),

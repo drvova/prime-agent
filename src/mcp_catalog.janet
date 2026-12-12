@@ -23,13 +23,16 @@
 # counts as connected when auth.json holds its `mcp:<id>` credential bound to
 # its endpoint; no secret is ever in a card.
 #
-# Not ported: connection records and their pinned definitions, multiple
-# accounts per service (the Janet catalog's services are not dispatchable
-# connections yet: a session dispatches only its declared servers).
+# The connection records (`mcp-connections.json`, src/mcp_connections.janet)
+# join the resolution: a record whose service no source defines any more
+# keeps a definition pinned from it (its endpoint, OAuth, never one-click
+# connectable), installed connections survive the cap, and a service's
+# card counts each of its accounts (`acme`, `acme-2`) by its own state.
 
 (import ./std/json :as json)
 (import ./auth :as auth)
 (import ./locked_file :as locked-file)
+(import ./mcp_connections :as connections)
 (import ./ai/live-catalog :as live-catalog)
 
 (def catalog-url
@@ -289,11 +292,14 @@
 (defn resolve
   ```The merged services of agent dir `dir` (nil: the built-ins alone):
   {:services [entry ...] :diagnostics [text ...] :remote (whether a remote
-  snapshot served)}. The remote source is the kept snapshot, else the
-  bundled one in `env`'s `PI_PACKAGE_DIR` (the release root when unset).```
+  snapshot served) :records (the dir's connection records)}. The remote
+  source is the kept snapshot, else the bundled one in `env`'s
+  `PI_PACKAGE_DIR` (the release root when unset). A record whose service
+  no source defines adds a definition pinned from it (:pinnedFromRecord).```
   [dir &opt env]
   (def out @[])
   (def diagnostics @[])
+  (def records (if dir (connections/read-records (connections/path dir)) @{}))
   (defn add [e local]
     (if (find |(= ($ :server) (e :server)) out)
       (array/push diagnostics (string/format "Duplicate MCP service id \"%s\"; the first source wins." (e :server)))
@@ -308,20 +314,37 @@
   (def package-dir (let [v (get env "PI_PACKAGE_DIR")] (if (or (nil? v) (empty? v)) release-root v)))
   (def remote (when dir (or (read-snapshot dir) (read-bundled package-dir))))
   (each e (or remote []) (add e false))
-  (when (> (length out) max-entries)
-    (array/push diagnostics
-                (string/format "MCP service catalog discovery capped at %d entries; %d entries were ignored. Installed connections and built-in services are always kept."
-                               max-entries (- (length out) max-entries)))
-    (array/remove out max-entries (length out)))
-  {:services out :diagnostics diagnostics :remote (not (nil? remote))})
+  (each id (sort (keys records))
+    (def r (records id))
+    (unless (find |(= ($ :server) (r :serviceId)) out)
+      (array/push out {:server (r :serviceId) :service (r :serviceId) :label (r :label) :url (r :endpoint)
+                       :aliases [] :transport {:type "http" :url (r :endpoint)}
+                       :auth {:strategy "oauth" :clientRegistration "unknown"} :setup {:status "ready"}
+                       :verification {:status "unverified"} :legacyBuiltin false :local false
+                       :pinnedFromRecord true})))
+  (def services
+    (if (<= (length out) max-entries)
+      out
+      # Installed connections and built-ins are always kept; the rest fill what remains.
+      (let [installed (tabseq [r :in records] (r :serviceId) true)
+            kept @[] fill @[]]
+        (var ignored 0)
+        (each e out
+          (cond
+            (or (installed (e :server)) (e :legacyBuiltin)) (array/push kept e)
+            (< (+ (length kept) (length fill)) max-entries) (array/push fill e)
+            (++ ignored)))
+        (array/push diagnostics
+                    (string/format "MCP service catalog discovery capped at %d entries; %d entries were ignored. Installed connections and built-in services are always kept%s."
+                                   max-entries ignored
+                                   (if (> (length kept) max-entries)
+                                     (string/format " (retained inventory alone exceeded the cap: %d kept)" (length kept))
+                                     "")))
+        (array/concat kept fill))))
+  {:services services :diagnostics diagnostics :remote (not (nil? remote)) :records records})
 
-(defn- endpoint [e] (when (index-of (get-in e [:transport :type]) ["http" "sse"]) (get-in e [:transport :url])))
-
-(defn- fresh-login-allowed? [e]
-  (def url (endpoint e))
-  (and url (= "http" (get-in e [:transport :type])) (not (string/find "{" url))
-       (index-of (get-in e [:auth :strategy]) ["oauth" "unknown"])
-       (= "ready" (get-in e [:setup :status]))))
+(def- endpoint connections/endpoint)
+(def- fresh-login-allowed? connections/fresh-login-allowed?)
 
 (defn- not-connected-card [e program-found?]
   (def http (endpoint e))
@@ -353,9 +376,47 @@
       :connectable (if stdio (truthy? installed) (truthy? (fresh-login-allowed? e)))
       :addAccountAllowed (truthy? (fresh-login-allowed? e))
       :usesOauth (truthy? (index-of strategy ["oauth" "unknown"])) :source "catalog" :connectionIds []
+      :pasteToken (when (connections/pasteable? e) true)
       :aliases (unless (empty? (e :aliases)) (e :aliases)) :description (e :description)
       :category (e :category) :publisher (e :publisher) :docsUrl (e :docsUrl) :setupHint hint
       :unverified (when (not= "metadata-reviewed" (get-in e [:verification :status])) true)}))
+
+(defn- service-card
+  ```A catalog service's card (catalog_plugin_views.rs `catalog_service_view`):
+  each of its accounts (src/mcp_connections.janet) counted by its own state,
+  the newest connected one's tool count, the pinned definition's hint while
+  a validated snapshot proves its service gone, and a user's `config` for a
+  built-in's id disabling or blocking it.```
+  [e credentials records config catalog-available program-found?]
+  (def base (not-connected-card e program-found?))
+  (def id (e :server))
+  (def pinned-hint (when (and (e :pinnedFromRecord) catalog-available) connections/pinned-hint))
+  (def accounts (if (= "http" (get-in e [:transport :type])) (connections/accounts e credentials records) []))
+  (def card
+    (if (empty? accounts)
+      (if pinned-hint (merge base {:setupHint pinned-hint}) base)
+      (let [statuses (map |($ :status) accounts)
+            login-pending (truthy? (some |($ :login-pending) accounts))
+            aggregate (or (find |(index-of $ statuses) ["connected" "pending" "error"]) "not_connected")
+            newest (last (sort-by |(get $ :verifiedAt 0) (filter |(= "connected" ($ :status)) accounts)))]
+        (merge base
+               {:connectionStatus aggregate
+                :connectable (and (not login-pending) (truthy? (index-of aggregate ["error" "not_connected"]))
+                                  ((connections/login-eligibility id e (records id) (get credentials (string "mcp:" id))) :allowed))
+                :addAccountAllowed (and (fresh-login-allowed? e) (not login-pending))
+                :loginPending (when login-pending true)
+                :connectionIds (map |($ :connectionId) accounts)
+                :setupHint (or pinned-hint
+                               (some |(when ($ :login-pending) ($ :hint)) accounts)
+                               (some |(when (= "error" ($ :status)) ($ :hint)) accounts)
+                               (some |(when (= "not_connected" ($ :status)) ($ :hint)) accounts))
+                :verifiedAt (get newest :verifiedAt) :toolCount (get newest :toolCount)}))))
+  (def ownership (connections/reserved-ownership e config))
+  (case ownership
+    :canonical card
+    :disabled (merge card {:connectionStatus "disabled" :connectable false :addAccountAllowed false
+                           :setupHint "Disabled in settings."})
+    (merge card {:connectionStatus "error" :connectable false :addAccountAllowed false :setupHint (ownership 1)})))
 
 (defn- stored-for [credentials id url]
   (def c (get credentials (string "mcp:" id)))
@@ -384,9 +445,10 @@
 
 (defn cards
   ```The catalog's cards over the user's `servers` (the settings'
-  `mcpServers`), with stored `credentials` (auth.json's entries) and the
-  session's `env`: connected first, then by label and id. A user server
-  never shadows a built-in. `program-found?` (fn [command]) says whether a
+  `mcpServers`), with stored `credentials` (auth.json's entries), the
+  resolution's connection records and the session's `env`: connected first,
+  then a login waiting, pending, connectable, then by label and id. A user
+  server never shadows a built-in. `program-found?` (fn [command]) says whether a
   local service's program is on the PATH.```
   [resolved servers credentials env program-found?]
   (def builtin-ids (tabseq [e :in builtins :when (e :legacyBuiltin)] (e :server) true))
@@ -395,19 +457,47 @@
   (def out @[])
   (each e (resolved :services)
     (def id (e :server))
-    (cond
-      (and (not (e :legacyBuiltin)) (users id)) nil
-      (and (endpoint e) (stored-for credentials id (endpoint e)))
-      (array/push out (merge (not-connected-card e program-found?)
-                             {:connectionStatus "connected" :connectable false :connectionIds [id] :setupHint nil}))
-      (array/push out (not-connected-card e program-found?))))
+    (unless (and (not (e :legacyBuiltin)) (users id))
+      (array/push out (service-card e credentials (get resolved :records {})
+                                    (or (get servers id) (get servers (keyword id)))
+                                    (resolved :remote) program-found?))))
   (array/concat out (values users))
   (defn rank [c]
-    (cond (= (c :connectionStatus) "connected") 0 (c :connectable) 3 (not (empty? (c :connectionIds))) 4 5))
+    (cond (= (c :connectionStatus) "connected") 0 (c :loginPending) 1 (= (c :connectionStatus) "pending") 2
+          (c :connectable) 3 (not (empty? (c :connectionIds))) 4 5))
   (sort out (fn [a b]
               (def key-a [(rank a) (string/ascii-lower (a :label)) (a :serviceId)])
               (def key-b [(rank b) (string/ascii-lower (b :label)) (b :serviceId)])
               (< key-a key-b))))
+
+(defn connection-rows
+  ```The catalog's rows of the kernel's connection inventory
+  (catalog_plugin_views.rs `build_connection_views`): one per account of a
+  service that has any, each {:connectionId :serviceId :label :status
+  :usesOauth :transport :loginPending :source :setupHint}, and a row for a
+  built-in the user's `servers` entry disables or blocks.```
+  [resolved servers credentials]
+  (def rows @[])
+  (each e (resolved :services)
+    (def id (e :server))
+    (def ownership (connections/reserved-ownership e (or (get servers id) (get servers (keyword id)))))
+    (def hint (when (tuple? ownership) (ownership 1)))
+    (def base {:serviceId id :usesOauth (connections/uses-oauth? e) :transport "http" :source "catalog"})
+    (def accounts (if (= "http" (get-in e [:transport :type]))
+                    (connections/accounts e credentials (get resolved :records {}))
+                    []))
+    (if (empty? accounts)
+      (unless (= ownership :canonical)
+        (array/push rows (merge base {:connectionId id :label (e :label) :setupHint hint
+                                      :status (if (= ownership :disabled) "disabled" "error")})))
+      (each a accounts
+        (def account (a :connectionId))
+        (array/push rows (merge base {:connectionId account
+                                      :label (if (= account id) (e :label) (string (e :label) " (" account ")"))
+                                      :status (case ownership :canonical (a :status) :disabled "disabled" "error")
+                                      :loginPending (when (a :login-pending) true)
+                                      :setupHint (or hint (a :hint))})))))
+  rows)
 
 (defn search
   ```The cards matching `query` (in an id, label, alias, account, description,

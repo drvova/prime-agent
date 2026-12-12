@@ -4,6 +4,7 @@
 (use ./harness)
 (import ../src/mcp_catalog :as catalog)
 (import ../src/mcp_client :as mcp)
+(import ../src/mcp_connections :as connections)
 (import ../src/session :as session)
 (import ../src/log :as log)
 (import ../src/types :as types)
@@ -104,7 +105,10 @@
 (deftest the-catalog-pages-and-searches-connected-first
   (def dir (fresh-dir))
   (catalog/refresh (catalog/make-refresher dir :fetcher (fn [&] {:body real})) {"PI_OFFLINE" "0"})
-  (auth/set-credential (string dir "/auth.json") "mcp:notion" {"type" "oauth" "access" "a" "endpoint" "https://mcp.notion.com/mcp"})
+  (auth/set-credential (string dir "/auth.json") "mcp:notion"
+                       {"type" "oauth" "access" "a" "refresh" "r" "expires" 4102444800000 "endpoint" "https://mcp.notion.com/mcp"})
+  (connections/upsert (connections/path dir) (merge (connections/pending-record "notion" "notion" "Notion" "https://mcp.notion.com/mcp")
+                                                    {:status "connected" :verifiedAt 1700000000000}))
   (def m (mcp/manager (types/make-scope :cwd tmp :env {"PATH" ""} :session-id "t")
                       {:files {:command "files-server"} :off {:command "x" :enabled false}} :agent-dir dir))
   (defn call [operation payload] (mcp/handle m "mcp" {:operation operation :payload payload :seen 0 :lines-seen 0}))
