@@ -106,6 +106,20 @@
     (is (string/find "4. Three" (result :text)))
     (is (string/find "chars, paged out as out:1)" (result :text))))
 
+  (deftest a-retry-asks-again-for-a-page-that-answered-5xx
+    (var asked 0)
+    (def s (http/serve "127.0.0.1" 0
+                       (fn [req]
+                         (if (= (req :target) "/flaky")
+                           (if (= 1 (++ asked)) {:status 503 :body "busy"} (html "Flaky"))
+                           (html "Home" "/flaky")))))
+    (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+    (def crawl (crawler {}))
+    (def results (defer (:close s)
+                   [(map |($ :title) ((crawl (string base "/")) :pages))
+                    (do (set asked 0) (map |($ :title) ((crawl (string base "/") :retry 1) :pages)))]))
+    (is= [@["Home"] @["Home" "Flaky"]] results))
+
   (deftest a-page-shapes-as-commonmark-or-well-formed-xml
     (def [s base] (site {"/" {:status 200 :headers {"Content-Type" "text/html"}
                               :body "<title>T</title><h1 id=top>Top</h1><p class=a>x &lt; y<br>z</p>"}}

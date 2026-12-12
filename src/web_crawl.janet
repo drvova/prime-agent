@@ -193,7 +193,7 @@
   :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
   (an absolute path) :include and :exclude (`patterns`), :budget
   (`budget`), :external-domains, :sitemap, :waits (`settle-script`'s),
-  :actions (`page-steps`'),
+  :actions (`page-steps`'), :retry (0 to 3),
   :keep (fn [text] -> a handle
   or nil), :automate (a goal) with :model, :identity, :jar,
   :journal, and the reader's :fetch (fn [url site] -> {:url :status
@@ -288,7 +288,12 @@
   # A page over HTTP: [response body] when it is HTML for the caller to
   # read; anything else is kept, failed or noted here and answers nil.
   (defn read-http [u depth]
-    (match (automate/bounded page-timeout |(fetch u site))
+    # A page that timed out, failed or answered 5xx is asked again, `:retry` times at most.
+    (var answer (automate/bounded page-timeout |(fetch u site)))
+    (for _ 0 (or (opts :retry) 0)
+      (when (match answer [:value r] (>= (r :status) 500) _ true)
+        (set answer (automate/bounded page-timeout |(fetch u site)))))
+    (match answer
       [:timeout] (do (array/push notes (string u ": timed out after " page-timeout "s")) nil)
       [:error err] (do (array/push notes (string u ": " err)) nil)
       [:value r]

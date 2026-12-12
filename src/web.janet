@@ -395,13 +395,15 @@
   before it is read, each a one-entry struct or a name ({:Click "css"},
   {:Fill {:selector "css" :value "text"}}, {:Evaluate "js"}, {:Wait ms},
   {:WaitFor "css"}, {:ScrollY px}, {:InfiniteScroll times},
-  "WaitForNavigation", ...); a step that fails is a note.```
+  "WaitForNavigation", ...); a step that fails is a note. :retry (0-3)
+  asks again for a page that timed out, failed or answered 5xx.```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
    format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
    include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]
-   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string] actions :any]
+   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string] actions :any
+   retry [:maybe :integer]]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -435,6 +437,7 @@
                                               $))
                       (values actions)))
       (error "web-crawl: :actions is {url-or-path [step ...]}, each step a one-entry struct or an action's name")))
+  (when (and retry (not (<= 0 retry 3))) (error "web.crawl retry must be 0 to 3"))
   (def includes (crawler/patterns ":include" include))
   (def excludes (crawler/patterns ":exclude" exclude))
   (def budgets (when budget (crawler/budget budget)))
@@ -478,7 +481,7 @@
                       :mode mode :format format :extract extract :warc warc-path :automate automate
                       :include includes :exclude excludes :budget budgets :external-domains others
                       :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector}
-                      :actions actions
+                      :actions actions :retry retry
                       :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
                       # The user's proxies, taken in turn.

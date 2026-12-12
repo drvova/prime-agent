@@ -599,7 +599,8 @@ Status (branch `port/w4-tools4`):
   requests (HTTP proxies with their credentials, and SOCKS5 in
   `src/std/http.janet`), smart mode on one browser started by the first
   page that needs it, `:wait-delay`/`:wait-selector`/`:wait-idle` before a
-  rendered page is read, `:actions` (spider's steps through
+  rendered page is read, `:retry` (0-3) for a page that timed out,
+  failed or answered 5xx, `:actions` (spider's steps through
   `web_automate/run-step`), `:format` `commonmark` and `xml`
   (`web_read/to-xml`, pa-core's `to_xml`), and XPath in `:extract`
   (`src/web_xpath.janet`, XPath 1.0's paths, axes, predicates, operators
@@ -613,7 +614,7 @@ Status (branch `port/w4-tools4`):
   the OpenAI chat-completions shape and sets no tool calling, second text
   model, memory or skills: so does pa-core's (`web_crawl/automate.rs`,
   "an OpenAI-compatible chat-completions URL").
-- Remains. `web-crawl` takes no `:retry`, `:normalize`,
+- Remains. `web-crawl` takes no `:normalize`,
   `:full-resources`, `:throttle`, `:viewport`, `:javascript`, `:scripts`,
   `:block`, `:init-script`, `:locale`, `:timezone`, `:wait-dom` or
   `:transform`; `:format` has no `html2text`; an `:actions` Screenshot step
