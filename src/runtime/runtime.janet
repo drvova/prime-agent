@@ -607,6 +607,12 @@
   (settings/assert-model-allowed (settings/load (rt :dir) ((s :scope) :cwd)) model-id)
   (put s :model-id model-id)
   (log/put-key (rt :store) (string "session/" id) (merge (session/record (rt :store) id) {:model model-id}))
+  # The next session starts on it, and it heads the recent models
+  # (pa-runtime handlers/model.rs); an id outside the catalog (a custom
+  # model) has no provider to record.
+  (when-let [model (try (models/find-model model-id) ([_] nil))]
+    (settings/set-default-model-and-provider (settings/open (rt :dir) :cwd ((s :scope) :cwd))
+                                             (string (model :provider)) (model :id)))
   model-id)
 
 (defn set-mcp-servers

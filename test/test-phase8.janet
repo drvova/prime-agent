@@ -145,6 +145,10 @@
     (runtime/wait-task rt (((call "session.prompt" {:id sid :text "hi"}) :result) :id) 10)
     (def sm (call "session.set_model" {:id sid :model "claude-haiku-5-5"}))
     (is= {:id 1 :result "claude-haiku-5-5"} sm)
+    # The switch is the next session's model and heads the recent models.
+    (is= {:defaultProvider "anthropic" :defaultModel "claude-haiku-5-5" :recentModels ["anthropic/claude-haiku-5-5"]}
+         (table/to-struct (tabseq [k :in [:defaultProvider :defaultModel :recentModels]]
+                            k (get (json/decode (slurp (string dir "/settings.json"))) k))))
     (is (string/find "blocked by the daemon model allowlist" ((call "session.set_model" {:id sid :model "gpt-4.1"}) :error)))
     (is= {:input 0 :output 0 :model "claude-haiku-5-5" :cost 0} ((call "session.usage" {:id sid}) :result))
     (is= @[] ((call "session.children" {:id sid}) :result))
