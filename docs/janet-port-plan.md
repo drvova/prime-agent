@@ -1821,6 +1821,9 @@ the agents view's expand/program/traffic keys, message reordering
 `app.interrupt`, `app.clipboard.copyLoginUrl`, `tui.input.copy`, the
 editor's paragraph and page motions; the mouse's word and line gestures;
 `tui ipython bash rendered`.
+Review (branch `port/r10-ui-release-review`): `tui mouse selection` was
+sent on every copied drag; it is now sent once per kind in a run, as
+pa-tui's `selection_kinds_reported` (regression in `test-tui-rest`).
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
