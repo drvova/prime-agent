@@ -314,6 +314,29 @@
           (truthy? (index-of ["su" "spw" "behind.test" port] (socks :heard)))
           (browsers-left)])))
 
+# The browser gets the user agent's client hints over DevTools as chromey
+# sends them (a regression: the user agent alone, so a Windows user agent
+# read as Linux in navigator.userAgentData), and stealth with a viewport
+# spoofs the screen as spider_fingerprint does (a dock's worth of it
+# unavailable).
+(deftest a-rendered-page-sees-the-client-hints-and-with-stealth-a-persons-screen
+  (with-chromium
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Hints</title></head><body><p id="p"></p><script>document.getElementById('p').textContent='platform '+navigator.userAgentData.platform+', brand '+navigator.userAgentData.brands.map(b=>b.brand).join('+')+', dock '+(screen.height-screen.availHeight>=30)+'.'</script></body></html>`]}
+                         @[]))
+    (def ua "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    (defn probe [name crawl-settings]
+      (def dir (string tmp "/" name))
+      (os/mkdir dir)
+      (spit (string dir "/settings.json") (json/encode {:web {:crawl (merge {:userAgent ua} crawl-settings)}}))
+      (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
+      (def ctx {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
+                :host-call (fn [_ payload] (web-identity/serve dir scope payload))})
+      (def md (get-in ((dsl/bind-tool web/web-crawl ctx) at :render true :max-pages 1 :viewport [640 480]) [:pages 0 :markdown]))
+      (string/slice md (string/find "platform" md)))
+    (is= ["platform Windows, brand Chromium+Google Chrome+Not-A.Brand, dock false."
+          "platform Windows, brand Chromium+Google Chrome+Not-A.Brand, dock true."]
+         (defer (:close s) [(probe "hints" {}) (probe "hints-stealth" {:stealth true})]))))
+
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))
     (each n (os/dir p) (remove-tree (string p "/" n))))

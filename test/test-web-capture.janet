@@ -17,6 +17,8 @@
 (import ../src/dsl :as dsl)
 (import ../src/types :as types)
 (import ../src/std/json :as json)
+(import ../src/web_stealth :as stealth)
+(import ../src/web_chrome_versions :as chrome-versions)
 (import ../src/kernel/facts :as facts)
 (import ../src/std/http :as http)
 (import ../src/std/png :as png)
@@ -84,7 +86,8 @@
         ["Target.attachToTarget" {:targetId "T1" :flatten true} :null]
         ["Page.enable" {} "S1"]
         ["Network.enable" {} "S1"]
-        ["Network.setUserAgentOverride" {:userAgent "Custom UA"} "S1"]
+        ["Network.setUserAgentOverride" {:userAgent "Custom UA" :userAgentMetadata "Unknown"} "S1"]
+        ["Emulation.setUserAgentOverride" {:userAgent "Custom UA" :userAgentMetadata "Unknown"} "S1"]
         ["Network.setCookies" {:cookies [{:name "pref" :value "dark" :url "https://example.test/a" :path "/"}]} "S1"]
         ["Network.setExtraHTTPHeaders" {:headers {:X-Team "blue"}} "S1"]
         ["Emulation.setDeviceMetricsOverride" {:width 320 :height 200 :deviceScaleFactor 1 :mobile false} "S1"]
@@ -96,7 +99,13 @@
         ["Runtime.evaluate" "document.title" "S1"]
         ["Runtime.evaluate" "location.href" "S1"]
         ["Network.getCookies" {} "S1"]]
-       (tuple/slice (map |[($ :method) (if (= ($ :method) "Runtime.evaluate") (get-in $ [:params :expression]) ($ :params)) ($ :session)]
+       (tuple/slice (map |[($ :method)
+                           (cond (= ($ :method) "Runtime.evaluate") (get-in $ [:params :expression])
+                                 # The client hints' versions are random: their platform stands for them.
+                                 (string/has-suffix? "setUserAgentOverride" ($ :method))
+                                 (table/to-struct (merge ($ :params) {:userAgentMetadata (get-in $ [:params :userAgentMetadata :platform])}))
+                                 ($ :params))
+                           ($ :session)]
                          (slice sent 1))))
   # The browser was journaled while it ran, and its end too.
   (is= [true false] (tuple/slice (map |((json/decode $) :active) (string/split "\n" (string/trimr (slurp journal))))))
@@ -490,4 +499,32 @@
     (each n (os/dir p) (remove-tree (string p "/" n))))
   (os/rm p))
 (remove-tree tmp)
+
+# chromey's user agent override: the platform its system names and the
+# client hints spider_fingerprint builds for it, a known-good full version
+# of its major (random, so stood for here), brands in the order its major
+# takes (a regression: the browser was given the user agent alone).
+(deftest the-user-agent-override-carries-its-client-hints
+  (defn seen [ua]
+    (def o (stealth/user-agent-override ua))
+    (def v (get-in o [:userAgentMetadata :brands 0 :version]))
+    (def major (first (string/split "." v)))
+    [(truthy? (index-of v (chrome-versions/versions major)))
+     (json/decode (string/replace-all v "V" (json/encode o)))])
+  (def win "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+  (def mac "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36")
+  (defn brands [& names] (map (fn [[b v]] @{"brand" b "version" v}) names))
+  (defn as-sent [o] (json/decode (json/encode o)))
+  (is= [[true (as-sent @{"userAgent" win "platform" "Win32"
+                "userAgentMetadata" @{"brands" (brands ["Chromium" "V"] ["Google Chrome" "V"] ["Not-A.Brand" "8.0.0.0"])
+                                      "fullVersionList" (brands ["Chromium" "V"] ["Google Chrome" "V"] ["Not-A.Brand" "8.0.0.0"])
+                                      "platform" "Windows" "platformVersion" "10.0" "architecture" "x86" "model" ""
+                                      "mobile" false "bitness" "64" "wow64" false}})]
+        [true (as-sent @{"userAgent" mac "platform" "MacIntel"
+                "userAgentMetadata" @{"brands" (brands ["Google Chrome" "V"] ["Chromium" "V"] ["Not?A_Brand" "8.0.0.0"])
+                                      "fullVersionList" (brands ["Google Chrome" "V"] ["Chromium" "V"] ["Not?A_Brand" "8.0.0.0"])
+                                      "platform" "macOS" "platformVersion" "15.5.0" "architecture" "arm" "model" ""
+                                      "mobile" false "bitness" "64"}})]]
+       [(seen win) (seen mac)]))
+
 (report)

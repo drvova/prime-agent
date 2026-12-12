@@ -410,12 +410,15 @@
                                (when (< (ev/count (idle :ch)) 60) (ev/give (idle :ch) {:loader (p :loaderId)}))))})
     (call page "Page.setLifecycleEventsEnabled" {:enabled true}))
   (def ua (web-identity/browser-agent identity))
-  (when ua (call page "Network.setUserAgentOverride" {:userAgent ua}))
+  (when ua
+    (def override (stealth/user-agent-override ua))
+    (call page "Network.setUserAgentOverride" override)
+    (call page "Emulation.setUserAgentOverride" override))
   # A crawl renders as spider does: the stealth and fingerprint scripts
   # with the init script wrapped after them; a capture adds its init
   # script as it is.
   (def emulated (if (setup :emulate)
-                  (stealth/emulation ua {:stealth (identity :stealth) :fingerprint (identity :fingerprint)
+                  (stealth/emulation ua {:stealth (identity :stealth) :fingerprint (identity :fingerprint) :viewport (setup :viewport)
                                          :init-script (setup :init-script)})
                   {:script (setup :init-script)}))
   (when-let [n (emulated :concurrency)] (call page "Emulation.setHardwareConcurrencyOverride" {:hardwareConcurrency n}))
