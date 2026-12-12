@@ -204,6 +204,20 @@
   (click (dec ((last (reg :tray-effort)) 1)) (reg :tray-row))
   (is= "effort" ((screens/top a) :name))
   (is= @{:model_picker_open_count 1 :effort_picker_open_count 1} (a :toolbar-counts))
+  # The context gauge and its label open the context view.
+  (screens/close a)
+  (put-in a [:status :context] {:tokens 2300 :window 200000})
+  (layout/frame a 80 24)
+  (def reg (a :regions))
+  (each x [((reg :tray-context) 0) (dec ((reg :tray-context) 1))]
+    (click x (reg :tray-row))
+    (is= "context" ((screens/top a) :name))
+    (screens/close a))
+  (is= @[[:track "tui context window closed" {:source "click" :breakdown "loading" :category_count 0 :subagent_count 0}]
+         [:track "tui context window closed" {:source "click" :breakdown "loading" :category_count 0 :subagent_count 0}]]
+       (filter |(= :track ($ 0)) (app/take-effects a)))
+  # Left of the gauge (the tray's hint lane) is not it.
+  (is (pos? ((reg :tray-context) 0)))
   # A click on a picker's row picks it.
   (def picked @[])
   (screens/close a)

@@ -128,6 +128,9 @@
             (do (screens/open app "model") (update-in app [:toolbar-counts :model_picker_open_count] |(inc (or $ 0))))
             (and (app :connected) (= y (get reg :tray-row)) (some |(in-span? x $) (get reg :tray-effort [])))
             (do (screens/open app "effort") (update-in app [:toolbar-counts :effort_picker_open_count] |(inc (or $ 0))))
+            # The gauge and the context label open the context view.
+            (and (app :connected) (= y (get reg :tray-row)) (in-span? x (get reg :tray-context)))
+            (screens/open app "context" {:source "click"})
             (and owner (= (owner :kind) :call) (>= chat-row 0))
             (do (chat/toggle-open owner) (update app :card-toggles |(inc (or $ 0))))
             (and (app :connected) (>= ed-row 0) (< ed-row (get reg :editor-rows 0)))

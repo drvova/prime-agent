@@ -282,7 +282,10 @@
          "c compact now · r refresh · Esc close"]
        (shown a 60 20))
   (press a "c")
-  (is= @[[:call "session.compact" {} {:command "compact"}]] (app/take-effects a))
+  # Closing sends the window's adoption event (pa-tui `ContextViewSummary`).
+  (is= @[[:call "session.compact" {} {:command "compact"}]
+         [:track "tui context window closed" {:source "shortcut" :breakdown "loaded" :category_count 4 :subagent_count 0}]]
+       (app/take-effects a))
   (is= nil (screens/top a)))
 
 (deftest the-context-window-shows-the-cache-the-compactions-and-the-sub-agents
@@ -326,7 +329,11 @@
   (def a (attached))
   (press a ;(map string/from-bytes "/context all") "enter")
   (is= [true [:call "session.context_breakdown" {} {:screen "context"}]]
-       [((screens/top a) :every-agent) (last (app/take-effects a))]))
+       [((screens/top a) :every-agent) (last (app/take-effects a))])
+  # Closed before the breakdown came: the command opened it, still loading.
+  (press a "escape")
+  (is= @[[:track "tui context window closed" {:source "command" :breakdown "loading" :category_count 0 :subagent_count 0}]]
+       (app/take-effects a)))
 
 (deftest the-bash-view-lists-tails-and-stops-jobs-and-shells
   (def a (attached))
