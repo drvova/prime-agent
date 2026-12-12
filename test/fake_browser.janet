@@ -24,7 +24,9 @@
     "Target.attachToTarget" {:sessionId "S1"}
     "Page.navigate" (do (set loaded (p :url))
                       (ev/go (fn [] (send-event {:method "Page.loadEventFired" :sessionId "S1" :params {:timestamp 1}})))
-                      {:frameId "F1"})
+                      # A page whose network never goes idle names its loader, so a
+                      # quiet load has one to wait for.
+                      (if (os/getenv "FAKE_BROWSER_NEVER_IDLE") {:frameId "F1" :loaderId "L1"} {:frameId "F1"}))
     "Page.getLayoutMetrics" {:cssContentSize {:width 800 :height 2400}}
     "Page.captureScreenshot" {:data (http/base64 (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255)))}
     "Page.printToPDF" {:data (http/base64 "%PDF bytes")}

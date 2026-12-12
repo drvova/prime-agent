@@ -249,12 +249,21 @@
       (when (got :error) (error (got :error)))
       (when quiet
         (def idle (page :idle))
-        (try
-          (ev/with-deadline quiet-wait
-            (while (not= (get idle :loader) (r :loaderId))
-              (def seen (ev/take (idle :ch)))
-              (when (seen :error) (error (seen :error)))))
-          ([err f] (unless (= err "deadline expired") (propagate err f)))))
+        # The wait runs in a fiber of its own, so only its own deadline
+        # ends it quietly: the caller's deadline or cancel goes on up.
+        (def done (ev/chan 1))
+        (def waiting
+          (ev/go (fn []
+                   (try
+                     (ev/with-deadline quiet-wait
+                       (while (not= (get idle :loader) (r :loaderId))
+                         (def seen (ev/take (idle :ch)))
+                         (when (seen :error) (error (seen :error)))))
+                     ([err f] (unless (= err "deadline expired") (propagate err f)))))
+                 nil done))
+        (defer (unless (= :dead (fiber/status waiting)) (ev/cancel waiting "stopped"))
+          (ev/take done))
+        (unless (= :dead (fiber/status waiting)) (error (fiber/last-value waiting))))
       [true nil])))
 
 # ------------------------------------------------------------------
@@ -412,7 +421,7 @@
                  :fn (fn [p] (try (if (and block (blocked? block (get-in p [:request :url]) (p :resourceType)))
                                     (command b "Fetch.failRequest" {:requestId (p :requestId) :errorReason "BlockedByClient"} session)
                                     (continue (p :requestId)))
-                               ([_] nil)))})
+                               ([err] ((b :log) "web: a held request was not let go" {:error (string err)}))))})
     (array/push (b :listeners)
                 {:method "Fetch.authRequired" :session session
                  :fn (fn [p] (try (command b "Fetch.continueWithAuth"
@@ -422,7 +431,7 @@
                                               {:response "ProvideCredentials" :username (credentials 1) :password (credentials 2)}
                                               {:response "Default"})}
                                            session)
-                               ([_] nil)))})
+                               ([err] ((b :log) "web: a proxy's challenge was not answered" {:error (string err)}))))})
     (call page "Fetch.enable" {:patterns [{:urlPattern "*" :requestStage "Request"}] :handleAuthRequests (truthy? credentials)}))
   # The session's cookies for the URL first, so the user's own settings
   # win, each set for the page's URL.

@@ -439,6 +439,17 @@
         (map |($ :browserContextId) (of "Target.createTarget")) (of "Fetch.enable")])
   (array/clear facts))
 
+# A quiet load waits at most 15 s for the network to go idle, but the
+# page's own deadline still ends it (a regression: the quiet wait took the
+# caller's deadline for its own and the work went on past it).
+(deftest a-quiet-load-keeps-the-callers-deadline
+  (def scope (types/make-scope :cwd work :env {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file
+                                                "FAKE_BROWSER_NEVER_IDLE" "1"}))
+  (is= [false "loading https://example.test/q timed out after 1s"]
+       (protect (browser/with-page scope {:url "https://example.test/q" :timeout 1 :quiet true :doing "loading"}
+                  (fn [_] :read))))
+  (browser-log))
+
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.
 (deftest a-stopped-cells-cancel-ends-the-crawl
