@@ -466,6 +466,17 @@
        (run-cli ["export-jsonl" "--all" "--session" "x" "--out" out] dir))
   (is= {:code 2 :out "" :err "Usage: prime-agent import-sessions\n"} (run-cli ["import-sessions" "x"] dir)))
 
+(deftest a-print-run-waits-for-the-continuation-its-running-sub-agents-held
+  # goal_driver's owed continuation, headless: the turn ends while the child
+  # runs, and the run goes on with the goal's continuation once it settles.
+  (def dir (string tmp "/held"))
+  (def script (string tmp "/held.json"))
+  (spit script (json/encode [{:code `(rlm-spawn "work" :background true)`} {:text "Waiting on the child."}
+                             {:code `(goal :complete true)`} {:text "Shipped."}]))
+  (is= {:code 0 :out "Shipped.\n" :err ""}
+       (run-cli ["-p" "--model" "faux" "--cwd" tmp "--script" script "--goal" "ship it" "go"] dir
+                {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode [{:delayMs 1000 :text "child done"}])})))
+
 (deftest continue-reopens-the-newest-session-of-the-directory
   (def dir (string tmp "/continue"))
   (def work (string tmp "/continue-work"))

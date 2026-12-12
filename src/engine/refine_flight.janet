@@ -121,7 +121,8 @@
              (when (or r (not ok)) (report s ok r)))))
   # The automatic review (engine/auto_refine), when its gates arm one.
   (def now (math/floor (* 1000 (os/clock :realtime))))
-  (when-let [g (and store (enabled? s) (s :auto-refine))
+  # The switch's settings file is read only for a configured review.
+  (when-let [g (and store (s :auto-refine) (enabled? s) (s :auto-refine))
              trigger (auto-refine/due (s :auto-refine-state) g now)]
     (when-let [f (s :on-fact)]
       (f "auto_refine.review" {:trigger trigger :every-turn (and (= trigger :turns) (g :every-turn))}))

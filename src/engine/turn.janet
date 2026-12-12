@@ -508,8 +508,12 @@
     (do (put g :owed-for-rlm-work nil)
       (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
         (goals/continuation g msg (s :goal-backoff-base))))
-    (get run :awaits-rlm-work)
-    (do (put run :awaits-rlm-work nil)
-      (unless (= (g :status) "active")
-        (def follow (autonomous/after-turn run :stop (s :gate-runner)))
-        (when (= (follow :follow) :continue) (follow :text))))))
+    (= true (get run :awaits-rlm-work))
+    # Taken while its gates run (they may yield): a second settle takes
+    # nothing, and a headless run (main) still sees it owed until the
+    # follow-up is queued.
+    (do (put run :awaits-rlm-work :taking)
+      (defer (put run :awaits-rlm-work nil)
+        (unless (= (g :status) "active")
+          (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+          (when (= (follow :follow) :continue) (follow :text)))))))

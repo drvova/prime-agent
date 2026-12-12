@@ -121,13 +121,17 @@
                  # The continuation the parent's running children held runs
                  # as its next turn once the last of them settled (the
                  # gates it may run never hold the child's settle).
+                 # A headless run waits while :owed-submitting is set: the
+                 # continuation is taken, and its task queued, under it.
                  (when-let [e (get-in rt [:sessions (data :parent)])]
+                   (put (e :session) :owed-submitting true)
                    (ev/go (fn []
-                            (def [ok text] (protect (agent/take-owed-continuation (e :session))))
-                            (cond
-                              (not ok) (types/scope-log (get-in e [:session :scope]) :warn
-                                                        "owed continuation failed" {:error (string text)})
-                              text (lanes/submit (e :lane) "follow-up" text)))
+                            (def [ok err] (protect (when-let [text (agent/take-owed-continuation (e :session))]
+                                                     (lanes/submit (e :lane) "follow-up" text))))
+                            (put (e :session) :owed-submitting nil)
+                            (unless ok
+                              (types/scope-log (get-in e [:session :scope]) :warn
+                                               "owed continuation failed" {:error (string err)})))
                           nil (ev/chan 1))))
       # A deleted child's row goes (its parent opened again does not seed
       # it); its display file reads "deleted" and is never written over.
