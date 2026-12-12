@@ -36,6 +36,18 @@
   (is= [:prompt "see [image #2]" nil @[image]] (last (app/take-effects a)))
   (is= 2 (get-in a [:counters :tui_image_paste_count])))
 
+(deftest past-the-retained-budget-the-oldest-unmarked-image-is-dropped
+  (def a (attached))
+  # One 30 MiB string shared by every paste: three pastes hold 90 MiB of image data.
+  (def big {:source "clipboard" :outcome "attached" :format "png" :bytes 1
+            :image {:data (string/repeat "x" (* 30 1024 1024)) :mime "image/png"}})
+  (image-paste/pasted a big)
+  (image-paste/pasted a big)
+  # #1's marker leaves the editor; #2's stays.
+  (editor/set-text (a :editor) "[image #2]")
+  (image-paste/pasted a big)
+  (is= @[2 3] (sort (keys (a :pasted-images)))))
+
 (deftest a-clipboard-without-an-image-or-one-too-large-says-so
   (def a (attached))
   (image-paste/pasted a {:source "clipboard" :outcome "no_image"})

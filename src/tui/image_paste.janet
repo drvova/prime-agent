@@ -19,6 +19,9 @@
 (kb/define "app.clipboard.pasteImage" ["ctrl+v"] "Paste image from clipboard")
 
 (def max-image-bytes "The largest image a paste attaches (pa-tui's MAX_PASTED_IMAGE_BYTES)." (* 20 1024 1024))
+(def retained-bytes
+  "The most pasted image data held for markers (pa-tui's session MAX_PASTED_IMAGE_BYTES): past it the oldest images no marker in the editor or its history names are dropped."
+  (* 64 1024 1024))
 (def- read-limit "The most bytes a clipboard program's output is read to." (* 50 1024 1024))
 (def- mime-types ["image/png" "image/jpeg" "image/gif" "image/webp"])
 
@@ -115,6 +118,15 @@
     (let [n (inc (get app :image-paste-count 0))]
       (put app :image-paste-count n)
       (put-in app [:pasted-images n] (r :image))
+      # Over the budget the oldest images whose markers the editor's text
+      # and history no longer hold are dropped (pa-tui `remember_pasted_image`).
+      (def held (app :pasted-images))
+      (def live (string (editor/text (app :editor)) "[image #" n "]" ;(get-in app [:editor :history] [])))
+      (var total (sum (map |(length ($ :data)) held)))
+      (each id (sort (keys held))
+        (when (and (> total retained-bytes) (not (string/find (string "[image #" id "]") live)))
+          (-= total (length ((held id) :data)))
+          (put held id nil)))
       (editor/insert (app :editor) (string "[image #" n "]"))
       (screens/notice app (string "Attached image #" n " (" (string/ascii-upper (r :format)) ", " (size-text (r :bytes)) ")") :dim))
     (screens/notice app (messages (r :outcome) (r :bytes)) :warning)))
