@@ -252,6 +252,16 @@
                                     (if text-id {:text-id text-id} {})))
    :usage u :stop (or stop :stop) :cost (turn/cost model u)})
 
+(defn- cache-retention-field
+  # `prompt_cache_retention: "24h"` for a long retention (the request's,
+  # else PI_CACHE_RETENTION=long) on a model whose compat does not refuse it
+  # (pa-ai openai_responses `get_prompt_cache_retention`).
+  [model request env]
+  (def retention (or (request :cache-retention) (if (= "long" (get env "PI_CACHE_RETENTION")) :long :short)))
+  (if (and (= retention :long) (not= false (get-in model [:compat :supportsLongCacheRetention])))
+    {:prompt_cache_retention "24h"}
+    {}))
+
 (defn stream-turn
   "Run one turn against a Responses endpoint."
   [target request on-event]
@@ -259,7 +269,9 @@
   (turn/stream target "/responses"
                (merge {"Authorization" (string "Bearer " (target :key))}
                       (get model :headers {}) (get request :headers {}))
-               (build-params model request) request on-event
+               (table/to-struct (merge (build-params model request)
+                                       (cache-retention-field model request (get target :env {}))))
+               request on-event
                |(parse-stream $0 model $1)))
 
 (defn- compact-usage [u]
@@ -282,7 +294,8 @@
               (merge @{:model (model :id) :input (convert-messages nil messages model false)}
                      (if system {:instructions system} {})
                      (if-let [id (and (not= (request :cache-retention) :none) (request :session-id))]
-                       {:prompt_cache_key id} {}))))
+                       {:prompt_cache_key id} {})
+                     (cache-retention-field model request (get target :env {})))))
   (def res (http/request "POST" url {:headers (turn/merge-headers {"Content-Type" "application/json"}
                                                                   (get model :headers {}) (get request :headers {})
                                                                   {"Authorization" (string "Bearer " (target :key))})

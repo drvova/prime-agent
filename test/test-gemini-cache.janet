@@ -6,6 +6,7 @@
 (import ../src/ai/models :as models)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/engine/turn :as engine-turn)
 
 (def cache-name "cachedContents/abc123")
 # Each test registers its own model (the catalog keeps the first entry of an id).
@@ -115,5 +116,17 @@
            (var got nil)
            (while (not= "DELETE" (get got 0)) (set got (ev/take arrivals)))
            got))))
+
+(deftest a-session-with-explicit-caching-off-sends-every-request-uncached
+  # `geminiExplicitCache: false` (pa-core engine.rs: options.explicit_cache).
+  (def [server seen _ root] (serve "off" created 200))
+  (defer (:close server)
+    (def target (engine-turn/session-target @{:scope (types/make-scope :cwd "/tmp" :env {"GEMINI_API_KEY" "test-key"})
+                                              :model-id model-id :gemini-explicit-cache false}))
+    (def request {:session-id "cache-off" :system (string/repeat "You are terse. " 800)
+                  :messages [{:role :user :text "hi"}]})
+    (is= ["ok" "ok"] [(get-in (providers/stream-turn target request) [:message :text])
+                      (get-in (providers/stream-turn target request) [:message :text])])
+    (is= @[(generate nil true) (generate nil true)] seen)))
 
 (report)

@@ -321,7 +321,7 @@
   (def params (build-params model request))
   (defn send [body]
     (turn/stream (merge target {:base url}) "" headers body request on-event |(parse-stream $0 model $1)))
-  (def cached (unless vertex (gemini-cache/prepare model root headers params request env)))
+  (def cached (unless (or vertex (= false (target :explicit-cache))) (gemini-cache/prepare model root headers params request env)))
   (if cached
     (try (send (cached :body))
       ([err fib]

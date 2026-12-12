@@ -35,9 +35,12 @@
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
   [s]
-  (if-let [path (s :auth-file)]
-    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
-    (models/target (s :scope) (s :model-id))))
+  (def t (if-let [path (s :auth-file)]
+           (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
+           (models/target (s :scope) (s :model-id))))
+  # `geminiExplicitCache: false` reaches every request of the session: the
+  # provider then makes no explicit cache entry (pa-core engine.rs).
+  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge t {:explicit-cache false})) t))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 

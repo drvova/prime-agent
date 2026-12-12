@@ -80,6 +80,8 @@
   :preview-noise is the project's noise learner thinned previews fold
   (src/preview_noise.janet, none without it);
   :transport is the `transport` setting (ai/responses-websocket);
+  :gemini-explicit-cache false (`geminiExplicitCache`) keeps the session's
+  Gemini requests off explicit context caching;
   :cache-warming and :cache-retention are the `cacheWarming` and
   `cacheRetention` settings (engine/cache-warming; nil warms nothing);
   :auxiliary-model and :model-allowlist pick the model one-off passes run on
@@ -123,6 +125,7 @@
            :depth (get opts :depth 0) :on-fact (opts :on-fact) :preview-noise (opts :preview-noise)
            :script (opts :script) :usage @{:input 0 :output 0} :service-tier (opts :service-tier)
            :transport (responses-websocket/transport-setting (opts :transport))
+           :gemini-explicit-cache (opts :gemini-explicit-cache)
            :cell-timeout (get opts :cell-timeout 300) :max-steps (get opts :max-steps 50)
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
