@@ -174,7 +174,7 @@
         (map |(get (json/decode (first (session/lines (rt :store) $))) :rlmDepth) ["p1" cid])])
   # Its heartbeat is its own: the fire runs as the child's turn.
   (def [job] (cron-store/read-jobs (sch :store)))
-  (is= ["rlm_heartbeat" cid] [(job :source) (job :activeSessionId)])
+  (is= ["rlm_heartbeat" cid "subagent"] [(job :source) (job :activeSessionId) (job :runtimeKind)])
   (put clock 0 (+ (clock 0) 600001))
   (scheduler/wake (sch :scheduler))
   (def pulse "[heartbeat: every 5m run#0]\n\nchild pulse")
@@ -183,6 +183,12 @@
   # It ends with its parent; opened on its own, it opens under its parent
   # again and answers from what is left of its faux script.
   (runtime/stop-session rt "p1")
+  (is= [nil nil] [(get-in rt [:sessions "p1"]) (get-in rt [:sessions cid])])
+  # Its next fire finds no parent holding it: skipped, waking neither
+  # (schedules.rs: a child is never woken as a session of its own).
+  (put clock 0 (+ (clock 0) 600001))
+  (scheduler/wake (sch :scheduler))
+  (until "the child's heartbeat to be skipped" |((first (cron-store/read-jobs (sch :store))) :lastSkippedAt))
   (is= [nil nil] [(get-in rt [:sessions "p1"]) (get-in rt [:sessions cid])])
   (runtime/open-session rt cid {})
   (is (get-in rt [:sessions "p1"]))

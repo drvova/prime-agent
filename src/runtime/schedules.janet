@@ -39,16 +39,26 @@
           " run#" (job :runCount) "]\n\n" (job :prompt)))
 
 (defn binding
-  "The job-store binding of saved session `id`, or nil when there is none."
+  ```The job-store binding of saved session `id`, or nil when there is none;
+  a sub-agent's jobs record their runtime kind "subagent" (schedules.rs
+  `runtime_kind`).```
   [rt id]
   (when-let [rec (session/record (rt :store) id)]
-    {:activeSessionId id :sessionId id :sessionFile (rec :locator) :cwd (rec :cwd)}))
+    {:activeSessionId id :sessionId id :sessionFile (rec :locator) :cwd (rec :cwd)
+     :runtimeKind (if (rec :subagentOf) "subagent" "top-level")}))
 
 (defn- run-job [rt sch job]
   (def id (job :activeSessionId))
-  (if (nil? (session/record (rt :store) id))
+  (def rec (session/record (rt :store) id))
+  (cond
+    (nil? rec)
     (do (store/cancel-jobs-for-session (sch :store) {:activeSessionId id} (jobs/now-ms))
       "skipped")
+    # A sub-agent's job runs in it while its parent's family holds it (a
+    # passive one is built for it); one whose parent is not open is never
+    # woken as a session of its own (schedules.rs, `open_passive`).
+    (and (rec :subagentOf) (nil? (get-in rt [:sessions id])) (nil? (get-in rt [:sessions (rec :subagentOf)])))
+    "skipped"
     (do
       (def entry (or (get-in rt [:sessions id])
                      (runtime/open-session rt id (sch :open-opts))))
