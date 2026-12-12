@@ -390,13 +390,18 @@
   `output-read`) and an empty :markdown. With :render true or :mode :smart
   only: :wait-delay (seconds, at most 60) waits a fixed time after the
   load, :wait-selector (CSS) for an element to appear, and :wait-idle
-  (seconds, at most 60) for the page's requests to stop.```
+  (seconds, at most 60) for the page's requests to stop; :actions
+  {url-or-path [step ...]} runs spider's automation steps on that page
+  before it is read, each a one-entry struct or a name ({:Click "css"},
+  {:Fill {:selector "css" :value "text"}}, {:Evaluate "js"}, {:Wait ms},
+  {:WaitFor "css"}, {:ScrollY px}, {:InfiniteScroll times},
+  "WaitForNavigation", ...); a step that fails is a note.```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
    format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
    include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]
-   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string]]
+   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string] actions :any]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -422,6 +427,14 @@
       (when (= mode :http) (errorf "web-crawl: %s works with :render true or :mode :smart" name))
       (when (and (number? v) (not (<= 0 v crawler/max-wait)))
         (errorf "web-crawl: %s must be 0 to %d seconds" name crawler/max-wait))))
+  (when actions
+    (when (= mode :http) (error "web-crawl: :actions works with :render true or :mode :smart"))
+    (unless (and (dictionary? actions)
+                 (all |(and (indexed? $) (all (fn [step] (or (string? step) (keyword? step)
+                                                            (and (dictionary? step) (= 1 (length step)))))
+                                              $))
+                      (values actions)))
+      (error "web-crawl: :actions is {url-or-path [step ...]}, each step a one-entry struct or an action's name")))
   (def includes (crawler/patterns ":include" include))
   (def excludes (crawler/patterns ":exclude" exclude))
   (def budgets (when budget (crawler/budget budget)))
@@ -465,6 +478,7 @@
                       :mode mode :format format :extract extract :warc warc-path :automate automate
                       :include includes :exclude excludes :budget budgets :external-domains others
                       :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector}
+                      :actions actions
                       :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
                       # The user's proxies, taken in turn.

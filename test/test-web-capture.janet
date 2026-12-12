@@ -387,6 +387,23 @@
   (is (string/find `document.querySelector("#ready")` script))
   (array/clear facts))
 
+# pa-core's `actions:`: the automation steps named for a page's path or URL
+# run on it, in order, before it is read; a step that fails is a note; a
+# plain crawl refuses them.
+(deftest a-rendered-crawl-runs-the-actions-named-for-a-page-before-it-is-read
+  (def s (http/serve "127.0.0.1" 0 (fn [req] {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"})))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true :max-pages 1
+                                       :actions {"/" [{:Evaluate "window.x = 1"} {"ScrollY" 120} "Teleport"]
+                                                 "/elsewhere" [{:Evaluate "window.never = 1"}]})))
+  (def asked (seq [e :in (browser-log) :let [x (get-in e [:params :expression])]
+                   :when (and x (string/has-prefix? "window." x))] x))
+  (is= [@["window.x = 1" "window.scrollBy(0, 120)"] [(string base "/: Teleport failed: unknown action")]
+        [false "web-crawl: :actions works with :render true or :mode :smart"]]
+       [asked (result :notes) (protect (crawl (string base "/") :actions {"/" ["WaitForNavigation"]}))])
+  (array/clear facts))
+
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.
 (deftest a-stopped-cells-cancel-ends-the-crawl

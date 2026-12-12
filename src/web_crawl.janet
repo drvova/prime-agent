@@ -91,6 +91,18 @@
               "")
             "return true;})()")))
 
+(defn page-steps
+  ```The automation steps `actions` ({url-or-path [step ...]}) names for
+  page `u`, as [[action value] ...]: a step is a one-entry dictionary
+  ({:Click "css"}) or an action's name alone ("WaitForNavigation").```
+  [actions u]
+  (def path (or ((http/parse-url u) :target) "/"))
+  (seq [[k steps] :pairs (or actions {})
+        :when (index-of (string k) [u path])
+        step :in steps
+        pair :in (if (dictionary? step) (pairs step) [[step nil]])]
+    [(keyword (pair 0)) (pair 1)]))
+
 (defn sitemap-locations
   "The <loc> URLs of sitemap XML `text`, in order."
   [text]
@@ -181,6 +193,7 @@
   :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
   (an absolute path) :include and :exclude (`patterns`), :budget
   (`budget`), :external-domains, :sitemap, :waits (`settle-script`'s),
+  :actions (`page-steps`'),
   :keep (fn [text] -> a handle
   or nil), :automate (a goal) with :model, :identity, :jar,
   :journal, and the reader's :fetch (fn [url site] -> {:url :status
@@ -308,6 +321,10 @@
                   [:timeout] (array/push notes (string u ": the wait ran out"))
                   [:error err] (array/push notes (string u ": the wait failed: " err))
                   _ nil))
+            # The automation steps named for the page's URL or path, in order.
+            _ (each [action value] (page-steps (opts :actions) u)
+                (when-let [why (automate/run-step page action value)]
+                  (array/push notes (string u ": " action " failed: " why))))
             answered (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200")
             status (if (number? answered) answered 200)]
         (if (>= status 400)
