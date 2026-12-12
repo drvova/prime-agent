@@ -122,7 +122,7 @@
     ["compute it" "The cell computed 42."]]
    "compaction"
    [(fn [c call dir]
-      (spit (string dir "/settings.json") (json/encode {:compaction {:keepRecentTokens 1}}))
+      (spit (string dir "/settings.json") (json/encode {:compaction {:keepRecentTokens 1} :enableBuiltinSkills false}))
       (def sid ((call "session.create" {:cwd root :model "faux"
                                         :script [{:text "First answer, long enough to be worth compacting later on."}
                                                  {:text "Second answer, so the history has an older turn to summarize."}
@@ -161,6 +161,10 @@
 (eachp [name [run lines]] scenarios
   (deftest (string "the-" name "-recording-replays-on-the-daemon-to-its-frame")
     (with-daemon [c call dir (string "golden-" name)]
+      # The built-in skills are listed in the prompt by their paths under the
+      # checkout, so the context estimate a frame shows would depend on where
+      # the checkout is: the recordings run without them.
+      (spit (string dir "/settings.json") (json/encode {:enableBuiltinSkills false}))
       (def text (frame-text (run c call dir)))
       (each l lines (is (string/find l text) (string name " lacks " l ":\n" text)))
       (def path (string frames "/" name ".frame.txt"))

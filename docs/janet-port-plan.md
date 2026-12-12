@@ -1116,11 +1116,10 @@ Done (branch `port/r9-runtime`):
 
 Remains (port/r9-runtime): a daemon's stop stops its sessions one after
 another; a child's spend is not written into its parent's transcript (the
-saved list sums it); `test-runtime-daemon-goldens` fails three recordings
-on its context estimate (`~4.2k/100k` against `~4.1k/100k`) when the
-checkout's path is long (the built-in skills' paths are in the prompt it
-counts): they pass at `/tmp/...` and fail under `.claude/worktrees/...`, on
-the base branch too; the recordings should not count the checkout's path.
+saved list sums it). (`test-runtime-daemon-goldens` counted the
+checkout's path in its context estimate, through the built-in skills'
+paths in the prompt, and failed under a long checkout path: the recordings
+now run with `enableBuiltinSkills` false and are reblessed; review.)
 The children of a reopened parent are seeded settled in its family but
 their sessions open only when opened on their own (Rust reopens them with
 the parent); a child's run polls its task's record every 20 ms.
