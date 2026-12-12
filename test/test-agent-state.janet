@@ -10,6 +10,7 @@
 (import ../src/session_files :as files)
 (import ../src/reuse :as reuse)
 (import ../src/cron/store :as cron-store)
+(import ../src/refinement :as refinement)
 (import ./sqlite3_standin :as standin)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-state-" (os/time) (math/floor (* 1e6 (os/clock)))))
@@ -28,8 +29,10 @@
              :subagent {}}})
 
 # A sub-agent's own store, which Rust keeps under its parent's tree.
+(def child-event {:id "refine_1" :trigger "Keep the reviewer" :changes ["create subagent:reviewer"]
+                  :evidence "asked twice" :outcome "reused" :created_at "2026-10-01T00:00:00.000Z"})
 (def child-doc
-  {:schema 1 :refinements []
+  {:schema 1 :refinements [child-event]
    :entries {:subagent {:reviewer {:id "reviewer" :kind "subagent" :title "Reviewer" :content "Review a diff for missed tests."
                                    :updated_at "2026-10-01T00:00:00.000Z"}}}})
 
@@ -127,8 +130,10 @@
         {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800 :scope "local"}]
        (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/s1/"))))
   # A sub-agent's own store, kept under its parent's, is the sub-agent's.
-  (is= @[{:kind "subagent" :name "reviewer" :text "Review a diff for missed tests." :at 1790812800 :scope "local"}]
-       (map |(log/get-key st $) (log/keys-with-prefix st "harness-local/c1/")))
+  (is= @[{:kind "refinement" :name "refine_1" :at 1790812800 :scope "local" :event child-event
+          :text "Keep the reviewer (create subagent:reviewer)\nEvidence: asked twice\nExpected outcome: reused"}
+         {:kind "subagent" :name "reviewer" :text "Review a diff for missed tests." :at 1790812800 :scope "local"}]
+       (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/c1/"))))
   (is= "2026-10-01T00:00:00.000Z" ((reuse/record-of st "harness/memory/m1") :createdAt))
   # The database's crash records, then the file's (its torn last line left out).
   (is= @[(merge crash-db {:session "s1" :error "boom" :at 1790812810})
@@ -153,6 +158,11 @@
   (agent-state/import-all st dir :env {"PATH" (string dir "/bin")})
   # The spawn ledger names c1's parent: its store goes back under s1's tree.
   (log/put-key st "rlm-ledger/c1" {:id "c1" :parent "s1" :root "s1"})
+  # A pass of the Janet build's own, in the cross-session store.
+  (def pass (refinement/apply-proposal st "harness/" {:summary "Keep the port" :rationale "said so" :expectedOutcome "recall"
+                                                       :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}
+                                                               {:action "delete" :kind "memory" :id "missing"}]}
+                                       "refine_2"))
   (def out (string tmp "/export-out"))
   (def report (files/export-jsonl st out :base dir))
   (is= @[(string out "/scheduled-jobs.json") (string out "/reuse/ledger.json") (string out "/harness/harness_state.json")
@@ -167,6 +177,13 @@
         :reference {} :arguments {} :metadata {} :source "janet"
         :created_at "2026-10-01T00:00:00.000Z" :updated_at "2026-10-01T00:00:00.000Z" :version 1}
        (get-in (json/decode (slurp (string out "/harness/harness_state.json"))) [:entries :memory :m1]))
+  # A pass is the Rust store's refinement event.
+  (is= [{:id "refine_2" :trigger "Keep the port" :changes ["create memory:port"] :evidence "said so" :outcome "recall"
+         :created_at (pass :created_at)}]
+       ((json/decode (slurp (string out "/harness/harness_state.json"))) :refinements))
+  # The sub-agent's refinement event goes back as it came.
+  (is= [child-event]
+       ((json/decode (slurp (string out "/session-artifacts/s1/session-artifacts/c1/harness/harness_state.json"))) :refinements))
   # The crash records as a Rust build's crash log keeps them, one per line.
   (is= @[crash-db crash-file]
        (map json/decode (string/split "\n" (string/trimr (slurp (string out "/runtime-daemon/session-crashes.jsonl"))))))
