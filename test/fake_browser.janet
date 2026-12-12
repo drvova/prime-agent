@@ -14,10 +14,12 @@
 (log {:argv (slice (dyn :args) 1)})
 
 (var loaded "about:blank")
+(var contexts 0)
 
 (defn answer [msg send-event]
   (def p (or (msg :params) {}))
   (case (msg :method)
+    "Target.createBrowserContext" {:browserContextId (string "C" (++ contexts))}
     "Target.createTarget" {:targetId "T1"}
     "Target.attachToTarget" {:sessionId "S1"}
     "Page.navigate" (do (set loaded (p :url))
@@ -34,7 +36,10 @@
                 :value (cond
                          (= e "document.title") "Fake page"
                          (= e "location.href") loaded
-                         (= e "document.documentElement.outerHTML") (string "<title>Rendered</title><p>" loaded "</p>")
+                         (= e "document.documentElement.outerHTML")
+                         # A page under /rotate/ links the next one, for a crawl of two.
+                         (string "<title>Rendered</title><p>" loaded "</p>"
+                                 (if (string/find "/rotate/1" loaded) "<a href=\"/rotate/2\">two</a>" ""))
                          (string/has-prefix? "((fullPage, limit)" e)
                          [{:tag "a" :role :null :name "Next" :href "https://example.test/next" :selector "#next"
                            :left 10 :top 20 :width 30 :height 10}

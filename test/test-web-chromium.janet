@@ -212,6 +212,84 @@
       (def [signal _] (ev/take ended))
       (is= [:error @[] @[]] [signal (browsers-left) (groups-running)]))))
 
+(defn- serving
+  "A loopback site serving `pages` (target -> [content-type body]), recording each target asked in `heard`; [server base]."
+  [pages heard]
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (if-let [[ct body] (pages (req :target))]
+                         {:status 200 :headers {"Content-Type" ct} :body body}
+                         {:status 404 :body "no"}))))
+  [s (string "http://127.0.0.1:" (in (net/localname s) 1) "/")])
+
+# pa-core's a_rendered_crawl_blocks_injects_and_emulates: the browser never
+# asks for the blocked image, runs the init script first, and shows the
+# page the locale and time zone asked for.
+(deftest a-rendered-crawl-blocks-injects-and-emulates
+  (with-chromium
+    (def heard @[])
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Seen</title></head><body><main id="m"></main><img src="/pixel.png"><script>document.getElementById('m').innerHTML='<h1>Seen</h1><p>The page saw the init marker '+window.__initMarker+', the locale '+Intl.DateTimeFormat().resolvedOptions().locale+' and the time zone '+Intl.DateTimeFormat().resolvedOptions().timeZone+'.</p>';</script></body></html>`]
+                          "/pixel.png" ["image/png" "not really a png"]}
+                         heard))
+    (def result (defer (:close s)
+                  ((dsl/bind-tool web/web-crawl (context "crawl-emulate" "https://unused.example/")) at
+                   :render true :max-pages 1 :block ["images"] :init-script "window.__initMarker = 'early-bird';"
+                   :locale "de-DE" :timezone "Asia/Tokyo")))
+    (is= [true false @[]]
+         [(truthy? (string/find "The page saw the init marker early-bird, the locale de-DE and the time zone Asia/Tokyo."
+                                (get-in result [:pages 0 :markdown])))
+          (truthy? (index-of "/pixel.png" heard))
+          (browsers-left)])))
+
+# A page's :scripts run before its :actions, a Screenshot step saves its
+# file under the session's directory, :viewport is the window the page
+# sees, and :wait-dom reads the page once the DOM under it went quiet.
+(deftest a-rendered-crawl-scripts-sizes-waits-for-the-dom-and-saves-a-screenshot
+  (with-chromium
+    (def heard @[])
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Late</title></head><body><main><div id="m"></div><div id="s"></div></main><script>setTimeout(()=>{document.getElementById('m').innerHTML='<p>Written late into a window '+innerWidth+' wide.</p>'},300)</script></body></html>`]}
+                         heard))
+    (def ctx (context "crawl-shot" "https://unused.example/"))
+    (def result (defer (:close s)
+                  ((dsl/bind-tool web/web-crawl ctx) at :render true :max-pages 1 :viewport [640 480] :wait-dom "#m"
+                   :scripts {"/" "document.getElementById('s').innerHTML='<p>The script ran.</p>'"}
+                   :actions {"/" [{:Screenshot {:full_page true :output "shots/page.png"}}]})))
+    (def md (get-in result [:pages 0 :markdown]))
+    (is= [true true "\x89PNG" @[]]
+         [(truthy? (string/find "Written late into a window 640 wide." md)) (truthy? (string/find "The script ran." md))
+          (string/slice (slurp (string ((ctx :scope) :cwd) "/shots/page.png")) 0 4) (browsers-left)])))
+
+# :javascript false keeps the page's own scripts from running.
+(deftest a-rendered-crawl-without-javascript-reads-the-page-as-served
+  (with-chromium
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Static</title></head><body><p id="p">As served.</p><script>document.getElementById('p').textContent='Rewritten.'</script></body></html>`]}
+                         @[]))
+    (def result (defer (:close s)
+                  ((dsl/bind-tool web/web-crawl (context "crawl-nojs" "https://unused.example/")) at
+                   :render true :max-pages 1 :javascript false)))
+    (is= [true false] [(truthy? (string/find "As served." (get-in result [:pages 0 :markdown])))
+                       (truthy? (string/find "Rewritten." (get-in result [:pages 0 :markdown])))])))
+
+# Every browser reads navigator.webdriver false, as chromey launches it;
+# the user's `stealth` also runs spider's scripts: with the honest user
+# agent, which names no Chrome, the page sees no window.chrome.
+(deftest the-users-stealth-hides-the-automation-from-the-page
+  (with-chromium
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Probe</title></head><body><p id="p"></p><script>document.getElementById('p').textContent='webdriver '+navigator.webdriver+', chrome '+typeof window.chrome+'.'</script></body></html>`]}
+                         @[]))
+    (def dir (string tmp "/stealth"))
+    (os/mkdir dir)
+    (spit (string dir "/settings.json") (json/encode {:web {:crawl {:stealth true}}}))
+    (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
+    (def ctx {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
+              :host-call (fn [_ payload] (web-identity/serve dir scope payload))})
+    (def probe |(get-in ((dsl/bind-tool web/web-crawl $) at :render true :max-pages 1) [:pages 0 :markdown]))
+    (def [plain hidden] (defer (:close s) [(probe (context "no-stealth" "https://unused.example/")) (probe ctx)]))
+    (is= [true true]
+         [(truthy? (string/find "webdriver false, chrome object." plain))
+          (truthy? (string/find "webdriver false, chrome undefined." hidden))])))
+
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))
     (each n (os/dir p) (remove-tree (string p "/" n))))

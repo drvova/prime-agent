@@ -416,6 +416,29 @@
        [asked (result :notes) (protect (crawl (string base "/") :actions {"/" ["WaitForNavigation"]}))])
   (array/clear facts))
 
+# A rendered crawl takes the user's proxies in turn, page by page: each in a
+# browser context of its own (socks5h is socks5 to Chrome), a proxy's
+# credentials answered when it asks for them and never put in its URL.
+(deftest a-rendered-crawl-takes-the-users-proxies-in-turn
+  (def dir (string tmp "/agent-proxies"))
+  (os/mkdir dir)
+  (spit (string dir "/settings.json")
+        (json/encode {:web {:crawl {:respectRobotsTxt false
+                                    :proxies ["http://u:p@127.0.0.1:1" "socks5h://127.0.0.1:2"]}}}))
+  (def scope (types/make-scope :cwd work :env {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file}))
+  (def crawl (dsl/bind-tool web/web-crawl {:scope scope :kernel @{} :orphan-journal journal
+                                           :host-call (fn [_ payload] (web-identity/serve dir scope payload))}))
+  (def result (crawl "https://example.test/rotate/1" :render true :max-pages 2))
+  (def log (browser-log))
+  (defn of [method] (seq [e :in log :when (= (e :method) method)] (e :params)))
+  (is= [@["https://example.test/rotate/1" "https://example.test/rotate/2"]
+        @[{:proxyServer "http://127.0.0.1:1" :disposeOnDetach false} {:proxyServer "socks5://127.0.0.1:2" :disposeOnDetach false}]
+        @["C1" "C2"]
+        @[{:patterns [{:urlPattern "*" :requestStage "Request"}] :handleAuthRequests true}]]
+       [(map |($ :url) (result :pages)) (of "Target.createBrowserContext")
+        (map |($ :browserContextId) (of "Target.createTarget")) (of "Fetch.enable")])
+  (array/clear facts))
+
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.
 (deftest a-stopped-cells-cancel-ends-the-crawl

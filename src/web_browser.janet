@@ -129,6 +129,8 @@
              "--no-first-run" "--no-default-browser-check" "--disable-background-networking"
              "--disable-component-update" "--disable-default-apps" "--disable-extensions" "--disable-sync"
              "--disable-gpu" "--mute-audio" "--password-store=basic" "--use-mock-keychain"
+             # As chromey launches it for spider: navigator.webdriver reads false.
+             "--disable-blink-features=AutomationControlled"
              (string "--user-data-dir=" profile) ;extra-args
              # Chrome refuses to start its sandbox as root.
              ;(if (= 0 (os/stat "/proc/self" :uid)) ["--no-sandbox"] [])
