@@ -1,0 +1,8 @@
+{"type":"session_registered","session_id":"01a26855-0f82-7001-be13-3e691df9fa7b"}
+{"type":"request_started","request_id":"5c71c347da714627a9bcff7dfe31624f","session_id":"01a26855-0f82-7001-be13-3e691df9fa7b"}
+{"type":"request_finished","request_id":"5c71c347da714627a9bcff7dfe31624f"}
+{"type":"request_started","request_id":"7ad171c7689f46b9abc49b62142e45bb","session_id":"01a26855-0f82-7001-be13-3e691df9fa7b"}
+{"type":"request_finished","request_id":"7ad171c7689f46b9abc49b62142e45bb"}
+{"type":"child_returned","session_id":"01a26855-0f82-7001-be13-3e691df9fa7b","child_session_id":"01a26855-10d5-74ea-a2ac-4f8250c1ee58","request_id":"1daf962ac8514962928d465f86e4a070"}
+{"type":"request_started","request_id":"7a75c23a1b2c4ac29865f8e44a861480","session_id":"01a26855-0f82-7001-be13-3e691df9fa7b"}
+{"type":"request_finished","request_id":"7a75c23a1b2c4ac29865f8e44a861480"}

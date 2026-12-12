@@ -14,9 +14,8 @@
 #            woken again, its turn holds a cell while the daemon is killed,
 #            so the next daemon revives it and records a daemon_restart crash
 #   delegate a print session whose cell spawns a subagent `kid`
-#   settings.json and auth.json (a fake key), written before the runs
-# The agent dir's absolute paths are written as @HOME@ (the temporary HOME),
-# and agent.db as its sqlite3 dump (agent.sql), so the fixture is text and
+#   settings.json, written before the runs, and auth.json (a fake key)
+# agent.db is kept as its sqlite3 dump (agent.sql), so the fixture is text;
 # the test puts it under a HOME of its own.
 #
 # Signals reach the daemon only through src/kernel/processes.janet; run it
@@ -29,15 +28,20 @@
 (unless (and rust out) (error "usage: janet scripts/rust-agent-dir-fixture.janet <rust prime-agent> <fixture dir>"))
 (def rust (if (string/has-prefix? "/" rust) rust (string (os/cwd) "/" rust)))
 
-(def home (string (os/getenv "TMPDIR" "/tmp") "/pa-rust-fixture-" (os/getpid)))
+# A fixed HOME: agent.db keeps each transcript line's byte offset, so the
+# test swaps this path for one of the same length (`fixture-home`).
+(def home "/tmp/pa-rust-agent-dir-0000000000")
 (def agent (string home "/.prime/agent"))
 (def socket (string home "/d/daemon.sock"))
 (os/execute ["rm" "-rf" home] :p)
 (os/execute ["mkdir" "-p" agent (string home "/d") (string home "/work")] :p)
 (def work (string home "/work"))
+# Every run's working directory (os/execute takes no :cd).
+(os/cd work)
 
+# The daemon's socket by its variable: `schedule` takes no --daemon-socket.
 (def base-env
-  {"HOME" home "TMPDIR" home "PATH" (os/getenv "PATH") "DO_NOT_TRACK" "1" "LANG" "C.UTF-8"})
+  {"PRIME_AGENT_DAEMON_SOCKET" socket "HOME" home "TMPDIR" home "PATH" (os/getenv "PATH") "DO_NOT_TRACK" "1" "PI_OFFLINE" "1" "LANG" "C.UTF-8"})
 
 (defn wait-until
   "Poll `pred` every 0.1 s until it answers truthy; raises naming `what` after 120 s."
@@ -59,8 +63,8 @@
       (with [fe (file/open e :w)]
         (os/execute [rust ;args] :pe
                     (merge base-env (or extra {})
-                           (if script {"PRIME_AGENT_FAUX_SCRIPT" (json/encode script)} {})
-                           {:out fo :err fe :cd work})))))
+                           (if script {"PRIME_AGENT_FAUX_SCRIPT" (string (json/encode script))} {})
+                           {:out fo :err fe })))))
   [code (string (slurp o)) (string (slurp e))])
 
 (defn must
@@ -72,13 +76,11 @@
 
 (defn eval-step [code] {"content" [{"type" "toolCall" "name" "eval" "arguments" {"code" code}}]})
 
-# Settings and auth as a user leaves them.
+# Settings as a user leaves them (auth.json comes last: a signed-in
+# provider would be the runs' default model instead of the faux one).
 (spit (string agent "/settings.json")
       (json/encode {"theme" "light" "defaultThinkingLevel" "high" "hideThinkingBlock" true
                     "compactionThreshold" 0.7}))
-(spit (string agent "/auth.json")
-      (json/encode {"anthropic" {"type" "api_key" "key" "sk-ant-fixture-not-a-key"}}))
-(os/chmod (string agent "/auth.json") 8r600)
 
 # alpha: two print prompts, its first cell names it and writes harness entries.
 (must ["-p" "set things up"]
@@ -105,18 +107,18 @@
 
 # The daemon: a process of its own, started on the fixed socket.
 (defn start-daemon [script]
-  (def p (os/spawn [rust "--mode" "daemon" "--daemon-socket" socket] :pe
-                   (merge base-env {"PRIME_AGENT_FAUX_SCRIPT" (json/encode script) :cd work
+  (def p (os/spawn [rust "--mode" "daemon"] :pe
+                   (merge base-env {"PRIME_AGENT_FAUX_SCRIPT" (string (json/encode script))
                                     :out (file/open "/dev/null" :w) :err (file/open "/dev/null" :w)})))
   (wait-until |(os/stat (string home "/d/daemon2.sock")) "the daemon's socket")
   # Answering: list succeeds.
-  (wait-until |(zero? (first (run ["--daemon-socket" socket "list"] nil))) "the daemon to answer")
+  (wait-until |(zero? (first (run ["list"] nil))) "the daemon to answer")
   p)
 
-(defn cli [& args] (must ["--daemon-socket" socket ;args] nil))
+(defn cli [& args] (must args nil))
 
 (defn stop-daemon [p]
-  (cli "shutdown")
+  (cli "shutdown" "--force")
   (os/proc-wait p))
 
 (defn idle? [name]
@@ -126,7 +128,7 @@
 # Daemon 1: alpha, woken, defines a scheduled job and a heartbeat; the CLI adds a job.
 (def d1 (start-daemon
           {"responses" [(eval-step (string "(event-define \"nightly\" #f kind: \"schedule\" prompt: \"run the nightly check\" timer: '((cron . \"0 3 * * *\")))\n"
-                                           "(event-define \"pulse\" #f kind: \"heartbeat\" prompt: \"check in on the work\" timer: '((every . \"30m\")))"))
+                                           "(event-define \"pulse\" #f kind: \"heartbeat\" prompt: \"check in on the work\")"))
                         "jobs set"]}))
 (cli "send" "alpha" "set up the jobs")
 (wait-until |(string/find "run the nightly check" (cli "schedule" "list")) "the scheduled job")
@@ -150,10 +152,14 @@
 (wait-until |(idle? "alpha") "alpha's revival")
 (stop-daemon d3)
 
-# The fixture: the agent dir's files, agent.db as its dump, paths as @HOME@.
+(spit (string agent "/auth.json")
+      (json/encode {"anthropic" {"type" "api_key" "key" "sk-ant-fixture-not-a-key"}}))
+(os/chmod (string agent "/auth.json") 8r600)
+
+# The fixture: the agent dir's files (not the checkpoints' shadow git
+# repository) and agent.db as its dump.
 (os/execute ["rm" "-rf" out] :p)
 (os/execute ["mkdir" "-p" out] :p)
-(defn templated [text] (string/replace-all home "@HOME@" text))
 (def dump (let [p (os/spawn ["sqlite3" "-readonly" (string agent "/agent.db") ".dump"] :p {:out :pipe})
                 text (ev/read (p :out) :all)]
             (unless (zero? (os/proc-wait p)) (error "sqlite3 .dump failed"))
@@ -162,15 +168,15 @@
                    text (string/trim (ev/read (p :out) :all))]
                (os/proc-wait p)
                text))
-(spit (string out "/agent.sql") (string (templated dump) "PRAGMA user_version=" version ";\n"))
-(def skipped-names ["agent.db" "agent.db-wal" "agent.db-shm" "logs" "runtime-daemon.lock"])
+(spit (string out "/agent.sql") (string dump "PRAGMA user_version=" version ";\n"))
+(def skipped-names ["agent.db" "agent.db-wal" "agent.db-shm" "logs" "runtime-daemon.lock" "checkpoints"])
 (defn copy-tree [from to]
   (each name (sort (os/dir from))
     (def src (string from "/" name))
     (def dst (string to "/" name))
     (case (os/lstat src :mode)
       :directory (do (os/mkdir dst) (copy-tree src dst))
-      :file (spit dst (templated (slurp src)))
+      :file (spit dst (slurp src))
       nil)))
 (os/mkdir (string out "/agent"))
 (each name (sort (os/dir agent))
@@ -178,9 +184,9 @@
     (def src (string agent "/" name))
     (case (os/lstat src :mode)
       :directory (do (os/mkdir (string out "/agent/" name)) (copy-tree src (string out "/agent/" name)))
-      :file (spit (string out "/agent/" name) (templated (slurp src)))
+      :file (spit (string out "/agent/" name) (slurp src))
       nil)))
-(spit (string out "/print.txt") (templated print-out))
-(spit (string out "/json.jsonl") (templated json-out))
+(spit (string out "/print.txt") print-out)
+(spit (string out "/json.jsonl") json-out)
 (os/execute ["rm" "-rf" home] :p)
 (print "wrote " out)

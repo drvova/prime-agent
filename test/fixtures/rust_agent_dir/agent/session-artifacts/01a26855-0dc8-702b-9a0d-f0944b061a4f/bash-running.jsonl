@@ -1,0 +1,1 @@
+{"job":"9e7be4acf7be46bc8d7436c3d84fb707","pid":536870912,"command":"touch started; until [ -f go ]; do sleep 0.05; done; echo released","running":true,"call":"tool:1797046737419:74c6e5a3"}

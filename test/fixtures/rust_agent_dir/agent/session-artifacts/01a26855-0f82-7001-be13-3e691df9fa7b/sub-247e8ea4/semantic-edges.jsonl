@@ -1,0 +1,3 @@
+{"type":"session_registered","session_id":"01a26855-10d5-74ea-a2ac-4f8250c1ee58","parent_session_id":"01a26855-0f82-7001-be13-3e691df9fa7b","spawned_by_request_id":"5c71c347da714627a9bcff7dfe31624f"}
+{"type":"request_started","request_id":"1daf962ac8514962928d465f86e4a070","session_id":"01a26855-10d5-74ea-a2ac-4f8250c1ee58"}
+{"type":"request_finished","request_id":"1daf962ac8514962928d465f86e4a070"}
