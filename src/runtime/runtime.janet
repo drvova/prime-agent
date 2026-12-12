@@ -729,12 +729,7 @@
     (def reaped-key (revival/rust-reaped-key id))
     (def reaped-extra (get (log/get-key store reaped-key) :count 0))
     (when (or settled (not (empty? work)))
-      # One a due job's wake or a client opened while the import ran has
-      # its turn's calls answered in place.
-      (def open (get-in rt [:sessions id]))
       (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end :reaped-extra reaped-extra} {}))))
-      (when (and open end)
-        (session/answer-interrupted store (e :session) (get-in e [:opts :policy]) end reaped-extra))
       (when end (log/delete-key store reaped-key))
       (each t work
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)

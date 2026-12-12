@@ -343,28 +343,6 @@
 # ------------------------------------------------------------------
 # Opening, running and reviving
 
-
-(defn- answer-lost-calls
-  ```Answer once each call of session `id`'s last turn that its ended
-  lifetime (`end`, src/revival.janet) left without a result, under the
-  transcript's leaf (`leaf`, its last row by default): a call that only read
-  files by running it again, where an untrusted turn's read would be
-  admitted (the turn's trust is not known here) under the session's own
-  reach `policy` (pa-runtime's host: `TrustGate::untrusted` of its cwd);
-  `reaped` programs were stopped with it. Returns the rows appended.```
-  [store id scope policy end reaped &opt leaf]
-  (def rows (transcript-rows store id))
-  (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
-  (var parent (or leaf (transcript/leaf rows)))
-  (seq [result :in (first (revival/interrupted-call-results (transcript/branch rows parent) end reaped (transcript/now-ms)
-                                                         :rerun (revival/read-only-rerun scope (merge policy {:trust :untrusted}))))]
-    (def entry-id (transcript/new-entry-id taken))
-    (put taken entry-id true)
-    (def row {:type "message" :id entry-id :parentId parent :timestamp (transcript/iso-time (result :timestamp)) :message result})
-    (append-line store id (transcript/line row))
-    (set parent entry-id)
-    row))
-
 (defn open
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
@@ -407,11 +385,25 @@
                                :log (opts :log)))
   # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
   # left calls without a result: each is answered once, before the session
-  # adopts the transcript. :reaped-extra counts programs stopped for it
-  # elsewhere (a Rust daemon's journal, at the import).
+  # adopts the transcript (a call that only read files by running it again);
+  # :reaped-extra counts programs stopped for it elsewhere (a Rust daemon's
+  # journal, at the import).
+  # The interrupted turn's trust is not known here, so a read is run again
+  # only where an untrusted turn's would be admitted, under the session's
+  # own reach (pa-runtime's host: `TrustGate::untrusted` of its cwd).
   (when-let [end (opts :interrupted-end)]
-    (answer-lost-calls store id scope (merge {:cwd (rec :cwd)} (or (opts :policy) {})) end
-                       (+ (length reaped) (get opts :reaped-extra 0))))
+    (def rows (transcript-rows store id))
+    (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
+    (var parent (transcript/leaf rows))
+    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (+ (length reaped) (get opts :reaped-extra 0)) (transcript/now-ms)
+                                                       :rerun (revival/read-only-rerun
+                                                                scope (merge {:cwd (rec :cwd)} (or (opts :policy) {})
+                                                                             {:trust :untrusted}))))
+      (def entry-id (transcript/new-entry-id taken))
+      (put taken entry-id true)
+      (append-line store id (transcript/line {:type "message" :id entry-id :parentId parent
+                                              :timestamp (transcript/iso-time (result :timestamp)) :message result}))
+      (set parent entry-id)))
   # MCP servers open on first use; the catalog names their tools before then.
   (def servers (mcp/manager scope (conf :mcpServers) :agent-dir (opts :dir) :open (opts :mcp-open)
                             :login-ui (opts :mcp-login-ui) :refresh (opts :mcp-refresh) :pool (opts :mcp-pool)
@@ -627,25 +619,6 @@
   (unless (empty? reaped)
     (array/push (s :messages) {:role :user :text (string/format lost-programs-notice (length reaped))}))
   s)
-
-(defn answer-interrupted
-  ```Open session `s` was opened before its revival knew that its earlier
-  lifetime ended under a turn (`end`): a due job's wake or a client opened
-  it while the import of the Rust daemon that held it ran. The calls that
-  turn left without a result are answered now, as session/open's
-  :interrupted-end would have, under its leaf (`policy` its reach; `reaped`
-  the programs stopped for it), and join its conversation. A session that
-  moved on since (a later prompt) is left alone. Returns how many were answered.```
-  [store s policy end reaped]
-  (save-new-messages store s)
-  (def rows (answer-lost-calls store (s :id) (s :scope) (merge {:cwd ((s :scope) :cwd)} (or policy {})) end reaped
-                               (s :leaf)))
-  (each r rows
-    (put (s :entry-ids) (r :id) true)
-    (put s :leaf (r :id))
-    (array/push (s :messages) (transcript/row-message r)))
-  (put s :saved (length (s :messages)))
-  (length rows))
 
 (defn refresh-mcp-prompt
   ```Rebuild an open session's system prompt with its MCP servers as they are
