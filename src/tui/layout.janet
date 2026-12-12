@@ -24,6 +24,7 @@
 (import ./todo_panel :as todo-panel)
 (import ./queue_strip :as queue-strip)
 (import ./queue_browse :as queue-browse)
+(import ./transcript_search :as transcript-search)
 (import ./mouse :as mouse)
 (import ./theme :as theme)
 (import ./images :as images)
@@ -83,6 +84,8 @@
   (put app :rows rows)
   (def window (chat/view (app :chat) cols chat-h))
   (eachp [i l] (window :lines) (screen/put-line scr (+ 1 i) l))
+  # An open transcript search lights its matches (src/tui/transcript_search.janet).
+  (transcript-search/paint app scr 1 (window :lines))
   # The chat text a drag selected (src/tui/mouse.janet), highlighted.
   (when-let [[[r0 c0] [r1 c1]] (mouse/selection-range app)]
     (for r (max 1 r0) (min (inc r1) (+ 1 (length (window :lines))))

@@ -61,6 +61,7 @@
 (import ./prompt_stash :as prompt-stash)
 (import ./history_search)
 (import ./new_session)
+(import ./transcript_search)
 (import ./queue_browse :as queue-browse)
 (import ./autonomous_command)
 (import ./traces_command)
