@@ -84,9 +84,10 @@
   product's, see telemetry/build-client); :store-path (the store's file in
   place of <dir>/agent.wal: a run that keeps no session writes a scratch
   one); :kept-nowhere (a --no-session run's runtime: its sessions record no
-  workspace checkpoints). A launch environment with PI_OFFLINE set starts
-  no catalog refresh.```
-  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere]
+  workspace checkpoints); :catalog-interval-ms (the model catalog's
+  refresh period, default the hour). A launch environment with PI_OFFLINE
+  set starts no catalog refresh.```
+  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere catalog-interval-ms]
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
@@ -102,7 +103,8 @@
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
             :launch-env env :kept-nowhere kept-nowhere :catalog-stop catalog-stop
             # The model catalog's refreshes (see arm-catalog).
-            :catalog live :prime-inference (prime-inference/make dir) :catalog-gate @{} :catalog-scope :unseen
+            :catalog live :prime-inference (prime-inference/make dir :interval-ms catalog-interval-ms)
+            :catalog-gate @{} :catalog-scope :unseen
             # The stdio MCP servers its sessions share (mcp_client's pool).
             :mcp-pool @{}
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
@@ -112,7 +114,15 @@
                                         (fn [sid text mode trust source] (deliver-event rt sid text mode trust source))
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
-  (arm-catalog rt (types/make-scope :cwd (os/realpath dir) :env env) (string dir "/auth.json") :force true)
+  (def catalog-scope (types/make-scope :cwd (os/realpath dir) :env env))
+  (arm-catalog rt catalog-scope (string dir "/auth.json") :force true)
+  # And again each hour, as the Rust daemon's loop (pa-core
+  # `spawn_hourly_refresh`), with the agent dir's credentials as they are then.
+  (ev/go (fn []
+           (while (not (first (protect (ev/with-deadline (/ (or catalog-interval-ms live-catalog/refresh-interval-ms) 1000)
+                                         (ev/take catalog-stop)))))
+             (arm-catalog rt catalog-scope (string dir "/auth.json"))))
+         nil (ev/chan 1))
   rt)
 
 (defn- stream-topic [id] (string "agent/" id "/stream"))

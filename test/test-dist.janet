@@ -10,6 +10,10 @@
 (import ../src/std/json :as json)
 (import ../src/cli/registry :as registry)
 
+# Every directory the tests make lives under one root, removed at the end.
+(def tmp-root (rf/tmpdir "dist-root"))
+(os/setenv "TMPDIR" tmp-root)
+
 (def version registry/version)
 (def build (string rf/root "/build"))
 
@@ -45,6 +49,22 @@
   (def again (rf/tmpdir "dist-again"))
   (is= 0 ((package again) :code))
   (is= (rf/sha256-hex archive) (rf/sha256-hex (string again "/" archive-name))))
+
+(deftest the-builds-catalog-snapshots-ship-at-the-root
+  # What `bundle_catalog.py generate --out <bin-dir>` wrote beside the binary.
+  (def bin (rf/tmpdir "dist-bin"))
+  (def snap-out (rf/tmpdir "dist-snap"))
+  (def x (rf/tmpdir "dist-snap-x"))
+  (defer (os/execute ["rm" "-rf" bin snap-out x] :p)
+    (each f ["prime-agent" "tls.so" "slice.so" "tty.so" "fs.so"]
+      (os/symlink (string build "/" f) (string bin "/" f)))
+    (spit (string bin "/models.bundled.json") `{"version":1,"models":[]}`)
+    (spit (string bin "/mcp-services.bundled.json") `{"services":[]}`)
+    (is= 0 ((rf/run ["sh" (string rf/root "/scripts/package-janet.sh") "--bin-dir" bin "--version" version
+                     "--out-dir" snap-out]) :code))
+    (rf/run ["tar" "-xzf" (string snap-out "/" archive-name) "-C" x])
+    (is= [`{"version":1,"models":[]}` `{"services":[]}`]
+         [(string (slurp (string x "/models.bundled.json"))) (string (slurp (string x "/mcp-services.bundled.json")))])))
 
 (deftest the-binary-runs-from-its-payload-in-any-working-directory
   (def x (rf/tmpdir "dist-run"))
@@ -96,4 +116,5 @@
     (is= 0 (back :code))
     (is= {:code 0 :out (string version "\n") :err ""} (rf/run [launcher "--version"]))))
 
+(os/execute ["rm" "-rf" tmp-root] :p)
 (report)

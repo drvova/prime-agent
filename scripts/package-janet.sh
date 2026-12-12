@@ -10,7 +10,8 @@
 # `prime-agent` (csrc/standalone.c, the Janet VM linked in) and the shims
 # tls.so, slice.so, tty.so and fs.so, and, when the build generated it
 # (scripts/release/bundle_catalog.py generate --out <bin-dir>), the MCP
-# catalog snapshot mcp-services.bundled.json, shipped at the root. The archive is the field's
+# catalog snapshot mcp-services.bundled.json and the model catalog snapshot
+# models.bundled.json, shipped at the root. The archive is the field's
 # (scripts/release/assemble_artifacts.py, docs/legacy-upgrade-contract.md):
 #
 #   <out-dir>/prime-agent-<version>-<platform>.tar.gz   files at the root
@@ -95,9 +96,9 @@ for f in theme/prime.json export-html/template.html photon_rs_bg.wasm PHOTON-LIC
   mkdir -p "${stage}/$(dirname "$f")"
   cp "${compat}/${f}" "${stage}/${f}"
 done
-if [ -f "${bin_dir}/mcp-services.bundled.json" ]; then
-  cp "${bin_dir}/mcp-services.bundled.json" "${stage}/mcp-services.bundled.json"
-fi
+for f in mcp-services.bundled.json models.bundled.json; do
+  if [ -f "${bin_dir}/${f}" ]; then cp "${bin_dir}/${f}" "${stage}/${f}"; fi
+done
 cp "${root}/install.sh" "${stage}/install.sh"
 cp "${root}/LICENSE" "${stage}/LICENSE"
 cp "${root}/README.md" "${stage}/README.md"
