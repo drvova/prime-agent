@@ -280,7 +280,14 @@
   # The highlight stays until the next press.
   (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
   (app/key a {:mouse :press :x 0 :y 0 :button 0})
-  (is= nil (a :mouse-selection)))
+  (is= nil (a :mouse-selection))
+  # A second drag copies again; its kind was reported already this run.
+  (app/key a {:mouse :press :x 6 :y r1 :button 0})
+  (app/key a {:mouse :drag :x 4 :y r2 :button 32})
+  (layout/frame a 40 12)
+  (app/key a {:mouse :release :x 4 :y r2 :button 0})
+  (def again (app/take-effects a))
+  (is= [1 @[]] [(length (osc52-of again)) (filter |(= :track ($ 0)) again)]))
 
 (deftest a-drag-past-the-chats-top-scrolls-it-and-the-selection-follows
   (def a (attached))
