@@ -21,8 +21,9 @@
   ```A Gemini stand-in whose create answers [status body] `create` and whose
   generate answers `cached-generate` for a request naming the entry (an
   uncached generate always succeeds). Returns [server seen arrivals root]:
-  each request as [method path cachedContent with-prefix].```
-  [id create cached-generate]
+  each request as [method path cachedContent with-prefix]. With
+  `create-gate`, the create answers once the gate is given a value.```
+  [id create cached-generate &opt create-gate]
   (set model-id (string "gemini-2.5-flash-" id))
   (set generate-path (string "/v1beta/models/" model-id ":streamGenerateContent?alt=sse"))
   (def seen @[])
@@ -37,7 +38,8 @@
                   (ev/give arrivals shape)
                   (def [status text]
                     (cond
-                      (= [(req :method) (req :target)] ["POST" "/v1beta/cachedContents"]) create
+                      (= [(req :method) (req :target)] ["POST" "/v1beta/cachedContents"])
+                      (do (when create-gate (ev/take create-gate)) create)
                       (and (= (req :target) generate-path) (get body :cachedContent) (not= cached-generate 200))
                       [cached-generate (json/encode-string {:error {:code cached-generate}})]
                       (= (req :target) generate-path) [200 stop-sse]
@@ -96,5 +98,22 @@
     (each _ (range 2) (ev/take arrivals))
     (gemini-cache/end-session "cache-end")
     (is= ["DELETE" (string "/v1beta/" cache-name) nil false] (ev/with-deadline 10 (ev/take arrivals)))))
+
+(deftest an-entry-made-after-the-session-ended-is-deleted
+  (def gate (ev/chan 1))
+  (def [server seen arrivals root] (serve "late" created 200 gate))
+  (defer (:close server)
+    (def done (ev/chan 1))
+    (ev/go (fn [] (ev/give done (get-in (turn "cache-late") [:message :text]))))
+    (is= create-shape (ev/with-deadline 10 (ev/take arrivals)))
+    # The session ends while its create is still being answered.
+    (gemini-cache/end-session "cache-late")
+    (ev/give gate true)
+    (is= "ok" (ev/with-deadline 10 (ev/take done)))
+    (is= ["DELETE" (string "/v1beta/" cache-name) nil false]
+         (ev/with-deadline 10
+           (var got nil)
+           (while (not= "DELETE" (get got 0)) (set got (ev/take arrivals)))
+           got))))
 
 (report)

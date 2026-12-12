@@ -23,7 +23,8 @@
 #
 # The state is the session's (by its id); a request without a session is
 # never cached, so no entry outlives a session nothing sees end. The
-# session's end deletes its entry off its path (`end-session`).
+# session's end deletes its entry off its path (`end-session`), and an
+# entry whose create was still answering then is deleted once it is made.
 
 (import ../std/http :as http)
 (import ../std/json :as json)
@@ -99,9 +100,14 @@
   (put t :cachedContent name)
   (table/to-struct t))
 
-(defn- store [state entry]
+(defn- store
+  # Keep `entry` as the session's (deleting one a concurrent request stored
+  # meanwhile); one made after the session ended is deleted at once.
+  [session state entry]
   (when-let [old (state :entry)] (unless (= (old :name) (entry :name)) (delete-detached old)))
-  (put state :entry entry))
+  (if (= state (sessions session))
+    (put state :entry entry)
+    (do (put state :entry nil) (delete-detached entry))))
 
 (defn prepare
   ```The cached form of a generate `body` for `model` at `root`: {:body :key
@@ -137,7 +143,7 @@
         (do (put state :entry reusable) {:body (naming body (reusable :name)) :key key :session session})
         # Past half its lifetime: extended, or given up and made again.
         (and reusable (send-json "PATCH" (string root "/" (reusable :name)) headers {:ttl (string ttl "s")} env patch-timeout))
-        (do (store state (merge reusable {:ttl ttl :expires (+ now ttl)}))
+        (do (store session state (merge reusable {:ttl ttl :expires (+ now ttl)}))
           {:body (naming body (reusable :name)) :key key :session session})
         (do
           (when reusable (delete-detached reusable))
@@ -147,7 +153,7 @@
           (def name (when (dictionary? created) (get created :name)))
           (if (and (string? name) (string/has-prefix? "cachedContents/" name))
             (do (++ (stats :created))
-              (store state @{:key key :name name :expires (+ now ttl) :ttl ttl :root root :headers headers :env env})
+              (store session state @{:key key :name name :expires (+ now ttl) :ttl ttl :root root :headers headers :env env})
               {:body (naming body name) :key key :session session})
             (do (++ (stats :fallbacks)) (put (state :failed) key true) nil)))))))
 
