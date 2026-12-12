@@ -42,11 +42,11 @@
   ((call "session.create" {:cwd work :model "faux" :script script}) :id))
 
 (defn fault-frames
-  "The crash, recovery and failure frames (and the stream's turn ends) client `c` gets up to the first that satisfies `done?`."
+  "The crash, recovery and failure frames (and the stream's run ends) client `c` gets up to the first that satisfies `done?`."
   [c done?]
   (keep |(cond
            (string/has-suffix? "/stream" ($ :event))
-           (when (index-of (stream-type $) ["session_crashed" "turn_end" "session_recovered" "session_failed"])
+           (when (index-of (stream-type $) ["session_crashed" "agent_end" "session_recovered" "session_failed"])
              [(stream-type $) (get-in $ [:data :failures])])
            (index-of (last (string/split "/" ($ :event))) ["crashed" "recovered" "failed"]) [(last (string/split "/" ($ :event)))])
         (frames-until c done?)))
@@ -58,11 +58,11 @@
     (def crashing (create call (fresh-dir "crash-work") [{:code crash-cell} {:text "healed"}]))
     (call "subscribe" {:topic (string "agent/" other "/stream")})
     (def beside (publish call other "run beside"))
-    (frames-until c |(= "call" (stream-type $)))
+    (frames-until c |(= "toolcall_end" (stream-type $)))
     (call "subscribe" {:topic (string "agent/" crashing "/*")})
     (def failed (settled call (publish call crashing "crash now")))
     (is= ["failed" true] [(failed :status) (string/has-prefix? "kernel crashed: " (failed :error))])
-    (is= @[["crashed"] ["session_crashed" nil] ["turn_end" nil] ["recovered"] ["session_recovered" 1]]
+    (is= @[["crashed"] ["session_crashed" nil] ["agent_end" nil] ["recovered"] ["session_recovered" 1]]
          (fault-frames c |(= "session_recovered" (stream-type $))))
     (is= @[[crashing "kernel"]] (map |[($ :session) ($ :kind)] (call "crashes.list" {})))
     (is= crashing (get-in (call "session.snapshot" {:id crashing :shape "state"}) [:lastCrash :session]))
@@ -85,7 +85,7 @@
     # The abort reaches the turn, never the blocked thread: after the grace
     # the cell is reported stuck and the session rebuilt.
     (call "session.abort_and_send_queued" {:id sid})
-    (is= @[["turn_end" nil] ["crashed"] ["session_crashed" nil] ["recovered"] ["session_recovered" 1]]
+    (is= @[["agent_end" nil] ["crashed"] ["session_crashed" nil] ["recovered"] ["session_recovered" 1]]
          (fault-frames c |(= "session_recovered" (stream-type $))))
     (is= "aborted" ((settled call wedged) :status))
     # The abandoned thread is let go; the rebuilt session runs on a new kernel.
@@ -143,7 +143,7 @@
       (def sid (create call work [{:code hold} {:text "continued"} {:code crash-cell} {:text "healed"}]))
       (call "subscribe" {:topic (string "agent/" sid "/stream")})
       (publish call sid "run the cell")
-      (frames-until c |(= "call" (stream-type $)))
+      (frames-until c |(= "toolcall_end" (stream-type $)))
       (call "daemon.shutdown" {})
       (wait-for |(d :stopped) "the daemon to stop")
       ((c :close))

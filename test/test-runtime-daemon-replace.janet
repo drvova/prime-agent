@@ -105,7 +105,7 @@
     # The session runs on from the import under its id: its subscriber hears
     # the turn, and the transcript keeps it.
     (def t (call "publish" {:topic (string "agent/" sid "/input") :data {:text "and now" :kind "prompt"}}))
-    (frames-until c |(= "turn_end" (stream-type $)))
+    (frames-until c |(= "agent_end" (stream-type $)))
     (is= "done" ((call "task.wait" {:id (t :task) :timeout 20}) :status))
     (is= @[["user" "imported question"] ["assistant" "imported answer"] ["user" "and now"] ["assistant" "after the import"]]
          (filter |(not (string/has-prefix? "[" (last $))) (conversation call sid)))

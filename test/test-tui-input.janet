@@ -1,6 +1,7 @@
 # The TUI's input side: key decoding, the keybinding table, the editor,
 # autocomplete, the external editor, screens and what keys do to the app.
 (use ./harness)
+(import ./wire_frames :as frames)
 (import ../src/tui/keys :as keys)
 (import ../src/tui/keybindings :as kb)
 (import ../src/tui/editor :as editor)
@@ -179,17 +180,17 @@
   # A fork follows the new session: its stream's events, numbered from its
   # own start, are held until its snapshot and kept past what that holds;
   # the old session's are dropped.
-  (app/stream-event a {:event "agent/s1/stream" :data {:type "turn_end" :stop "answered" :sequence 40}})
+  (app/stream-event a {:event "agent/s1/stream" :data {:type "agent_end" :stop "answered" :sequence 40}})
   (app/take-effects a)
   (app/event a {:type "question_open" :questionId "q1" :question "Old?" :choices ["y" "n"]})
   (app/reply a {:command "clone"} true {:id "s2"})
   (is= @[[:call "session.detach" {} :silent] [:switch "s2"]] (app/take-effects a))
   (is= nil (screens/top a))
-  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "held " :sequence 1}})
-  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta "after" :sequence 2}})
+  (app/stream-event a {:event "agent/s2/stream" :data (merge (frames/text "held ") {:sequence 1})})
+  (app/stream-event a {:event "agent/s2/stream" :data (merge (frames/text "after") {:sequence 2})})
   (app/attach a "s2" {:model "faux" :lastEventSequence 1 :messages [{:message {:role "user" :content "copied"}}]})
-  (app/stream-event a {:event "agent/s1/stream" :data {:type "text" :delta "old" :sequence 41}})
-  (app/stream-event a {:event "agent/s2/stream" :data {:type "text" :delta " more" :sequence 3}})
+  (app/stream-event a {:event "agent/s1/stream" :data (merge (frames/text "old") {:sequence 41})})
+  (app/stream-event a {:event "agent/s2/stream" :data (merge (frames/text " more") {:sequence 3})})
   (is= [:splash :user :notice :assistant] (tuple/slice (map |($ :kind) (get-in a [:chat :entries]))))
   (is= ["copied" "now in s2" "after more"] (tuple/slice (map |($ :text) (array/slice (get-in a [:chat :entries]) 1)))))
 
@@ -228,7 +229,7 @@
   (app/take-effects a)
   (press a "ctrl+c")
   (is= @[[:abort]] (app/take-effects a))
-  (app/event a {:type "turn_end" :stop "aborted"})
+  (app/event a {:type "agent_end" :stop "aborted"})
   (app/take-effects a)
   (press a "x" "ctrl+c")
   (is= "" (editor/text (a :editor)))

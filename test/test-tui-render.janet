@@ -1,6 +1,7 @@
 # The TUI's pure render side: widths, the screen diff, markdown, the
 # highlighter, the chat's rows and window, the chrome and the layout.
 (use ./harness)
+(import ./wire_frames :as frames)
 (import ../src/tui/width :as width)
 (import ../src/tui/screen :as screen)
 (import ../src/tui/markdown :as markdown)
@@ -81,15 +82,15 @@
 
 (deftest the-chat-folds-wire-events-and-snapshot-rows
   (def c (chat/make))
-  (chat/apply-event c {:type "text" :delta "Hel"})
-  (chat/apply-event c {:type "text" :delta "lo"})
-  (chat/apply-event c {:type "call" :id "c1" :code "(+ 1 2)"})
-  (chat/apply-event c {:type "result" :id "c1" :status "ok" :value "3"})
-  (chat/apply-event c {:type "turn_end" :stop "answered"})
+  (chat/apply-event c (frames/text "Hel"))
+  (chat/apply-event c (frames/text "lo"))
+  (chat/apply-event c (frames/call "c1" "(+ 1 2)"))
+  (chat/apply-event c (frames/result "c1" {:status "ok" :value "3"}))
+  (chat/apply-event c {:type "agent_end" :stop "answered"})
   (chat/apply-event c {:type "queue_update" :queue []})
   (is= @["Hello" "" "▸ eval" "  (+ 1 2)" "  3" "" "— answered"] (texts ((chat/view c 40 20) :lines)))
   # A run that failed ends with its reason, in the error tone.
-  (chat/apply-event c {:type "turn_end" :stop "error" :error "provider: no key"})
+  (chat/apply-event c {:type "agent_end" :stop "error" :error "provider: no key"})
   (is= [["✖ the turn failed: provider: no key" :error]] (tuple/slice (last ((chat/view c 40 20) :lines))))
   (def r (chat/make))
   (chat/load-messages r [{:message {:role "user" :content "hi"}}
@@ -117,8 +118,8 @@
   (is= 0 (c :unseen))
   # A long result is cut until the view is expanded.
   (def r (chat/make))
-  (chat/apply-event r {:type "call" :id "x" :code "go"})
-  (chat/apply-event r {:type "result" :id "x" :status "ok" :output (string/join (map string (range 20)) "\n")})
+  (chat/apply-event r (frames/call "x" "go"))
+  (chat/apply-event r (frames/result "x" {:status "ok" :output (string/join (map string (range 20)) "\n")}))
   (is (string/find "8 more lines" (string/join (texts ((chat/view r 60 40) :lines)) "\n")))
   (put r :expanded true)
   (is= 22 (length ((chat/view r 60 40) :lines))))

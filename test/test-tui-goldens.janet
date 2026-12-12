@@ -7,14 +7,14 @@
 #   with the older pages pa-tui read scrolling back, `get_messages`, ahead
 #   of them: the Janet snapshot holds every row; model, effort, whether a
 #   turn runs, its last event's sequence);
-# - each `session_event` the Janet stream event for it, numbered with its
-#   `meta.sequence`, on `agent/<id>/stream`: a text delta is `text`, a
-#   cell's start and end are `call` and `result`, a run's end (`agent_end`)
-#   is `turn_end`, a compaction's start and end are `compaction`, the queue
-#   view (`session_action_update`) is `queue_update`; a prompt or slash
-#   command the user typed (a user `message_start`) is the row the Janet
-#   TUI adds itself when it sends one; the rest (thinking, a tool call's
-#   argument stream, per-request turns, child updates) has no Janet event;
+# - each `session_event` the same event on `agent/<id>/stream` (the Janet
+#   daemon sends pa-core's session_event shape), numbered with its
+#   `meta.sequence`; a run's end (`agent_end`) names its stop, a
+#   compaction's start and end are `compaction`, the queue view
+#   (`session_action_update`) is `queue_update`; a prompt or slash command
+#   the user typed (a user `message_start`) is the row the Janet TUI adds
+#   itself when it sends one; a cell's progress and child updates have no
+#   Janet event;
 # - each `roster_update` the `runtime/roster` feed.
 # The replies to the other reads (stats, catalog, commands) are the Janet
 # daemon's own and are not replayed. A scenario that ended scrolled back
@@ -40,19 +40,15 @@
   the conversation's messages so far (a compaction replaces them).```
   [e seen]
   (case (e :type)
-    "message_update" (let [u (e :assistantMessageEvent)]
-                       (when (= (u :type) "text_delta") {:type "text" :delta (u :delta)}))
-    "tool_execution_start" {:type "call" :id (e :toolCallId) :code (get-in e [:args :code] "")}
-    "tool_execution_end" (let [r (e :result) d (get r :details {})]
-                           (if (e :isError)
-                             {:type "result" :id (e :toolCallId) :status "error" :error (text-of (r :content))}
-                             {:type "result" :id (e :toolCallId) :status (get d :status "ok")
-                              :value (d :result) :output (d :stdout)}))
-    "agent_end" {:type "turn_end" :stop "stop"}
     "compaction_start" {:type "compaction" :phase "start"}
     "compaction_end" {:type "compaction" :phase "end" :replaced seen}
     "session_action_update" {:type "queue_update"
-                             :queue {:steering (get-in e [:actions :steering] []) :followUp (get-in e [:actions :followUps] [])}}))
+                             :queue {:steering (get-in e [:actions :steering] []) :followUp (get-in e [:actions :followUps] [])}}
+    # A run's end names how it stopped on the Janet wire.
+    "agent_end" (merge e {:stop "stop"})
+    "rlm_child_update" nil
+    "tool_execution_update" nil
+    e))
 
 (defn- replay
   "The app after recording `name`'s frames, in their order, then `keys`."

@@ -25,7 +25,12 @@
       (array/push out f))
     out))
 
-(defn stream-type "The stream event type of a frame." [frame] (get-in frame [:data :type]))
+(defn stream-type
+  "The stream event type of a frame: a message_update's is its stream event's (text_delta, toolcall_end, ...)."
+  [frame]
+  (if (= "message_update" (get-in frame [:data :type]))
+    (get-in frame [:data :assistantMessageEvent :type])
+    (get-in frame [:data :type])))
 
 (defn wait-for
   "Poll `pred` (an observable condition) until it answers truthy; raises naming `what` after 30 s."

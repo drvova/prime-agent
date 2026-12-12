@@ -1,7 +1,8 @@
 # A session's live stream (`agent/<id>/stream`): every frame a daemon sends
 # for a session goes out here, through the session's text coalescer
-# (engine/wire `coalesce`) when it has one, so streamed text is paced and
-# merged and never overtakes, nor is overtaken by, the frames around it.
+# (engine/wire `coalesce`) when it has one, so streamed updates are paced
+# and merged and never overtake, nor are overtaken by, the frames around
+# them; each frame is settled (engine/wire `settled`) as it is sent.
 
 (import ./bus :as bus)
 (import ../engine/wire :as wire)
@@ -15,7 +16,7 @@
   [rt id]
   (def t (topic id))
   (wire/make-coalescer
-    |(bus/publish (rt :bus) t $)
+    |(bus/publish (rt :bus) t (wire/settled $))
     :lag (fn []
            (def subs (filter |(bus/matches? ($ :pattern) t) (get-in rt [:bus :subs] [])))
            [(max 0 ;(map |(ev/count ($ :chan)) subs)) (+ 0 ;(map |($ :dropped) subs))])))
@@ -23,7 +24,7 @@
 (defn publish
   ```Publish `data` on session `id`'s live stream; the bus numbers it by the
   session's own event sequence (an attach drops what its snapshot already
-  holds). Text parked by the coalescer goes out at its trailing edge, from
+  holds). An update parked by the coalescer goes out at its trailing edge, from
   a timer fiber of its own.```
   [rt id data]
   (if-let [c (get-in rt [:sessions id :coalescer])]
@@ -37,4 +38,4 @@
                         (set wait (wire/flush-due c)))
                       (put c :timer nil))
                     nil (ev/chan 1)))))
-    (bus/publish (rt :bus) (topic id) data)))
+    (bus/publish (rt :bus) (topic id) (wire/settled data))))

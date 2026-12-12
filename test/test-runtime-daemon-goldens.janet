@@ -64,7 +64,7 @@
   (perform a call sid)
   a)
 
-(defn- turn-end? [f] (= "turn_end" (stream-type f)))
+(defn- turn-end? [f] (= "agent_end" (stream-type f)))
 
 (defn- frame-text
   ```App `a`'s frame at 100 x 30 as text, times of day as ##:##, and the

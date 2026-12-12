@@ -24,15 +24,20 @@
     (def sid (create call [{:text "computing" :code "(+ 40 2)"} {:text "The cell printed 42."}]))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def t (publish call sid "compute it"))
-    (def frames (stream-of (session-frames c |(= "turn_end" (stream-type $)))))
+    (def frames (stream-of (session-frames c |(= "agent_end" (stream-type $)))))
     (is= "done" ((call "task.wait" {:id (t :task) :timeout 10}) :status))
     # Every event is numbered, the numbers rise one at a time from the first.
     (def numbers (map |(get-in $ [:data :sequence]) frames))
     (is= (range 1 (inc (length numbers))) numbers)
     # The turn's events in order: the queue, the reply, the cell and its
     # result, the answer, the end.
-    (is= @["queue_update" "queue_update" "text" "call" "result" "text" "turn_end"] (map stream-type frames))
-    (is= ["ok" "42"] [(get-in frames [4 :data :status]) (get-in frames [4 :data :value])])
+    (is= @["queue_update" "queue_update" "agent_start" "turn_start" "message_start" "message_end" "message_start"
+           "text_start" "text_delta" "text_end" "toolcall_start" "toolcall_delta" "toolcall_end" "message_end"
+           "tool_execution_start" "tool_execution_end" "message_start" "message_end" "turn_end" "turn_start"
+           "message_start" "text_start" "text_delta" "text_end" "message_end" "turn_end" "agent_end"]
+         (map stream-type frames))
+    (def result (find |(= "tool_execution_end" (stream-type $)) frames))
+    (is= ["ok" "42"] [(get-in result [:data :result :details :status]) (get-in result [:data :result :details :value])])
     # The snapshot's sequence is the newest the stream sent.
     (def snap (call "session.snapshot" {:id sid :shape "state"}))
     (is (>= (snap :lastEventSequence) (last numbers)))))
@@ -43,7 +48,7 @@
     (def sid (create call [{:code hold} {:text "first done"} {:text "second done"}] work))
     (call "subscribe" {:topic (string "agent/" sid "/*")})
     (def t1 (publish call sid "first"))
-    (session-frames c |(= "call" (stream-type $)))
+    (session-frames c |(= "toolcall_end" (stream-type $)))
     (def t2 (publish call sid "second"))
     (spit (string work "/go") "")
     (def frames (session-frames c |(and (string/has-suffix? "/tasks" ($ :event)) (= (t2 :task) (get-in $ [:data :id]))
@@ -63,15 +68,15 @@
     (def sid (create call [{:code hold} {:text "steered answer"}] work))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def t (publish call sid "start"))
-    (session-frames c |(= "call" (stream-type $)))
+    (session-frames c |(= "toolcall_end" (stream-type $)))
     (is= "steered" ((publish call sid "also this" "steer") :admission))
     (is= {:steering ["also this"] :followUp [] :running true :parked false} (call "session.queue" {:id sid}))
     (spit (string work "/go") "")
-    (def frames (session-frames c |(= "turn_end" (stream-type $))))
+    (def frames (session-frames c |(= "agent_end" (stream-type $))))
     # The turn took it at its next step: the view lists it no longer, before
     # the turn's answer.
     (def taken (find-index |(and (= "queue_update" (stream-type $)) (empty? (get-in $ [:data :queue :steering]))) frames))
-    (def answer (find-index |(= "steered answer" (get-in $ [:data :delta])) frames))
+    (def answer (find-index |(= "steered answer" (get-in $ [:data :assistantMessageEvent :delta])) frames))
     (is (< taken answer))
     (is= "done" ((call "task.wait" {:id (t :task) :timeout 10}) :status))
     (is= @[["user" "start"] ["user" "also this"] ["assistant" "steered answer"]] (conversation call sid))))
@@ -81,7 +86,7 @@
     (def sid ((call "session.create" {:cwd root :model "claude-sonnet-5-5"}) :id))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def t (publish call sid "compute it"))
-    (def end (last (session-frames c |(= "turn_end" (stream-type $)))))
+    (def end (last (session-frames c |(= "agent_end" (stream-type $)))))
     (is= ["error" true] [(get-in end [:data :stop])
                          (truthy? (string/find "needs ANTHROPIC_OAUTH_TOKEN or ANTHROPIC_API_KEY" (get-in end [:data :error])))])
     (is= "failed" ((call "task.wait" {:id (t :task) :timeout 10}) :status))))
@@ -97,9 +102,9 @@
     (def frames (stream-of (session-frames c |(= "todo_update" (stream-type $)))))
     (is= @[{:text "read the logs" :status "done"}]
          (map |{:text ($ :text) :status ($ :status)} (get-in (last frames) [:data :items])))
-    (is= nil (find |(= "result" (stream-type $)) frames))
+    (is= nil (find |(= "tool_execution_end" (stream-type $)) frames))
     (spit (string work "/go") "")
-    (def rest (stream-of (session-frames c |(= "turn_end" (stream-type $)))))
+    (def rest (stream-of (session-frames c |(= "agent_end" (stream-type $)))))
     # Set once, announced once.
     (is= nil (find |(= "todo_update" (stream-type $)) rest))
     (is= "done" ((call "task.wait" {:id (t :task) :timeout 10}) :status))))

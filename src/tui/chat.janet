@@ -63,20 +63,31 @@
   not rows (queue, model and todo updates) change nothing here.```
   [chat d]
   (case (d :type)
-    "text" (let [e (last (chat :entries))]
-             (if (and e (= (e :kind) :assistant) (e :streaming))
-               (do (put e :text (string (e :text) (d :delta))) (touch e))
-               (add chat @{:kind :assistant :text (d :delta) :streaming true})))
-    "call" (do (end-stream chat) (add chat @{:kind :call :id (d :id) :code (d :code)}))
-    "result" (let [r {:status (d :status) :value (d :value) :error (d :error) :output (d :output)
-                      :images (map |(table ;(kvs $)) (or (d :images) [])) :image-protocol (chat :image-protocol)}]
-               (if-let [e (find-call chat (d :id))]
-                 (do (put e :result r) (touch e))
-                 (add chat @{:kind :call :id (d :id) :code "" :result r})))
-    "turn_end" (do (end-stream chat)
-                 (if-let [err (d :error)]
-                   (notice chat (string "✖ the turn failed: " err) :error)
-                   (notice chat (string "— " (d :stop)) :dim)))
+    # A streamed reply: its text deltas, and each call once its block ends
+    # (the snapshot's last tool call).
+    "message_update"
+    (case (get-in d [:assistantMessageEvent :type])
+      "text_delta" (let [e (last (chat :entries)) delta (get-in d [:assistantMessageEvent :delta])]
+                     (if (and e (= (e :kind) :assistant) (e :streaming))
+                       (do (put e :text (string (e :text) delta)) (touch e))
+                       (add chat @{:kind :assistant :text delta :streaming true})))
+      "toolcall_end" (when-let [call (last (filter |(= ($ :type) "toolCall") (get-in d [:message :content] [])))]
+                       (end-stream chat)
+                       (def code (get-in call [:arguments :code]))
+                       (add chat @{:kind :call :id (call :id) :code (if (string? code) code "")}))
+      nil)
+    "message_end" (when (= (get-in d [:message :role]) "assistant") (end-stream chat))
+    "tool_execution_end"
+    (let [details (get-in d [:result :details] {})
+          r {:status (details :status) :value (details :result) :error (details :error) :output (details :stdout)
+             :images (map |(table ;(kvs $)) (or (details :images) [])) :image-protocol (chat :image-protocol)}]
+      (if-let [e (find-call chat (d :toolCallId))]
+        (do (put e :result r) (touch e))
+        (add chat @{:kind :call :id (d :toolCallId) :code "" :result r})))
+    "agent_end" (do (end-stream chat)
+                  (if-let [err (d :error)]
+                    (notice chat (string "✖ the turn failed: " err) :error)
+                    (notice chat (string "— " (d :stop)) :dim)))
     "retry" (notice chat (string/format "retrying (attempt %d in %.1fs): %s" (d :attempt) (d :delay) (d :error)) :warning)
     "notify" (notice chat (string "◆ " (d :text)) :notice)
     "compaction" (when (= (d :phase) "end") (notice chat (string "(compacted " (d :replaced) " earlier messages)") :dim))

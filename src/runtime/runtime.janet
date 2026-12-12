@@ -3,7 +3,9 @@
 # The daemon, the stdio RPC mode and the ACP mode all drive a runtime; it
 # owns the agent store (one writer), runs each session's turns on its lane,
 # and publishes what happens:
-#   agent/<id>/stream   live: {:type "text" :delta} {:type "call" :id :code} {:type "result" ...}
+#   agent/<id>/stream   live: each run's session events (engine/wire: agent_start,
+#                       message_start/_update/_end, tool_execution_*, turn_end,
+#                       agent_end) and the session's other frames
 #   agent/<id>/tasks    durable: each task status change
 #   runtime/sessions    durable: session created / stopped
 #   runtime/models      live: the model catalog changed (see arm-catalog)
@@ -363,6 +365,12 @@
     # spawn ledger, its turn a task in its lane; it stays open, settled,
     # once its run ends (a heartbeat of its own prompts it there) and ends
     # with its parent. A cancel aborts its turn; a delete stops it.
+    # The session's wire payloads (engine/wire): a run's frames between its
+    # begin and finish, over the session's conversation as it is then (a
+    # rebuild's included).
+    (def wire-builder (wire/make-builder |(get-in rt [:sessions id :session :messages])
+                                         |(when-let [mid (get-in rt [:sessions id :session :model-id])]
+                                            (try (models/find-model mid) ([_] nil)))))
     (def family-ops
       {:open (fn [copts]
                (def scope (copts :scope))
@@ -434,8 +442,7 @@
                                                  (if (= r :unhandled)
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
-                            :on-event (let [build (wire/make-builder)]
-                                        (fn [e]
+                            :on-event (fn [e]
                                           # The running task's metrics (telemetry/run_metrics).
                                           (when-let [m (get-in rt [:sessions id :run-meter])]
                                             (run-metrics/note m e (os/clock :monotonic)))
@@ -445,7 +452,7 @@
                                           # A scripted reply was read: what is left is kept.
                                           (when (and script (= (e :type) :model-request))
                                             (log/put-key store (string "faux/" id) script))
-                                          (when-let [w (build e)] (publish-stream rt id w))))
+                                          (each w ((wire-builder :event) e) (publish-stream rt id w)))
                             # A failed acceptance-check round steers onto the session.
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
@@ -468,6 +475,7 @@
           (session/save-new-messages store s)
           (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
+        (each w ((wire-builder :begin)) (publish-stream rt id w))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
         # A user's turn waiting in the lane (the owner's prompt, follow-up
         # or steer) cancels a goal continuation's backoff window.
@@ -506,13 +514,14 @@
           # The stream's clients see the run end (aborted, or failed with its
           # reason), never a turn left running (a provider refusing the first
           # request leaves no other event).
-          (publish-stream rt id (if (= r lanes/abort-reason)
-                                             {:type "turn_end" :stop "aborted"}
-                                             {:type "turn_end" :stop "error" :error (string r)}))
+          (each w ((wire-builder :finish) (if (= r lanes/abort-reason)
+                                            {:stop "aborted"}
+                                            {:stop "error" :error (string r)}))
+            (publish-stream rt id w))
           (error r))
         (put entry :crashes 0)
         (run-completed "success" r)
-        (publish-stream rt id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        (each w ((wire-builder :finish) {:stop (string (r :stop))}) (publish-stream rt id w))
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)

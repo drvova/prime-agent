@@ -96,14 +96,23 @@
     (def t (call "session.prompt" {:id sid :text "answer?"}))
     (def done (call "task.wait" {:id (t :id) :timeout 10}))
     (is= ["done" "42"] [(done :status) (get-in done [:result :text])])
-    # The stream's turn events, behind the subscription's backfilled marker;
+    # The stream's turn events in the Rust daemon's session_event shape, behind the subscription's backfilled marker;
     # the queue view's updates ride the same stream.
     (is= "backfilled" ((ev/take (c :events)) :event))
     (def types @[])
-    (while (not= "turn_end" (last types))
-      (def t (get-in (ev/take (c :events)) [:data :type]))
-      (unless (= t "queue_update") (array/push types t)))
-    (is= @["text" "call" "result" "text" "turn_end"] types)
+    (while (not= "agent_end" (last types))
+      (def data ((ev/take (c :events)) :data))
+      (case (data :type)
+        "queue_update" nil
+        "message_update" (array/push types (get-in data [:assistantMessageEvent :type]))
+        "message_start" (array/push types (string "start:" (get-in data [:message :role])))
+        "message_end" (array/push types (string "end:" (get-in data [:message :role])))
+        (array/push types (data :type))))
+    (is= @["agent_start" "turn_start" "start:user" "end:user" "start:assistant" "text_start" "text_delta" "text_end"
+           "toolcall_start" "toolcall_delta" "toolcall_end" "end:assistant" "tool_execution_start" "tool_execution_end"
+           "start:toolResult" "end:toolResult" "turn_end" "turn_start" "start:assistant" "text_start" "text_delta"
+           "text_end" "end:assistant" "turn_end" "agent_end"]
+         types)
     (is= ["user" "assistant" "tool" "assistant"] (tuple/slice (map |($ :role) (call "session.messages" {:id sid}))))
     (throws (call "session.prompt" {:id "nope" :text "x"}) "no open session nope")
     (throws (call "bogus" {}) "unknown method bogus")
@@ -125,21 +134,21 @@
       (ev/with-deadline 10
         (while (nil? found)
           (def data ((ev/take (c :events)) :data))
-          (when (= type (get data :type)) (set found data))))
+          (when (= type (or (get-in data [:assistantMessageEvent :type]) (get data :type))) (set found data))))
       found)
     # An aborted run ends as aborted.
     (call "session.prompt" {:id sid :text "hold"})
-    (next-of "call")
+    (next-of "toolcall_end")
     (call "session.abort" {:id sid})
-    (def aborted (next-of "turn_end"))
-    (is= {:type "turn_end" :stop "aborted" :sequence (aborted :sequence)} aborted)
+    (def aborted (next-of "agent_end"))
+    (is= ["aborted" nil] [(aborted :stop) (aborted :error)])
     (call "session.resume" {:id sid})
     # A failed one ends with its reason: the faux model, out of turns,
     # refuses the first request, before any row.
     (def t (call "session.prompt" {:id sid :text "anyone?"}))
     (is= "failed" ((call "task.wait" {:id (t :id) :timeout 10}) :status))
-    (def failed (next-of "turn_end"))
-    (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (failed :sequence)} failed)
+    (def failed (next-of "agent_end"))
+    (is= ["error" "provider: the faux script is exhausted"] [(failed :stop) (failed :error)])
     ((c :close))))
 
 (deftest a-failed-model-call-leaves-an-assistant-error-row-the-model-never-reads
