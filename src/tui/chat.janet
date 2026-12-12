@@ -24,6 +24,51 @@
 
 (def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
 
+(defn bash-outline
+  ```The `bash` calls of a cell's `code` when they make up most of it (pa-tui
+  `code_preview/scheme.rs` `dominant_bash`): {:first (the first call's
+  literal command, "" when it is not a literal) :count (the calls) :lines
+  (the lines of the top-level forms that call it) :cell-lines (the code's
+  non-empty lines)}, when the lines are at least half the cell's; nil
+  otherwise, and for code that does not parse.```
+  [code]
+  (def cell-lines (count |(not (empty? (string/trim $))) (string/split "\n" code)))
+  # Each top-level form with the lines it starts and ends on, read a byte at
+  # a time so a form's end is where the reader finished it.
+  (def p (parser/new))
+  (def [ok forms]
+    (protect
+      (def xs @[])
+      (var start nil)
+      (each b code
+        (def at ((parser/where p) 0))
+        (parser/byte p b)
+        (when (and (nil? start) (not (empty? ((parser/state p) :delimiters)))) (set start at))
+        (when (= :error (parser/status p)) (error (parser/error p)))
+        (while (parser/has-more p)
+          (array/push xs [(parser/produce p) (or start ((parser/where p) 0)) ((parser/where p) 0)])
+          (set start nil)))
+      (parser/eof p)
+      (when (= :error (parser/status p)) (error "incomplete"))
+      (while (parser/has-more p) (array/push xs [(parser/produce p) (or start 1) ((parser/where p) 0)]))
+      xs))
+  (when ok
+    (var first nil)
+    (var calls 0)
+    (var lines 0)
+    (defn walk [x]
+      (when (tuple? x)
+        (when (and (= 'bash (get x 0)) (= :parens (tuple/type x)))
+          (++ calls)
+          (when (nil? first) (set first (if (string? (get x 1)) (get x 1) ""))))
+        (each y x (walk y))))
+    (each [f from to] forms
+      (def before calls)
+      (walk f)
+      (when (> calls before) (+= lines (inc (- to from)))))
+    (when (and (pos? calls) (>= (* 2 lines) cell-lines))
+      {:first first :count calls :lines lines :cell-lines cell-lines})))
+
 (defn make
   "An empty chat; its cells' images draw with protocol `image-protocol` (nil: placeholders)."
   [&opt image-protocol]
@@ -161,7 +206,12 @@
     :call (let [code (string/trimr (width/clean (or (entry :code) "")))
                 expanded (or expanded (entry :open))
                 code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
-            [[["▸ eval" :call-title]]
+            # A cell of mostly `bash` calls is titled by its first command.
+            [(if-let [b (bash-outline code)]
+               [["▸ bash  " :call-title]
+                [(string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (b :first)))) " ") :text]
+                ;(if (> (b :count) 1) [[(string "  +" (dec (b :count)) " more") :dim]] [])]
+               [["▸ eval" :call-title]])
              ;(indent-lines (if (empty? code) [] code-lines) "  ")
              ;(if-let [r (entry :result)]
                 # The printed output, then the value or the error on a line of

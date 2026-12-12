@@ -83,6 +83,8 @@
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
 (import ./tui/mention_images :as mention-images)
+(import ./tui/image_paste :as image-paste)
+(import ./tui/prepaint :as prepaint)
 (import ./tui/login_view :as login-view)
 (import ./provider_sign_in :as provider-sign-in)
 (import ./settings :as settings)
@@ -159,6 +161,9 @@
     (buffer/clear extra)
     (set placed placements)
     (set shown next))
+  # The last attach's tray, unless this launch names its model (src/tui/prepaint.janet).
+  (def cached (when-let [dir (info :agent-dir) _ (not (info :names-model))] (prepaint/load dir)))
+  (def prepainted (truthy? (prepaint/apply-to (a :status) cached)))
   # First paint: before raw mode settles and before any connection.
   (when raw? ((tty-lib "raw") 0))
   (write enter-modes)
@@ -324,7 +329,29 @@
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text & kind] (ev/give prompts [client (a :sid) text (first kind) (or (take-images) []) (info :cwd)])
+      # The images its `[image #N]` markers name ride a prompt after the @file ones.
+      [:prompt text & rest] (ev/give prompts [client (a :sid) text (first rest) [;(or (take-images) []) ;(get rest 1 [])] (info :cwd)])
+      # A clipboard image, or the image file a paste named (one past the
+      # limit is not read), read on a thread of its own.
+      [:paste-image & path]
+      (let [env (or (info :env) {})
+            p (first path)]
+        (ev/go (fn []
+                 (def ch (ev/thread-chan 1))
+                 (ev/thread (fn [[ch env p]]
+                              (ev/give ch (protect
+                                            (cond
+                                              (and p (> (os/stat p :size) image-paste/max-image-bytes))
+                                              {:source "path" :outcome "too_large" :bytes (os/stat p :size)}
+                                              p (image-paste/from-bytes (slurp p) "path")
+                                              (if-let [b (image-paste/read-clipboard env)]
+                                                (image-paste/from-bytes b "clipboard")
+                                                {:source "clipboard" :outcome "no_image"})))))
+                            [ch env p])
+                 (def [ok r] (ev/take ch))
+                 (def result (if ok r {:source (if p "path" "clipboard") :outcome "unreadable"}))
+                 (ev/give inbox [:later |(image-paste/pasted $ result)]))
+               nil tasks))
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))
@@ -392,7 +419,10 @@
                (def [ok r] (protect
                              (provider-sign-in/sign-in
                                (info :agent-dir) provider
-                               {:show-url (fn [url message] (note message) (note url) (provider-sign-in/open-in-browser url env))
+                               {:show-url (fn [url message]
+                                             (note message) (note url)
+                                             (ev/give inbox [:later |(login-view/sign-in-url $ url)])
+                                             (provider-sign-in/open-in-browser url env))
                                 :show-device-code (fn [url code] (note (string "Open " url " on any device and enter the code: " code)))
                                 :progress note
                                 :manual paste
@@ -468,8 +498,12 @@
         (def first-attach (nil? client))
         (set client c)
         (app/attach a sid snap)
-        # This build paints no previous launch's tray before the attach.
-        (when first-attach (track "tui first frames" {:frames frames :prepainted false}))
+        (put (a :status) :predicted nil)
+        # The attach confirmed the tray: the next launch's prepaint, written on a thread.
+        (when-let [dir (info :agent-dir)]
+          (ev/thread (fn [[dir chrome cached]] (prepaint/record dir chrome cached))
+                     [dir (prepaint/of-status (a :status)) cached] :n))
+        (when first-attach (track "tui first frames" {:frames frames :prepainted prepainted}))
         (when-let [_ first-attach name (info :open-screen)] (screens/open a name)))
       [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))

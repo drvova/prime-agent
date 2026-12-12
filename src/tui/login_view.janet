@@ -33,7 +33,10 @@
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
+(import ./clipboard :as clipboard)
 (import ../telemetry/session_events :as session-events)
+
+(kb/define "app.clipboard.copyLoginUrl" ["c" "alt+c"] "Copy login URL" :login)
 
 (def welcome-paragraphs
   "The welcome's description (pa-tui's WELCOME_DESCRIPTION_PARAGRAPHS)."
@@ -95,6 +98,12 @@
   [app text]
   (when-let [self (the-screen app)]
     (when (= (self :mode) :oauth) (array/push (self :lines) text))))
+
+(defn sign-in-url
+  "The running sign-in's authorization URL: the copy key copies it."
+  [app url]
+  (when-let [self (the-screen app)]
+    (when (= (self :mode) :oauth) (put self :url url))))
 
 (defn finished
   ```Provider `provider`'s sign-in ended with `result` (:ok, :cancelled or
@@ -158,7 +167,12 @@
                           (screens/footer app w (case (self :mode)
                                                   :list [["move" "tui.select.up"] ["sign in" "tui.select.confirm"] ["close" "tui.select.cancel"]]
                                                   :key [["save" "tui.select.confirm"] ["back" "tui.select.cancel"]]
-                                                  :oauth [["send the pasted URL" "tui.select.confirm"] ["give up" "tui.select.cancel"]]
+                                                  :oauth [["send the pasted URL" "tui.select.confirm"]
+                                                          # The paste field takes typed characters: the hint names a copy key that is not one.
+                                                          ;(if-let [_ (self :url)
+                                                                    k (find |(> (length $) 1) (get-in app [:keymap :by-action "app.clipboard.copyLoginUrl"] []))]
+                                                             [(string (kb/key-label k) " copy the URL")] [])
+                                                          ["give up" "tui.select.cancel"]]
                                                   [["close" "tui.select.cancel"]]))))
         out)
       :key
@@ -192,6 +206,10 @@
             nil)
           :oauth
           (cond
+            # The copy key copies the URL shown; a character key types into
+            # the paste field instead (pa-tui: only a non-text key copies there).
+            (and (self :url) (not typed?) (kb/bound? km "app.clipboard.copyLoginUrl" k))
+            (clipboard/copy app (self :url))
             (kb/bound? km "tui.select.cancel" k)
             (do (put (self :cancel) :cancelled true)
               (ev/chan-close (self :paste))

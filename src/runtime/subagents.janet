@@ -4,7 +4,7 @@
 #
 # The ledger: every child a session's family spawns is a row kept in the
 # agent store under rlm-ledger/<child id> — {:id :parent :root :name :task
-# :status :result :error :worktree :created :updated} — written at spawn
+# :spawnCode (the spawning cell's code, its first 4 KiB) :status :result :error :worktree :created :updated} — written at spawn
 # and when it settles. A parent opened again (revived or woken) gets the
 # children its ledger records as settled children (engine/family's
 # seed-children): one a dead or stopped daemon left running is listed as
@@ -148,7 +148,7 @@
     (case kind
       :spawned (let [row {:id (data :id) :parent (data :parent) :root root :name (data :name)
                           :task (data :task) :status "running" :worktree (data :worktree)
-                          :depth (data :depth) :model (data :model)
+                          :depth (data :depth) :model (data :model) :spawnCode (data :spawn-code)
                           :created (os/clock :realtime) :updated (os/clock :realtime)}]
                  (log/put-key store (row-key (data :id)) row)
                  # No assistant row leaves the child without a target: its spend is not attributed.

@@ -30,6 +30,10 @@
 #     [...] :conflicts [...]}, the conflicts the paths changed outside the
 #     session and left alone, or {:error}; absent when nothing at or before
 #     the target was recorded. With filesOnly too, only the files go back.
+#   session.changes {id scope path}  the files the open session changed in
+#     its latest turn (scope "turn", the default) or since it began
+#     ("session"), up to the workspace now, from its checkpoints:
+#     {:scope :start :files [{:path :added :removed}]}, with path its :diff.
 #   session.label {id entry label}  a `label` entry naming the entry (a
 #     missing or blank label removes it), under the leaf, which moves to it.
 #     Answers {:session :entry :label}.
@@ -266,6 +270,14 @@
     "session.fork_entry" (fn [rt conn p] (fork-entry rt (need p :id) (need p :entryId) (p :position)))
     "session.import_jsonl" (fn [rt conn p] (import-jsonl rt (need p :id) (need p :inputPath) (p :cwdOverride)))
     "session.label" (fn [rt conn p] (label rt (or (p :session) (need p :id)) (need p :entry) (p :label)))
+    # The session changes panel: the files the open session changed in its
+    # latest turn or since it began, and one file's diff (src/checkpoints.janet `changes`).
+    "session.changes"
+    (fn [rt conn p]
+      (def id (need p :id))
+      (def s (or (get-in rt [:sessions id :session]) (errorf "session %s is not open" id)))
+      (def dir (or (s :checkpoints) (error "workspace checkpoints are off for this session (the checkpoints setting)")))
+      (checkpoints/changes dir (s :scope) id (get p :scope "turn") (p :path)))
     "session.last_assistant_text"
     (fn [rt conn p]
       (def id (need p :id))

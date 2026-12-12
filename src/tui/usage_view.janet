@@ -306,7 +306,7 @@
       (fn usage-key [self app k]
         (def km (app :keymap))
         (cond
-          (kb/bound? km "tui.select.cancel" k) :close
+          (or (kb/bound? km "tui.select.cancel" k) (kb/bound? km "app.modal.back" k)) :close
           (kb/bound? km "app.usage.refresh" k) (do (put self :loading true) (update self :refreshes inc) (fetch true))
           # The overview keeps its scroll while the details view is open.
           (kb/bound? km "app.usage.overview" k)

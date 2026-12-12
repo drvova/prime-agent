@@ -14,6 +14,7 @@
 
 (import ./session :as session)
 (import ./transcript :as transcript)
+(import ./usage_scan :as usage-scan)
 (import ./auth :as auth)
 (import ./types :as types)
 (import ./ai/quota :as quota)
@@ -212,11 +213,21 @@
 (defn session-spend
   ```The calls session `id` of `store` billed, from its own transcript, as
   the history's totals {:inputTokens :outputTokens :cacheReadTokens
-  :cacheWriteTokens :cost :requests :billing} (`usage.session`).```
+  :cacheWriteTokens :cost :requests :billing} (`usage.session`), with
+  :subagents, its sub-agents' spend the transcript's `child_usage_attributed`
+  rows carry ({:inputTokens :outputTokens :cacheReadTokens :cacheWriteTokens
+  :cost}, each row once, pa-core's `usage_host` `subagent_spend`), and
+  :totalCost, its own and theirs.```
   [store id]
   (def totals (zero-totals))
-  (each [_ _ _ u] ((fold-transcript (session/lines store id)) :calls) (add-call totals u))
-  (frozen totals))
+  (def lines (session/lines store id))
+  (each [_ _ _ u] ((fold-transcript lines) :calls) (add-call totals u))
+  (def scan (usage-scan/scanner))
+  (each line lines (when-let [row (transcript/parse-row line)] (usage-scan/fold-row scan row)))
+  (def child (scan :child))
+  (def subagents {:inputTokens (child :input) :outputTokens (child :output) :cacheReadTokens (child :cacheRead)
+                  :cacheWriteTokens (child :cacheWrite) :cost (get-in child [:cost :total])})
+  (struct ;(kvs (frozen totals)) :subagents subagents :totalCost (+ (totals :cost) (subagents :cost))))
 
 # ------------------------------------------------------------------
 # The day's spend (`usage_report::today`)
@@ -382,7 +393,10 @@
   (def results (ev/chan (length credentials)))
   (eachp [i [provider credential]] credentials
     (ev/go (fn []
-             (def key [dir provider (get-in credential [:account :id])])
+             # Keyed by what the fetch reads: the credential's token and the
+             # origin the calling scope points at, so a session whose scope
+             # sees another key or origin never gets another's card.
+             (def key [dir provider (get-in credential [:account :id]) origin (hash (credential :token))])
              (def cached (quota-cache key))
              (def ttl (if (= "failed" (get-in cached [:state :kind])) failed-quota-cache-ttl-ms quota-cache-ttl-ms))
              (ev/give results

@@ -164,7 +164,9 @@
                            :when (not (empty? line)) :let [e (json/decode line)]
                            :when (index-of (e :name) ["tui inline images rendered" "tui first frames"])]
                        [(e :name) (get-in e [:properties :half_block_count] (get-in e [:properties :prepainted]))]))
-        (is= @[["tui first frames" false] ["tui inline images rendered" 1]] tracked)))
+        (is= @[["tui first frames" false] ["tui inline images rendered" 1]] tracked)
+        # The attach recorded its tray for the next launch's first frame.
+        (is= "faux" ((json/decode (slurp (string (t :dir) "/tui-prepaint.json"))) :modelId))))
 
     (deftest a-window-opening-after-a-daemon-death-says-so
       (def dir (agent-dir "death"))

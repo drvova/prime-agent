@@ -15,6 +15,13 @@
 # chat's content, not on the screen, so a drag past the window's top or
 # bottom edge scrolls the chat a row per report and the selection follows.
 #
+# A second plain press on the same chat cell (or the column beside it)
+# within `multi-click-window` selects the word under it (a path or an
+# identifier whole, without the sentence's closing `.`, `:` or `?`), a third
+# the row's text; a fourth starts over as a drag (pa-tui
+# `selection_gesture.rs`). The release copies it as it copies a drag's, and
+# `tui mouse selection` reports each kind the first time in the run.
+#
 # The wheel scrolls the chat (src/tui/app.janet). Mouse reports arrive only
 # while `terminal.fullscreenMouse` is on (src/tui.janet asks for them).
 # Where things are comes from the last frame's layout (app :regions).
@@ -71,6 +78,34 @@
         (string/trimr out))
       "\n")))
 
+(def multi-click-window "Seconds within which the next press on the same cell steps the gesture." 0.4)
+
+(defn- cells
+  # A row's graphemes as [start end grapheme], columns from 0.
+  [text]
+  (var at 0)
+  (seq [[g gw] :in (width/graphemes text)] (def start at) (+= at gw) [start at g]))
+
+(defn word-span
+  ```The column span [from to) of the word covering column `col` of a plain
+  row `text` (letters, digits and `_-./~:@%+#=?&`), without the closing `.`,
+  `:` or `?`; nil over any other cell.```
+  [text col]
+  (def cs (cells text))
+  (defn word? [g] (or (not= 1 (length g)) (peg/match ~(+ (range "az" "AZ" "09") (set "_-./~:@%+#=?&")) g)))
+  (when-let [hit (find-index (fn [[s e]] (and (<= s col) (< col (max e (inc s))))) cs)
+             _ (word? ((cs hit) 2))]
+    (def first (if-let [i (find-index |(not (word? ($ 2))) (reverse (array/slice cs 0 hit)))] (- hit i) 0))
+    (var last (if-let [i (find-index |(not (word? ($ 2))) (array/slice cs hit))] (+ hit i) (length cs)))
+    (while (and (> last (inc hit)) (index-of ((cs (dec last)) 2) ["." ":" "?"])) (-- last))
+    [((cs first) 0) ((cs (dec last)) 1)]))
+
+(defn line-span
+  "The column span [from to) of a row's visible text, nil for a blank row."
+  [text]
+  (def shown (filter |(not (index-of ($ 2) [" " "\t"])) (cells text)))
+  (unless (empty? shown) [((first shown) 0) ((last shown) 1)]))
+
 (defn- in-span? [x span] (and span (<= (span 0) x) (< x (span 1))))
 
 (defn click
@@ -83,8 +118,21 @@
   (def reg (or (app :regions) {}))
   (defn in-chat? [y] (and (>= y (get reg :chat-top 1)) (< y (+ (get reg :chat-top 1) (length (get reg :chat-lines []))))))
   (case (k :mouse)
-    :press (do (put app :pressed (when plain [(k :x) (k :y)]))
-             (put app :mouse-selection nil))
+    :press
+    (let [now (get k :at (os/clock :monotonic))
+          [at y0 x0 was] (or (app :last-press) [])
+          kind (if (and plain was (= y0 (k :y)) (<= (math/abs (- x0 (k :x))) 1) (<= (- now at) multi-click-window))
+                 (case was :drag :word :word :line :line :drag)
+                 :drag)
+          text (string/join (map first (get-in app [:regions :chat-lines (- (k :y) (get-in app [:regions :chat-top] 1))] [])))
+          span (when (in-chat? (k :y)) (case kind :word (word-span text (k :x)) :line (line-span text)))]
+      (put app :last-press (when plain [now (k :y) (k :x) kind]))
+      (put app :pressed (when plain [(k :x) (k :y)]))
+      (put app :selection-kind (if span kind :drag))
+      (put app :mouse-selection
+           (when span
+             (def d ((content-point app [0 (k :y)]) 1))
+             {:from [(span 0) d] :to [(dec (span 1)) d]})))
     # A drag from elsewhere leaves the press to the terminal's own selection.
     :drag (when-let [p (app :pressed)]
             (if (in-chat? (p 1))
@@ -111,11 +159,11 @@
           (unless (empty? t)
             (clipboard/copy app t)
             (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))
-            # The chat's selection is a drag (pa-tui's word and line gestures
-            # are not ported), reported the first time in the run.
-            (unless (get-in app [:selection-kinds-reported "drag"])
-              (put-in app [:selection-kinds-reported "drag"] true)
-              (array/push (app :effects) [:track "tui mouse selection" {:kind "drag"}]))))
+            # Each kind (drag, word, line) is reported the first time in the run.
+            (def kind (string (get app :selection-kind :drag)))
+            (unless (get-in app [:selection-kinds-reported kind])
+              (put-in app [:selection-kinds-reported kind] true)
+              (array/push (app :effects) [:track "tui mouse selection" {:kind kind}]))))
         (and p (= (p 1) y))
         (do
           (update-in app [:counters :tui_click_count] |(inc (or $ 0)))

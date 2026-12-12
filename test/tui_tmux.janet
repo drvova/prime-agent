@@ -19,9 +19,10 @@
   `<tmp>/<name>`, on the faux model (or `model`) with `script` (its turns), extra
   environment `env` ("K=V" strings) and a `cols` x `rows` terminal.
   With :job-control the pane is an interactive shell that runs the TUI as
-  its job (so Ctrl+Z stops it and `fg` brings it back).
+  its job (so Ctrl+Z stops it and `fg` brings it back). `cwd` is the
+  directory the TUI starts in (the test's own directory by default).
   Returns {:dir :tmux :screen :wait-for :wait-gone :alive? :stop}.```
-  [name script &named env cols rows job-control model]
+  [name script &named env cols rows job-control model cwd]
   (def base (string tmp "/" name))
   (os/mkdir base)
   (def dir (string base "/agent"))
@@ -49,7 +50,8 @@
     (do (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40))
               "env PS1=$ bash --norc --noprofile -i")
       (tmux "send-keys" "-t" session command "Enter"))
-    (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40)) command))
+    (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40))
+          ;(if cwd ["-c" cwd] []) command))
   {:dir dir :tmux tmux :screen screen :alive? alive?
    :wait-for (fn [text] (wait-until |(string/find text $)))
    :wait-gone (fn [text] (wait-until |(not (string/find text $))))

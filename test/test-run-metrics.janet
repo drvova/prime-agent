@@ -20,9 +20,11 @@
   (run-metrics/note m {:type :model-request :usage {:input 100 :output 20 :cache-read 0 :cache-write 4000}
                        :cost 0.01 :seconds 0.5} 10.5)
   (run-metrics/note m {:type :result :id "c1" :result {:status :ok :value "3"}} 11.2)
-  (run-metrics/note m {:type :retry :attempt 1 :error "https://x returned 429: slow down"} 11.3)
+  (run-metrics/note m {:type :retry :attempt 1 :delay 1.5 :error "https://x returned 429: slow down"} 11.3)
+  (run-metrics/note m {:type :compaction :phase :start} 11.35)
   (run-metrics/note m {:type :compaction :phase :end :replaced 3} 11.4)
-  (run-metrics/note m {:type :text :delta "done"} 11.6)
+  (run-metrics/note m {:type :text :delta "do"} 11.6)
+  (run-metrics/note m {:type :text :delta "ne"} 11.75)
   (run-metrics/note m {:type :model-request :usage {:input 3000 :output 30 :cache-read 1000 :cache-write 100}
                        :cost 0.02 :seconds 0.9} 12)
   (is= {:model_call_count 3 :successful_model_call_count 2 :model_error_count 1 :retry_count 1
@@ -32,19 +34,25 @@
         :input_tokens 3100 :output_tokens 50 :cache_read_tokens 1000 :cache_write_tokens 4100 :total_tokens 8250
         :compaction_count 1 :background_compaction_started_count 0 :background_compaction_used_count 0
         :background_compaction_discarded_count 0
-        :first_model_event_ms 200 :visible_ttft_ms 1600
+        :first_model_event_ms 200 :visible_ttft_ms 1600 :run_to_first_text_ms 1600
         :cache_hit_percent (* 100 (/ 1000 8200))
         :usage_complete true :estimated_cost_usd 0.03
-        :end_reason "stop"}
-       (run-metrics/finish m :outcome "success" :stop :answered :final-text "done")))
+        :end_reason "stop"
+        # The run's timing aggregates: the cells' time, the retry's wait, the
+        # compaction's, the longest gap between stream events (across
+        # requests, as pa-core's: the first request's call to the answer's
+        # first text), the median request, its place.
+        :tool_duration_ms 700 :retry_wait_ms 1500 :compaction_duration_ms 50 :max_stream_gap_ms 1400
+        :model_latency_p50_ms 500 :run_index 2}
+       (run-metrics/finish m :outcome "success" :stop :answered :final-text "done" :run-index 2)))
 
 (deftest a-failed-runs-last-request-counts-with-its-category-and-subtype
   (def m (run-metrics/start 0))
   (def r (run-metrics/finish m :outcome "error" :error "https://x returned 401: bad key"))
   (is= {:model_call_count 1 :model_error_count 1 :error_authentication_count 1 :end_reason "error"
-        :error_subtype "authentication_rejected"}
+        :error_subtype "authentication_rejected" :error_category "authentication"}
        (table/to-struct (tabseq [k :in [:model_call_count :model_error_count :error_authentication_count
-                                        :end_reason :error_subtype]]
+                                        :end_reason :error_subtype :error_category]]
                           k (r k)))))
 
 (deftest a-failed-cell-counts-as-a-tool-error
@@ -82,11 +90,11 @@
       "agent session ended" (set ended (e :properties))))
   (defn pick [props ks] (table/to-struct (tabseq [k :in ks] k (props k))))
   (is= @[{"model_call_count" 2 "eval_cell_count" 1 "tool_call_count" 1 "input_tokens" 12 "output_tokens" 8
-          "cache_read_tokens" 30 "total_tokens" 50 "end_reason" "stop"}
+          "cache_read_tokens" 30 "total_tokens" 50 "end_reason" "stop" "run_index" 1}
          {"model_call_count" 1 "eval_cell_count" 0 "tool_call_count" 0 "input_tokens" 1 "output_tokens" 1
-          "cache_read_tokens" 0 "total_tokens" 2 "end_reason" "stop"}]
+          "cache_read_tokens" 0 "total_tokens" 2 "end_reason" "stop" "run_index" 2}]
        (map |(pick $ ["model_call_count" "eval_cell_count" "tool_call_count" "input_tokens" "output_tokens"
-                      "cache_read_tokens" "total_tokens" "end_reason"])
+                      "cache_read_tokens" "total_tokens" "end_reason" "run_index"])
             runs))
   (is= {"prompt_count" 2 "run_count" 2 "successful_run_count" 2 "failed_run_count" 0 "tool_call_count" 1
         "model_call_count" 3 "input_tokens" 13 "output_tokens" 9 "total_tokens" 52 "terminal_outcome" "success"}

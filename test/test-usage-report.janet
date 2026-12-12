@@ -178,6 +178,20 @@
     (usage-report/quota-report dir scope (+ now-ms 60000) :timeout 0.3 :refresh true)
     (is= 3 (length seen))))
 
+(deftest a-scope-with-another-key-or-origin-reads-its-own-card
+  (def dir (fresh-dir "scoped"))
+  (def [server base seen] (quota-server))
+  (def [server2 base2 seen2] (quota-server))
+  (defer (do (:close server) (:close server2))
+    # Synthetic's key from each scope's own environment.
+    (defn report [env] (usage-report/quota-report dir (types/make-scope :cwd dir :env env) now-ms :timeout 2))
+    (report {"PRIME_AGENT_QUOTA_BASE_URL" base "SYNTHETIC_API_KEY" "syn-a"})
+    (report {"PRIME_AGENT_QUOTA_BASE_URL" base "SYNTHETIC_API_KEY" "syn-b"})
+    (report {"PRIME_AGENT_QUOTA_BASE_URL" base2 "SYNTHETIC_API_KEY" "syn-a"})
+    # The same scope again serves from the cache.
+    (report {"PRIME_AGENT_QUOTA_BASE_URL" base "SYNTHETIC_API_KEY" "syn-a"})
+    (is= [2 1] [(length seen) (length seen2)])))
+
 (deftest the-daemons-usage-method-answers-both-halves
   (def dir (fresh-dir "daemon"))
   # Only the providers that answer: the method's own bound is the transport's.
@@ -250,6 +264,23 @@
     (is= "failed" (t :status))
     (is (string/find "Spending limit reached: $3.00 of $1.00 per day (costLimits.perDay)" (string (t :error)))
         (string/format "%j" t))))
+
+(deftest a-sessions-spend-adds-its-subagents-attributed-spend
+  (def dir (fresh-dir "subagents"))
+  (def store (log/open (string dir "/agent.wal")))
+  (defer (log/close store)
+    (def id ((session/create store :cwd dir) :id))
+    (def child {:input 4 :output 2 :cacheRead 0 :cacheWrite 1 :totalTokens 7 :cost {:total 0.25}})
+    (each row [(assistant "a1" 1000 "claude-opus" 10 1 1)
+               {:type "child_usage_attributed" :id "c1" :targetId "a1" :childUsage child
+                :aggregateUsage {:input 14 :output 3 :cost {:total 1.25}}}
+               # The same row appended again counts once.
+               {:type "child_usage_attributed" :id "c1" :targetId "a1" :childUsage child
+                :aggregateUsage {:input 14 :output 3 :cost {:total 1.25}}}]
+      (session/append-line store id (transcript/line row)))
+    (def spend (usage-report/session-spend store id))
+    (is= [1 1 {:inputTokens 4 :outputTokens 2 :cacheReadTokens 0 :cacheWriteTokens 1 :cost 0.25} 1.25]
+         [(spend :requests) (spend :cost) (spend :subagents) (spend :totalCost)])))
 
 (deftest a-cell-reads-its-sessions-spend-and-the-quota-cards
   (def dir (fresh-dir "kernel"))

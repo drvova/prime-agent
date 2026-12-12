@@ -261,6 +261,26 @@
          [:track "tui transcript navigation" {:action "next_prompt"}]]
        (filter |(= :track ($ 0)) (app/take-effects a))))
 
+(deftest a-double-press-selects-the-word-and-a-triple-the-row
+  (def row "  see src/main.rs. then run_all(now)")
+  (is= [[6 17] [24 31] nil [2 36]]
+       [(mouse/word-span row 10) (mouse/word-span row 27) (mouse/word-span row 1) (mouse/line-span row)])
+  (def a (attached))
+  (chat/add (a :chat) @{:kind :notice :text "see src/main.rs. now" :role :text})
+  # Presses on one cell step drag, word, line, then drag again; a late one
+  # starts over. (Each frame is painted first: a copy's notice moves the row.)
+  (def copied @[])
+  (each [dx at] [[0 0] [1 0.1] [0 0.2] [0 0.3] [0 2] [0 2.1]]
+    (def lines (string/split "\n" (frame-text a 40 12)))
+    (def y (find-index |(string/find "src/main" $) lines))
+    (def x (+ 2 (string/find "src/main" (lines y))))
+    (app/key a {:mouse :press :x (+ x dx) :y y :button 0 :at at})
+    (app/key a {:mouse :release :x (+ x dx) :y y :button 0})
+    (array/push copied (get (osc52-of (app/take-effects a)) 0)))
+  (def word (clipboard/osc52 "src/main.rs"))
+  (is= @[nil word (clipboard/osc52 "see src/main.rs. now") nil nil word] copied)
+  (is= @{"word" true "line" true} (a :selection-kinds-reported)))
+
 (deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
   (def a (attached))
   (chat/add (a :chat) @{:kind :notice :text "alpha beta" :role :text})

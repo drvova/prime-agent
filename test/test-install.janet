@@ -8,9 +8,12 @@
 (def installer (string rf/root "/install.sh"))
 
 (defn- install [home channel & args]
+  # A leading struct is extra environment (the pre-flight knobs).
+  (def [extra args] (if (dictionary? (first args)) [(first args) (slice args 1)] [{} args]))
   (rf/run ["sh" installer ;args]
-          {"HOME" home "PRIME_AGENT_DOWNLOAD_BASE_URL" (channel :base) "PRIME_AGENT_ALLOW_HTTP" "1"
-           "PRIME_AGENT_RUST_PREFIX" (string home "/.local") "SHELL" "/bin/bash"}))
+          (merge {"HOME" home "PRIME_AGENT_DOWNLOAD_BASE_URL" (channel :base) "PRIME_AGENT_ALLOW_HTTP" "1"
+                  "PRIME_AGENT_RUST_PREFIX" (string home "/.local") "SHELL" "/bin/bash"}
+                 extra)))
 
 (defn- installed-version [home]
   (string/trim ((rf/run [(string home "/.local/bin/prime-agent") "--version"]) :out)))
@@ -94,6 +97,25 @@
     (is= 1 (r :code))
     (is (string/find "the archive is 1.0.0 but its binary reports 0.9.0" (r :err)))
     (is (nil? (os/stat (string home "/.local/share/prime-agent"))))))
+
+(deftest the-pre-flight-knobs-answer-without-publishing
+  (def home (rf/tmpdir "install-preflight"))
+  (def releases @{"1.0.0" (rf/fake-archive home "1.0.0") "1.1.0" (rf/fake-archive home "1.1.0")
+                  "2.0.0" (rf/fake-archive home "2.0.0" "1.9.0")})
+  (each v ["1.0.0" "1.1.0"]
+    (def c (rf/channel v releases))
+    (defer (:close (c :server)) (assert (zero? ((install home c) :code)))))
+  (def c (rf/channel "1.1.0" releases))
+  (defer (:close (c :server))
+    # The archive check validates and stops; a bad archive still fails it.
+    (def ok (install home c {"PRIME_AGENT_ARCHIVE_CHECK" "1"} "--archive" (releases "1.0.0")))
+    (def bad (install home c {"PRIME_AGENT_ARCHIVE_CHECK" "1"} "--archive" (releases "2.0.0")))
+    (is= [0 1 "1.1.0"] [(ok :code) (bad :code) (installed-version home)])
+    # The rollback check prints the generation a rollback would restore.
+    (def r (install home c {"PRIME_AGENT_ROLLBACK_CHECK" "1"} "--rollback"))
+    (is= [0 (string home "/.local/share/" (first (generations home)) "\n") "1.1.0"]
+         [(r :code) (r :out) (installed-version home)])
+    (is= @[] (filter |(string/has-prefix? ".prime-agent-stage" $) (os/dir (string home "/.local/share"))))))
 
 (deftest a-local-archive-installs-and-an-unowned-payload-directory-is-refused
   (def home (rf/tmpdir "install-archive"))

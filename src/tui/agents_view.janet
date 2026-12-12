@@ -39,7 +39,12 @@
 # {parent}`: its header names the agent's transcript as its parent), and the
 # scope lists the saved sessions started under it.
 # The traffic shown is the selected agent's (every agent's on the root row),
-# newest last.
+# newest last; in a scope the traffic key (`m`, with an empty search) hides
+# or shows it. The expand key (Alt+Right) folds or unfolds the selected
+# agent's sub-agents (its row then says how many are hidden), and the
+# program key (Ctrl+O) shows or hides, above them, the code of the cells
+# that spawned them (the roster row's `spawnCode`; unfolding them first).
+# Each of the three reports one agents-view action.
 #
 # Above the roster, the daemon log's incident notice when there is one
 # (src/tui/incident_notices.janet, app :incident), wrapped:
@@ -53,6 +58,7 @@
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
+(import ./new_session :as new-session)
 (import ./incident_notices :as incident-notices)
 
 (def traffic-rows "The traffic entries the view shows." 6)
@@ -66,6 +72,9 @@
 (kb/define "app.agents.folderScope" ["tab"] "Agents view: this folder's saved sessions or every folder's")
 (kb/define "app.agents.pauseMessages" ["alt+p"] "Agents view: pause or resume agent messages")
 (kb/define "app.agents.new" ["ctrl+n"] "Agents view: start a new session")
+(kb/define "app.agents.expand" ["alt+right"] "Expand or collapse selected agent subagents")
+(kb/define "app.agents.program" ["ctrl+o"] "Show the program that spawned subagents")
+(kb/define "app.agents.traffic" ["m"] "Show or hide the scoped agents view's message traffic pane")
 
 (commands/define "agents" {:usage "/agents" :doc "this session's sub-agents and the saved sessions: open, reply, rename, delete"
                            :to (fn [_ _] {:screen "agents"})})
@@ -157,11 +166,18 @@
                     (array/push out (merge r {:depth (- (r :depth) base)})))
                   out)
                 family))
+  # A folded agent's descendants are hidden (the rows under it deeper than it).
+  (def folded (get self :folded {}))
+  (var hide-below nil)
+  (def shown (seq [r :in scoped
+                   :when (do (when (and hide-below (<= (r :depth) hide-below)) (set hide-below nil)) (nil? hide-below))]
+               (when (folded (r :id)) (set hide-below (r :depth)))
+               r))
   (def q (let [t (string/trim (self :query))] (if (string/has-prefix? "?" t) (string/slice t 1) t)))
   (def hits (get self :hits {}))
   (def held (tabseq [r :in roster] (r :id) true))
   (put held root true)
-  [;(seq [r :in scoped :when (or (hits (r :id)) (matches? q [(r :name) (r :id) (r :task)]))]
+  [;(seq [r :in shown :when (or (hits (r :id)) (matches? q [(r :name) (r :id) (r :task)]))]
       {:kind :family :id (r :id) :title (string (or (r :name) (r :id))) :depth (r :depth) :row r})
    ;(if scope
       # Scoped: the saved sessions started under the scope's agent (their
@@ -189,6 +205,7 @@
     (screens/call app "agent_messages" {} {:screen "agents" :what :paused})
     (load-saved app)
     @{:selected 0 :message nil :query "" :folder :folder :scopes @[] :mode :list :input "" :target nil :saved nil
+      :folded @{} :program @{} :traffic-hidden false
       :render
       (fn agents-render [self app w h]
         (def all (rows self app))
@@ -212,6 +229,10 @@
                         "cancelled" :warning "interrupted" :warning :dim)]
                 [(width/clean (e :title)) (if on :accent-bold :text)]
                 [(string "  " (r :status)) :dim]
+                ;(if (get-in self [:folded (r :id)])
+                   (let [n (count |(= ($ :parent) (r :id)) (or (app :roster) []))]
+                     [[(string "  ▸ " n (if (= n 1) " sub-agent" " sub-agents") " hidden") :dim]])
+                   [])
                 ;(if-let [n (get-in self [:hits (r :id)])] [[(string "  " n (if (= n 1) " match" " matches")) :accent]] [])
                 ;(if (r :task) [[(string "  " (width/clean (r :task))) :text]] [])]
               w)
@@ -229,7 +250,13 @@
                                           (string (string/slice iso 0 10) " " (string/slice iso 11 16))
                                           "")))
                               :dim]])))
-        (eachp [i e] family (array/push out (row-line i e)))
+        (eachp [i e] family
+          (array/push out (row-line i e))
+          # The programs that spawned a shown parent's children, each once.
+          (when (get-in self [:program (e :id)])
+            (each code (distinct (keep |(when (= ($ :parent) (e :id)) ($ :spawnCode)) (or (app :roster) [])))
+              (each l (take 8 (string/split "\n" code))
+                (array/push out (width/truncate-line @[[(string/repeat "  " (+ 2 (e :depth))) nil] ["│ " :muted] [(width/clean l) :dim]] w))))))
         (unless (last (self :scopes))
           (array/push out @[["Saved" :md-bold]
                             [(string "  " (if (= (self :folder) :folder) "this folder" "every folder") " · "
@@ -243,7 +270,7 @@
           (when-let [x (get r :result)] (array/push out (width/truncate-line @[["  → " :success] [(width/clean (string x)) :text]] w)))
           (def traffic (filter |(or (= (r :id) root) (= ($ :from) (r :id)) (= ($ :to) (r :id)))
                                (or (app :traffic) [])))
-          (unless (empty? traffic)
+          (unless (or (empty? traffic) (and (self :traffic-hidden) (last (self :scopes))))
             (array/push out @[["Traffic" :md-bold]])
             (def roster (or (app :roster) []))
             (defn name-of [id] (or (get (find |(= ($ :id) id) roster) :name) id))
@@ -262,7 +289,8 @@
             (if-let [m (self :message)]
               @[[m :warning]]
               (screens/footer app w [["open" "tui.select.confirm"] ["drill in" "app.agents.open"]
-                                     ;(if (empty? (self :scopes)) [] [["back" "app.agents.back"]])
+                                     ;(if (empty? (self :scopes)) [] [["back" "app.agents.back"]
+                                                                      [(if (self :traffic-hidden) "show traffic" "hide traffic") "app.agents.traffic"]])
                                      ["reply" "app.agents.reply"] ["rename" "app.agents.rename"]
                                      ["stop/delete" "app.agents.delete"] ["folders" "app.agents.folderScope"]
                                      [(if (app :messages-paused) "resume messages" "pause messages") "app.agents.pauseMessages"]
@@ -354,22 +382,13 @@
               # Before the list's down key, which Ctrl+N also is.
               (kb/bound? km "app.agents.new" k)
               (do (put self :message "starting a new session…")
-                (screens/count-use app :feature_new_initiated_count)
-                # The id is the client's (a call names this window's session
-                # otherwise); in a scope, the new session is started under
-                # the scope's agent.
-                (screens/call app "session.create" {:id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
-                                                    :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
-                                                    :env (get-in app [:info :env] {})
-                                                    :parent (last (self :scopes))
-                                                    # The account the model picker chose for new sessions.
-                                                    :credential (app :new-session-credential)}
-                              (fn [app ok r]
-                                (screens/count-use app (if ok :feature_new_completed_count :feature_new_failed_count))
-                                (if ok
-                                  (do (screens/switch-to app (r :id))
-                                    (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
-                                  (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r)))))))
+                # In a scope, the new session is started under the scope's agent.
+                (new-session/create app (last (self :scopes))
+                                    (fn [app ok r]
+                                      (if ok
+                                        (do (screens/switch-to app (r :id))
+                                          (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
+                                        (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r)))))))
               (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
               (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
               (kb/bound? km "tui.select.confirm" k)
@@ -385,6 +404,26 @@
               (when-let [s (array/pop (self :scopes))]
                 # The scope left is selected again.
                 (put self :selected (max 0 (find-index |(= ($ :id) s) (rows self app)))))
+              (and (empty? (self :query)) (kb/bound? km "app.agents.expand" k))
+              (if (and (= (get row :kind) :family) (find |(= ($ :parent) (row :id)) (or (app :roster) [])))
+                (let [id (row :id)]
+                  # Folding also hides the program, which shows inside the open list.
+                  (if (get-in self [:folded id])
+                    (put-in self [:folded id] nil)
+                    (do (put-in self [:folded id] true) (put-in self [:program id] nil)))
+                  (screens/count-use app :tui_agents_action_count))
+                (put self :message "select an agent with sub-agents to expand"))
+              (and (empty? (self :query)) (kb/bound? km "app.agents.program" k))
+              (if (and (= (get row :kind) :family)
+                       (find |(and (= ($ :parent) (row :id)) (not (empty? (string/trim (or ($ :spawnCode) ""))))) (or (app :roster) [])))
+                (let [id (row :id)]
+                  (put-in self [:folded id] nil)
+                  (put-in self [:program id] (if (get-in self [:program id]) nil true))
+                  (screens/count-use app :tui_agents_action_count))
+                (put self :message "No program recorded for these subagents"))
+              (and (empty? (self :query)) (last (self :scopes)) (kb/bound? km "app.agents.traffic" k))
+              (do (put self :traffic-hidden (not (self :traffic-hidden)))
+                (unless (self :traffic-hidden) (screens/count-use app :tui_agents_action_count)))
               (kb/bound? km "app.agents.reply" k)
               (when row (put self :target row) (put self :input "") (put self :mode :reply))
               (kb/bound? km "app.agents.rename" k)

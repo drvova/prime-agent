@@ -18,8 +18,9 @@
 
 (defn define
   ```Add or replace command `name`: `spec` is {:usage :doc :to (fn [args
-  rest] action) :render (fn [answer] text) :on-reply (fn [app answer])},
-  :on-reply what a daemon call's answer does to the app besides its text.```
+  rest] action) :render (fn [answer] text) :on-reply (fn [app answer])
+  :raw bool}, :on-reply what a daemon call's answer does to the app besides
+  its text; with :raw, `rest` is the text after the name as typed.```
   [name spec]
   (unless (registry name) (array/push order name))
   (put registry name (merge {:name name} spec)))
@@ -57,7 +58,8 @@
   (when (string/has-prefix? "/" text)
     (def [name & args] (filter |(not= $ "") (string/split " " (string/slice text 1))))
     (if-let [spec (registry name)]
-      (let [action ((spec :to) args (string/join args " "))]
+      # A :raw command reads what follows its name verbatim (spaces and newlines kept).
+      (let [action ((spec :to) args (if (spec :raw) (string/slice text (+ 1 (length name))) (string/join args " ")))]
         (if (action :error) action (table/to-struct (merge action {:name name}))))
       {:error (string "unknown command /" (or name "") "; /help lists them")})))
 

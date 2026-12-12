@@ -188,7 +188,10 @@
              (defn move [d] (put self :selected (max 0 (min (dec n) (+ (self :selected) d)))))
              (cond
                (kb/bound? km "tui.select.cancel" k) :close
-               (kb/bound? km "tui.select.confirm" k)
+               # Left with nothing typed goes back (pa-tui app.modal.back);
+               # Right opens the selected row as Enter does (app.modal.open).
+               (and (empty? (self :query)) (kb/bound? km "app.modal.back" k)) :close
+               (or (kb/bound? km "tui.select.confirm" k) (kb/bound? km "app.modal.open" k))
                (if-let [item (get shown (self :selected))]
                  (do (def r ((self :on-pick) app item)) (if (= r :keep) nil :close))
                  nil)

@@ -176,6 +176,43 @@
     (spit index (string (string/join lines) janet-lines))
     (length lines)))
 
+(def changes-diff-limit "The most bytes of one file's diff `changes` answers; the rest is cut." (* 512 1024))
+
+(defn changes
+  ```What session `session-id` changed in the workspace (pa-tui's session
+  changes panel): since its latest turn began (`scope` "turn") or since its
+  first recorded state ("session"), up to the workspace as it is now. Returns
+  {:scope :files [{:path :added :removed}] :start commit}, :added and
+  :removed nil for a binary file; with `path`, that file's :diff too (at
+  most `changes-diff-limit` bytes, :truncated when cut). Nothing recorded
+  yet: no :start and no files.```
+  [agent-dir scope session-id which &opt path]
+  (def lines (if-let [text (try (slurp (index-path agent-dir scope session-id)) ([_] nil))]
+               (filter |(not= $ "") (string/split "\n" text))
+               []))
+  (def commits (map |(get (string/split " " $ 0 2) 1) lines))
+  (def start (case which
+               "session" (first commits)
+               "turn" (find |(string/has-prefix? "before: " (git agent-dir scope "log" "-1" "--format=%s" $))
+                            (reverse commits))
+               (errorf "changes: unknown scope %v" which)))
+  (if (nil? start)
+    {:scope which :files []}
+    (do
+      # The index takes the workspace as it is now (a record adds it all
+      # anyway); the diff from the start to it is what changed.
+      (git agent-dir scope "add" "-A")
+      (def files (seq [line :in (string/split "\n" (git agent-dir scope "diff" "--cached" "--no-renames" "--numstat" start))
+                       :when (not= line "")
+                       :let [[a r f] (string/split "\t" line 0 3)]]
+                   {:path f :added (scan-number a) :removed (scan-number r)}))
+      (def answer @{:scope which :start start :files (tuple/slice files)})
+      (when path
+        (def d (git agent-dir scope "diff" "--cached" "--no-renames" start "--" path))
+        (put answer :diff (if (> (length d) changes-diff-limit) (string/slice d 0 changes-diff-limit) d))
+        (when (> (length d) changes-diff-limit) (put answer :truncated true)))
+      (table/to-struct answer))))
+
 (defn handle
   "Serve a kernel host call; :unhandled when it is not a checkpoint call."
   [agent-dir scope op payload]

@@ -5,8 +5,11 @@
 #
 # A run's meter folds the engine's events as the session emits them:
 # `:model-request` (one settled request: its usage, cost and latency),
-# `:retry` (a failed request the policy retries), `:text`/`:call` (the
-# first model output), `:result` (an eval cell's end) and `:compaction`.
+# `:retry` (a failed request the policy retries, and the delay it waits),
+# `:text`/`:call` (the first model output; the longest gap between two
+# stream events of the run, across its requests as pa-core's
+# `max_stream_gap_ms`), `:result` (an eval cell's end) and
+# `:compaction` (its start and end time its duration).
 # An eval cell's duration is the time since the previous request or cell
 # ended, since the cells of a reply run one after another right after it.
 #
@@ -23,7 +26,10 @@
     :requests 0 :failed-requests 0 :latency-ms 0 :max-latency-ms 0 :cost 0 :usage-complete true
     :input 0 :output 0 :cache-read 0 :cache-write 0
     :cells 0 :cell-errors 0 :cell-ms 0 :retries 0 :error-categories @{}
-    :compactions 0 :background-started 0 :background-used 0 :background-discarded 0})
+    :compactions 0 :background-started 0 :background-used 0 :background-discarded 0
+    :latencies @[] :retry-wait-ms 0 :last-stream nil :max-gap nil :compaction-started nil :compaction-ms 0})
+
+(def- latency-samples "The most request latencies a run keeps for its median." 10000)
 
 (defn- ms [seconds] (math/round (* 1000 seconds)))
 
@@ -36,24 +42,35 @@
   [m e now]
   (case (e :type)
     :text (do (unless (m :first-event) (put m :first-event now))
-            (unless (m :first-text) (put m :first-text now)))
-    :call (unless (m :first-event) (put m :first-event now))
+            (unless (m :first-text) (put m :first-text now))
+            (when-let [last (m :last-stream)] (put m :max-gap (max (or (m :max-gap) 0) (ms (- now last)))))
+            (put m :last-stream now))
+    :call (do (unless (m :first-event) (put m :first-event now))
+            (when-let [last (m :last-stream)] (put m :max-gap (max (or (m :max-gap) 0) (ms (- now last)))))
+            (put m :last-stream now))
     :model-request
     (let [u (or (e :usage) {}) latency (ms (or (e :seconds) 0))]
       (++ (m :requests))
       (update m :latency-ms + latency)
       (put m :max-latency-ms (max (m :max-latency-ms) latency))
+      (when (< (length (m :latencies)) latency-samples) (array/push (m :latencies) latency))
       (update m :cost + (or (e :cost) 0))
       (unless (e :usage) (put m :usage-complete false))
       (each k [:input :output :cache-read :cache-write] (update m k + (get u k 0)))
       (put m :mark now))
-    :retry (do (++ (m :retries)) (note-failure m ((errors/classify (string (e :error))) :category)))
+    :retry (do (++ (m :retries))
+             (update m :retry-wait-ms + (ms (or (e :delay) 0)))
+             (note-failure m ((errors/classify (string (e :error))) :category)))
     :result (do (++ (m :cells))
               (when (= :error (get-in e [:result :status])) (++ (m :cell-errors)))
               (update m :cell-ms + (ms (- now (m :mark))))
               (put m :mark now))
     :compaction (case (e :phase)
-                  :end (++ (m :compactions))
+                  :start (put m :compaction-started now)
+                  :end (do (++ (m :compactions))
+                         (when-let [t (m :compaction-started)]
+                           (update m :compaction-ms + (ms (- now t)))
+                           (put m :compaction-started nil)))
                   :background-start (++ (m :background-started))
                   :background-used (++ (m :background-used))
                   :background-discarded (++ (m :background-discarded))
@@ -78,8 +95,9 @@
 (defn finish
   ```The `agent run completed` metrics of run meter `m`, ended with `outcome` ("success", "error" or "aborted"), the turn's
   `stop` and final text, or the run's `error` (a failed run's last request
-  failed when its error classifies as a known failure).```
-  [m &named outcome stop final-text error]
+  failed when its error classifies as a known failure); `run-index` is the
+  run's place among its session's runs (1 for the first).```
+  [m &named outcome stop final-text error run-index]
   (def failure (when (and error (= outcome "error")) (errors/classify (string error))))
   (when (and failure (not= "unknown" (failure :subtype)))
     (note-failure m (failure :category)))
@@ -104,15 +122,25 @@
       :background_compaction_started_count (m :background-started)
       :background_compaction_used_count (m :background-used)
       :background_compaction_discarded_count (m :background-discarded)
-      :end_reason (end-reason m outcome stop final-text)})
+      :end_reason (end-reason m outcome stop final-text)
+      :tool_duration_ms (m :cell-ms)
+      :retry_wait_ms (m :retry-wait-ms)
+      :compaction_duration_ms (m :compaction-ms)})
+  (when run-index (put props :run_index run-index))
+  (when-let [gap (m :max-gap)] (put props :max_stream_gap_ms gap))
+  (unless (empty? (m :latencies))
+    (def sorted (sorted (m :latencies)))
+    (put props :model_latency_p50_ms (sorted (div (dec (length sorted)) 2))))
   (eachp [category n] (m :error-categories) (put props (keyword "error_" category "_count") n))
   (when-let [t (m :first-event)] (put props :first_model_event_ms (ms (- t (m :started)))))
-  (when-let [t (m :first-text)] (put props :visible_ttft_ms (ms (- t (m :started)))))
+  (when-let [t (m :first-text)]
+    (put props :visible_ttft_ms (ms (- t (m :started))))
+    (put props :run_to_first_text_ms (ms (- t (m :started)))))
   (when (pos? prompt) (put props :cache_hit_percent (* 100 (/ (m :cache-read) prompt))))
   (when (pos? (m :requests))
     (put props :usage_complete (m :usage-complete))
     (when (and (m :usage-complete) (pos? (m :cost))) (put props :estimated_cost_usd (m :cost))))
-  (when failure (put props :error_subtype (failure :subtype)))
+  (when failure (put props :error_subtype (failure :subtype)) (put props :error_category (failure :category)))
   (table/to-struct props))
 
 (defn totals "A session's run totals, before its first run." []

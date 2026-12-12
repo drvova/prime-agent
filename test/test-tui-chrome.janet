@@ -118,7 +118,7 @@
   (press a "/" "k" "e" "y" "s" "enter")
   (def s (screens/top a))
   (is= "keys" (s :name))
-  (def shown (texts ((s :render) s a 120 60)))
+  (def shown (texts ((s :render) s a 120 90)))
   (is (string/find "taken: Ctrl+E → Open external editor (yours)" (shown 1)) (shown 1))
   (is (find |(and (string/find "(unbound)" $) (string/find "tui.editor.yank" $)) shown))
   (is (find |(and (string/has-prefix? "  Ctrl+E " $) (string/find "app.editor.external" $)) shown) shown))

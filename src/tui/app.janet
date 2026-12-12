@@ -60,6 +60,11 @@
 (import ./clipboard)
 (import ./prompt_stash :as prompt-stash)
 (import ./history_search)
+(import ./new_session)
+(import ./transcript_search)
+(import ./changes_view)
+(import ./image_paste :as image-paste)
+(import ./queue_browse :as queue-browse)
 (import ./autonomous_command)
 (import ./traces_command)
 (import ./update_command)
@@ -175,7 +180,9 @@
                (put app :running true)
                # A prompt carrying an `@` mention (its images ride it: src/tui/mention_images.janet).
                (unless (empty? (mention-images/paths text)) (screens/count-use app :tui_mention_pill_count))
-               (effect app :prompt text ;(if kind [kind] [])))
+               # The pasted images its `[image #N]` markers name ride it.
+               (def images (image-paste/marked app text))
+               (effect app :prompt text ;(cond (not (empty? images)) [kind images] kind [kind] [])))
     (c :error) (chat/notice (app :chat) (c :error) :error)
     (= (c :local) :quit) (effect app :quit "session_request")
     (c :screen) (screens/open app (c :screen) (c :arg))
@@ -191,14 +198,19 @@
   [app &opt kind]
   (def ed (app :editor))
   (def text (editor/submit-text ed))
-  (unless (empty? (string/trim text))
-    (editor/history-add ed (editor/text ed))
-    (editor/clear ed)
-    (put app :complete nil)
-    (if (app :connected)
-      (run-text app text kind)
-      (array/push (app :pending) text))
-    (prompt-stash/restore app)))
+  (cond
+    # A browsed queued message: the text replaces it (empty deletes it).
+    (queue-browse/selected app)
+    (queue-browse/apply-edit app text (if (= kind "follow-up") "followUp" "steering"))
+    (not (empty? (string/trim text)))
+    (do
+      (editor/history-add ed (editor/text ed))
+      (editor/clear ed)
+      (put app :complete nil)
+      (if (app :connected)
+        (run-text app text kind)
+        (array/push (app :pending) text))
+      (prompt-stash/restore app))))
 
 # ------------------------------------------------------------------
 # The daemon side
@@ -217,8 +229,12 @@
   (case (d :type)
     "agent_end" (do (put app :running false) (effect app :call "session.usage" {} :usage))
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
-    "queue_update" (put app :queue (d :queue))
+    "queue_update" (do (put app :queue (d :queue)) (queue-browse/refresh app))
     "todo_update" (put app :todos (d :items))
+    # A settled cell its card titles as bash reports its bash share.
+    "result" (when-let [e (find |(and (= ($ :kind) :call) (= ($ :id) (d :id))) (reverse (get-in app [:chat :entries])))
+                        b (chat/bash-outline (string/trimr (or (e :code) "")))]
+               (effect app :track "tui ipython bash rendered" {:bash_lines (b :lines) :cell_lines (b :cell-lines) :count (b :count)}))
     "bash_start" (put app :bash-running true)
     "bash_end" (put app :bash-running false)
     "question_open"
@@ -433,7 +449,11 @@
       (put app :cell-pixels (k :cell-pixels))
       (put app :image-protocol :sixel)
       (put app :image-renders @{}))
-    (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
+    # A pasted (dragged-in) image file's path attaches the image (src/tui/image_paste.janet).
+    (and (dictionary? k) (k :paste))
+    (if-let [p (image-paste/path-of (k :paste) (get-in app [:info :env "HOME"]))]
+      (effect app :paste-image p)
+      (do (editor/paste (app :editor) (k :paste)) (complete-live app)))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))
     (and (dictionary? k) (has-key? k :focus)) (put app :focused (k :focus))
@@ -455,17 +475,24 @@
       # A directory completes to itself and lists what is inside it next.
       (when (string/has-suffix? "/" (item :value))
         (case (complete :kind) :path (path-complete app) :mention (complete-live app))))
+    # The character after a jump key (Ctrl+] or Ctrl+Alt+]) is where to jump.
+    (and (get-in app [:editor :jump]) (string? k) (= 1 (length (width/graphemes k))))
+    (let [ed (app :editor) dir (ed :jump)]
+      (put ed :jump nil)
+      (editor/jump ed dir k))
     (do
       # The keybinding actions bound to `k`, in the chat (no screen open);
       # the first that applies here takes the key.
       (def ed (app :editor))
+      (put ed :jump nil)
+      (put ed :terminal-rows (get app :rows 24))
       (def page (max 1 (- (get app :rows 24) 8)))
       (var done false)
       (each id (get-in km [:by-key k] [])
         (when (case id
             "tui.input.submit" (do (submit app) true)
             # Alt+Enter queues the draft behind the running turn as a follow-up.
-            "app.message.followUp" (do (submit app (when (app :running) "follow-up")) true)
+            "app.message.followUp" (do (submit app (when (or (app :running) (queue-browse/selected app)) "follow-up")) true)
             "tui.input.tab" (do (path-complete app) true)
             # A selection is copied, not cut, by the copy keys; the cut key
             # takes it out of the editor too.
@@ -475,11 +502,18 @@
             "tui.editor.cutSelection" (if-let [t (editor/cut-selection ed)]
                                         (do (clipboard/copy app t) (count-use app :tui_selection_count) true)
                                         false)
+            # Ctrl+C with text selected copies it; otherwise it is app.clear's.
+            "tui.input.copy" (if (editor/selection ed)
+                               (do (clipboard/copy app (editor/selected-text ed))
+                                 (put ed :anchor nil)
+                                 (count-use app :tui_selection_count)
+                                 true)
+                               false)
+            # app.clear's ladder without its draft clear and exit (pa-tui).
+            "app.interrupt" (do (cond (app :running) (effect app :abort)
+                                      (app :bash-running) (effect app :call "session.abort_bash" {} :silent))
+                              true)
             "app.clear" (do (cond
-                              # Ctrl+C with text selected copies it (pa-tui tui.input.copy).
-                              (editor/selection ed) (do (clipboard/copy app (editor/selected-text ed))
-                                                      (put ed :anchor nil)
-                                                      (count-use app :tui_selection_count))
                               (app :running) (effect app :abort)
                               # A running `!` command stops before the editor clears.
                               (app :bash-running) (effect app :call "session.abort_bash" {} :silent)

@@ -29,6 +29,8 @@
 #   PRIME_AGENT_VERSION             pin a version instead of reading <base>/stable
 #   PRIME_AGENT_RUST_PREFIX         the install prefix (~/.local)
 #   PRIME_AGENT_ALLOW_HTTP          1 = accept a plain-http base (a local channel)
+#   PRIME_AGENT_ROLLBACK_CHECK      1 = with --rollback, print the rollback source and stop
+#   PRIME_AGENT_ARCHIVE_CHECK       1 = with --archive, check the archive and stop
 set -eu
 
 DOWNLOAD_BASE_URL_DEFAULT="https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev"
@@ -70,6 +72,12 @@ Environment:
   PRIME_AGENT_VERSION             pin an exact version
   PRIME_AGENT_RUST_PREFIX         the install prefix (~/.local)
   PRIME_AGENT_ALLOW_HTTP          1 = accept a plain-http download base
+  PRIME_AGENT_ROLLBACK_CHECK      1 = with --rollback, print the resolved rollback
+                                  source and exit without touching the payload
+                                  (an updater's synchronous pre-flight)
+  PRIME_AGENT_ARCHIVE_CHECK       1 = with --archive, validate the archive (its
+                                  name, tar, payload and version) and exit
+                                  without publishing (the same pre-flight)
 USAGE
 }
 
@@ -243,6 +251,12 @@ case "$MODE" in
       done < "$record"
     fi
     [ -n "$rollback_from" ] || die "nothing to roll back: no previous version is kept under ${PREFIX}/share"
+    # THE ROLLBACK PRE-FLIGHT: the resolved source is the whole answer (no
+    # lock, no payload touched), so a caller can ask whether a rollback can run.
+    if [ "${PRIME_AGENT_ROLLBACK_CHECK:-}" = "1" ]; then
+      printf '%s\n' "$rollback_from"
+      exit 0
+    fi
     VERSION="$(sed -n '2s/^version //p' "${rollback_from}/.prime-agent-install")"
     stage="$rollback_from"
     ;;
@@ -257,6 +271,11 @@ if [ "$MODE" != rollback ]; then
   reported="$("${stage}/prime-agent" --version 2>/dev/null || true)"
   [ "$reported" = "$VERSION" ] \
     || die "the archive is ${VERSION} but its binary reports ${reported:-nothing}; it was not installed"
+  # THE ARCHIVE PRE-FLIGHT: every extraction check passed; the stage is
+  # removed on the way out and nothing is published.
+  if [ "$MODE" = archive ] && [ "${PRIME_AGENT_ARCHIVE_CHECK:-}" = "1" ]; then
+    exit 0
+  fi
   printf '%s %s\nversion %s\n' "$MARKER_HEAD" "$CHANNEL" "$VERSION" > "${stage}/.prime-agent-install"
 fi
 

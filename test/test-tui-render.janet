@@ -80,6 +80,19 @@
   (is= :syntax-comment (get-in (highlight/highlight "/* a\nb */ x" "c") [1 0 1]))
   (is= @[[["x y" :md-code-block]]] (highlight/highlight "x y" "brainfuck")))
 
+(deftest a-cell-of-mostly-bash-calls-is-titled-by-its-command-and-reported
+  (def a (app/make {:cwd "/x/proj" :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :messages []})
+  (app/take-effects a)
+  (app/event a {:type "call" :id "c1" :code "(bash \"ls -la\")\n(bash `make\n  test`)\n(+ 1 2)"})
+  (app/event a {:type "result" :id "c1" :status "ok" :value "3"})
+  (app/event a {:type "call" :id "c2" :code "(def x 1)\n(def y 2)\n(def z 3)\n(bash \"ls\")"})
+  (app/event a {:type "result" :id "c2" :status "ok" :value "3"})
+  (def titles (filter |(string/has-prefix? "▸" $) (texts ((chat/view (a :chat) 40 30) :lines))))
+  (is= @["▸ bash  ls -la  +1 more" "▸ eval"] titles)
+  (is= @[[:track "tui ipython bash rendered" {:bash_lines 3 :cell_lines 4 :count 2}]]
+       (filter |(= :track ($ 0)) (app/take-effects a))))
+
 (deftest the-chat-folds-wire-events-and-snapshot-rows
   (def c (chat/make))
   (chat/apply-event c (frames/text "Hel"))

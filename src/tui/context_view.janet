@@ -167,7 +167,7 @@
                (if ok (put self :breakdown r) (put self :error (string r))))
       :key (fn context-key [self app k]
              (cond
-               (kb/bound? (app :keymap) "tui.select.cancel" k) :close
+               (or (kb/bound? (app :keymap) "tui.select.cancel" k) (kb/bound? (app :keymap) "app.modal.back" k)) :close
                (= k "c") (do (screens/call app "session.compact" {} {:command "compact"}) :close)
                (= k "r") (do (put self :breakdown nil) (put self :error nil)
                            (screens/call app "session.context_breakdown" {} {:screen "context"}))

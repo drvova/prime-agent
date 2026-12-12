@@ -2117,6 +2117,64 @@ Review (branch `port/r10-ui-release-review`): `tui mouse selection` was
 sent on every copied drag; it is now sent once per kind in a run, as
 pa-tui's `selection_kinds_reported` (regression in `test-tui-rest`).
 
+Done (branch `port/r11-ui-release`): the screens and keys listed above.
+- The transcript search (`src/tui/transcript_search.janet`): Alt+/ opens a
+  bar over the chat, Down/Up (Ctrl+N/P) step through the matches (`k of N`,
+  every match lit, the current one reversed), a match in a collapsed cell
+  opens it, Enter keeps the place and Esc goes back; `tui transcript
+  search` once per run.
+- The session changes panel (`src/tui/changes_view.janet`, `/diff`,
+  Alt+G): the files this turn or the whole session changed (`t`), each
+  file's diff (Right/Enter, Left back), `a` attaches the diff to the
+  prompt; the daemon's `session.changes {scope path}` reads the workspace
+  checkpoints (`checkpoints/changes`: the turn's "before" commit or the
+  session's first, `git diff --numstat` against the worktree, a diff capped
+  at 512 KiB). pa-tui's panel reads per-cell diffs and carries test and
+  build evidence; this one reads the checkpoints and has none.
+- Image paste (`src/tui/image_paste.janet`): Ctrl+V reads the clipboard's
+  image (wl-paste, else xclip) on a thread, a pasted image file path
+  attaches the file; each is an `[image #N]` marker whose image rides the
+  prompt while the marker stays (20 MB each; past 64 MiB held, the oldest
+  images no marker in the editor or its history names are dropped, as
+  pa-tui's `remember_pasted_image`); `tui image paste`, and
+  `tui_image_paste_count` for an attached one only.
+- The queued messages (`src/tui/queue_browse.janet`): Alt+Up/Down browse
+  them in the strip, Ctrl+Alt+Up/Down reorder, Enter replaces the browsed
+  one (empty deletes it, Alt+Enter re-queues it as a follow-up), through
+  the daemon's `session.mutate_queued_message`; a queue that changed
+  meanwhile keeps the edit in the editor; `tui_queue_edit_count`.
+- The agents view: Alt+Right folds a parent's sub-agents, Ctrl+O shows the
+  code of the cells that spawned them (the ledger rows now record the
+  spawning cell's first 4 KiB as `spawnCode`), `m` hides the scoped
+  view's traffic (shown by default, unlike pa-tui's).
+- `app.modal.back/open` (Left/Right in the pickers and list views),
+  `app.session.new` and `/new [--name n] [-- prompt]` (pa-tui's parse and
+  texts), `/clear`, `app.interrupt` (unbound by default), `tui.input.copy`
+  (Ctrl+C copies a selection, else clears), `app.clipboard.copyLoginUrl`
+  (Alt+C on the OAuth screen), the editor's paragraph (Ctrl+Up/Down,
+  selections with Shift), page (PageUp/PageDown when rebound away from the
+  chat, which keeps them by default) and jump (Ctrl+], Ctrl+Alt+]) motions.
+- The mouse: a double press selects the word (paths and identifiers
+  whole), a triple the row (`tui mouse selection` kinds `word`, `line`).
+- A cell of mostly `bash` calls is titled by its first command (`▸ bash
+  cmd +N more`) and reports `tui ipython bash rendered`.
+- `tui first frames` `prepainted`: each attach records its tray in
+  `<agent dir>/tui-prepaint.json`, and a launch that names no model shows
+  it (dim) in its first frames.
+- The flaky `a-follow-up-waits-in-the-strip-and-stash-and-history-search-recall-drafts`
+  typed on before the /usage page had closed (the editor shows under it):
+  it now waits for the page to go.
+- Tests: `test-tui-more-keys`, `test-tui-transcript-search`,
+  `test-tui-changes`, `test-tui-image-paste`, `test-tui-prepaint`,
+  `test-tui-screens-tmux` (search, queue browse, the changes panel, /new,
+  an empty clipboard), with additions to `test-tui-views`,
+  `test-tui-rest`, `test-tui-render`, `test-picker-commands`,
+  `test-subagents` and `test-tui-chrome-tmux`. pa-tui has no inbound
+  goldens for these screens (its five are all translated).
+Remains: the changes panel's per-cell diffs and test evidence; selection
+inside screens (the transcript search reports `history: complete`, as the
+attach loads every row).
+
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
   send, schedule, mcp, package, config, login flows, export/import, prompt,
@@ -2374,6 +2432,19 @@ pa-tui's `selection_kinds_reported` (regression in `test-tui-rest`).
     events listed under W10. Still open: `usage.session`'s subagent spend,
     the `agent run completed` aggregates above, the quota cache keyed
     without scope, and W1's table-fill observation.
+  - Done (branch `port/r11-ui-release`): `usage.session` adds the
+    sub-agents' attributed spend (`:subagents`, `:totalCost`, from the
+    `child_usage_attributed` rows, each once); the quota cache is keyed by
+    the credential's token and the scope's origin (a scope with another
+    key or origin fetched another's card before); `agent run completed`
+    carries `run_index`, `error_category`, `tool_duration_ms`,
+    `retry_wait_ms`, `compaction_duration_ms`, `max_stream_gap_ms` (across
+    the run's requests, as pa-core's),
+    `model_latency_p50_ms` and `run_to_first_text_ms`. Still open: the
+    per-tool `tool_<name>_*`/`mcp_tool_*` aggregates (the Janet kernel has
+    one tool, `eval`), `first_reasoning_ms`, the loop-guard, stub, idle and
+    native compaction, continuation and cache-prefix-break counts, `agent
+    session ended`'s auth strategy counts, and W1's table-fill observation.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust
@@ -2490,6 +2561,15 @@ Remains:
   opaque build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/
   `ROLLBACK_CHECK` knobs.
 - The telemetry launch guards' 1 s bounds fail under CPU load (closed in port/r10-ui-release).
+- Done (branch `port/r11-ui-release`): `prime-agent update --archive` into
+  a managed root, with `--source <http(s) url>` recorded as the release's
+  `.install-source` (required there; refused on an installer install, as
+  are `--force` with `--rollback`/`--archive`); the opaque build-tag rule
+  (`update-candidate?`: `0.10.0-rust-64f66e3d` never replaces
+  `0.10.0-rust-4a8bcb15`); install.sh's `PRIME_AGENT_ARCHIVE_CHECK` and
+  `PRIME_AGENT_ROLLBACK_CHECK` pre-flights. Still open: the TS daemon
+  handoff in `update`, and install.sh's own npm/TS takeover (the channel
+  keeps serving `install-rust.sh`, which has it).
 
 Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
 were read on a thread was sent after a prompt typed behind it (the session
