@@ -63,8 +63,9 @@
   was, for a revival).```
   [lane id]
   (def kept (log/get-key (lane :store) (string "task/" id)))
-  (if (and kept (index-of (kept :status) settled-statuses))
-    kept
+  (cond
+    (and kept (index-of (kept :status) settled-statuses)) kept
+    (lane :stopped) nil
     (let [ch (ev/chan 1)]
       (unless (get-in lane [:waiters id]) (put (lane :waiters) id @[]))
       (array/push (get-in lane [:waiters id]) ch)
@@ -214,6 +215,7 @@
 (defn start
   "Run the lane's tasks in order on a background fiber. Returns the fiber."
   [lane]
+  (put lane :stopped false)
   (put lane :fiber
        (ev/go (fn []
                 (forever
@@ -267,6 +269,7 @@
   "Abort the running task and end the lane's fiber."
   [lane]
   (abort lane)
+  (put lane :stopped true)
   (when-let [f (lane :fiber)] (when (fiber/can-resume? f) (ev/cancel f "lane stopped")))
   (eachp [_ waiting] (lane :waiters) (each ch waiting (ev/give ch nil)))
   (table/clear (lane :waiters)))
