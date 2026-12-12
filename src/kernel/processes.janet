@@ -47,8 +47,8 @@
   (zero? code))
 
 (defn group-alive?
-  ```Whether any process of the group led by `pid` still runs. On Linux a
-  member that ended but is not yet reaped (a zombie, an orphan its new
+  ```Whether any process of the group led by `pid`, or `pid` itself, still
+  runs. On Linux a member that ended but is not yet reaped (a zombie, an orphan its new
   parent has still to wait for) does not run; elsewhere the group answers
   a signal 0.```
   [pid]
@@ -60,7 +60,9 @@
           (when-let [stat (try (slurp (string "/proc/" entry "/stat")) ([_] nil))]
             # After the command's closing parenthesis: state, ppid, pgrp.
             (def [state _ pgrp] (string/split " " (string/slice stat (+ 2 (last (string/find-all ")" stat))))))
-            (when (and (= (string pid) pgrp) (not= state "Z") (not= state "X")) (set found true)))))
+            # The leader counts before it has made its group (setsid not yet run).
+            (when (and (or (= (string pid) pgrp) (= (string pid) entry)) (not= state "Z") (not= state "X"))
+              (set found true)))))
       found)
     (signal-group pid "0")))
 
