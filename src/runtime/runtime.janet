@@ -181,14 +181,24 @@
       (record-crash rt id why "stuck")
       true)))
 
+(defn- concurrently
+  ```Run `(f x)` for every `x` of `xs` at once and wait for all of them; the
+  first failure is raised once every one ended. A stop's sessions each wait
+  their own stuck-cell grace, so they wait it together, never one after
+  another.```
+  [f xs]
+  (def done (ev/chan (length xs)))
+  (each x xs (ev/go (fn [] (ev/give done (try [true (f x)] ([err fib] [false err fib])))) nil (ev/chan 1)))
+  (def failed (find |(not (first $)) (seq [_ :in xs] (ev/take done))))
+  (when failed (propagate (failed 1) (failed 2))))
+
 (defn stop-session
   "Close a session: abort its turn, end its kernel, release its lease."
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
     # A session's sub-agents end with it.
-    (each cid (seq [[cid ce] :pairs (rt :sessions) :when (= id (ce :parent))] cid)
-      (stop-session rt cid))
+    (concurrently |(stop-session rt $) (seq [[cid ce] :pairs (rt :sessions) :when (= id (ce :parent))] cid))
     # The user's running `!` command is killed first (runtime/user_bash).
     (when-let [b (e :user-bash)] ((b :abort)))
     (side-runs/stop-session rt id)
@@ -703,7 +713,9 @@
                        {:id next-id :session id :kind "prompt" :text continuation-prompt :status "queued"
                         :attempts 0 :at 0 :trust (task :trust) :source "daemon" :continuation true})))))
   (events/stop-all (rt :events))
-  (each id (keys (rt :sessions)) (stop-session rt id))
+  # Every root at once (each stops its own sub-agents).
+  (concurrently |(stop-session rt $)
+                (seq [[id e] :pairs (rt :sessions) :unless (get-in rt [:sessions (e :parent)])] id))
   (when-let [pool (rt :spares)] (spares/close pool))
   (bus/close-all (rt :bus))
   # What the worker holds gets one last, bounded delivery.

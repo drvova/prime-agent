@@ -13,6 +13,7 @@
 (use ./harness)
 (use ./daemon_bed)
 (import ../src/runtime/daemon :as daemon)
+(import ../src/log :as log)
 
 (def crash-cell
   "A cell that kills its kernel thread and waits on a host call the crash fails."
@@ -162,6 +163,31 @@
     (is= ["session_recovered" 1] (last (fault-frames c |(= "session_recovered" (stream-type $)))))
     (is= ["done" "healed"] (let [t (settled call (publish call sid "again"))] [(t :status) (get-in t [:result :text])]))
     ((c :close))))
+
+(deftest a-daemon-stop-waits-the-stuck-cell-grace-once-for-all-its-sessions
+  # Each stopping session waits its own grace for its kernel: together, so
+  # two stuck sessions add one grace to the stop, not two.
+  (def dir (fresh-dir "stuck-shutdown"))
+  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1" "PRIME_AGENT_STUCK_CELL_GRACE_MS" "3000"}))
+  (def c (daemon/connect dir))
+  (def call (c :call))
+  (def fifos
+    (seq [n :in ["one" "two"]]
+      (def work (fresh-dir (string "stuck-shutdown-" n)))
+      (def fifo (string work "/release"))
+      (os/execute ["mkfifo" fifo] :px)
+      (publish call (create call work [{:code (string/format "(test-block %j)" fifo)}]) "block the kernel")
+      (wait-for |(os/stat (string fifo ".blocked")) "the blocked cell")
+      fifo))
+  ((c :close))
+  (def started (os/clock :monotonic))
+  ((d :stop))
+  (def took (- (os/clock :monotonic) started))
+  (each fifo fifos (file/close (file/open fifo :w)))
+  (is (< took 5.5) (string/format "the stop took %.1f s, past one 3 s grace" took))
+  (def store (log/open (string dir "/agent.wal")))
+  (is= @["stuck" "stuck"] (map |($ :kind) (log/read-stream store "crashes")))
+  (log/close store))
 
 (remove-root)
 (report)
