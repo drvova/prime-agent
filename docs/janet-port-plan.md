@@ -754,8 +754,16 @@ Status (branch `port/w5-state`):
 - Not ported, by design: Scheme skills (a Rust harness entry or skill
   source in Scheme runs on Chez; a Janet skill is Janet source, and the
   importer reports a Scheme one as kept, "not Janet").
+- Done (review of `port/r10-runtime`): a sub-agent, whose transcript the
+  runtime keeps, has a store of its own too (`test-subagents`), and a
+  session kept nowhere reads an empty store of its own, only its writes
+  refused, as `harness.rs` `read` and `writable` do (`test-store`).
 - Remains: a `refine` pass edits the cross-session entries; Rust's edits
   the session's own unless `global: #t` (the refinement is W8's).
+- Remains: a sub-agent's own store is exported to and imported from
+  `session-artifacts/<child id>/harness/`; Rust keeps it under its
+  parent's tree (`session-artifacts/<parent>/session-artifacts/<child
+  id>/harness/`, `get_session_artifact_dir` of a child's session dir).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
