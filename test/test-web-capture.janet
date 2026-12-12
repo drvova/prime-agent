@@ -303,7 +303,7 @@
          "sum" ["4"] "desc" ["desc"] "par" ["Head"] "both" ["Head x" "T"] "blank" [] "pad" ["pad"]}
         {"inf" ["Infinity"] "mod" ["-1"] "times" ["6"] "sub" ["ell"] "tr" ["ABc"] "bool" ["false"]
          "rounds" ["2" "-3" "-2"] "half" ["1.5"]}
-        [false "extract bad: \"//a[@\" is neither a CSS selector nor an XPath expression"]]
+        [false "web.crawl extract \"bad\": \"//a[@\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
                               "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
                               "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
@@ -319,7 +319,7 @@
 (deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
   (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
   (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
-        [false "extract k: \"div >\" is neither a CSS selector nor an XPath expression"]]
+        [false "web.crawl extract \"k\": \"div >\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
         (protect (select/extract html {"k" "div >"}))]))
 

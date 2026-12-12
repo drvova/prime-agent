@@ -85,8 +85,8 @@
             ["builtin_shell_handed_over_count" (p :handed-over)]
             ["builtin_shell_unavailable_count" (p :unavailable)]])
    "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])
-   # The web tools' (pa-core's note_web_crawl, note_web_capture and
-   # note_web_automate).
+   # The web tools' (pa-core's note_web_crawl, note_web_capture,
+   # note_web_extract and note_web_automate).
    "web.crawl"
    (fn [p] [["web_crawl_count" 1]
             [(case (p :mode) :render "web_crawl_rendered_count" :smart "web_crawl_smart_count" "web_crawl_plain_count") 1]
@@ -105,6 +105,8 @@
             ["web_screenshot_marked_count" (if (and (not= (p :kind) "pdf") (p :marks)) 1 0)]
             ["web_capture_failed_count" (if (p :ok) 0 1)]
             ["web_capture_session_cookie_count" (if (p :session-cookies) 1 0)]])
+   # `web-read :select`'s (pa-core's note_web_extract).
+   "web.extract" (fn [p] [["web_extract_count" 1] ["web_extract_failed_count" (if (p :ok) 0 1)]])
    "web.automate"
    (fn [p] (if (p :refused)
              [["web_automate_refused_count" 1]]

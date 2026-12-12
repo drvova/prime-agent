@@ -16,6 +16,16 @@
 (def max-names "The most names one extraction takes." 100)
 (def max-values "The most values kept for one name." 1000)
 (def max-value-chars "Characters one value is cut at." 10000)
+(def max-selectors "The most selectors one name lists." 20)
+(def total-chars "Characters all values of one page hold together." 400000)
+(def max-nesting "The deepest element nesting a page may have to be shaped or extracted from." 2000)
+
+(defn check-nesting
+  "Raise when the tree `root` (./web_read's) nests deeper than `max-nesting` elements."
+  [root]
+  (when (> (root :nesting) max-nesting)
+    (errorf "the page nests %d elements deep, past the %d spider's parsers are given; read it without format:, transform: or extraction"
+            (root :nesting) max-nesting)))
 
 (def- grammar
   (peg/compile
@@ -115,34 +125,53 @@
 (defn select
   "The values each complex selector of `selectors` (parsed) finds in `root`, in document order."
   [root selectors]
-  (seq [el :in (matching root selectors max-values) :let [v (value-of el)]]
-    (string/slice v 0 (min (length v) max-value-chars))))
+  (map value-of (matching root selectors max-values)))
+
+(defn parse-spec
+  ```The `spec` ({name selector-or-list-of-them}, `who`'s `key` option) checked
+  and parsed: {name [[:css parsed] or [:xpath tree] ...]}. A spec of the
+  wrong shape or past the bounds, and a selector that is neither CSS nor
+  XPath, raise with pa-core's words.```
+  [spec who key]
+  (unless (dictionary? spec) (errorf "%s %s must map names to CSS selectors or XPath expressions" who key))
+  (unless (<= 1 (length spec) max-names) (errorf "%s %s takes 1 to %d names" who key max-names))
+  (tabseq [[name sel] :pairs spec]
+    name (let [sels (cond (string? sel) [sel] (indexed? sel) sel
+                          (errorf "%s %s %j must be a selector or a list of them" who key (string name)))]
+           (unless (<= 1 (length sels) max-selectors)
+             (errorf "%s %s %j takes 1 to %d selectors" who key (string name) max-selectors))
+           (seq [s :in sels]
+             (unless (string? s) (errorf "%s %s %j takes selector strings" who key (string name)))
+             # CSS first, then XPath, as spider_utils' build_selectors_base.
+             (if-let [css (and (<= (length s) 1000) (parse s))]
+               [:css css]
+               (match (and (<= (length s) 1000) (protect (xpath/parse s)))
+                 [true tree] [:xpath tree]
+                 _ (errorf "%s %s %j: %j is neither a CSS selector nor an XPath expression" who key (string name) s)))))))
 
 (defn extract
-  ```The values `spec` ({name selector-or-list-of-them}) finds in `html`:
-  {name [values]}: its CSS selectors' matches in turn, then its XPath
-  expressions' values, each trimmed and an empty one dropped (pa-core's
-  web_crawl/extract.rs over spider_utils). Raises naming a selector that is
-  neither CSS nor XPath, and a spec past `max-names`.```
-  [html spec]
-  (when (> (length spec) max-names) (errorf "extract takes at most %d names" max-names))
-  (def parsed
-    (tabseq [[name sel] :pairs spec]
-      name (seq [s :in (if (indexed? sel) sel [sel])]
-             (unless (string? s) (errorf "extract %s: a selector is a string" name))
-             # CSS first, then XPath, as spider_utils' build_selectors_base.
-             (if-let [css (parse s)]
-               [:css css]
-               (match (protect (xpath/parse s))
-                 [true tree] [:xpath tree]
-                 _ (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))))))
-  (def root (wr/parse-html html))
+  ```The values `spec` (`parse-spec`'s input) finds in `html`: {name
+  [values]}: its CSS selectors' matches in turn, then its XPath
+  expressions' values, each trimmed, an empty one dropped and one past
+  `max-value-chars` cut with "…" (pa-core's web_crawl/extract.rs over
+  spider_utils). Raises as `parse-spec` does (`who` and `key` name the
+  option, web.crawl's extract by default), for a page nested past
+  `max-nesting`, and when the values pass `total-chars`.```
+  [html spec &opt who key]
+  (def parsed (parse-spec spec (or who "web.crawl") (or key "extract")))
+  (def root (wr/parse-html html (inc max-nesting)))
+  (check-nesting root)
+  (var chars 0)
   (table/to-struct
     (tabseq [[name sels] :pairs parsed]
-      name (tuple/slice
-             (take max-values
-                   (seq [v :in [;(mapcat |(select root ($ 1)) (filter |(= :css ($ 0)) sels))
-                                ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
-                         :let [t (string/trim v)]
-                         :unless (empty? t)]
-                     (string/slice t 0 (min (length t) max-value-chars))))))))
+      name (let [kept (tuple/slice
+                        (take max-values
+                              (seq [v :in [;(mapcat |(select root ($ 1)) (filter |(= :css ($ 0)) sels))
+                                           ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
+                                    :let [t (string/trim v)]
+                                    :unless (empty? t)]
+                                (if (> (length t) max-value-chars) (string (string/slice t 0 max-value-chars) "…") t))))]
+             (+= chars (sum (map length kept)))
+             (when (> chars total-chars)
+               (errorf "the selectors found more than %d chars on the page; narrow them (at %j)" total-chars (string name)))
+             kept))))

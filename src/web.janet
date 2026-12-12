@@ -18,6 +18,7 @@
 (import ./web_crawl :as crawler)
 (import ./web_identity :as identity)
 (import ./web_shape :as shape)
+(import ./web_select :as select)
 
 (def max-page-bytes "The most of one page that is read." (* 4 1024 1024))
 (def default-text-chars "How much of a page's text web-read returns by default." 20000)
@@ -112,17 +113,27 @@
 (defn read-page
   ```Fetch `url` (its #fragment left off), with `headers` and `site` as
   `fetch` takes them, and read it: {:url :status :title :text :links
-  :content-type}; an HTML page's :text is its readable markdown.```
-  [scope url &named headers site]
+  :content-type}; an HTML page's :text is its readable markdown. With
+  `shaping` (./web_shape `parse`'s) an HTML page is shaped instead
+  (:method "html-transformed", and :language when its format is a code
+  view), and any other page carries a note that it was not.```
+  [scope url &named headers site shaping]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-read: only http(s) URLs are read, got %s" url))
   (def r (fetch scope "GET" (first (string/split "#" url)) :headers headers :site site))
   (def ct (get-in r [:headers "content-type"] ""))
   (def body (string (r :body)))
-  (def page (if (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body))))
-              (let [md (wr/html->markdown body |(resolve-url (r :url) $))]
-                (merge (html->page body) {:title (md :title) :text (md :markdown)}))
-              {:title nil :text body :links []}))
+  (def html? (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body)))))
+  (def page (cond
+              (and html? shaping)
+              (let [shaped (shape/shape body |(resolve-url (r :url) $) shaping)]
+                (merge (html->page body) shaped
+                       {:method "html-transformed" :language (shape/language (shaping :format))}))
+              html? (let [md (wr/html->markdown body |(resolve-url (r :url) $))]
+                      (merge (html->page body) {:title (md :title) :text (md :markdown)}))
+              {:title nil :text body :links []
+               :notes (when shaping [(string "format: and transform: shape HTML pages; this "
+                                             (if (= ct "") "page" (first (string/split ";" ct))) " is shown as usual")])}))
   (merge page {:url (r :url) :status (r :status) :content-type ct
                :links (tuple/slice (filter identity (map |(resolve-url (r :url) $) (page :links))))}))
 
@@ -206,6 +217,10 @@
   [query :string &named count [:maybe :integer]]
   (search (ctx :scope) query (max 1 (min 50 (or count 10)))))
 
+(def max-extract-html "The most HTML `web-read :select` takes as given." (* 8 1024 1024))
+# `web-read :select` reads a URL as a one-page crawl: web-crawl, defined below.
+(var- web-crawl-tool nil)
+
 (def-tool web-read
   ```Read a web page as markdown: {:url :status :title :text :outline :links
   :section :truncated :total-chars}. An HTML page reads its main content
@@ -236,16 +251,34 @@
   automations of the site left and keeps the ones it ends with; `:cookies
   false` starts empty and keeps nothing. The reading options are refused
   with `:save`, and the capture options without it. Look at a screenshot
-  with `attach-image`.```
+  with `attach-image`.
+
+  Without `:save`, `:format` shapes an HTML page another way (:method is
+  then "html-transformed"): "markdown" (the default), "commonmark", "text"
+  (the words without markup), "html2text" (laid out as a terminal browser
+  shows it), "html" (the page's HTML) or "xml" (the page as well-formed
+  XML); the last four are a code view, fenced, whose :section is a line
+  range ("L10-L40"). `:transform {...}` runs on the HTML first, as
+  `web-crawl`'s does. A page that is not HTML ignores both with a note.
+
+  `:select {name selector-or-list}` returns {name [values]} instead: what
+  the CSS selectors or XPath expressions find on the page, as `web-crawl
+  :extract` finds it. `url` is then a URL read as a one-page crawl
+  (robots.txt and the user's identity apply; `:render true` or `:mode
+  :render`/`:smart` loads it in the browser; `:timeout` in seconds;
+  `:cookies` as `web-crawl`'s), or HTML text starting with `<`, read as
+  given (at most 8 MiB). At most 100 names of 20 selectors each, 1000
+  values per name each cut at 10000 chars, and 400000 chars in all.```
   {:effect :net}
   [url :string &named max-chars [:maybe :integer] offset [:maybe :integer] section [:maybe :string]
    save [:maybe :string] format :any full-page :any marks :any landscape :any background :any
    viewport [:maybe [:tuple :integer :integer]] wait [:maybe :number] init-script [:maybe :string]
-   timeout [:maybe :number] cookies :any]
+   timeout [:maybe :number] cookies :any transform :any select :any render [:maybe :boolean] mode :any]
   (def kind (when format (string format)))
   # The first option of `pairs` ([given name] ...) that was given, by name.
   (defn first-given [pairs] (some (fn [[given what]] (when given what)) pairs))
-  (def read-option (first-given [[max-chars ":max-chars"] [section ":section"] [offset ":offset"]]))
+  (def read-option (first-given [[max-chars ":max-chars"] [section ":section"] [offset ":offset"]
+                                 [transform ":transform"] [select ":select"] [render ":render"] [mode ":mode"]]))
   (def capture-option (first-given [[full-page ":full-page"] [marks ":marks"] [landscape ":landscape"]
                                     [background ":background"] [init-script ":init-script"]
                                     [viewport ":viewport"] [wait ":wait"] [(not (nil? cookies)) ":cookies"]]))
@@ -264,9 +297,14 @@
         (and timeout (not (pos? timeout))) ":timeout must be a positive number of seconds"
         (not (index-of cookies [nil :session false])) ":cookies is :session or false")
       (cond
-        capture-option (string capture-option " applies with :save only")
-        kind (string ":format \"" kind "\" applies with :save only")
-        timeout ":timeout applies with :save only")))
+        (and capture-option (not (and select (= capture-option ":cookies"))))
+        (string capture-option " applies with :save only")
+        (index-of kind ["png" "pdf"]) (string ":format \"" kind "\" applies with :save only")
+        select (first-given [[kind ":format does not apply with :select"] [transform ":transform does not apply with :select"]
+                             [max-chars ":max-chars does not apply with :select"] [section ":section does not apply with :select"]
+                             [offset ":offset does not apply with :select"]])
+        (or render mode) ":render and :mode apply with :select only"
+        timeout ":timeout applies with :save or :select only")))
   (when refusal (error (string "web-read: " refusal)))
   (if save
     (do
@@ -293,21 +331,77 @@
           ([err f] (note false false) (propagate err f))))
       (note true session-cookies)
       reply)
-    (do
-      (def p (read-page (ctx :scope) url))
-      (def heads (wr/outline (p :text)))
-      (def wanted (or section (get (string/split "#" url) 1)))
-      (def text (if wanted
-                  (or (wr/select-section (p :text) heads wanted)
-                      (errorf "web-read: no section %j in %s; its anchors: %s" wanted (p :url)
-                              (string/join (map |($ :anchor) heads) ", ")))
-                  (p :text)))
-      (def start (min (length text) (max 0 (or offset 0))))
-      (def [shown truncated] (wr/truncate (string/slice text start) (or max-chars default-text-chars)))
-      (table/to-struct
-        (merge p {:text shown :truncated truncated :total-chars (length text) :section wanted
-                  :outline (map |{:level ($ :level) :text ($ :text) :anchor ($ :anchor)} heads)
-                  :links (tuple/slice (take 200 (p :links)))})))))
+    (if select
+      (do
+        # Adoption telemetry: whether it worked, never the page or the selectors.
+        (def fact (or (ctx :fact) (fn [_ _])))
+        (def found
+          (try
+            (if (string/has-prefix? "<" url)
+              (do
+                (when (> (length url) max-extract-html)
+                  (errorf "web.extract takes at most %d bytes of HTML" max-extract-html))
+                (select/extract url select "web.extract" "selectors"))
+              (do
+                (select/parse-spec select "web.extract" "selectors")
+                # A one-page crawl: robots.txt, the identity and the cookies
+                # apply as they do to `web-crawl`, whose call this was asked as.
+                (def crawl (bind-tool web-crawl-tool (merge ctx {:fact nil :policy nil})))
+                (def result (crawl url :max-pages 1 :extract select :render render :mode mode
+                                   :timeout timeout :cookies cookies))
+                (def page (first (result :pages)))
+                (def failed (first (result :failed)))
+                (cond
+                  page (or (page :extract)
+                           (errorf "nothing was extracted from %s: %s" (page :final-url) (string/join (page :notes) "; ")))
+                  failed (errorf "web.extract: %s answered HTTP %d" (failed :url) (failed :status))
+                  (errorf "web.extract read nothing: %s" (string/join (result :notes) "; ")))))
+            ([err f] (fact "web.extract" {:ok false}) (propagate err f))))
+        (fact "web.extract" {:ok true})
+        found)
+      (do
+        (def shaping (shape/parse "web.read" format transform))
+        (def p (read-page (ctx :scope) url :shaping shaping))
+        (def wanted (or section (get (string/split "#" url) 1)))
+        (if-let [language (p :language)]
+          # A code view: its section is a line range, the view fenced.
+          (do
+            (def lines (string/split "\n" (p :text)))
+            (def range (when wanted
+                         (when-let [[a b] (peg/match ~(* (any "#") (set "Ll") (<- :d+) (? (* "-" (? (set "Ll")) (<- :d+))) -1)
+                                                     (string/trim wanted))]
+                           (def a (scan-number a))
+                           (def b (if b (scan-number b) a))
+                           (when (and (>= a 1) (>= b a)) [a b]))))
+            (when (and section (nil? range))
+              (errorf "web-read: %s is a code view; its section takes a line range such as L10-L20" (p :url)))
+            (def [a b] (or range [1 (max 1 (length lines))]))
+            (when (> a (max 1 (length lines)))
+              (errorf "web-read: %s has %d lines; L%d is past the end" (p :url) (length lines) a))
+            (def b (min b (length lines)))
+            (def shown (string/join (slice lines (dec a) b) "\n"))
+            (var fence "```")
+            (while (string/find fence shown) (set fence (string fence "`")))
+            (def body (string (if range (string "Lines " a "-" b " of " (length lines) "\n\n") "")
+                              fence language "\n" shown "\n" fence))
+            (def [cut truncated] (wr/truncate body (or max-chars default-text-chars)))
+            (table/to-struct
+              (merge p {:text cut :truncated truncated :total-chars (length body)
+                        :section (when range (string "L" a "-L" b)) :outline []
+                        :links (tuple/slice (take 200 (p :links)))})))
+          (do
+            (def heads (wr/outline (p :text)))
+            (def text (if wanted
+                        (or (wr/select-section (p :text) heads wanted)
+                            (errorf "web-read: no section %j in %s; its anchors: %s" wanted (p :url)
+                                    (string/join (map |($ :anchor) heads) ", ")))
+                        (p :text)))
+            (def start (min (length text) (max 0 (or offset 0))))
+            (def [shown truncated] (wr/truncate (string/slice text start) (or max-chars default-text-chars)))
+            (table/to-struct
+              (merge p {:text shown :truncated truncated :total-chars (length text) :section wanted
+                        :outline (map |{:level ($ :level) :text ($ :text) :anchor ($ :anchor)} heads)
+                        :links (tuple/slice (take 200 (p :links)))}))))))))
 
 (def-tool web-automate
   ```Hand a browser task to the model the user's `web.crawl.ai` setting
@@ -441,8 +535,7 @@
       (errorf "web-crawl: %s must be %d to %d" name (if (= name ":max-depth") 0 1) most)))
   (when (and timeout (not (pos? timeout))) (error "web-crawl: :timeout must be positive"))
   (def shaping (shape/parse "web.crawl" format transform))
-  (when (and extract (not (dictionary? extract)))
-    (error "web-crawl: :extract is {name selector} (CSS or XPath, or a list of them)"))
+  (when extract (select/parse-spec extract "web.crawl" "extract"))
   (when automate
     (when (not= mode :render)
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
@@ -544,3 +637,5 @@
       ([err f] (note {:pages nil}) (propagate err f))))
   (note outcome)
   result)
+
+(set web-crawl-tool web-crawl)

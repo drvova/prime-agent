@@ -7,20 +7,24 @@
 # selector). The default (markdown, no transform) is ./web_read's own
 # renderer, untouched.
 #
-# A page nested deeper than `max-nesting` elements is refused for shaping
+# A page nested deeper than `web_select/max-nesting` elements is refused for shaping
 # and extraction, as pa-core refuses it for spider's recursive parsers.
 
 (import ./web_read :as wr)
 (import ./web_select :as select)
 (import ./web_html2text :as html2text)
 
-(def max-nesting "The deepest element nesting a page may have to be shaped or extracted from." 2000)
 (def max-selector-chars "The longest selector a transform takes." 1000)
 (def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html2text" "html" "xml"])
 (def- filters
   "The transform's flags and what each keeps out."
   {"readability" :readability "main-content" :main-content "filter-images" :images
    "filter-svg" :svg "clean-html" :clean-html})
+
+(defn language
+  "The language a fenced (code) view of `format` is labelled with; nil for markdown and CommonMark, which read as markdown."
+  [format]
+  (case format "text" "text" "html2text" "text" "html" "html" "xml" "xml" nil))
 
 (defn parse
   ```The shaping `format` (a name, or nil for markdown) and `transform` (a
@@ -53,13 +57,6 @@
   (when (or transformed (and format (not= format "markdown")))
     {:format (or format "markdown")
      :transform (when transformed {:filters (table/to-struct (t :filters)) :root (t :root) :exclude (t :exclude)})}))
-
-(defn check-nesting
-  "Raise when the tree `root` (./web_read's) nests deeper than `max-nesting` elements."
-  [root]
-  (when (> (root :nesting) max-nesting)
-    (errorf "the page nests %d elements deep, past the %d spider's parsers are given; read it without format:, transform: or extraction"
-            (root :nesting) max-nesting)))
 
 # ------------------------------------------------------------------
 # The tree back to HTML
@@ -187,10 +184,10 @@
   ```Shape the HTML page `html` as `shaping` (`parse`'s, non-nil) asks:
   {:title :text}, :title the page's own, :text the page in the format
   (markdown and CommonMark with links resolved by `resolve`). Raises when
-  the page nests deeper than `max-nesting`.```
+  the page nests deeper than `web_select/max-nesting`.```
   [html resolve shaping]
-  (def root (wr/parse-html html (inc max-nesting)))
-  (check-nesting root)
+  (def root (wr/parse-html html (inc select/max-nesting)))
+  (select/check-nesting root)
   (def tree (if-let [t (shaping :transform)] (transformed root t) root))
   (def page-html (if (shaping :transform) (to-html tree) html))
   (def title ((wr/html->markdown html resolve) :title))
