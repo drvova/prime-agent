@@ -91,13 +91,13 @@
   (def scope |(string $0 ":" dir $1))
   (is= {:imported @[(scope "crashes" "/runtime-daemon/session-crashes.jsonl") (scope "cron" "/scheduled-jobs.json")
                     (scope "event-bus" "/event-bus.json")
-                    (scope "harness" "/harness/harness_state.json") (scope "reuse" "/reuse/ledger.json")
+                    (scope "harness" "/harness/harness_state.json")
+                    (scope "harness" "/session-artifacts/s1/harness/harness_state.json") (scope "reuse" "/reuse/ledger.json")
                     (string dir "/session-crashes.jsonl")]
         :kept @[[(scope "event-bus" "/event-bus.json")
                  "not Janet: subscription sub-2: a worker subscription (the Janet bus runs no event workers)"]
                 [(string dir "/harness/harness_state.json") "not Janet: harness/skill/s1"]
-                [(scope "harness" "/session-artifacts/s1/harness/harness_state.json")
-                 "a session's own harness store (the Janet harness is the agent dir's)"]]
+                [(string dir "/session-artifacts/s1/harness/harness_state.json") "not Janet: harness-local/s1/harness/skill/s1"]]
         :skipped @[] :failed @[]}
        (agent-state/import-all st dir :env env :cron-store cron))
   # A job updated later in the database takes the stale copy's place, claim and all.
@@ -107,6 +107,10 @@
   (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800}
         {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800}]
        (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness/"))))
+  # A session's own store is that session's.
+  (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800 :scope "local"}
+        {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800 :scope "local"}]
+       (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/s1/"))))
   (is= "2026-10-01T00:00:00.000Z" ((reuse/record-of st "harness/memory/m1") :createdAt))
   # The database's crash records, then the file's (its torn last line left out).
   (is= @[(merge crash-db {:session "s1" :error "boom" :at 1790812810})
@@ -132,7 +136,7 @@
   (def out (string tmp "/export-out"))
   (def report (files/export-jsonl st out :base dir))
   (is= @[(string out "/scheduled-jobs.json") (string out "/reuse/ledger.json") (string out "/harness/harness_state.json")
-         (string out "/runtime-daemon/session-crashes.jsonl")]
+         (string out "/session-artifacts/s1/harness/harness_state.json") (string out "/runtime-daemon/session-crashes.jsonl")]
        (report :written))
   (is= (json/decode (json/encode {:jobs [(job "job-1" "2026-10-02T00:00:00.000Z" "newer") (job "job-2" "2026-10-02T00:00:00.000Z")]
                                   :dispatches [{:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z"

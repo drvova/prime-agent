@@ -490,7 +490,8 @@
                         :auth-file (string (opts :dir) "/auth.json")
                         :harness-store store :harness-note note-reuse
                         :host-handler (fn [call payload]
-                                        (var r (continual/handle store call payload note-reuse id))
+                                        (var r (continual/handle store call payload note-reuse id
+                                                                 (unless (opts :kept-nowhere) (continual/local-prefix id))))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
@@ -511,13 +512,13 @@
                                              :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
                         :project-card (project-card/render card (string (opts :dir) "/spill/" id))
                         :host (prompt/current-host)
-                        :skills (map |($ :name) (continual/entries store "skill"))
-                        :notes (map |($ :text) (continual/entries store "prompt"))
+                        :skills (map |($ :name) (continual/entries store "skill" (continual/local-prefix id)))
+                        :notes (map |($ :text) (continual/entries store "prompt" (continual/local-prefix id)))
                         :disk-skills (res :skills) :skill-standings skill-standings
                         :context-files (res :context-files)
                         :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
                         :model-extras (extras :extras)
-                        :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
+                        :harness-state |(mapcat |(continual/entries store $ (continual/local-prefix id)) continual/kinds)})))
   (put s :id id)
   # A turn's rows are saved as it goes (its prompt and each model message,
   # at each step's context-usage event), so a daemon that dies under it
@@ -552,7 +553,7 @@
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
          (put s :saved (inc (- (length msgs) cut)))))
-  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
+  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel) (continual/local-prefix id))
                                     # Each Janet-source skill on disk, evaluated in the kernel.
                                     (skill-reload/load-sources s (res :skills))))
   (put s :resource-diagnostics (res :diagnostics))

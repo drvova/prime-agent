@@ -68,12 +68,12 @@
     (log/put-key store (string "harness/memory/" name) {:kind "memory" :name name :text text :at at}))
   # Equal scores: the entry written last goes first.
   (is= @["deploy2" "deploy"]
-       (map |($ :name) (continual/handle store "harness.query" {:query "Deploy?"} note)))
+       (map |($ :name) (continual/handle store "harness.query" {:query "Deploy?" :global true} note)))
   (is= @[[:used @["harness/memory/deploy2" "harness/memory/deploy"]]] noted)
-  (is= @["deploy2"] (map |($ :name) (continual/handle store "harness.query" {:query "deploy" :limit 1} note)))
-  (is= @[] (continual/handle store "harness.query" {:query "nothing matches" :kind "skill"} note))
-  (throws (continual/handle store "harness.query" {:query "deploy" :limit 0}) "limit must be a positive integer")
-  (throws (continual/handle store "harness.query" {:limit 2}) ":limit goes with a query")
+  (is= @["deploy2"] (map |($ :name) (continual/handle store "harness.query" {:query "deploy" :limit 1 :global true} note)))
+  (is= @[] (continual/handle store "harness.query" {:query "nothing matches" :kind "skill" :global true} note))
+  (throws (continual/handle store "harness.query" {:query "deploy" :limit 0 :global true}) "limit must be a positive integer")
+  (throws (continual/handle store "harness.query" {:limit 2 :global true}) ":limit goes with a query")
   (log/close store))
 
 (report)

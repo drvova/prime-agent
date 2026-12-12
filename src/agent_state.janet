@@ -14,10 +14,11 @@
 #                store (src/cron/store.janet); a job the store holds is
 #                replaced only by a copy updated later
 #   harness      the agent dir's own harness store: its memory and prompt
-#                entries become harness/<kind>/<id> entries; its Scheme
-#                skills and subagents do not run in the Janet kernel and
-#                stay in the Rust store, as do a session's own stores (the
-#                Janet harness is the agent dir's)
+#                entries become harness/<kind>/<id> entries, and a
+#                session's own (session-artifacts/<id>/harness/) that
+#                session's (src/continual.janet's harness-local/<id>/); their
+#                Scheme skills and subagents do not run in the Janet kernel
+#                and stay in the Rust store
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
 #                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
@@ -39,6 +40,7 @@
 (import ./agent_db :as agent-db)
 (import ./cron/store :as cron-store)
 (import ./events :as events)
+(import ./continual :as continual)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
 
@@ -46,18 +48,19 @@
 
 (defn- decode-text [x] (when (string? x) (json/decode x)))
 
-(defn- import-harness [store doc]
+(defn- import-harness [store doc prefix extra]
   (def entries (get doc :entries {}))
   (def kept @[])
   (eachp [kind by-id] entries
     (def kind (string kind))
     (eachp [id e] (if (dictionary? by-id) by-id {})
-      (def key (string "harness/" kind "/" id))
+      (def key (string prefix "harness/" kind "/" id))
       (cond
         (not (index-of kind harness-kinds)) (array/push kept key)
         (log/get-key store key) nil
-        (log/put-key store key {:kind kind :name (string id) :text (get e :content "")
-                                :at (math/floor (/ (or (transcript/iso-ms (e :updated_at)) 0) 1000))}))))
+        (log/put-key store key (merge {:kind kind :name (string id) :text (get e :content "")
+                                       :at (math/floor (/ (or (transcript/iso-ms (e :updated_at)) 0) 1000))}
+                                      extra)))))
   (sort kept))
 
 (defn- crash-record
@@ -99,11 +102,18 @@
           (string? r) (do (array/push (report :kept) [name r]) (log/put-key store (marker name) {:kept r}))
           (do (array/push (report :imported) name) (log/put-key store (marker name) {:imported true}))))))
   (defn harness [path doc]
-    (if (= (lease/canonical-session-path path) global-harness)
-      (let [kept (import-harness store doc)]
-        (unless (empty? kept)
-          (array/push (report :kept) [path (string "not Janet: " (string/join kept ", "))])))
-      "a session's own harness store (the Janet harness is the agent dir's)"))
+    # A session's own store: <agent dir>/session-artifacts/<id>/harness/harness_state.json.
+    (def own (peg/match ~(* ,(lease/canonical-session-path (string agent-dir "/session-artifacts")) "/"
+                            (<- (some (if-not "/" 1))) "/harness/harness_state.json" -1)
+                        (lease/canonical-session-path path)))
+    (def kept
+      (cond
+        (= (lease/canonical-session-path path) global-harness) (import-harness store doc "" {})
+        own (import-harness store doc (continual/local-prefix (own 0)) {:scope "local"})))
+    (cond
+      (nil? kept) "not a harness store a Janet session reads"
+      (empty? kept) nil
+      (do (array/push (report :kept) [path (string "not Janet: " (string/join kept ", "))]) nil)))
   (def db (string agent-dir "/agent.db"))
   (def program (agent-db/sqlite3-program (or env {})))
   (def parts (if (and program (os/stat db))
@@ -168,24 +178,29 @@
   under the agent dir, bytes] ...], for the state it has. The scheduled jobs
   (scheduled-jobs.json), the reuse ledger (reuse/ledger.json), the memory
   and prompt harness entries (harness/harness_state.json, the Rust
-  HarnessState) and the crash log (runtime-daemon/session-crashes.jsonl).```
+  HarnessState, and each session's own in
+  session-artifacts/<id>/harness/harness_state.json) and the crash log (runtime-daemon/session-crashes.jsonl).```
   [store]
   (def out @[])
   (when-let [jobs (log/get-key store "cron/jobs")]
     (array/push out ["scheduled-jobs.json" (string (json/encode {:jobs (get jobs :jobs []) :dispatches (get jobs :dispatches [])}) "\n")]))
   (when-let [ledger (log/get-key store reuse/ledger-key)]
     (array/push out ["reuse/ledger.json" (string (json/encode ledger) "\n")]))
-  (def by-kind (tabseq [k :in harness-kinds] k @{}))
-  (each key (log/keys-with-prefix store "harness/")
-    (def e (log/get-key store key))
-    (when-let [m (by-kind (e :kind))]
-      (def at (transcript/iso-time (* 1000 (get e :at 0))))
-      (put m (e :name) {:id (e :name) :kind (e :kind) :title (e :name) :content (e :text) :path ""
-                        :reference {} :arguments {} :metadata {} :source "janet"
-                        :created_at at :updated_at at :version 1})))
-  (unless (all empty? (values by-kind))
-    (array/push out ["harness/harness_state.json"
-                     (string (json/encode {:schema 1 :entries (merge {:skill {} :subagent {}} by-kind) :refinements []}) "\n")]))
+  # The agent dir's harness store, then each session's own.
+  (def sessions (distinct (map |(get (string/split "/" $) 1) (log/keys-with-prefix store "harness-local/"))))
+  (each [prefix file] [["" "harness/harness_state.json"]
+                       ;(map |[(continual/local-prefix $) (string "session-artifacts/" $ "/harness/harness_state.json")]
+                             sessions)]
+    (def by-kind (tabseq [k :in harness-kinds] k @{}))
+    (each key (log/keys-with-prefix store (string prefix "harness/"))
+      (def e (log/get-key store key))
+      (when-let [m (by-kind (e :kind))]
+        (def at (transcript/iso-time (* 1000 (get e :at 0))))
+        (put m (e :name) {:id (e :name) :kind (e :kind) :title (e :name) :content (e :text) :path ""
+                          :reference {} :arguments {} :metadata {} :source "janet"
+                          :created_at at :updated_at at :version 1})))
+    (unless (all empty? (values by-kind))
+      (array/push out [file (string (json/encode {:schema 1 :entries (merge {:skill {} :subagent {}} by-kind) :refinements []}) "\n")])))
   (def crashes (log/read-stream store "crashes"))
   (unless (empty? crashes)
     (array/push out ["runtime-daemon/session-crashes.jsonl"
