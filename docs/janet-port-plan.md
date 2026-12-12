@@ -303,23 +303,46 @@ that closes it. Sizes are the Rust non-test lines it covers.
     `now` clock), and their default wait ends at once when the UI's
     `cancelled?` turns true (`oauth/wait-ms`). Tests: additions to
     `test-oauth-subscriptions`.
-- Remains:
-  - Admission: the `/usage` page's pacing rows (pa-ai `pacing()`, the
-    controller's learned view per key) are not shown.
-  - Bedrock: `credential_process`, container and instance credentials,
-    SSO profiles, HTTP/2; the Converse API without streaming.
-  - Native compaction: the payload lives on the in-memory summary row; a
-    reopened session replays the text summary only. The plain Responses
-    provider (not Codex) has no websocket transport, and the transport's
-    counters are kept in memory (no `/debug` view).
-  - The prime-inference list refreshes at startup and on picker opens, not
-    hourly as the Rust daemon's loop does; the Janet release archive
-    (`scripts/package-janet.sh`) does not stage `models.bundled.json` yet.
-  - A cancel key for the device flows in the TUI (the flows honour the
-    UI's `cancelled?`; the CLI login ends on interrupt).
-  - A replayed assistant message's item id past 64 characters is shortened
-    with a SHA-256 prefix, not pa-ai's `short_hash` (ported as
-    `providers/mistral` `short-hash`); only its determinism is relied on.
+- Done (`port/r10-engine`):
+  - Native compaction: the provider's payload is kept on the compaction
+    row (`:native`: format, provider, api, model, payload, companion), so a
+    reopened session replays the provider's own compaction
+    (`test-native-compaction`).
+  - Bedrock: the profile's `credential_process` from the AWS config file,
+    run through the shell with a 300 s limit, its result cached per profile
+    and command until 300 s before its expiry (an unreadable expiry is used
+    once, uncached); a cancelled resolution stops the process
+    (`test-provider-bedrock`).
+  - The plain OpenAI Responses provider rides the websocket mode (pa-ai
+    plan.rs): the transport plan per setting, session and endpoint; the
+    verified bases (api.openai.com, api.x.ai) and a learned verdict with a
+    7-day TTL kept in `<agent dir>/responses-transport.json`; a probe with
+    a 3 s connect timeout; two mid-stream failures in a row pin the session
+    to SSE; `previous_response_not_found` and
+    `websocket_connection_limit_reached` reset the chain; a connection
+    older than 55 minutes is replaced. The counters are sent at session end
+    as the `agent responses transport` telemetry event (`test-codex-websocket`,
+    `test-runtime`). Codex shares the attempt (`responses/websocket-attempt`).
+  - The daemon refreshes the prime-inference list hourly
+    (`make-runtime :catalog-interval-ms` for tests,
+    `test-prime-inference`); `scripts/package-janet.sh` stages
+    `models.bundled.json` beside `mcp-services.bundled.json` (`test-dist`).
+  - A replayed item id past 64 characters is pa-ai's `short_hash`
+    (`src/std/short_hash.janet`, shared with Mistral; `test-providers`).
+  - `geminiExplicitCache: false` sends every Gemini request uncached
+    (`test-gemini-cache`); the Responses API is asked for
+    `prompt_cache_retention: "24h"` when retention is long, in the turn and
+    the compact request, unless the compat says no (`test-providers`).
+  - Found done elsewhere: the `/usage` pacing rows (`port/r9-ui-release`);
+    the TUI's cancel key for the device flows (Esc sets the cancel flag the
+    flows read, `test-tui-login`).
+- Remains (Rust behaves the same, recorded): Bedrock reads no container,
+  instance or SSO credentials and has no non-streaming Converse in Rust
+  either; Bedrock HTTP/2 is not ported (HTTP/1.1, as Rust under
+  `AWS_BEDROCK_FORCE_HTTP1` or a proxy). The websocket counters have no
+  `/debug` view: Rust's debug stats are read only by its tests. Codex does
+  not count its `auto` choices in Rust either. Not ported: pa-ai's
+  background endpoint discovery (`discovery.rs`).
 - Review (`port/r9-ai-review`): the claimed but untested behaviours got
   tests: a prime-inference sign-in forces the catalog refresh the hour
   would skip (`test-prime-inference`), and Bedrock's credentials come from
@@ -338,9 +361,10 @@ that closes it. Sizes are the Rust non-test lines it covers.
   until its TTL), with a regression test in `test-gemini-cache`. Checked
   against the Rust and found faithful: prime-inference's reasoning
   controls and template build, Bedrock's endpoint and region resolution
-  and stop reasons, the compact endpoint's body and reply reading. Not
-  ported, minor: google_cache's `explicit_cache: false` request option,
-  and the compact request's `prompt_cache_retention`.
+  and stop reasons, the compact endpoint's body and reply reading. Both
+  minor gaps named here (google_cache's `explicit_cache: false` and the
+  compact request's `prompt_cache_retention`) are closed in
+  `port/r10-engine`.
   `test-runtime-daemon-goldens` (3 of 5, ~4.2k for ~4.1k) failed in this
   pass's full run and fails the same way on the base
   (claude/prime-agent-janet-port-ozr9zh) extracted to /tmp/r9b, so the
@@ -439,8 +463,15 @@ that closes it. Sizes are the Rust non-test lines it covers.
   Rust store's format). Tests: `test/test-engine-cache-warming.janet`,
   `test/test-preview-noise.janet`, additions to
   `test-engine-better` and `test-spill-preview`.
-- Remains: the Rust wire's `message_start`/`message_update` coalescing
-  shape (the Janet wire keeps its own event names). Not taken in
+- Done (`port/r10-engine`): a session's streamed text is coalesced and
+  paced on its stream as pa-core's `wire_events` does: the leading edge at
+  once, the trailing edge after the interval, any other frame flushing the
+  parked text first (`engine/wire` `make-coalescer`,
+  `runtime/session_stream`), and the FlushPacer's interval between 16 and
+  100 ms from the stream's backlog (`test-engine-wire`, the interval
+  sequence matched against Rust's).
+- Remains: the Rust wire's `message_start`/`message_update` event shape
+  (the Janet wire keeps its own event names; the coalescing above is done). Not taken in
   `port/r9-ai`: it needs the engine to stream the assistant message's
   snapshot with each delta and moves every client of the wire (the TUI,
   RPC, ACP and their goldens) at once, so it belongs in one change with
@@ -834,12 +865,14 @@ Status (branch `port/w6-mcp`):
   per service (`mcp-connections.json`), and multi-account services
   (`acme-2`). Both need the catalog's services to be dispatchable
   connections first; a Janet session dispatches only its declared servers.
-  Found in
-  review: the refresh fetches at every daemon start whatever the kept
-  snapshot's age (an ETag makes it cheap; Rust's cache skips a fresh one)
-  and reads only the primary cache path, not the historical locations;
-  a server still starting when its session closes is stopped only by its
-  startup timeout.
+  Found in review, closed in `port/r10-engine`: the snapshot is read from
+  the primary path, then the historical locations beside the agent files
+  and under `catalog/` (`historical-locations-read-after-the-primary`); a
+  server still starting when its session closes is stopped at once
+  (`a-server-still-starting-stops-when-its-session-closes`). The fetch at
+  every daemon start is Rust's too: its startup refresh is forced
+  (`fetch_lane.rs` `startup_plugins_refresh`), and only the hourly loop is
+  gated by the hour.
 
 ### W7 — Settings, skills, packages, resources (settings 5k, skills 2k, packages 5k, resources 1k, prompts 2k)
 - The full settings schema and switches, model-prompts TOML rule map, skill
@@ -934,15 +967,18 @@ Status (branch `port/w6-mcp`):
     `bash` commands (a `bash.command` host notice, `project-card/learn`,
     saved off the cell's path); the TUI completes `/skill:` commands only
     while `enableSkillCommands` is on.
-  - The settings switches are rules only: W9 wires them to the daemon's
-    `session.*` switch commands.
+  - The settings switches are wired to the daemon's `session.*` switch
+    commands in W9 (`src/runtime/switch_commands.janet`).
   - Review (`port/w7-settings3-review`): a manager opened without a cwd no
     longer reads or writes `/.prime/agent/settings.json`; package removal
     fails on a failed delete and prunes the empty parents up to the install
-    root. Left: several new modules (`src/std/toml.janet`,
-    `src/std/yaml.janet`, `src/packages.janet`, `src/skills.janet`) still
-    hold single-use private helpers; the session keeps
-    `:resource-diagnostics` that nothing reads.
+    root. Closed in `port/r10-engine`: the single-use helpers of
+    those modules are folded into their callers, and the unread
+    `:resource-diagnostics` is gone (Rust's engine keeps its copy unread
+    too; a reload reads fresh diagnostics). Kept on purpose: the TOML
+    reader's value productions (strings, arrays, inline tables, scalars)
+    and YAML's block scalar, each one production of the grammar dispatched
+    from one place.
 
 ### W8 — Scheduling and autonomy (cron 4k, autonomous 2k, refinement 3k, reuse 1k, agent_traces 2k)
 - Scheduled jobs and heartbeats with the store's claim and catch-up rule,
@@ -1041,7 +1077,7 @@ Status (branch `port/w6-mcp`):
   - The subagent keep-alive valve: the Rust release defines its text and
     setting but no code delivers it; the Janet port has the same.
 - Remains:
-  - Autonomous: the `--autonomous-*` CLI flags beyond launch (W11). Done
+  - Autonomous: the `--autonomous-*` CLI flags are done in W11. Done
     (`port/r9-extensions`), the RLM-work hold:
     - A goal or autonomous continuation is held while a sub-agent of the
       session runs (`autonomous/hold-for-rlm-work`, the goal's
@@ -1053,11 +1089,16 @@ Status (branch `port/w6-mcp`):
     - Review (`port/r9-extensions-review`): a print run (`-p`) waits for the
       owed continuation and its follow-up tasks (it exited after the held
       turn, reporting success); an autonomous take stays owed while its
-      gates run, so a second settle takes nothing. Not ported: the goal's
-      backoff window before an owed continuation (the in-turn continuation
-      waits it out; the owed one is submitted at once).
-  - Refinement: the local/global stores and `subagent` entries. The Janet
-    harness is one store, with kinds prompt, memory, skill and refinement.
+      gates run, so a second settle takes nothing. Done (`port/r10-engine`):
+      an owed goal continuation waits out the no-progress backoff window
+      before it is submitted, and goes only to a goal still active then
+      (`an-owed-goal-continuation-waits-out-its-backoff-window`).
+  - Refinement, still open: the local/global stores (pa-core refinement
+    `HarnessScope`, the merged state with local ids prefixed) and
+    `subagent` entries (the digest's spawn hint). The Janet harness is one
+    store, with kinds prompt, memory, skill and refinement; porting the
+    scopes moves every harness reader and the digest at once (refinement/
+    is 3k lines of Rust), so it is left for its own change.
     Done (`port/r9-extensions`):
     - A pass and the auto-refine review run off the turn's path
       (`src/engine/refine_flight.janet`). They commit at the next idle
@@ -1090,7 +1131,9 @@ Status (branch `port/w6-mcp`):
   - Subagent heartbeats: a child's `event-define :kind "heartbeat"` is
     answered through its parent's host calls and binds to the parent (the
     Janet children are family sessions, not runtime sessions a fire can
-    prompt); the CLI `schedule` commands (W11). Done (branch
+    prompt). Still open: a child's own heartbeat needs children that are
+    runtime sessions a fire can prompt. The CLI `schedule` commands are
+    done in W11. Done (branch
     `port/r8-runtime`): the stopped-on-purpose no-wake rule
     (`schedules/stop-on-purpose`, `session.stop` cancels the session's
     jobs and heartbeats; a daemon's own stop keeps them).
