@@ -56,6 +56,12 @@
     (rf/run ["sh" "-c" "cd \"$0\" && exec \"$@\"" work (string x "/prime-agent") ;args]
             {"HOME" work "PRIME_AGENT_DIR" (string work "/agent") "PATH" "/usr/bin:/bin"}))
   (is= {:code 0 :out (string version "\n") :err ""} (in-work "--version"))
+  # The release binary sends to the product's analytics endpoint (Rust's
+  # release profile; the harness keeps it offline); a checkout's run sends nowhere.
+  (is= {:code 0 :err "" :out (string "Telemetry is off (forced off by PI_OFFLINE).\n"
+                                     "Endpoint: https://api.primeintellect.ai/api/v1/agent-analytics/events\n"
+                                     "Installation id: not created yet\n")}
+       (in-work "telemetry" "status"))
   (is= {:code 0 :out "kernel: built in, nothing to prepare\n" :err ""} (in-work "--prime-agent-bootstrap"))
   # A turn: the kernel's threads load the payload's sources and its slice shim.
   (is= {:code 0 :out "answer 42\n" :err ""} (in-work "-p" "--model" "faux" "--script" script "what?"))

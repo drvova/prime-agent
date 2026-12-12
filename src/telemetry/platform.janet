@@ -14,9 +14,20 @@
 
 (def schema-revision "The schema's revision within its version." 3)
 
+(def release-build
+  ```Whether this process is the release binary: csrc/standalone.c binds
+  :prime-agent-standalone in the root environment every module loads under
+  (Rust's release profile); the sources run by `janet` from a checkout are a
+  development build (Rust's debug build).```
+  (truthy? (dyn :prime-agent-standalone)))
+
 (def build-channel
-  "The build channel: the port reports itself as a development build."
-  "development")
+  ```The build channel (pa-telemetry `build_channel`): a development build is
+  `development`; a release whose version carries a `beta` prerelease is
+  `prerelease`; every other release `release`.```
+  (cond (not release-build) "development"
+        (and (string/find "-" version) (string/find "beta" version)) "prerelease"
+        "release"))
 
 (defn- read-prefix [path n]
   (def f (try (file/open path :rb) ([_] nil)))

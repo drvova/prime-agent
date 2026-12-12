@@ -7,6 +7,7 @@
 
 (import ../settings :as settings)
 (import ./install_id :as install-id)
+(import ./platform :as platform)
 
 (def switch-vars "The environment variables that decide the switch, in precedence order."
   ["PI_OFFLINE" "DO_NOT_TRACK" "PRIME_AGENT_TELEMETRY"])
@@ -61,12 +62,13 @@
 
 (defn endpoint
   ```Where analytics batches go for launch environment `env`: the
-  PRIME_AGENT_TELEMETRY_ENDPOINT override, else nowhere. The port is a
-  development build, and a development build sends nowhere (as the Rust
-  debug build); the cutover (W13) makes `analytics-endpoint` the default.```
+  PRIME_AGENT_TELEMETRY_ENDPOINT override, else `analytics-endpoint` from
+  the release binary, else nowhere: a development build sends nowhere, as
+  the Rust debug build (pa-core `telemetry/status`).```
   [env]
   (def e (string/trim (get env "PRIME_AGENT_TELEMETRY_ENDPOINT" "")))
-  (unless (empty? e) e))
+  (cond (not (empty? e)) e
+        platform/release-build analytics-endpoint))
 
 (defn status-text
   "The `telemetry status` report: on or off and why, where batches go, and the installation id."

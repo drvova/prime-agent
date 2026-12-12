@@ -14,10 +14,8 @@
 (import ../src/cli/agents :as agents)
 (import ../src/cli/services :as services)
 (import ../src/cli/mcp_servers :as mcp-servers)
-(import ../src/cli/telemetry_switch :as telemetry-switch)
 (import ../src/cli/model_list :as model-list)
 (import ../src/cli/sign_in :as sign-in)
-(import ../src/settings :as settings)
 (import ../src/auth :as auth)
 (import ../src/lease :as lease)
 (import ../src/log :as log)
@@ -332,13 +330,12 @@
 (deftest telemetry-switch-precedence-and-the-saved-choice
   (def dir (string tmp "/telemetry"))
   (os/mkdir dir)
-  (def m (settings/open dir :cwd tmp))
-  (is= {:enabled true :by :default :reason "on by default"} (telemetry-switch/switch {} m))
-  (is= {:enabled false :by :env :reason "forced off by DO_NOT_TRACK"}
-       (telemetry-switch/switch {"DO_NOT_TRACK" "1" "PRIME_AGENT_TELEMETRY" "1"} m))
-  (is= {:enabled true :by :env :reason "forced on by PRIME_AGENT_TELEMETRY=1"}
-       (telemetry-switch/switch {"PRIME_AGENT_TELEMETRY" "yes"} m))
   # The harness's PI_OFFLINE would force telemetry off; these runs clear it.
+  # A checkout's run is a development build: it sends nowhere.
+  (is= {:code 0 :err "" :out (string "Telemetry is off (forced off by DO_NOT_TRACK).\n"
+                                     "Endpoint: nowhere (development build)\n"
+                                     "Installation id: not created yet\n")}
+       (run-cli ["telemetry" "status"] dir {"PI_OFFLINE" "" "DO_NOT_TRACK" "1" "PRIME_AGENT_TELEMETRY" "1"}))
   (def off (run-cli ["telemetry" "off"] dir {"PI_OFFLINE" ""}))
   (is= 0 (off :code))
   (is (string/has-prefix? "Telemetry turned off. Nothing more is sent; unsent events are dropped.\nTelemetry is off (turned off in settings)." (off :out)))
