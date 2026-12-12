@@ -114,6 +114,8 @@
             # cell ran, a file it read or wrote): sent, never waited on.
             :notice (fn [name payload] (ev/give out-ch {:op :notice :notice name :payload payload}))
             :policy (fn [call] ((gates (if (= (current-trust K) :untrusted) :untrusted :owner)) call))})
+  # The scheduler's own facts (the step budget's) go the same way.
+  (put K :fact (ctx :fact))
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
   (def bind (S dsl "bind-tool"))
@@ -127,7 +129,7 @@
     (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
   # The session-bound eval and the API's own help.
   (put env 'api-help
-       @{:value (fn api-help [& args] (api-help-call all-tools args))
+       @{:value (fn api-help [& args] (api-help-call all-tools args (ctx :fact)))
          :doc "(api-help [topic] :search query :limit n)"})
   # A tool module may define what the kernel holds from its start (an MCP
   # server's namespace): its `kernel-init` runs once with the call context.

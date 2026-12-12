@@ -135,8 +135,10 @@ Commands run on a bash-compatible shell built into Prime Agent. Bash's language 
 
 (defn call
   ```api-help as a cell calls it with `args`: [], [topic], or [:search query]
-  with an optional :limit (default 5), on the session's `tools`.```
-  [tools args]
+  with an optional :limit (default 5), on the session's `tools`. `fact`
+  (fn [name props]) hears each read (a count: never a topic or a query).```
+  [tools args &opt fact]
+  (def fact (or fact (fn [_ _])))
   (def [topic options] (if (or (empty? args) (keyword? (first args))) [nil args] [(first args) (slice args 1)]))
   (when (odd? (length options)) (error "api-help: an option needs a value"))
   (def o (struct ;options))
@@ -147,7 +149,10 @@ Commands run on a bash-compatible shell built into Prime Agent. Bash's language 
     (let [limit (get o :limit 5)]
       (unless (string? query) (error "api-help: :search must be a string"))
       (unless (and (int? limit) (pos? limit)) (error "api-help: :limit must be at least 1"))
-      (or (search tools query limit)
+      (def found (search tools query limit))
+      (fact "api_help.fact" {:kind (if found :found :missed)})
+      (or found
           (string "api-help: nothing in the reference matches " (string/format "%j" query) ".\n"
                   (overview tools))))
-    (reference tools topic)))
+    (do (fact "api_help.fact" {:kind :help})
+      (reference tools topic))))
