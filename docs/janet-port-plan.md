@@ -846,10 +846,15 @@ Status (branch `port/w5-state`):
   refused, as `harness.rs` `read` and `writable` do (`test-store`).
 - Remains: a `refine` pass edits the cross-session entries; Rust's edits
   the session's own unless `global: #t` (the refinement is W8's).
-- Remains: a sub-agent's own store is exported to and imported from
-  `session-artifacts/<child id>/harness/`; Rust keeps it under its
-  parent's tree (`session-artifacts/<parent>/session-artifacts/<child
-  id>/harness/`, `get_session_artifact_dir` of a child's session dir).
+- Remains (closed on `port/r11-runtime`, below): a sub-agent's own store
+  was exported to and imported from `session-artifacts/<child id>/harness/`.
+- Done (branch `port/r11-runtime`): a session's own harness store is
+  exported to and imported from `harness/harness_state.json` in its
+  artifact dir, `agent_state/session-artifact-dir` (pa-core's
+  `get_session_artifact_dir`: `session-artifacts/<id>` beside its
+  transcript's directory), so a sub-agent's is under its parent's tree,
+  `session-artifacts/<parent>/session-artifacts/<child>/harness/`
+  (`test-agent-state`).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1424,6 +1429,17 @@ Done (branch `port/r10-runtime`):
   (`test-subagents`).
 - A child's run waits on its task (`lanes/await-task`), not polling; a
   wait on a stopped lane's task ends at once (`test-runtime`).
+
+Done (branch `port/r11-runtime`):
+- `a-daemon-stop-waits-the-stuck-cell-grace-once-for-all-its-sessions`
+  (`test-runtime-daemon-reliability`) reads the order of what the stop
+  does on the daemon's bus (each lane parks as its stop interrupts its
+  kernel; each stuck crash is recorded when its grace ends: both parks
+  before either crash), not a wall-clock bound; red when the stop goes
+  one session after another.
+- The Rust daemon's unfinished tasks are revived by the Janet daemon
+  (`runtime/revive`'s `only`, after the boot import; see the cutover
+  verifier below).
 
 Done (branch `port/r8-runtime`):
 - Stuck cells: an abort sends the kernel its interrupt without waiting
@@ -2397,16 +2413,57 @@ by the Janet build.
   partial message's `stopReason`, how a call's arguments split into deltas,
   usage numbers (Janet's carry billing), ids (UUIDv7 vs `session_<hex>`) and
   a transcript row's key order.
-- Remains: the Janet daemon keeps but does not revive the Rust daemon's
-  unfinished tasks (the `runtime-daemon` roster and `tasks` table); the RPC
-  and ACP modes do not run the import; an imported session whose Rust model
-  the Janet catalog lacks falls back to the default model; Rust checkpoints
-  (the shadow git repositories) are left in place, not carried; the fixture
-  covers one Rust release's `agent.db` (migration 4); a print run on an
-  agent dir that keeps a Rust `agent.db` re-reads its names and partitions
-  through sqlite3 on every run (about 20-35 ms on the fixture, measured in
-  review) though everything is marked imported, where a marker of the
-  database's size and time would let it skip the spawns.
+- Remains (all but the last closed on `port/r11-runtime`, below): the
+  Janet daemon kept but did not revive the Rust daemon's unfinished tasks;
+  the RPC and ACP modes did not run the import; an imported session whose
+  Rust model the Janet catalog lacks fell back to the default model; Rust
+  checkpoints were left in place, not carried; a print run re-read
+  `agent.db`'s names and partitions through sqlite3 on every run; the
+  fixture covers one Rust release's `agent.db` (migration 4).
+- Done (branch `port/r11-runtime`), each with its test in
+  `test-rust-agent-dir` unless named:
+  - The boot imports are one module, `src/boot_import.janet` (transcripts,
+    state, the daemon-log report), run by the daemon on its fiber and by
+    the print, json, rpc and acp runs before their first session opens
+    (unless a daemon holds the store). Once a run read the whole database
+    without a failure, the store keeps `agent.db`'s stamp (its and its
+    WAL's size and modification time; an empty WAL, which sqlite3's own
+    read-only open leaves, counts as none), and a run that finds the same
+    stamp asks sqlite3 nothing (`a-print-run-leaves-an-unchanged-agent-db-unread`,
+    counting the sqlite3 runs); the state import then reads which files a
+    partition replaced from its markers.
+  - The Rust daemon's held sessions (`runtime-daemon`'s `sessions`) are
+    imported: each one's unfinished tasks (agent.db's `tasks`, queued or
+    running) become the Janet lanes' records under their own ids (a
+    running one's `updated` as `:pickedUpMs`, its priority as the task's
+    kind; an empty-prompt notice turn is reported as kept), the programs
+    the dead daemon's commands left running are reaped from its journal
+    (`runtime-daemon/<id>.orphans.jsonl`, that daemon's records only:
+    `orphans/reap`'s owner), and the daemon revives those sessions after
+    the import as its own were at boot (`runtime/revive`'s `only`): the
+    death a `daemon_restart` crash, the running turn judged by its
+    transcript. A session whose lease a live daemon holds is left for the
+    next boot.
+  - An imported session keeps the model its transcript names
+    (`<provider>/<id>`): one the catalog lacks is built on its provider's
+    template (`resolver/fallback-model`, as Rust's
+    `build_fallback_model`), so a Rust faux transcript's `faux-1` runs on
+    the faux provider (`test-session-files` too).
+  - A Rust build's checkpoints come in with the state: a Rust shadow
+    store's session record log (`checkpoints/<digest>/sessions/<id>.jsonl`,
+    `before:`/`at:` keys) becomes the session's Janet index, whose shadow
+    repository reads the Rust git dir's objects as alternates (the Rust
+    store only read), so a rewind onto a turn the Rust build ran puts its
+    files back (`test-worktree`, a store made by git as checkpoints.rs
+    makes it: the fixture holds none).
+  - Not done: a Rust session the import revives while a scheduled job's
+    wake already opened it does not answer the calls its interrupted turn
+    left without a result (the open that does it already happened), and
+    the revived turn's notice does not count the Rust daemon's reaped
+    programs.
+- Remains: the fixture covers one Rust release's `agent.db` (migration 4)
+  and holds no Rust checkpoints nor a dead daemon's unfinished tasks (the
+  tests add the tasks to its database and build a Rust-layout store).
 - Review (branch `port/r10-cutover-review`): a subagent's header depth
   (`rlmDepth` 1) now has its own check in test-subagents.
 
