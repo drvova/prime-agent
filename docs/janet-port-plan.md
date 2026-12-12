@@ -623,7 +623,17 @@ Status (branch `port/w4-tools4`):
   only. `web-read` takes no `select:` (CSS or XPath) of its own. The
   rotating user agent picks from a short fixed list; stealth and
   fingerprint settings are not applied. `grep -r` walks a directory in
-  name order (GNU grep: the directory's order). Fixed in review (`port/r9-shell-web-review`): a
+  name order (GNU grep: the directory's order). XPath in `:extract` does
+  not read the following, preceding and namespace axes, `comment()` and
+  `processing-instruction()`, or `id`, `lang` and `namespace-uri`.
+  Fixed in review (`port/r10-shell-web-review`): an extraction kept an
+  empty value and an untrimmed XPath one, and gave a list's values in its
+  order (pa-core trims, drops empties and puts a name's CSS matches before
+  its XPath values); a selector shaped like XPath was read as XPath first
+  and `1 div 0` as CSS (spider tries CSS first, and a tag never starts
+  with a digit); XPath refused `*`, `div`, `mod`, `substring`,
+  `translate`, `boolean`, `floor`, `ceiling` and `round`; the SOCKS5
+  proxy's user and password had no test. Fixed in review (`port/r9-shell-web-review`): a
   plain or smart crawl took a page the site answered with an error, or one
   neither HTML nor text, for an HTML page and ended with an error; they are
   in `:failed` and `:notes` now. The marks overlay (decode, draw, encode:
