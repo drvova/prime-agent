@@ -5,7 +5,8 @@
 # One goal at a time; its status is idle, active, paused, budget_limited,
 # complete or error. A turn that answers while the goal is active is
 # continued behind a `[goal: continuation]` message; three answers in a row
-# without any output end the goal as an error. Tokens and cost are charged
+# without any output end the goal as an error, and each one delays the
+# continuation by a doubling backoff window a user's turn cancels. Tokens and cost are charged
 # to an active goal; past its token budget or cost cap it becomes
 # budget_limited and the model is told once to wrap up. `(goal :complete
 # true)` completes it, after its verifiers pass: :check (a shell command that
@@ -164,12 +165,14 @@
       (put g :status "budget_limited")
       (budget-limit-prompt g))))
 
-(defn continuation
-  ```The continuation message for a reply that answered while the goal is
-  active, or nil. A reply without any output counts toward the no-progress
-  cap, which ends the goal as an error, and arms the backoff window
-  (:backoff-until, on the monotonic clock) the continuation waits out: 10 s,
-  then 20 s, 40 s (`backoff-base` overrides the 10).```
+(defn continuation-due?
+  ```Whether a reply that answered while the goal is active is owed a
+  continuation (goal_driver's progress gate). A reply without any output
+  counts toward the no-progress cap, which ends the goal as an error, and
+  arms the backoff window (:backoff-until, on the monotonic clock) the
+  continuation waits out: 10 s, then 20 s, 40 s (`backoff-base` overrides
+  the 10); a reply with output resets both. Nothing is counted as used
+  here: `mint` counts the continuation that is sent.```
   [g reply &opt backoff-base]
   (when (= (g :status) "active")
     (if (and (empty? (string/trim (get reply :text ""))) (empty? (get reply :calls [])))
@@ -180,11 +183,19 @@
                                     (math/pow 2 (dec (g :no-progress-streak)))))))
       (do (put g :no-progress-streak 0) (put g :backoff-until nil)))
     (if (>= (g :no-progress-streak) no-progress-cap)
-      (do (merge-into g {:status "error" :last-reason no-progress-reason :last-error no-progress-reason}) nil)
-      (let [text (continuation-prompt g)]
-        (update g :continuations-used inc)
-        (put g :verification-gap nil)
-        text))))
+      (do (merge-into g {:status "error" :last-reason no-progress-reason :last-error no-progress-reason}) false)
+      true)))
+
+(defn mint
+  ```The continuation message of an active goal, as it is sent: it counts
+  one continuation used, and a verification gap rides it once (goal_driver's
+  mint). Nil once the goal is no longer active.```
+  [g]
+  (when (= (g :status) "active")
+    (def text (continuation-prompt g))
+    (update g :continuations-used inc)
+    (put g :verification-gap nil)
+    text))
 
 (defn fail
   "End an active goal as an error (the turn failed with `reason`)."

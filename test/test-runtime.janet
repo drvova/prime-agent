@@ -156,6 +156,28 @@
        (map |[($ :role) ($ :text)] (filter |(not (string/has-prefix? "[harness]" (get $ :text ""))) (second :seen))))
   (runtime/shutdown rt))
 
+(deftest a-users-prompt-cancels-a-goal-continuations-backoff-window
+  # goal_driver: a consult inside the no-progress backoff window mints
+  # nothing, so a user's turn then runs as itself; the continuation it
+  # replaced was never sent, nor counted as used.
+  (def rt (runtime/make-runtime (fresh-dir "goal-backoff")))
+  (def after @{:text "Here."})
+  (def e (runtime/open-session rt "g1" {:create true :cwd tmp :model "faux"
+                                        :script @[{:code `(goal :start "finish")`} {:text ""} after
+                                                  {:code `(goal :complete true)`} {:text "Done."}]}))
+  (def s (e :session))
+  (def first-task (runtime/prompt rt "g1" "go"))
+  (def deadline (+ (os/clock :monotonic) 10))
+  (while (and (nil? (get-in s [:goal :backoff-until])) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+  (def second-task (runtime/prompt rt "g1" "where are we?"))
+  (is= ["done" "done"] [((runtime/wait-task rt (first-task :id) 10) :status)
+                        ((runtime/wait-task rt (second-task :id) 10) :status)])
+  # The user's answer had output: the goal goes on behind the one
+  # continuation actually sent, after it.
+  (is= ["where are we?" 1 "complete"] [((last (after :seen)) :text) (get-in s [:goal :continuations-used])
+                                       (get-in s [:goal :status])])
+  (runtime/shutdown rt))
+
 (deftest a-compaction-on-a-parked-lane-is-refused-at-once
   # queue.rs: a parked queue holds every task, so a compaction would wait for a resume.
   (def rt (runtime/make-runtime (fresh-dir "compact-parked")))

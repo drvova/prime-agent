@@ -435,6 +435,12 @@
           (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
+        # A user's turn waiting in the lane (the owner's prompt, follow-up
+        # or steer) cancels a goal continuation's backoff window.
+        (put s :user-input-waiting
+             (fn [] (truthy? (find |(and (= (keyword ($ :trust)) :owner) (not ($ :continuation))
+                                         (index-of ($ :kind) ["prompt" "follow-up" "steer"]))
+                                   (get-in entry [:lane :queue])))))
         (def started (os/clock :monotonic))
         (put entry :run-meter (run-metrics/start started))
         # A continuation's notice is the daemon's own text, never wrapped as untrusted.
