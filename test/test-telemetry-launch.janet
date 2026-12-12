@@ -47,7 +47,13 @@
    :close (fn [] (:close server))})
 
 (def endpoint (hanging-endpoint))
+# The delivery hangs for 30 s (PRIME_AGENT_TELEMETRY_TIMEOUT): a launch step
+# that awaited it would lag by far more than a loaded machine's noise, so the
+# bounds below leave that noise several seconds.
+(def hang-seconds 30)
+(def slack "Seconds a launch may lag its bound or baseline under load." 6)
 (def hanging-env {"PRIME_AGENT_TELEMETRY_ENDPOINT" (endpoint :url) "PRIME_AGENT_TELEMETRY" "1"
+                  "PRIME_AGENT_TELEMETRY_TIMEOUT" (string hang-seconds)
                   "DO_NOT_TRACK" "" "PI_OFFLINE" ""})
 
 (defn elapsed [f] (def t0 (os/clock :monotonic)) (f) (- (os/clock :monotonic) t0))
@@ -58,11 +64,11 @@
   (def boot (elapsed (fn []
                        (set d (daemon/start dir :launch-env hanging-env))
                        ((daemon/connect dir) :close))))
-  (is (< boot 1) (string "the boot took " boot " s"))
+  (is (< boot slack) (string "the boot took " boot " s"))
   # The boot's event went out and is still unanswered, and the daemon serves.
   (is ((endpoint :received) "worker_adoption"))
   (def c (daemon/connect dir))
-  (is (< (elapsed (fn [] ((c :call) "sessions.list" {}))) 0.5))
+  (is (< (elapsed (fn [] ((c :call) "sessions.list" {}))) slack))
   ((c :close))
   ((d :stop)))
 
@@ -70,26 +76,26 @@
   (def dir (fresh-dir "create"))
   (def rt (runtime/make-runtime dir :launch-env hanging-env))
   (def first-create (elapsed (fn [] (runtime/open-session rt "s1" {:create true :cwd tmp :model "faux" :script @[]}))))
-  (is (< first-create 1) (string "the create took " first-create " s"))
+  (is (< first-create slack) (string "the create took " first-create " s"))
   (tm/flush-now (rt :telemetry))
   (is ((endpoint :received) "agent started"))
   # While that delivery hangs, the next session is created as fast.
   (def second-create (elapsed (fn [] (runtime/open-session rt "s2" {:create true :cwd tmp :model "faux" :script @[]}))))
-  (is (< second-create 1) (string "the second create took " second-create " s"))
+  (is (< second-create slack) (string "the second create took " second-create " s"))
   (runtime/shutdown rt))
 
 (deftest a-hanging-sink-never-delays-the-tuis-first-paint-or-its-ready-prompt
   # The same launch without delivery is the baseline: the hanging sink may
-  # not add a delivery's worth of time (its request alone waits 1.5 s).
+  # not add a delivery's worth of time.
   (def env (merge (os/environ) {"PRIME_AGENT_TELEMETRY_ORIGIN" "test"}))
   (def base-dir (fresh-dir "tui-base"))
   (def hang-dir (fresh-dir "tui-hang"))
   (def base (defer (launch/stop-daemon base-dir) (launch/launch-tui base-dir (merge env {"DO_NOT_TRACK" "1"}))))
   (def hang (defer (launch/stop-daemon hang-dir) (launch/launch-tui hang-dir (merge env hanging-env))))
   (is ((endpoint :received) "\"startup\""))
-  (is (< (- (hang :first-paint) (base :first-paint)) 1)
+  (is (< (- (hang :first-paint) (base :first-paint)) slack)
       (string/format "first paint %.3f s with the hanging sink, %.3f s without" (hang :first-paint) (base :first-paint)))
-  (is (< (- (hang :ready) (base :ready)) 1)
+  (is (< (- (hang :ready) (base :ready)) slack)
       (string/format "ready %.3f s with the hanging sink, %.3f s without" (hang :ready) (base :ready))))
 
 (def- read-bound "Seconds a launch's output and exit are waited for." 120)
@@ -156,11 +162,11 @@
   (def hang (run hanging-env))
   (is ((endpoint :received) (string/format "%j" event) from) (string what ": the endpoint received no " event))
   (for i 0 (length (base :marks))
-    (is (< (- ((hang :marks) i) ((base :marks) i)) 1)
+    (is (< (- ((hang :marks) i) ((base :marks) i)) slack)
         (string/format "%s: mark %d at %.3f s with the hanging sink, %.3f s without"
                        what i ((hang :marks) i) ((base :marks) i))))
   # The last delivery waits at most 2 s (telemetry `shutdown`), then the process exits.
-  (is (< (- (hang :exit) (base :exit)) 4)
+  (is (< (- (hang :exit) (base :exit)) (+ 2 slack))
       (string/format "%s: exit at %.3f s with the hanging sink, %.3f s without" what (hang :exit) (base :exit)))
   (is= [0 0] [(base :code) (hang :code)]))
 
@@ -195,7 +201,7 @@
   (defer ((d :stop))
     (is ((endpoint :received) "worker_adoption" from))
     (def r (launch ["sessions"] dir hanging-env ["No"]))
-    (is (< (first (r :marks)) 3) (string/format "the command answered at %.3f s" (first (r :marks))))
+    (is (< (first (r :marks)) slack) (string/format "the command answered at %.3f s" (first (r :marks))))
     (is= 0 (r :code))))
 
 ((endpoint :close))
