@@ -3,7 +3,8 @@
 # the default), loaded in a local headless browser (`:render true` or
 # `:mode :render`: one browser for the crawl, over ./web_browser's DevTools
 # client), or read over HTTP and loaded in a browser only when its HTML
-# says it needs JavaScript (`:mode :smart`). The crawl obeys the site's
+# says it needs JavaScript (`:mode :smart`: one browser for the crawl too,
+# started by the first such page). The crawl obeys the site's
 # robots.txt (unless the user's `web.crawl.respectRobotsTxt` is false),
 # stays on the start page's host (`:subdomains` adds those under it),
 # within `:max-pages` and `:max-depth`, and returns what it read by its
@@ -275,7 +276,8 @@
       [:error err] (array/push notes (string u ": " err))
       [:value [false why]] (array/push notes (string u ": " why))
       [:value _]
-      (let [status (or (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200") 200)]
+      (let [answered (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200")
+            status (if (number? answered) answered 200)]
         (if (>= status 400)
           (array/push failed {:url u :status status})
           (let [automation
@@ -313,7 +315,9 @@
                        (if (string/find "<sitemapindex" text) (array/push files loc) (enqueue loc depth-limit))))
         [:timeout] (array/push notes (string f ": timed out after " page-timeout "s"))
         [:error err] (array/push notes (string f ": " err)))))
-  (defn bfs [page]
+  (var smart-page nil)
+  (var bfs nil)
+  (set bfs (fn [page]
     (var first-load (not (nil? page)))
     (while (and (or (not (empty? queue)) (not sitemap-read)) (< (+ (length pages) (length failed)) all-pages))
       (when (empty? queue) (read-sitemap))
@@ -327,16 +331,24 @@
           (= mode :smart)
           (when-let [[r body] (read-http u depth)]
             (def p (read-html body (r :url)))
-            (if (needs-js? body (p :text))
-              (match (automate/bounded (* 2 page-timeout)
-                                       |(browser/with-page scope {:url u :identity id :jar (opts :jar) :timeout page-timeout
+            (cond
+              (not (needs-js? body (p :text))) (keep-page u (r :url) (r :status) body depth nil)
+              # One browser for the crawl, started by the first page that
+              # needs it: the rest of the crawl goes on inside it.
+              smart-page (read-rendered smart-page u depth false)
+              (match (automate/bounded (+ timeout 5)
+                                       |(browser/with-page scope {:url u :identity id :jar (opts :jar) :timeout (+ timeout 5)
                                                                   :journal (opts :journal) :doing "rendering"}
-                                          (fn [pg] (read-rendered pg u depth true))))
-                [:value [_ cookies]] (when cookies (set session-cookies true))
-                [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
-                [:error err] (array/push notes (string u ": " err)))
-              (keep-page u (r :url) (r :status) body depth nil)))
-          (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil))))))
+                                          (fn [pg]
+                                            (set smart-page pg)
+                                            (read-rendered pg u depth true)
+                                            (bfs nil))))
+                [:value [_ cookies]] (do (set smart-page nil) (when cookies (set session-cookies true)))
+                # A browser that ended early leaves the rest of the queue to
+                # the loop, and the next page that needs one starts another.
+                [:timeout] (do (set smart-page nil) (array/push notes (string u ": timed out after " (+ timeout 5) "s")))
+                [:error err] (do (set smart-page nil) (array/push notes (string u ": " err))))))
+          (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil)))))))
   (match (automate/bounded timeout
                            |(cond
                               # robots.txt keeps the browser off a start page it disallows.

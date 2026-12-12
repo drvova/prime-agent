@@ -332,6 +332,27 @@
        [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
   (array/clear facts))
 
+# A smart crawl starts one browser, at the first page that needs
+# JavaScript, and loads every later such page in it (a regression: each
+# page that needed it started a browser of its own).
+(deftest a-smart-crawl-starts-one-browser-for-the-pages-that-need-javascript
+  (def app "<html><body><div id=app></div><script src=/app.js></script>")
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><p>A static home page with enough words to read as one.</p><a href=/a>a</a> <a href=/b>b</a>"}
+                         "/a" {:status 200 :headers {"Content-Type" "text/html"} :body app}
+                         "/b" {:status 200 :headers {"Content-Type" "text/html"} :body app}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def result (defer (:close s) ((dsl/bind-tool web/web-crawl with-browser) (string base "/") :mode :smart)))
+  (def log (browser-log))
+  (is= [@[(string base "/") (string base "/a") (string base "/b")] 1 @[(string base "/a") (string base "/b")] [] []]
+       [(map |($ :url) (result :pages)) (count |($ :argv) log)
+        (seq [e :in log :when (= (e :method) "Page.navigate")] (get-in e [:params :url])) (result :failed) (result :notes)])
+  (array/clear facts))
+
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.
 (deftest a-stopped-cells-cancel-ends-the-crawl
