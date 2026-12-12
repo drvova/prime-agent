@@ -52,7 +52,7 @@
         (is (string/find "Changes · this turn" s) s)
         (is (string/find "› new.txt" s) s)
         (type-in t "a")
-        (is (string/find "new.txt: +1 -0" ((t :wait-for) "new.txt: +1 -0")))))
+        (is (string/find "Attached the diff of new.txt" ((t :wait-for) "Attached the diff of new.txt")))))
 
     (deftest new-starts-a-named-session-and-an-empty-clipboard-says-so
       (def t (launch "new" [{:text "first"}]))
