@@ -297,6 +297,6 @@
            "markdown" ((wr/html->markdown page-html resolve) :markdown)
            "commonmark" (wr/commonmark ((wr/html->markdown page-html resolve) :markdown))
            "text" (text-of tree)
-           "html2text" (html2text/render tree)
+           "html2text" (html2text/render tree (length page-html))
            "html" page-html
            "xml" (to-xml tree))})

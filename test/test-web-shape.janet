@@ -25,6 +25,20 @@
         page]
        [(shaped "text" nil) ((shaped "html2text" nil) :text) ((shaped "html" nil) :text)]))
 
+# A table in html2text is drawn as spider's html2text draws it: each
+# column as wide as its text, a cell that spans two shares their width,
+# the rows ruled and the rules joined at the columns.
+(deftest html2text-draws-a-table-with-ruled-rows-and-joined-columns
+  (def html "<table><tr><th>Name</th><th>Size of it</th></tr><tr><td>alpha</td><td>1</td></tr><tr><td colspan=\"2\">both cols here</td></tr></table>")
+  (is= (string "───────┬──────────\n"
+               "Name   │Size of it\n"
+               "───────┼──────────\n"
+               "alpha  │1         \n"
+               "───────┴──────────\n"
+               "both cols here    \n"
+               "──────────────────\n")
+       ((shape/shape html identity (shape/parse "web.read" "html2text" nil)) :text)))
+
 # Text is the words as the page shows them: its character references
 # decoded (a regression: they came back as written in the HTML).
 (deftest text-decodes-the-pages-character-references
