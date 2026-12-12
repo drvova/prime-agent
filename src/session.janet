@@ -78,12 +78,14 @@
   :parent-session names the transcript it was forked from; :launch is the
   client's launch options (see `open`), kept so every later open of the
   session builds it the same way; :subagent-of names the session whose
-  sub-agent it is (a runtime's child session).```
-  [store &named cwd model id locator parent-session launch subagent-of]
+  sub-agent it is (a runtime's child session), :rlm-depth its depth in its
+  family (0, a root's, by default), which the header carries as the Rust
+  build writes it.```
+  [store &named cwd model id locator parent-session launch subagent-of rlm-depth]
   (def id (or id (types/new-id "session")))
   (append-line store id (transcript/line {:type "session" :version transcript/format-version :id id
                                           :timestamp (transcript/iso-time (transcript/now-ms)) :cwd cwd
-                                          :parentSession parent-session}))
+                                          :parentSession parent-session :rlmDepth (or rlm-depth 0)}))
   (log/put-key store (string "session/" id)
                {:id id :cwd cwd :model (or model "faux") :created (os/time) :launch launch :subagentOf subagent-of
                 :locator (or locator (string (agent-dir store) "/sessions/" id ".jsonl"))}))
@@ -366,7 +368,7 @@
   (def rec (or known
                (if (opts :create)
                  (create store :cwd (opts :cwd) :id id :launch (opts :launch) :subagent-of (opts :subagent-of)
-                         :parent-session (opts :parent-session)
+                         :parent-session (opts :parent-session) :rlm-depth (opts :depth)
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))

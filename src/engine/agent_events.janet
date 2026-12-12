@@ -4,7 +4,8 @@
 #
 #   agent_start, then per model step turn_start, message_start/_end of the
 #   rows the step adds (the prompt, steers, notices), message_start, the
-#   streamed message_update deltas (text_*, thinking_*, toolcall_*) and
+#   streamed message_update deltas (text_*, thinking_*, toolcall_*: a
+#   call's start, its arguments' JSON as one delta, its end) and
 #   message_end of the model's message, tool_execution_start/_end and
 #   message_start/_end of each cell's result, turn_end {message toolResults};
 #   agent_end {messages} at the run's end.
@@ -15,6 +16,7 @@
 # run's end), in the order the Rust loop writes them.
 
 (import ../transcript :as transcript)
+(import ../std/json :as json)
 
 (defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
 
@@ -124,12 +126,17 @@
       (case (e :type)
         :text (stream-into :text :text "text_start" "text_delta" (e :delta))
         :thinking (stream-into :thinking :thinking "thinking_start" "thinking_delta" (e :delta))
+        # A call's arguments stream as their JSON text, as a provider's
+        # do: the partial block's arguments are empty until its end.
         :call (do (open-step)
                 (close-block)
                 (def call {:type "toolCall" :id (e :id) :name "eval" :arguments {:code (e :code)}})
-                (array/push partial @{:type "toolCall" :id (e :id) :name "eval" :arguments {:code (e :code)}})
+                (def block @{:type "toolCall" :id (e :id) :name "eval" :arguments {}})
+                (array/push partial block)
                 (def i (dec (length partial)))
                 (update {:type "toolcall_start" :contentIndex i})
+                (update {:type "toolcall_delta" :contentIndex i :delta (string (json/encode (call :arguments)))})
+                (put block :arguments (call :arguments))
                 (update {:type "toolcall_end" :contentIndex i :toolCall call}))
         # The model's message is in the conversation once its usage is measured.
         :context-usage

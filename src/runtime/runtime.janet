@@ -10,6 +10,7 @@
 # A client's launch environment becomes the session scope's environment; it
 # is held in memory only, never stored.
 
+(import ../locked_file :as locked-file)
 (import ../log :as log)
 (import ../agent_log :as agent-log)
 (import ../session :as session)
@@ -87,7 +88,7 @@
   workspace checkpoints). A launch environment with PI_OFFLINE set starts
   no catalog refresh.```
   [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere]
-  (unless (os/stat dir) (os/mkdir dir))
+  (locked-file/make-dirs dir)
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
   # The live catalog loads and refreshes in the background (`catalogUrl`

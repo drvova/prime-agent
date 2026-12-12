@@ -8,6 +8,7 @@
     {"type": "thinking_delta", "contentIndex": 1, "delta": "the reasoning"},
     {"type": "thinking_end", "contentIndex": 1, "content": "the reasoning"},
     {"type": "toolcall_start", "contentIndex": 2},
+    {"type": "toolcall_delta", "contentIndex": 2, "delta": "{\"code\":\"1 + 1\"}"},
     {"type": "toolcall_end", "contentIndex": 2,
      "toolCall": {"type": "toolCall", "id": "call-1", "name": "eval", "arguments": {"code": "1 + 1"}}}
   ],

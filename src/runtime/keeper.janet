@@ -34,6 +34,7 @@
 # A kept launch is the daemon's command line with PRIME_AGENT_DAEMON_KEEPER
 # set: that process becomes the keeper and starts the daemon without it.
 
+(import ../locked_file :as locked-file)
 (import ../std/json :as json)
 (import ../kernel/processes :as processes)
 (import ../agent_log :as agent-log)
@@ -55,7 +56,7 @@
 (defn record-stop-intent
   "Record that the daemon of agent dir `dir` is being stopped on purpose, so its keeper restarts nothing."
   [dir]
-  (unless (os/stat dir) (os/mkdir dir))
+  (locked-file/make-dirs dir)
   (def path (string dir "/" stop-intent-file))
   (spit path "")
   (os/chmod path 8r600)
@@ -96,7 +97,7 @@
   (def owner-path (string dir "/" owner-file))
   (def intent-path (string dir "/" stop-intent-file))
   (def deaths-path (string dir "/" death-log))
-  (unless (os/stat dir) (os/mkdir dir))
+  (locked-file/make-dirs dir)
   (spit owner-path owner)
   (var consecutive 0)
   # A keeper's first daemon is told of the give-up a previous keeper

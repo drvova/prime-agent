@@ -14,6 +14,10 @@
 (import ./tui :as tui)
 (import ./catalog :as catalog)
 (import ./session :as session)
+(import ./session_files :as session-files)
+(import ./agent_state :as agent-state)
+(import ./lease :as lease)
+(import ./runtime/daemon_log :as daemon-log)
 (import ./transcript :as transcript)
 (import ./autonomous :as autonomous)
 (import ./cli/commands :as commands)
@@ -98,6 +102,14 @@
   (def rt (runtime/make-runtime dir :launch-env env :execution-mode (if json-mode "json" "print")
                                 :store-path (when scratch (string scratch "/agent.wal"))))
   (defer (do (runtime/shutdown rt) (when scratch (remove-scratch scratch)))
+    # The first run after an upgrade from a Rust install sees its sessions
+    # and harness, as the Rust print run reads agent.db: their one-time
+    # import, unless a daemon (which imports at its boot) holds the store.
+    (unless (or scratch (lease/live-owner dir (string dir "/daemon")))
+      (each [locator reason] ((session-files/import-all (rt :store) dir :env env) :failed)
+        (daemon-log/append dir (string "transcript import skipped " locator " (retried on the next boot): " reason)))
+      (each [name reason] ((agent-state/import-all (rt :store) dir :env env) :failed)
+        (daemon-log/append dir (string "agent state import skipped " name ": " reason))))
     # A session the flags cannot name or open is the run's error, as in the
     # Rust release: one line on stderr, exit 1.
     (def [opened id entry]

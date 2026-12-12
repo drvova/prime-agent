@@ -15,6 +15,7 @@
 # continuation prompt queued at the front of its queue, which the next
 # daemon runs (runtime/shutdown :continue-turns).
 
+(import ../locked_file :as locked-file)
 (import ../std/json :as json)
 (import ../lease :as lease)
 (import ../log :as log)
@@ -122,7 +123,7 @@
   where its port and token files go (`endpoint-files`).```
   [dir &named port launch-env endpoint]
   (def [port-file token-path] (endpoint-files dir endpoint))
-  (unless (os/stat dir) (os/mkdir dir))
+  (locked-file/make-dirs dir)
   # The daemon's lines in <dir>/logs/agent.jsonl, as the old supervisor
   # wrote them: what `prime-agent incident` and the window's incident
   # notices read (src/incident/).
