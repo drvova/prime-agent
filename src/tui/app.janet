@@ -62,6 +62,7 @@
 (import ./history_search)
 (import ./new_session)
 (import ./transcript_search)
+(import ./changes_view)
 (import ./queue_browse :as queue-browse)
 (import ./autonomous_command)
 (import ./traces_command)

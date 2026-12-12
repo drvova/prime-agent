@@ -151,6 +151,24 @@
          (call "session.navigate_tree" {:id sid :targetId u2 :restoreFiles true :filesOnly true}))
     (is= [(summary :id) "v2"] [((call "session.tree" {:id sid}) :leaf) (string (slurp (file "a.txt")))])))
 
+(deftest the-changes-panel-reads-a-turns-and-the-sessions-files-from-the-checkpoints
+  (def dir (fresh-dir "changes"))
+  (def work (fresh-dir "changes-work"))
+  (spit (string work "/a.txt") "one\n")
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:code "(fs-write \"a.txt\" \"one\\ntwo\\n\")"} {:text "first done"}
+                                               {:code "(fs-write \"b.txt\" \"new\\n\")"} {:text "second done"}]}) :id))
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (def turn (call "session.changes" {:id sid}))
+    (is= ["turn" [{:path "b.txt" :added 1 :removed 0}]] [(turn :scope) (turn :files)])
+    (def whole (call "session.changes" {:id sid :scope "session" :path "a.txt"}))
+    (is= [{:path "a.txt" :added 1 :removed 0} {:path "b.txt" :added 1 :removed 0}] (whole :files))
+    (is (string/find "\n+two" (whole :diff)) (whole :diff))))
+
 (deftest a-turn-that-compacts-still-notes-its-first-entry-for-a-rewind
   # A compaction inside the turn moves the turn's prompt from the position
   # it had when the turn started; the index still notes it (a move back to
