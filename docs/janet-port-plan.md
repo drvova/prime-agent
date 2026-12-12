@@ -470,6 +470,14 @@ that closes it. Sizes are the Rust non-test lines it covers.
   `runtime/session_stream`), and the FlushPacer's interval between 16 and
   100 ms from the stream's backlog (`test-engine-wire`, the interval
   sequence matched against Rust's).
+- Review (`port/r10-engine-review`): the MCP and traces login notices
+  were published on the stream topic directly, past the coalescer, so a
+  notice could overtake text parked ahead of it; both go through
+  `runtime/session_stream` now
+  (`a-login-notice-never-overtakes-the-text-parked-ahead-of-it`). Checked
+  against the Rust and found faithful: the Responses transport plan and its
+  counts, the websocket attempt's fallback rules, the FlushPacer tuning,
+  the credential_process cache, the catalog's cache candidates.
 - Remains: the Rust wire's `message_start`/`message_update` event shape
   (the Janet wire keeps its own event names; the coalescing above is done). Not taken in
   `port/r9-ai`: it needs the engine to stream the assistant message's
