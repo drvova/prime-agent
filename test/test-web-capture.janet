@@ -527,4 +527,19 @@
                                       "mobile" false "bitness" "64"}})]]
        [(seen win) (seen mac)]))
 
+# `:block ["ads"]` is spider's built-in ad list as chromey's adblock engine
+# reads it: a pattern anywhere in the lowercased URL of a subresource it
+# can block, never the page itself nor a font.
+(deftest the-ads-block-is-spiders-ad-pattern-list
+  (def ads {:kinds {:ads true}})
+  (is= @[true true true false false false false]
+       (map |(truthy? (browser/blocked? ads ;$))
+            [["https://cdn.example.org/js/Site-Ads.js?v=2" "Script"]
+             ["https://www.googletagmanager.com/gtm.js?id=X" "XHR"]
+             ["https://pics.example.org/banner-ad.png" "Image"]
+             ["https://ads.example.org/banner-ad.png" "Document"]
+             ["https://cdn.example.org/fonts/brand-ad.woff2" "Font"]
+             ["https://doubleclick.net/pixel" "Image"]
+             ["https://example.org/article.html" "Script"]])))
+
 (report)

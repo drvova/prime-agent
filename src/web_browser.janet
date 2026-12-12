@@ -316,12 +316,20 @@
    "nr-data.net" "quantserve.com" "scorecardresearch.com" "chartbeat.com" "mc.yandex.ru" "bat.bing.com"
    "connect.facebook.net" "snap.licdn.com" "px.ads.linkedin.com" "t.co" "static.ads-twitter.com"])
 
-(def- ad-hosts
-  "Hosts of ad requests (`:block [\"ads\"]`), a short built-in filter list."
-  ["doubleclick.net" "googlesyndication.com" "googleadservices.com" "adservice.google.com" "adnxs.com"
-   "adsrvr.org" "amazon-adsystem.com" "criteo.com" "criteo.net" "taboola.com" "outbrain.com" "pubmatic.com"
-   "rubiconproject.com" "openx.net" "casalemedia.com" "moatads.com" "adform.net" "smartadserver.com"
-   "yieldmo.com" "media.net" "33across.com" "sharethrough.com" "advertising.com" "zedo.com"])
+(def- ad-patterns
+  ```What `:block ["ads"]` refuses: spider_network_blocker's ADBLOCK_PATTERNS,
+  each matched (as chromey's adblock engine reads a plain filter) anywhere
+  in the lowercased URL of a script, image, media, stylesheet, fetch or XHR
+  request.```
+  (map string/ascii-lower
+       ["-advertisement." "-advertisement-icon." "-advertisement-management/" "-advertisement/script."
+        "-ads." "-ads/script." "-ad." "ads.js" "gtm.js?" "googletagmanager.com" "ssl.google-analytics.com"
+        "-tracking." "-tracking/script." ".tracking" ".snowplowanalytics.snowplow" ".mountain.com" "tracking.js"
+        "track.js" "/upi/jslogger" "otBannerSdk.js" "analytics.js" "analytics.min.js" "ob.cityrobotflower.com"
+        "siteintercept.qualtrics.com" "iesnare.com" "iovation.com" "forter.com" "/first.iovation.com"
+        "/simpleads/impression" "googlesyndication.com" ".googlesyndication.com/safeframe/" "adsafeprotected.com"
+        "cxense.com/" ".sharethis.com" "amazon-adsystem.com" "g.doubleclick.net" "privacy-notice.js"
+        "insight.min.js"]))
 
 (defn- host-in? [url hosts]
   (def host (string/ascii-lower (or (get (peg/match '(* (some (range "az" "AZ")) "://" (? (* (to "@") "@")) (<- (some (if-not (set "/:?#") 1)))) url) 0) "")))
@@ -352,7 +360,8 @@
                     (and (kinds :stylesheets) (= kind "Stylesheet"))
                     (and (kinds :scripts) (= kind "Script"))
                     (and (kinds :analytics) (host-in? url analytics-hosts))
-                    (and (kinds :ads) (host-in? url ad-hosts))
+                    (and (kinds :ads) (index-of kind ["Script" "Image" "Media" "Stylesheet" "Fetch" "XHR"])
+                         (some |(string/find $ (string/ascii-lower url)) ad-patterns))
                     (some |(pattern-hit? $ url) (or (block :patterns) []))))))
 
 (defn- proxy-parts
