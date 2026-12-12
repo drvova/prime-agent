@@ -2,6 +2,7 @@
 # window that reconnects after its daemon is killed.
 (use ./harness)
 (use ./tui_tmux)
+(import ../src/std/json :as json)
 (import ../src/lease :as lease)
 (import ../src/kernel/processes :as processes)
 
@@ -132,6 +133,30 @@
         (def at-first (string/find "first @" s (string/find "Session tree" s)))
         (def at-second (string/find "second" s (string/find "Session tree" s)))
         (is (and at-first at-second (< at-first at-second)) s)))
+
+    (deftest the-first-run-welcome-signs-in-with-an-api-key-and-is-recorded
+      # A model nothing signs in, on an agent dir that never showed the welcome.
+      (def t (launch "welcome" [] :model "claude-sonnet-5-5"
+                     :env ["ANTHROPIC_API_KEY=" "ANTHROPIC_OAUTH_TOKEN=" "GROQ_API_KEY=" "GROQ_API_KEYS="]))
+      (defer ((t :stop))
+        ((t :wait-for) "Welcome to Prime Agent")
+        (type-in t "Down" "Enter")
+        ((t :wait-for) "type to filter")
+        (type-in t "groq")
+        ((t :wait-for) "› Groq")
+        (type-in t "Enter")
+        ((t :wait-for) "Enter API key")
+        (type-in t "gsk-1" "Enter")
+        ((t :wait-for) "Signed in to groq")
+        (def settings-path (string (t :dir) "/settings.json"))
+        (def read-back |(when-let [st (os/stat settings-path)] (json/decode (slurp settings-path) :string)))
+        (var settings (read-back))
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (not (get settings "onboardingShown")) (< (os/clock :monotonic) deadline))
+          (ev/sleep 0.05)
+          (set settings (read-back)))
+        (is= [{"type" "api_key" "key" "gsk-1"} true]
+             [(get (json/decode (slurp (string (t :dir) "/auth.json")) :string) "groq") (get settings "onboardingShown")])))
 
     (deftest the-tree-saves-a-label-and-folds-its-root
       (def t (launch "tree-label" [{:text "the answer"}]))

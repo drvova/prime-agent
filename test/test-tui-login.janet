@@ -59,7 +59,7 @@
   (def a (fresh))
   (screens/open a "onboarding" {:model "claude-sonnet" :provider "anthropic" :name "Anthropic (Claude subscription)"})
   (def lines (top-lines a))
-  (is= ["Welcome to Prime Agent" "claude-sonnet needs a anthropic sign-in." "› Sign in to Anthropic (Claude subscription)"
+  (is= ["Welcome to Prime Agent" "claude-sonnet needs a sign-in to Anthropic (Claude subscription)." "› Sign in to Anthropic (Claude subscription)"
         "  Choose another provider" "  Continue without signing in" login-view/providers-note]
        [(lines 0) ;(array/slice lines -6)])
   # Its first choice opens the login screen on the model's provider: an OAuth sign-in.

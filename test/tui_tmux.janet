@@ -16,12 +16,12 @@
 
 (defn launch
   ```Start the TUI under a tmux server of its own, in a fresh agent dir
-  `<tmp>/<name>`, on the faux model with `script` (its turns), extra
+  `<tmp>/<name>`, on the faux model (or `model`) with `script` (its turns), extra
   environment `env` ("K=V" strings) and a `cols` x `rows` terminal.
   With :job-control the pane is an interactive shell that runs the TUI as
   its job (so Ctrl+Z stops it and `fg` brings it back).
   Returns {:dir :tmux :screen :wait-for :wait-gone :alive? :stop}.```
-  [name script &named env cols rows job-control]
+  [name script &named env cols rows job-control model]
   (def base (string tmp "/" name))
   (os/mkdir base)
   (def dir (string base "/agent"))
@@ -44,7 +44,7 @@
     s)
   (defn alive? [] (= 0 (os/execute ["tmux" "-S" socket "has-session" "-t" session] :p {:out null :err null})))
   (def command (string "env PRIME_AGENT_DIR=" dir " PRIME_AGENT_TELEMETRY=1 " (string/join (or env []) " ") " "
-                       janet-bin " " (os/cwd) "/bin/prime-agent --model faux --script " script-path))
+                       janet-bin " " (os/cwd) "/bin/prime-agent --model " (or model "faux") " --script " script-path))
   (if job-control
     (do (tmux "new-session" "-d" "-s" session "-x" (string (or cols 120)) "-y" (string (or rows 40))
               "env PS1=$ bash --norc --noprofile -i")

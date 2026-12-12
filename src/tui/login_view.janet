@@ -18,7 +18,7 @@
 #
 #   Welcome to Prime Agent
 #   A self-improving RLM harness with persistent context, ...
-#   claude-sonnet-5-5 needs an anthropic sign-in.
+#   claude-sonnet-5-5 needs a sign-in to Anthropic (Claude subscription).
 #   › Sign in to Anthropic (Claude subscription)
 #     Choose another provider
 #     Continue without signing in
@@ -218,7 +218,7 @@
         (each para welcome-paragraphs
           (each row (width/wrap-line [[para :dim]] (min w 60)) (array/push out row)))
         (array/push out @[])
-        (array/push out @[[(string (arg :model) " needs a " (arg :provider) " sign-in.") :text]])
+        (array/push out @[[(string (arg :model) " needs a sign-in to " (get arg :name (arg :provider)) ".") :text]])
         (eachp [i [label]] (self :choices)
           (array/push out @[[(if (= i (self :selected)) "› " "  ") :accent] [label (if (= i (self :selected)) :accent-bold :text)]]))
         (array/push out @[[providers-note :dim]])
