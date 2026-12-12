@@ -2,7 +2,8 @@
 # types into it and reads the screen, waiting for what it expects to appear.
 # Each test runs its own tmux server (its own -S socket) on a fresh agent
 # dir: the todo tray, the question panel, `/btw`, `!` commands, the bash
-# view, the context window and the agents view.
+# view, the context window, the agents view, the /mcp page, the /login list,
+# and /autonomous and /traces.
 (use ./harness)
 (import ../src/std/json :as json)
 
@@ -194,7 +195,36 @@
         ((t :wait-for) "sent to greeting")
         # The reply ran in the saved session: its transcript has it.
         (type-in t "Enter")
-        ((t :wait-for) "again please")))))
+        ((t :wait-for) "again please")))
+
+    (deftest the-mcp-page-the-login-list-and-the-text-commands-answer
+      # An MCP server in the agent dir's settings: the stdio fixture.
+      (def base (string tmp "/pages"))
+      (os/mkdir base)
+      (os/mkdir (string base "/agent"))
+      (spit (string base "/agent/settings.json")
+            (json/encode {:mcpServers {:fixture {:command janet-bin
+                                                 :args [(string (os/cwd) "/test/mcp-fixture-server.janet") (string base "/mcp.log")]}}}))
+      (def t (launch "pages" [{:text "ready"}]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        # /mcp: the server, its transport, its state and its tools.
+        (type-in t "/mcp" "Enter")
+        (def mcp ((t :wait-for) "MCP servers" "fixture" "tools"))
+        (has mcp "● fixture  stdio")
+        (has mcp "connected")
+        (type-in t "Escape")
+        # /login: the sign-ins, then the API-key providers, filtered by typing.
+        (type-in t "/login" "Enter")
+        ((t :wait-for) "Log in" "type to filter")
+        (type-in t "-l" "openai")
+        (has ((t :wait-for) "Log in  openai") "OpenAI")
+        (type-in t "Escape" "Escape")
+        # /autonomous and /traces answer as rows in the chat.
+        (type-in t "/autonomous status" "Enter")
+        ((t :wait-for) "[autonomous-status: off]")
+        (type-in t "/traces" "Enter")
+        (has ((t :wait-for) "Trace Sharing") "Automatic uploads: Disabled")))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
