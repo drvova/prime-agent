@@ -11,6 +11,12 @@
  *                         flags are left as they are: its open description
  *                         is the launching process's too.
  *
+ *   (fs/unix-listen path) -> a listening unix-socket stream at `path` for
+ *                         net/accept and net/accept-loop. Janet 1.37's
+ *                         net/listen sets SO_REUSEPORT, which a unix socket
+ *                         refuses, so it cannot serve one; the tests' stand-in
+ *                         for an earlier product's daemon serves there.
+ *
  * renameat2(RENAME_EXCHANGE) (macOS: renamex_np(RENAME_SWAP)) swaps two
  * existing paths atomically, so the self-update replaces the installed
  * payload directory with no moment at which the launcher's path is missing
@@ -24,6 +30,8 @@
 #include <string.h>
 #include <poll.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #ifndef RENAME_EXCHANGE
@@ -82,7 +90,40 @@ static Janet cfun_read_stdin(int32_t argc, Janet *argv) {
     }
 }
 
+static Janet listener_close(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    JanetStream *stream = janet_getabstract(argv, 0, &janet_stream_type);
+    janet_stream_close(stream);
+    return janet_wrap_nil();
+}
+
+static const JanetMethod listener_methods[] = {
+    {"close", listener_close},
+    {NULL, NULL}
+};
+
+static Janet cfun_unix_listen(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    const char *path = janet_getcstring(argv, 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof addr.sun_path) janet_panicf("fs/unix-listen: the path is too long: %s", path);
+    memcpy(addr.sun_path, path, strlen(path));
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) janet_panicf("fs/unix-listen: %s", strerror(errno));
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0
+        || bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(fd, 64) < 0) {
+        int err = errno;
+        close(fd);
+        janet_panicf("fs/unix-listen: %s: %s", path, strerror(err));
+    }
+    JanetStream *stream = janet_stream(fd, JANET_STREAM_ACCEPTABLE | JANET_STREAM_SOCKET, listener_methods);
+    return janet_wrap_abstract(stream);
+}
+
 static const JanetReg cfuns[] = {
+    {"unix-listen", cfun_unix_listen, "(fs/unix-listen path)\n\nA listening unix-socket stream at path, for net/accept-loop."},
     {"exchange", cfun_exchange, "(fs/exchange a b)\n\nSwap two existing paths in one step; false when the file system cannot."},
     {"read-stdin", cfun_read_stdin, "(fs/read-stdin idle-ms)\n\nStandard input's bytes until it closes or stays silent for idle-ms: [buffer closed?]."},
     {NULL, NULL, NULL}

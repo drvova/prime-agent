@@ -222,4 +222,5 @@
          (r :err))
     (is= 1 ((update nil c) :code))))
 
+(rf/remove-tmpdirs)
 (report)

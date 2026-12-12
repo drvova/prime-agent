@@ -23,6 +23,7 @@
 (import ../runtime/rpc :as rpc)
 (import ../runtime/daemon :as daemon)
 (import ../agent_dir :as agent-dir)
+(import ./legacy_daemon :as legacy-daemon)
 
 (def value-flags "Global flags that take the next argument as their value (pa-cli `global_flags.rs`, and the port's own)."
   ["--mode" "--daemon-socket" "--provider" "--model" "--api-key" "--cwd" "--system-prompt"
@@ -165,6 +166,13 @@
   # with this one flag after extracting it; nothing is left to prepare.
   (when (and (= 1 (length args)) (= (first args) "--prime-agent-bootstrap"))
     (print "kernel: built in, nothing to prepare")
+    (break [:done 0]))
+  # install.sh retires an earlier product's daemon with the binary it just
+  # published: `--internal-stop-legacy-daemon <ts|ours> <socket>` prints
+  # the verdict (src/cli/legacy_daemon.janet).
+  (when (and (= 3 (length args)) (= (first args) "--internal-stop-legacy-daemon")
+             (index-of (args 1) ["ts" "ours"]))
+    (print (legacy-daemon/stop (args 2) (args 1)))
     (break [:done 0]))
   (def args (rotate-global-flags args))
   (when (= (first args) "help")

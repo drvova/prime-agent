@@ -123,4 +123,5 @@
     (is= {:code 0 :out (string version "\n") :err ""} (rf/run [launcher "--version"]))))
 
 (os/execute ["rm" "-rf" tmp-root] :p)
+(rf/remove-tmpdirs)
 (report)

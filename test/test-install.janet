@@ -4,6 +4,7 @@
 
 (use ./harness)
 (import ./release_fixtures :as rf)
+(import ./fake_ts_daemon :as fake-daemon)
 
 (def installer (string rf/root "/install.sh"))
 
@@ -11,8 +12,10 @@
   # A leading struct is extra environment (the pre-flight knobs).
   (def [extra args] (if (dictionary? (first args)) [(first args) (slice args 1)] [{} args]))
   (rf/run ["sh" installer ;args]
+          # TMPDIR is the test's own: the earlier daemons' sockets the
+          # installer probes are under it, never a real one on this machine.
           (merge {"HOME" home "PRIME_AGENT_DOWNLOAD_BASE_URL" (channel :base) "PRIME_AGENT_ALLOW_HTTP" "1"
-                  "PRIME_AGENT_RUST_PREFIX" (string home "/.local") "SHELL" "/bin/bash"}
+                  "PRIME_AGENT_RUST_PREFIX" (string home "/.local") "SHELL" "/bin/bash" "TMPDIR" home}
                  extra)))
 
 (defn- installed-version [home]
@@ -62,6 +65,57 @@
     (is= 0 ((install home c "--rollback") :code))
     (is= "1.2.0" (installed-version home))
     (is= kept (generations home))))
+
+(deftest an-install-stops-the-earlier-daemons-and-removes-the-typescript-npm-package
+  # install-rust.sh's takeover: once the payload is published, the
+  # TypeScript daemon on its default socket and a Rust build's on its pinned
+  # one are stopped by their own shutdown requests, and the npm package is
+  # uninstalled; npm unlinks the public command as it goes, and the
+  # launcher is put back.
+  (def home (rf/tmpdir "install-takeover"))
+  (def uid (string/trim ((rf/run ["id" "-u"]) :out)))
+  (def ts (fake-daemon/serve (string home "/prime-agent-" uid "/daemon.sock") "protocol-7-schema-29-a5c9d20f8b13"
+                             :sessions [{:id "a"} {:id "b"}]))
+  (def rust (fake-daemon/serve (string home "/prime-agent-rust-" uid "/daemon.sock") "protocol-7-schema-30-0000"
+                               :build "pa-daemon-rs-0.10.4"))
+  (def npm-prefix (string home "/npm"))
+  (os/execute ["mkdir" "-p" (string npm-prefix "/lib/node_modules/prime-agent") (string home "/fakebin")] :p)
+  (spit (string npm-prefix "/lib/node_modules/prime-agent/package.json")
+        `{"name": "prime-agent", "version": "0.9.8", "engines": {"node": ">=20"}}`)
+  (spit (string home "/fakebin/npm")
+        (string "#!/bin/sh\n"
+                "case \"$1 $2\" in\n"
+                "  'root -g') echo " npm-prefix "/lib/node_modules ;;\n"
+                "  'uninstall -g') echo \"$*\" >> " npm-prefix "/calls; rm -rf " npm-prefix "/lib/node_modules/$3; "
+                "rm -f " home "/.local/bin/prime-agent ;;\n"
+                "esac\n"))
+  (os/chmod (string home "/fakebin/npm") 8r755)
+  (def c (rf/channel "1.0.0" {"1.0.0" (rf/fake-archive home "1.0.0")}))
+  (defer (do (:close (c :server)) ((ts :close)) ((rust :close)))
+    (def r (install home c {"PATH" (string home "/fakebin:" (os/getenv "PATH"))
+                            "PA_TEST_REAL_BUILD" (string (dyn *executable*) " " rf/root "/bin/prime-agent")}))
+    (is= 0 (r :code))
+    (is= @[@["list" "shutdown"] @["list" "shutdown"]]
+         (map (fn [d] (map |($ "type") (d :requests))) [ts rust]))
+    (is (string/find (string "Stopped the TypeScript daemon on " home "/prime-agent-" uid "/daemon.sock (2 sessions;") (r :err)))
+    (is (string/find (string "Stopped the Rust daemon on " home "/prime-agent-rust-" uid "/daemon.sock (0 sessions;") (r :err)))
+    (is= "uninstall -g prime-agent\n" (string (slurp (string npm-prefix "/calls"))))
+    (is (string/find "Removed the TypeScript npm package prime-agent 0.9.8 (restore: npm install -g prime-agent@0.9.8)." (r :err)))
+    (is= "1.0.0" (installed-version home))))
+
+(deftest an-unrecognized-daemon-is-left-running-and-a-deferred-stop-probes-nothing
+  # A daemon whose hello is no earlier product's is never commanded; with
+  # PRIME_AGENT_DEFER_DAEMON_STOP the coordinator stops the daemons itself.
+  (def home (rf/tmpdir "install-foreign"))
+  (def uid (string/trim ((rf/run ["id" "-u"]) :out)))
+  (def foreign (fake-daemon/serve (string home "/prime-agent-" uid "/daemon.sock") "someone-elses-schema"))
+  (def c (rf/channel "1.0.0" {"1.0.0" (rf/fake-archive home "1.0.0")}))
+  (defer (do (:close (c :server)) ((foreign :close)))
+    (def build {"PA_TEST_REAL_BUILD" (string (dyn *executable*) " " rf/root "/bin/prime-agent")})
+    (def deferred (install home c (merge build {"PRIME_AGENT_DEFER_DAEMON_STOP" "1"})))
+    (def r (install home c build))
+    (is= [0 0 @[]] [(deferred :code) (r :code) (foreign :requests)])
+    (is (string/find "An unrecognized daemon (schema someone-elses-schema)" (r :err)))))
 
 (deftest a-download-that-does-not-match-its-checksums-is-refused-and-nothing-changes
   (def home (rf/tmpdir "install-checksum"))
@@ -134,4 +188,5 @@
     (is (string/find "is not an installer-owned payload" (r :err)))
     (is= "mine" (string (slurp (string other "/.local/share/prime-agent/notes.txt"))))))
 
+(rf/remove-tmpdirs)
 (report)
