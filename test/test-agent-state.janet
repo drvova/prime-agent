@@ -10,6 +10,7 @@
 (import ../src/session_files :as files)
 (import ../src/reuse :as reuse)
 (import ../src/cron/store :as cron-store)
+(import ../src/refinement :as refinement)
 (import ./sqlite3_standin :as standin)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-state-" (os/time) (math/floor (* 1e6 (os/clock)))))
@@ -26,6 +27,14 @@
              :prompt {:p1 {:id "p1" :kind "prompt" :title "p1" :content "Answer briefly." :updated_at "2026-10-01T00:00:00.000Z"}}
              :skill {:s1 {:id "s1" :kind "skill" :title "s1" :content "(define (f) 1)" :updated_at "2026-10-01T00:00:00.000Z"}}
              :subagent {}}})
+
+# A sub-agent's own store, which Rust keeps under its parent's tree.
+(def child-event {:id "refine_1" :trigger "Keep the reviewer" :changes ["create subagent:reviewer"]
+                  :evidence "asked twice" :outcome "reused" :created_at "2026-10-01T00:00:00.000Z"})
+(def child-doc
+  {:schema 1 :refinements [child-event]
+   :entries {:subagent {:reviewer {:id "reviewer" :kind "subagent" :title "Reviewer" :content "Review a diff for missed tests."
+                                   :updated_at "2026-10-01T00:00:00.000Z"}}}})
 
 (def crash-db {:sessionId "s1" :kind "panic" :message "boom" :location "a.rs:1:1" :thread "t" :at "2026-10-01T00:00:10.000Z"
                :failures 1 :reapedPrograms 0})
@@ -82,7 +91,7 @@
       (standin/json-output ["scope" "key" "value"]
                            [[(string "harness:" dir "/harness/harness_state.json") "document" (json/encode-string harness-doc)]
                             [(string "harness:" dir "/session-artifacts/s1/harness/harness_state.json") "document" (json/encode-string harness-doc)]
-                            [(string "harness:" dir child-harness) "document" (json/encode-string harness-doc)]
+                            [(string "harness:" dir child-harness) "document" (json/encode-string child-doc)]
                             [(string "reuse:" dir "/reuse/ledger.json") "document"
                              (json/encode-string {:schema 1 :entries {"harness/memory/m1" {:createdAt "2026-10-01T00:00:00.000Z" :recent []}}})]
                             # The Rust runtime daemon's own partition: a scope with no path.
@@ -107,8 +116,7 @@
         :kept @[[(scope "event-bus" "/event-bus.json")
                  "not Janet: subscription sub-2: a worker subscription (the Janet bus runs no event workers)"]
                 [(string dir "/harness/harness_state.json") "not Janet: harness/skill/s1"]
-                [(string dir "/session-artifacts/s1/harness/harness_state.json") "not Janet: harness-local/s1/harness/skill/s1"]
-                [(string dir child-harness) "not Janet: harness-local/c1/harness/skill/s1"]]
+                [(string dir "/session-artifacts/s1/harness/harness_state.json") "not Janet: harness-local/s1/harness/skill/s1"]]
         :skipped @[] :failed @[] :revive @[]}
        (agent-state/import-all st dir :env env :cron-store cron))
   # A job updated later in the database takes the stale copy's place, claim and all.
@@ -122,9 +130,11 @@
   (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800 :scope "local"}
         {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800 :scope "local"}]
        (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/s1/"))))
-  # A sub-agent's own store, under its parent's tree, is the sub-agent's.
-  (is= @["harness-local/c1/harness/memory/m1" "harness-local/c1/harness/prompt/p1"]
-       (log/keys-with-prefix st "harness-local/c1/"))
+  # A sub-agent's own store, kept under its parent's, is the sub-agent's.
+  (is= @[{:kind "refinement" :name "refine_1" :at 1790812800 :scope "local" :event child-event
+          :text "Keep the reviewer (create subagent:reviewer)\nEvidence: asked twice\nExpected outcome: reused"}
+         {:kind "subagent" :name "reviewer" :text "Review a diff for missed tests." :at 1790812800 :scope "local"}]
+       (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/c1/"))))
   (is= "2026-10-01T00:00:00.000Z" ((reuse/record-of st "harness/memory/m1") :createdAt))
   # The database's crash records, then the file's (its torn last line left out).
   (is= @[(merge crash-db {:session "s1" :error "boom" :at 1790812810})
@@ -150,6 +160,11 @@
   # c1 is s1's sub-agent: its transcript in s1's artifact dir.
   (log/put-key st "session/c1" {:id "c1" :cwd dir :model "faux" :subagentOf "s1"
                                 :locator (string dir "/session-artifacts/s1/sub-1/c1.jsonl")})
+  # A pass of the Janet build's own, in the cross-session store.
+  (def pass (refinement/apply-proposal st "harness/" {:summary "Keep the port" :rationale "said so" :expectedOutcome "recall"
+                                                       :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}
+                                                               {:action "delete" :kind "memory" :id "missing"}]}
+                                       "refine_2"))
   (def out (string tmp "/export-out"))
   (def report (files/export-jsonl st out :base dir))
   (is= @[(string out "/session-artifacts/s1/sub-1/c1.jsonl")
@@ -165,6 +180,13 @@
         :reference {} :arguments {} :metadata {} :source "janet"
         :created_at "2026-10-01T00:00:00.000Z" :updated_at "2026-10-01T00:00:00.000Z" :version 1}
        (get-in (json/decode (slurp (string out "/harness/harness_state.json"))) [:entries :memory :m1]))
+  # A pass is the Rust store's refinement event.
+  (is= [{:id "refine_2" :trigger "Keep the port" :changes ["create memory:port"] :evidence "said so" :outcome "recall"
+         :created_at (pass :created_at)}]
+       ((json/decode (slurp (string out "/harness/harness_state.json"))) :refinements))
+  # The sub-agent's refinement event goes back as it came.
+  (is= [child-event]
+       ((json/decode (slurp (string out "/session-artifacts/s1/session-artifacts/c1/harness/harness_state.json"))) :refinements))
   # The crash records as a Rust build's crash log keeps them, one per line.
   (is= @[crash-db crash-file]
        (map json/decode (string/split "\n" (string/trimr (slurp (string out "/runtime-daemon/session-crashes.jsonl"))))))

@@ -100,7 +100,9 @@
   :autonomous is the autonomous run's configuration (off without it; see
   src/autonomous.janet) and :gate-runner its gate runner (the shell's in the
   session's directory without it); :harness-store is the agent store whose
-  continual harness a `refine` pass edits (none without it), and
+  continual harness a `refine` pass edits (none without it), :harness-local
+  the key prefix of the session's own entries there (continual/local-prefix;
+  none for a session kept nowhere, whose passes are global only), and
   :harness-note (fn [event keys]) hears the entries a pass creates and
   deletes (the reuse ledger's); :auto-refine is the settings' `autoRefine`
   block, whose review runs only when it is enabled (engine/auto_refine);
@@ -150,7 +152,8 @@
            :harness-state (opts :harness-state)
            :autonomous (autonomous/make-state (opts :autonomous))
            :gate-runner (or (opts :gate-runner) (autonomous/shell-runner scope))
-           :harness-store (opts :harness-store) :harness-note (opts :harness-note)
+           :harness-store (opts :harness-store) :harness-local (opts :harness-local)
+           :harness-note (opts :harness-note)
            # The automatic review's gates (an `autoRefine` block) and its counts (engine/auto_refine).
            :auto-refine (auto-refine/gates (opts :auto-refine)) :auto-refine-state (auto-refine/make-state)
            :refinements-enabled (opts :refinements-enabled)

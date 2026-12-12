@@ -74,14 +74,15 @@
 (defn plan
   ```Review the trajectory for `trigger` and, when approved, plan a pass:
   `ask` and `model` as refinement/review's, `forked` when `ask` forks the
-  session's own request. Resets the counts. Returns nil (declined) or the
-  plan (refinement/plan's), which engine/refine_flight commits.```
-  [state store messages model ask trigger now &named forked]
+  session's own request, `local` the session's own entries (a pass edits
+  them). Resets the counts. Returns nil (declined) or the plan
+  (refinement/plan's), which engine/refine_flight commits.```
+  [state store messages model ask trigger now &named forked local]
   (def reason (if (= trigger :compaction) compact-reason turns-reason))
   (def turns (state :settled))
   (put state :compaction-pending false)
   (put state :settled 0)
   (put state :last-review-at now)
-  (def review (refinement/review store messages model ask reason turns :forked forked))
+  (def review (refinement/review store messages model ask reason turns :forked forked :local local))
   (when (review :should-refine)
-    (refinement/plan store messages model ask :instructions (instructions reason review) :forked forked)))
+    (refinement/plan store messages model ask :instructions (instructions reason review) :forked forked :local local)))

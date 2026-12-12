@@ -898,16 +898,17 @@ Status (branch `port/w5-state`):
   runtime keeps, has a store of its own too (`test-subagents`), and a
   session kept nowhere reads an empty store of its own, only its writes
   refused, as `harness.rs` `read` and `writable` do (`test-store`).
-- Remains: a `refine` pass edits the cross-session entries; Rust's edits
-  the session's own unless `global: #t` (the refinement is W8's).
-- Remains (closed on `port/r11-runtime`, below): a sub-agent's own store
-  was exported to and imported from `session-artifacts/<child id>/harness/`.
 - Done (branch `port/r11-runtime`): a session's own harness store is
   exported to and imported from `harness/harness_state.json` in its
   artifact dir, `agent_state/session-artifact-dir` (pa-core's
   `get_session_artifact_dir`: `session-artifacts/<id>` beside its
   transcript's directory), so a sub-agent's is under its parent's tree,
   `session-artifacts/<parent>/session-artifacts/<child>/harness/`
+  (`test-agent-state`).
+- Done (branch `port/r11-harness`): a `refine` pass edits the session's
+  own entries unless `:global true` (W8 below); a store's subagent entries
+  and its refinement events come in and go out too (an imported event is
+  kept as it came, a Janet pass's record is written as one)
   (`test-agent-state`).
 
 ### W6 — MCP parity (mcp 11k)
@@ -1242,12 +1243,37 @@ Status (branch `port/w6-mcp`):
       an owed goal continuation waits out the no-progress backoff window
       before it is submitted, and goes only to a goal still active then
       (`an-owed-goal-continuation-waits-out-its-backoff-window`).
-  - Refinement, still open: the local/global stores (pa-core refinement
-    `HarnessScope`, the merged state with local ids prefixed) and
-    `subagent` entries (the digest's spawn hint). The Janet harness is one
-    store, with kinds prompt, memory, skill and refinement; porting the
-    scopes moves every harness reader and the digest at once (refinement/
-    is 3k lines of Rust), so it is left for its own change.
+  - Refinement scopes and subagent entries, done (branch
+    `port/r11-harness`; pa-core refinement `HarnessScope`,
+    `merge_harness_states`, session_engine/refine.rs `prepare_refinement`):
+    - A pass edits the session's own store (`harness-local/<id>/harness/`)
+      unless `(refine :global true)`; a local pass plans over both stores
+      (the overview names each entry `[local:id]` or `[global:id]`, the
+      global ones read-only context there) and a global one over the
+      cross-session entries only, each told its `<scope_policy>`; the
+      display prefixes are dropped from the proposed ids; the baseline is
+      the target store's; a session kept nowhere refuses a local pass with
+      Rust's text; a rollback edits the store its pass edited (each record
+      keeps its `:scope`); the review and the automatic pass are local.
+    - Only a global pass tells the reuse ledger what it created and
+      deleted. `refinement/history` merges both stores' records.
+    - `subagent` is a harness kind (a reusable brief for `rlm-spawn`):
+      `harness-put`/`-get`/`-delete`/`-query` take it, a pass may edit it,
+      and the digest lists it with its spawn hint.
+    - Every reader sees the merged state (`continual/merged`: each entry
+      with its `:scope`): the digest names each entry with its scope, its
+      fingerprint and order include it (the global entry before its local
+      twin), and a name written `global:<name>` or `local:<name>`, as the
+      digest shows it, selects its store in the harness functions.
+    - The refiner's and the review's prompts carry Rust's scope policy;
+      the built-in `refine` skill and `api-help` say so.
+    - Tests: `a-pass-edits-the-sessions-own-store-unless-global`, the
+      digest's render with a local twin and a subagent spec, the store's
+      `global:<name>` read.
+    Deviation kept: a skill entry is Janet source the kernel loads (no
+    `reference`/`arguments` contract, which names a Scheme function in
+    Rust), and one notice row (`refinement_notice`) stands for Rust's
+    audit, outcome and notice rows.
     Done (`port/r9-extensions`):
     - A pass and the auto-refine review run off the turn's path
       (`src/engine/refine_flight.janet`). They commit at the next idle
@@ -1277,12 +1303,15 @@ Status (branch `port/w6-mcp`):
     (`port/core-rest`): `fs-read` of a tracked skill's file counts a use
     and `fs-write` of `skills/<name>/SKILL.md` records it, through the
     file tools' `fs.read`/`fs.write` host notices (`:on-notice`).
-  - Subagent heartbeats: a child's `event-define :kind "heartbeat"` is
-    answered through its parent's host calls and binds to the parent (the
-    Janet children are family sessions, not runtime sessions a fire can
-    prompt). Still open: a child's own heartbeat needs children that are
-    runtime sessions a fire can prompt. The CLI `schedule` commands are
-    done in W11. Done (branch
+  - Subagent heartbeats, done: children are runtime sessions (W9), so a
+    child's `event-define :kind "heartbeat"` binds to the child and its
+    fire runs as the child's turn (`port/r10-runtime`). Done
+    (`port/r11-harness`, pa-runtime schedules.rs): a child's jobs record
+    runtime kind `"subagent"`, and a due one runs only while its parent's
+    family holds the child (a passive one is built for it); with its parent
+    not open it is skipped, never waking either session
+    (`a-child-is-a-runtime-session-of-its-own-with-its-own-heartbeat-ended-with-its-parent`).
+    The CLI `schedule` commands are done in W11. Done (branch
     `port/r8-runtime`): the stopped-on-purpose no-wake rule
     (`schedules/stop-on-purpose`, `session.stop` cancels the session's
     jobs and heartbeats; a daemon's own stop keeps them).

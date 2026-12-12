@@ -135,7 +135,9 @@
       (+= total (* weight (get idf t 1) (+ 1 (* 0.5 (dec n)))))))
   total)
 
-(defn- sort-key [e] (string (or (e :path) "") "\0" (or (e :title) (e :name) "") "\0" (e :name)))
+# The cross-session entry before the session's own of the same name (Rust's
+# merged map orders the global id before its local: twin).
+(defn- sort-key [e] (string (or (e :path) "") "\0" (or (e :title) (e :name) "") "\0" (e :name) "\0" (get e :scope "global")))
 
 (defn ranked
   ```One kind's `entries` in the digest's order: by relevance to `terms`

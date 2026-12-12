@@ -443,6 +443,8 @@
       (reuse/forget store keys)
       (reuse/record store event keys id (rec :cwd))))
   (reuse/import-file store (string (opts :dir) "/reuse/ledger.json"))
+  # The session's own harness entries; a session kept nowhere has none.
+  (def local (when (or (not (opts :kept-nowhere)) (opts :own-harness)) (continual/local-prefix id)))
   (note-reuse :offered [;(log/keys-with-prefix store "harness/skill/") ;(log/keys-with-prefix store "harness/prompt/")])
   # The disk skills the prompt lists are offered too, and marked with what
   # the ledger knows of them; a shipped skill is not tracked.
@@ -504,11 +506,9 @@
                   opts {:scope scope :model model-id
                         :spill-dir (string (opts :dir) "/spill/" id)
                         :auth-file (string (opts :dir) "/auth.json")
-                        :harness-store store :harness-note note-reuse
+                        :harness-store store :harness-local local :harness-note note-reuse
                         :host-handler (fn [call payload]
-                                        (var r (continual/handle store call payload note-reuse id
-                                                                 (when (or (not (opts :kept-nowhere)) (opts :own-harness))
-                                                                   (continual/local-prefix id))))
+                                        (var r (continual/handle store call payload note-reuse id local))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
@@ -529,13 +529,13 @@
                                              :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
                         :project-card (project-card/render card (string (opts :dir) "/spill/" id))
                         :host (prompt/current-host)
-                        :skills (map |($ :name) (continual/entries store "skill" (continual/local-prefix id)))
-                        :notes (map |($ :text) (continual/entries store "prompt" (continual/local-prefix id)))
+                        :skills (map |($ :name) (continual/entries store "skill" local))
+                        :notes (map |($ :text) (continual/entries store "prompt" local))
                         :disk-skills (res :skills) :skill-standings skill-standings
                         :context-files (res :context-files)
                         :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
                         :model-extras (extras :extras)
-                        :harness-state |(mapcat |(continual/entries store $ (continual/local-prefix id)) continual/kinds)})))
+                        :harness-state |(continual/merged store local)})))
   (put s :id id)
   # A turn's rows are saved as it goes (its prompt and each model message,
   # at each step's context-usage event), so a daemon that dies under it
@@ -576,7 +576,7 @@
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
          (put s :saved (inc (- (length msgs) cut)))))
-  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel) (continual/local-prefix id))
+  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel) local)
                                     # Each Janet-source skill on disk, evaluated in the kernel.
                                     (skill-reload/load-sources s (res :skills))))
   (put s :prompt-templates (res :prompts))

@@ -45,9 +45,9 @@
                            {"session" 1 "quantum" 1}))
   (is= ["memory: 4"
         "(entries ranked by relevance to the current task; see (harness-query query))"
-        "- [rare] quantum text" "- [common0] session text" "- [common1] session text"
+        "- [global:rare] quantum text" "- [global:common0] session text" "- [global:common1] session text"
         "- +1 more memory entries"]
-       (tuple ;(slice (string/split "\n" body) 4))))
+       (tuple ;(slice (string/split "\n" body) 5))))
 
 (deftest digest-terms-weigh-the-goal-then-the-newest-texts
   (is= @{"objective" 3 "newest" 2 "older" 1.5 "oldest" 1}

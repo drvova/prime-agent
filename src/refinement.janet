@@ -3,16 +3,23 @@
 # continual harness (src/continual.janet), which are validated and applied,
 # and the pass is recorded as a harness entry of kind "refinement".
 #
-# A pass is planned (a rollback of an earlier pass, or one capped model
-# request), then applied against the store as it is after the request: an
-# edit whose entry changed while the model planned is refused, never
-# overwritten. A pass edits the cross-session entries (src/continual.janet),
-# where the Rust release's refine edits the session's own unless `global:`.
+# A pass has a scope, as Rust's `HarnessScope`: by default it edits the
+# session's own store (its local entries, harness-local/<id>/harness/), and
+# with :global true the cross-session one (harness/). A local pass plans
+# over both stores (the global entries are read-only context there) and a
+# global one over the cross-session entries only; a session kept nowhere
+# has no store of its own, so its local pass is refused. A rollback edits
+# the store the pass it reverts edited.
 #
-# The record (harness/refinement/<id>) is {:kind "refinement" :name id :text
+# A pass is planned (a rollback of an earlier pass, or one capped model
+# request), then applied against its store as it is after the request: an
+# edit whose entry changed while the model planned is refused, never
+# overwritten.
+#
+# The record (<store>refinement/<id>) is {:kind "refinement" :name id :text
 # notice :result result}: :text is the notice the digest and the session read,
 # :result the pass in the Rust result's shape ({:id :summary :rationale
-# :expectedOutcome :appliedEdits [...] :rollbackOf}), which a rollback reverts.
+# :expectedOutcome :appliedEdits [...] :rollbackOf :scope}), which a rollback reverts.
 #
 # The model call is a seam: `ask` is (fn [system user max-tokens] {:text
 # :stop}), :stop :length meaning the reply was cut off at its output limit.
@@ -22,7 +29,7 @@
 (import ./schedule :as schedule)
 (import ./std/json :as json)
 
-(def kinds "The kinds a refinement edits." ["prompt" "memory" "skill"])
+(def kinds "The kinds a refinement edits." ["prompt" "memory" "skill" "subagent"])
 (def actions "What an edit does." ["create" "update" "delete"])
 (def max-output-tokens "The refiner's output cap." 32000)
 (def review-max-output-tokens "The auto-refine review's output cap." 4096)
@@ -46,15 +53,22 @@ Your job is to improve the editable continual harness state from the current tra
 This is similar in spirit to context compaction, but instead of summarizing the
 conversation you emit precise Create, Update, or Delete edits to reusable state.
 The continual harness is the persistent, editable set of prompt notes, memories,
-and skills that lets Prime Agent improve reusable behavior outside the token history.
+skills, and subagent specs that lets Prime Agent improve reusable behavior
+outside the token history.
 
 Continual harness components:
 - prompt: supplemental prompt notes only. The base system prompt is immutable and MUST NOT be rewritten.
 - memory: durable facts, decisions, failures, preferences, and outcomes.
 - skill: Janet source the kernel loads into every new session; define functions the model can call from an `eval` cell.
+- subagent: reusable delegation specs, including purpose, instructions, and when to invoke. Include the call form: compose a concise task prompt and spawn with `(rlm-spawn "sub-task" :name "worker")`, which returns the child's answer (with `:background true`, its id at once: follow it with `agent-wait`). Children reply with `(agent-send message :to "parent")`. Do not invent wrappers like `run-subagent`.
 
-Use memory for declarative facts and preferences, skill for repeatable procedures, and prompt for
-narrow behavioral policy addendums. Create or update the smallest relevant component.
+Scope and persistence policy:
+- The default editable continual harness store is local to the current Prime Agent session. Use it for session-specific progress, active task state, current-run coordination notes, temporary blockers, and project facts that should not affect other sessions.
+- A caller may explicitly request global refinement. Global edits must be stable cross-session lessons, durable user preferences, reusable skills/subagents, or tool/environment facts that should affect future sessions.
+- Entry ids in the harness overview carry a display-only `local:` or `global:` prefix. Always use the bare id (no prefix) in edits.
+- All edits in one refinement apply only to the requested scope's store. During a local refinement, global entries are read-only context: never propose update or delete edits for them; create a local entry instead when a session-specific override is genuinely needed.
+- Project/workspace-specific lessons may be persisted globally only when the title, path, or content explicitly names the project/workspace and the lesson is likely to be reused in future sessions for that project. Prefer local edits when the lesson only belongs in the current conversation.
+- Use memory for declarative facts and preferences, skill for repeatable procedures, prompt for narrow behavioral policy addendums, and subagent for reusable delegation roles. Create or update the smallest relevant component.
 
 Use the trajectory, current continual harness state, and prior refinement history. Prefer
 small evidence-backed edits. If prior refinements caused issues, rollback or
@@ -68,7 +82,7 @@ JSON only with this exact shape:
   "edits": [
     {
       "action": "create|update|delete",
-      "kind": "prompt|memory|skill",
+      "kind": "prompt|memory|skill|subagent",
       "id": "stable id for update/delete, optional for create",
       "title": "required for create/update except delete",
       "content": "required for create/update except delete",
@@ -82,8 +96,8 @@ JSON only with this exact shape:
   "The automatic review gate's system prompt."
   ```You are Prime Agent's automatic /refine review gate.
 
-Decide whether this checkpoint should run /refine. Approve when the trajectory contains evidence useful to future turns.
-Reject one-off noise, unsupported hypotheses, and transient tool outputs.
+Decide whether this checkpoint should run /refine. Auto /refine writes local continual harness state by default, so approve when the trajectory contains evidence useful to this session's future turns.
+Reject one-off noise, unsupported hypotheses, and transient tool outputs. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified lessons likely to be reused in future sessions.
 
 Return JSON only:
 {
@@ -181,25 +195,40 @@ Return JSON only:
     (string action " requires title and content")
     nil))
 
-(defn- key-of [kind id] (string "harness/" kind "/" id))
+(def local-required
+  "The refusal of a local pass in a session kept nowhere."
+  "Local harness refinement requires a session directory; use global refinement instead.")
+
+(defn store-base
+  ```The key prefix of a pass's store: "global" the cross-session one, else
+  the session's own, whose entries `local` (continual/local-prefix) addresses.```
+  [scope local]
+  (if (= scope "global")
+    "harness/"
+    (string (or local (error local-required)) "harness/")))
+
+(defn- scope-of [base] (if (= base "harness/") "global" "local"))
 
 (defn snapshot
-  "The entries of the kinds a refinement edits, by store key."
-  [store]
+  "The entries of the kinds a refinement edits in the store at `base`, by key."
+  [store base]
   (def out @{})
   (each kind kinds
-    (each k (log/keys-with-prefix store (string "harness/" kind "/"))
+    (each k (log/keys-with-prefix store (string base kind "/"))
       (put out k (log/get-key store k))))
   out)
 
 (defn apply-proposal
-  ```Apply `proposal` to `store`: each valid edit writes or removes its entry.
-  `baseline` (a `snapshot` taken before planning) refuses an edit whose entry
-  changed since. `note` (fn [event keys]), when given, hears the entries the
-  pass created (:created) and deleted (:forget) for the reuse ledger.
-  Records the pass as harness/refinement/<id> and returns the result.```
-  [store proposal id &named baseline rollback-of note]
-  (default note (fn [_ _]))
+  ```Apply `proposal` to the store at `base` (store-base): each valid edit
+  writes or removes its entry there. `baseline` (a `snapshot` taken before
+  planning) refuses an edit whose entry changed since. `note` (fn [event
+  keys]), when given, hears the cross-session entries the pass created
+  (:created) and deleted (:forget) for the reuse ledger. Records the pass as
+  <base>refinement/<id> and returns the result.```
+  [store base proposal id &named baseline rollback-of note]
+  (def scope (scope-of base))
+  # A session's own entries are not the reuse ledger's.
+  (def note (if (and note (= scope "global")) note (fn [_ _])))
   (def at (schedule/iso (now-ms)))
   (def modified @{})
   (def rows
@@ -214,7 +243,7 @@ Return JSON only:
                       :reason (edit :reason) :applied false})
            (if-let [problem (validate-edit edit computed)]
              (put row :error problem)
-             (let [k (key-of (edit :kind) id*)
+             (let [k (string base (edit :kind) "/" id*)
                    before (log/get-key store k)]
                (put row :before before)
                (cond
@@ -229,6 +258,7 @@ Return JSON only:
                  (and (= (edit :action) "update") (nil? before)) (put row :error "entry not found")
                  (let [after {:kind (edit :kind) :name id* :title (edit :title) :text (edit :content)
                               :path (or (edit :path) (get before :path) "general") :source "refine"
+                              :scope (when (= scope "local") "local")
                               :created_at (get before :created_at at) :updated_at at
                               :version (inc (get before :version 0)) :at (os/time)}]
                    (log/put-key store k after)
@@ -239,22 +269,27 @@ Return JSON only:
          (proposal :edits)))
   (def result {:id id :summary (proposal :summary) :rationale (proposal :rationale)
                :expectedOutcome (proposal :expectedOutcome) :appliedEdits rows :rollbackOf rollback-of
-               :created_at at})
+               :scope scope :created_at at})
   (def changes (map |(string ($ :action) " " ($ :kind) ":" ($ :id)) (filter |($ :applied) rows)))
   (def first-line (string (proposal :summary) (if (empty? changes) "" (string " (" (string/join changes ", ") ")"))))
-  (log/put-key store (key-of "refinement" id)
+  (log/put-key store (string base "refinement/" id)
                {:kind "refinement" :name id :at (os/time) :result result
+                :scope (when (= scope "local") "local")
                 :text (string first-line "\nEvidence: " (proposal :rationale)
                               "\nExpected outcome: " (proposal :expectedOutcome))})
   result)
 
 (defn history
-  "The recorded passes' results, oldest first (ids sort by time)."
-  [store]
-  (seq [k :in (log/keys-with-prefix store "harness/refinement/")
-        :let [r (get (log/get-key store k) :result)]
-        :when r]
-    r))
+  ```The recorded passes' results, oldest first (ids sort by time): the
+  cross-session store's, then, with `local`, the session's own; each with
+  the :scope of the store it edited (pa-core merge_refinement_history).```
+  [store &opt local]
+  (sort-by |($ :id)
+           (seq [base :in (if local ["harness/" (string local "harness/")] ["harness/"])
+                 k :in (log/keys-with-prefix store (string base "refinement/"))
+                 :let [r (get (log/get-key store k) :result)]
+                 :when r]
+             (merge {:scope (scope-of base)} r))))
 
 (defn rollback-proposal
   "The proposal that reverts the applied edits of `target` (a recorded result)."
@@ -275,13 +310,14 @@ Return JSON only:
   (if (<= (length t) n) t (string (string/slice t 0 (- n 3)) "...")))
 
 (defn notice-body
-  "The notice of a result: its summary, then one line per applied edit."
+  "The notice of a result: its summary, then one line per applied edit, its id shown with its store's scope."
   [result]
   (string/join
     [(compact-text (result :summary) notice-content-chars)
      ;(seq [e :in (result :appliedEdits) :when (e :applied)
             :let [entry (or (e :after) (e :before))]]
-        (string "- " (e :action) " " (e :kind) " [" (e :id) "] " (or (get entry :title) (e :id)) ": "
+        (string "- " (e :action) " " (e :kind) " [" (or (get entry :scope) (result :scope) "local") ":" (e :id) "] "
+                (or (get entry :title) (e :id)) ": "
                 (compact-text (get entry :text "") notice-content-chars)))]
     "\n"))
 
@@ -289,15 +325,18 @@ Return JSON only:
 # Planning
 
 (defn overview
-  "The harness state section of the refiner's prompt: per kind, its count and first entries."
-  [store]
+  ```The harness state section of the refiner's prompt: per kind, its count
+  and first entries, the cross-session ones, then (with `local`) the
+  session's own, each id shown with its scope.```
+  [store &opt local]
   (def lines @[])
   (each kind kinds
-    (def ks (log/keys-with-prefix store (string "harness/" kind "/")))
+    (def ks (array/concat (map |[$ "global"] (log/keys-with-prefix store (string "harness/" kind "/")))
+                          (if local (map |[$ "local"] (log/keys-with-prefix store (string local "harness/" kind "/"))) [])))
     (array/push lines (string kind ": " (length ks)))
-    (each k (take overview-limit ks)
+    (each [k scope] (take overview-limit ks)
       (def e (log/get-key store k))
-      (array/push lines (string "- [" (e :name) "] " (or (e :title) (e :name)) " (" (get e :path "general")
+      (array/push lines (string "- [" scope ":" (e :name) "] " (or (e :title) (e :name)) " (" (get e :path "general")
                                 ", v" (get e :version 1) "): "
                                 (let [c (compact-text (e :text) (inc (length (or (e :text) ""))))]
                                   (string/slice c 0 (min snippet-chars (length c)))))))
@@ -353,31 +392,58 @@ Return JSON only:
   "The `<conversation>` section of a request forked from the session's own history."
   "The conversation to review is this request's history, above this message.")
 
+(def global-scope-policy
+  "A global pass's scope section."
+  "Requested refinement scope: global. Only propose stable cross-session continual harness edits, durable user preferences, reusable skills/subagents, or explicitly project-qualified facts that should affect future Prime Agent sessions. Do not persist session-only progress, temporary blockers, or current-run coordination globally.")
+
+(def local-scope-policy
+  "A local pass's scope section."
+  "Requested refinement scope: local. Prefer local continual harness edits for current task progress, temporary blockers, current-run coordination, and project facts that are not clearly reusable across Prime Agent sessions. Global entries in the overview are read-only context: do not propose update or delete edits for them; create a local entry instead if an override is needed.")
+
 (defn- reply-text [reply max-tokens failure]
   (when (= (reply :stop) :length)
     (errorf "%s: the model hit its output limit (%d tokens)" failure max-tokens))
   (get reply :text ""))
 
+(defn- bare-ids
+  "`proposal` with the display-only local:/global: prefixes dropped from its edits' ids."
+  [proposal]
+  (merge proposal
+         {:edits (map (fn [e]
+                        (def id (e :id))
+                        (if-let [[bare] (and (string? id) (peg/match ~(* (+ "local:" "global:") (<- (any 1)) -1) id))]
+                          (merge e {:id bare})
+                          e))
+                      (proposal :edits))}))
+
 (defn plan
   ```Plan a pass without changing the store: a rollback of `:rollback` (a
   recorded pass's id), or the refiner's proposal over `messages`, focused by
-  `:instructions`. `model` is the session's {:context :max-output}. Under
-  `:forked` the request is forked from the session's own history (`ask`
-  sends it there), so the prompt points at it instead of carrying the
-  conversation. Returns {:proposal :id :rollback-of}.```
-  [store messages model ask &named instructions rollback forked]
+  `:instructions`. It edits the session's own store, whose entries `:local`
+  (continual/local-prefix) addresses, unless `:global` (a rollback: the
+  store its pass edited). `model` is the session's {:context :max-output}.
+  Under `:forked` the request is forked from the session's own history
+  (`ask` sends it there), so the prompt points at it instead of carrying the
+  conversation. Returns {:proposal :id :rollback-of :base :baseline}: the
+  store's key prefix and its entries as they were before the request.```
+  [store messages model ask &named instructions rollback forked global local]
   (def id (new-id))
-  (def past (history store))
+  (def past (history store local))
   (if rollback
-    (let [target (or (find |(= ($ :id) rollback) past) (errorf "Refinement %s not found" rollback))]
-      {:proposal (rollback-proposal target) :id id :rollback-of rollback})
-    (let [state (overview store)
+    (let [target (or (find |(= ($ :id) rollback) past) (errorf "Refinement %s not found" rollback))
+          base (store-base (target :scope) local)]
+      {:proposal (bare-ids (rollback-proposal target)) :id id :rollback-of rollback
+       :base base :baseline (snapshot store base)})
+    (let [base (store-base (if global "global" "local") local)
+          baseline (snapshot store base)
+          state (overview store (unless global local))
           hist (history-text past)
           build (fn [conversation]
                   (string/join
                     [(string "<current_harness_state>\n" state "\n</current_harness_state>")
                      (string "<refinement_history>\n" hist "\n</refinement_history>")
                      (string "<conversation>\n" (if forked in-history conversation) "\n</conversation>")
+                     (string "<scope_policy>\n" (if global global-scope-policy local-scope-policy) "\n</scope_policy>")
                      ;(if instructions [(string "<user_refine_instructions>\n" instructions "\n</user_refine_instructions>")] [])
                      "Return only JSON edits. If no useful edit is justified, return an empty edits array with a rationale."]
                     "\n\n"))
@@ -385,24 +451,26 @@ Return JSON only:
                                            (if forked "" (conversation-text messages conversation-chars))
                                            build max-output-tokens)
           reply (ask system-prompt prompt (min max-tokens max-output-tokens))]
-      {:proposal (parse-proposal (reply-text reply max-tokens "Refinement failed")) :id id})))
+      {:proposal (bare-ids (parse-proposal (reply-text reply max-tokens "Refinement failed"))) :id id
+       :base base :baseline baseline})))
 
 (defn run
-  ```One pass: plan it, then apply it to the store as it is now (refusing
+  ```One pass: plan it, then apply it to its store as it is now (refusing
   edits to entries that changed meanwhile; `note` as `apply-proposal`'s).
-  Returns the recorded result.```
-  [store messages model ask &named instructions rollback note forked]
-  (def baseline (snapshot store))
-  (def p (plan store messages model ask :instructions instructions :rollback rollback :forked forked))
-  (apply-proposal store (p :proposal) (p :id) :baseline baseline :rollback-of (p :rollback-of) :note note))
+  Options as `plan`'s. Returns the recorded result.```
+  [store messages model ask &named instructions rollback note forked global local]
+  (def p (plan store messages model ask :instructions instructions :rollback rollback :forked forked
+               :global global :local local))
+  (apply-proposal store (p :base) (p :proposal) (p :id) :baseline (p :baseline) :rollback-of (p :rollback-of) :note note))
 
 (defn review
   ```The automatic review gate: whether this checkpoint (`reason`, after
   `turns` model turns since the last review) should run a pass (`:forked`
-  as `plan`'s). Returns {:should-refine :rationale :instructions}.```
-  [store messages model ask reason turns &named forked]
-  (def state (overview store))
-  (def hist (history-text (history store)))
+  as `plan`'s; `:local` the session's own entries, shown beside the
+  cross-session ones). Returns {:should-refine :rationale :instructions}.```
+  [store messages model ask reason turns &named forked local]
+  (def state (overview store local))
+  (def hist (history-text (history store local)))
   (def [max-tokens prompt]
     (fit-request model review-system-prompt (if forked "" (conversation-text messages review-conversation-chars))
                  (fn [conversation]
@@ -411,7 +479,7 @@ Return JSON only:
                       (string "<current_harness_state>\n" state "\n</current_harness_state>")
                       (string "<refinement_history>\n" hist "\n</refinement_history>")
                       (string "<conversation>\n" (if forked in-history conversation) "\n</conversation>")
-                      "Return shouldRefine=true when the trajectory contains evidence useful to future turns."]
+                      "Return shouldRefine=true when the trajectory contains evidence useful to this session's future turns. Prefer local harness edits for current task progress, temporary blockers, and current-run coordination. Ask for global refinement only for durable cross-session lessons or explicitly project-qualified lessons likely to be reused in future sessions."]
                      "\n\n"))
                  review-max-output-tokens))
   (def v (extract-json-object (reply-text (ask review-system-prompt prompt (min max-tokens review-max-output-tokens))
@@ -427,21 +495,24 @@ Return JSON only:
   ```Schedule a refinement for when the turn ends: another model reads the
   conversation and applies small, evidence-backed edits to the harness,
   recorded as a "refinement" entry; :instructions focus it on one
-  observation. Returns {:scheduled true} or {:scheduled false :reason r};
+  observation. It edits this session's own store unless :global true
+  targets the cross-session one (a session kept nowhere has only that).
+  Returns {:scheduled true} or {:scheduled false :reason r};
   calling again before the turn ends only updates the instructions.
-  :rollback names an earlier pass to revert instead. With :plan-only nothing
+  :rollback names an earlier pass to revert instead, in the store it edited. With :plan-only nothing
   is scheduled: a suggested diagnose, update, validate plan for the
   observation :instructions. With :status nothing is scheduled
   either: {:pending bool}.```
   {:effect :state}
   [&named instructions [:maybe :string] status [:maybe :boolean] plan-only [:maybe :boolean]
-   rollback [:maybe :string]]
+   rollback [:maybe :string] global [:maybe :boolean]]
   (cond
-    (and status (or instructions plan-only rollback)) (error "refine: :status takes no instructions, :plan-only or :rollback")
+    (and status (or instructions plan-only rollback global))
+    (error "refine: :status takes no instructions, :plan-only, :rollback or :global")
     status ((ctx :host-call) "refine.status" {})
     plan-only (if (string? instructions)
                 [(string "Diagnose the repeated failure or opportunity: " instructions)
-                 "Update the smallest useful prompt note, memory item, or skill."
+                 "Update the smallest useful prompt note, memory item, skill, or subagent spec."
                  "Run the next action with the changed harness state, then record the outcome."]
                 (error "refine: :plan-only needs the observation as its instructions"))
-    ((ctx :host-call) "refine.run" {:instructions instructions :rollback rollback})))
+    ((ctx :host-call) "refine.run" {:instructions instructions :rollback rollback :global global})))

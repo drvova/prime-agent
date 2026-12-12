@@ -13,12 +13,14 @@
 #   cron         the jobs and claimed dispatches, into the scheduled-jobs
 #                store (src/cron/store.janet); a job the store holds is
 #                replaced only by a copy updated later
-#   harness      the agent dir's own harness store: its memory and prompt
-#                entries become harness/<kind>/<id> entries, and a
-#                session's own (session-artifacts/<id>/harness/) that
-#                session's (src/continual.janet's harness-local/<id>/); their
-#                Scheme skills and subagents do not run in the Janet kernel
-#                and stay in the Rust store
+#   harness      the agent dir's own harness store: its memory, prompt and
+#                subagent entries become harness/<kind>/<id> entries, and a
+#                session's own (session-artifacts/<id>/harness/, a
+#                sub-agent's session-artifacts/<parent>/session-artifacts/
+#                <id>/harness/) that session's (src/continual.janet's
+#                harness-local/<id>/); their Scheme skills do not run in the
+#                Janet kernel and stay in the Rust store; its refinement
+#                events become harness/refinement/<id> records
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
 #                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
@@ -56,7 +58,7 @@
 (import ./checkpoints :as checkpoints)
 (import ./types :as types)
 
-(def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
+(def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt" "subagent"])
 
 (defn- marker [name] (string "import/state/" name))
 
@@ -75,6 +77,19 @@
         (log/put-key store key (merge {:kind kind :name (string id) :text (get e :content "")
                                        :at (math/floor (/ (or (transcript/iso-ms (e :updated_at)) 0) 1000))}
                                       extra)))))
+  # Its refinement events, as the digest reads a pass's record, keeping the
+  # event for the export (it carries no applied edits: no rollback).
+  (each ev (let [r (get doc :refinements)] (if (indexed? r) r []))
+    (def key (string prefix "harness/refinement/" (get ev :id)))
+    (unless (or (not (dictionary? ev)) (not (string? (ev :id))) (log/get-key store key))
+      (def changes (get ev :changes []))
+      (log/put-key store key (merge {:kind "refinement" :name (ev :id)
+                                     :text (string (get ev :trigger "")
+                                                   (if (empty? changes) "" (string " (" (string/join changes ", ") ")"))
+                                                   "\nEvidence: " (get ev :evidence "") "\nExpected outcome: " (get ev :outcome ""))
+                                     :at (math/floor (/ (or (transcript/iso-ms (ev :created_at)) 0) 1000))
+                                     :event ev}
+                                    extra))))
   (sort kept))
 
 (def- own-harness-tail
@@ -323,15 +338,24 @@
   (each [prefix file] [["" "harness/harness_state.json"]
                        ;(map |[(continual/local-prefix $) (own-file $)] sessions)]
     (def by-kind (tabseq [k :in harness-kinds] k @{}))
+    # A pass's record is the Rust store's refinement event (an imported one's own).
+    (def refinements
+      (seq [key :in (log/keys-with-prefix store (string prefix "harness/refinement/"))
+            :let [rec (log/get-key store key) r (rec :result)] :when (or (rec :event) r)]
+        (or (rec :event)
+            {:id (r :id) :trigger (r :summary)
+             :changes (seq [e :in (r :appliedEdits) :when (e :applied)] (string (e :action) " " (e :kind) ":" (e :id)))
+             :evidence (r :rationale) :outcome (r :expectedOutcome) :created_at (r :created_at)})))
     (each key (log/keys-with-prefix store (string prefix "harness/"))
       (def e (log/get-key store key))
       (when-let [m (by-kind (e :kind))]
         (def at (transcript/iso-time (* 1000 (get e :at 0))))
-        (put m (e :name) {:id (e :name) :kind (e :kind) :title (e :name) :content (e :text) :path ""
-                          :reference {} :arguments {} :metadata {} :source "janet"
-                          :created_at at :updated_at at :version 1})))
-    (unless (all empty? (values by-kind))
-      (array/push out [file (string (json/encode {:schema 1 :entries (merge {:skill {} :subagent {}} by-kind) :refinements []}) "\n")])))
+        (put m (e :name) {:id (e :name) :kind (e :kind) :title (get e :title (e :name)) :content (e :text)
+                          :path (get e :path "") :reference {} :arguments {} :metadata {}
+                          :source (get e :source "janet") :created_at (get e :created_at at)
+                          :updated_at (get e :updated_at at) :version (get e :version 1)})))
+    (unless (and (all empty? (values by-kind)) (empty? refinements))
+      (array/push out [file (string (json/encode {:schema 1 :entries (merge {:skill {}} by-kind) :refinements refinements}) "\n")])))
   (def crashes (log/read-stream store "crashes"))
   (unless (empty? crashes)
     (array/push out ["runtime-daemon/session-crashes.jsonl"

@@ -1,6 +1,7 @@
 # The kernel's scheduled jobs and heartbeats, as host calls the daemon
 # answers against the job store for the session `binding` names
-# ({:activeSessionId :sessionId :sessionFile :cwd}):
+# ({:activeSessionId :sessionId :sessionFile :cwd :runtimeKind}, the last
+# "subagent" for a sub-agent's session, "top-level" when absent):
 #   cron.schedule  {:name :prompt :timer :remove}   a job of this session's, by label
 #   cron.heartbeat {:name :prompt :timer :delivery-mode :status :remove}
 #   cron.list      {:kind "schedule"|"heartbeat" :include-inactive}
@@ -49,7 +50,7 @@
       (def [form text] (timer-form (or (p :timer) (error "a scheduled job needs :timer")) now))
       (when-let [old (named mine (p :name))] (repl/cancel-schedule st sid (old :id) now))
       (view (repl/create-schedule st (merge binding {:label (p :name) :prompt (p :prompt) :now now
-                                                     :runtimeKind "top-level"})
+                                                     :runtimeKind (get binding :runtimeKind "top-level")})
                                   [form text])))))
 
 (defn- heartbeat-call [st binding p now]
@@ -71,7 +72,8 @@
                                            {:prompt (p :prompt) :schedule schedule-text :deliveryMode delivery
                                             :status status :now now}))
     (let [job (heartbeats/create-rlm-heartbeat
-                st (merge binding {:label (p :name) :prompt (p :prompt) :now now :runtimeKind "top-level"
+                st (merge binding {:label (p :name) :prompt (p :prompt) :now now
+                                   :runtimeKind (get binding :runtimeKind "top-level")
                                    :schedule (or schedule-text jobs/default-heartbeat-schedule)
                                    :deliveryMode delivery}))]
       (view (if (= status :pause)
