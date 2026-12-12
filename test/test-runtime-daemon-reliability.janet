@@ -14,6 +14,7 @@
 (use ./daemon_bed)
 (import ../src/runtime/daemon :as daemon)
 (import ../src/log :as log)
+(import ../src/runtime/bus :as bus)
 
 (def crash-cell
   "A cell that kills its kernel thread and waits on a host call the crash fails."
@@ -166,25 +167,47 @@
 
 (deftest a-daemon-stop-waits-the-stuck-cell-grace-once-for-all-its-sessions
   # Each stopping session waits its own grace for its kernel: together, so
-  # two stuck sessions add one grace to the stop, not two.
+  # two stuck sessions add one grace to the stop, not two. What shows it is
+  # the order of what the stop does, never the time it takes: each session's
+  # lane parks as its stop sends its kernel the interrupt, and its stuck
+  # crash is recorded when its grace ends. Stopped together, both lanes park
+  # before either crash; one after another, the second parks only after the
+  # first one's crash.
   (def dir (fresh-dir "stuck-shutdown"))
-  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1" "PRIME_AGENT_STUCK_CELL_GRACE_MS" "3000"}))
+  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_SEAMS" "1" "PRIME_AGENT_STUCK_CELL_GRACE_MS" "1000"}))
   (def c (daemon/connect dir))
   (def call (c :call))
-  (def fifos
+  (def blocked
     (seq [n :in ["one" "two"]]
       (def work (fresh-dir (string "stuck-shutdown-" n)))
       (def fifo (string work "/release"))
       (os/execute ["mkfifo" fifo] :px)
-      (publish call (create call work [{:code (string/format "(test-block %j)" fifo)}]) "block the kernel")
+      (def sid (create call work [{:code (string/format "(test-block %j)" fifo)}]))
+      (publish call sid "block the kernel")
       (wait-for |(os/stat (string fifo ".blocked")) "the blocked cell")
-      fifo))
+      [sid fifo]))
   ((c :close))
-  (def started (os/clock :monotonic))
+  # What the stop does, in order, heard on the daemon's own bus.
+  (def bus ((d :runtime) :bus))
+  (def heard (ev/chan 64))
+  (def subs (seq [[sid _] :in blocked
+                  [topic what] :in [[(string "agent/" sid "/stream") :parked] [(string "agent/" sid "/crashed") :crashed]]]
+              (def sub (bus/subscribe bus topic))
+              # A lane's queue view stays parked once it is: its first such frame.
+              (ev/go (fn []
+                       (var parked false)
+                       (while (def e (ev/take (sub :chan)))
+                         (cond
+                           (= what :crashed) (ev/give heard [what sid])
+                           (and (not parked) (get-in e [:data :queue :parked]))
+                           (do (set parked true) (ev/give heard [what sid]))))))
+              sub))
   ((d :stop))
-  (def took (- (os/clock :monotonic) started))
-  (each fifo fifos (file/close (file/open fifo :w)))
-  (is (< took 5.5) (string/format "the stop took %.1f s, past one 3 s grace" took))
+  (each sub subs (bus/unsubscribe bus sub))
+  (each [_ fifo] blocked (file/close (file/open fifo :w)))
+  (def order (seq [_ :range [0 4]] (ev/with-deadline 20 (ev/take heard))))
+  (is= @[:parked :parked :crashed :crashed] (map first order))
+  (is= (sorted (map first blocked)) (sorted (distinct (map last (take 2 order)))))
   (def store (log/open (string dir "/agent.wal")))
   (is= @["stuck" "stuck"] (map |($ :kind) (log/read-stream store "crashes")))
   (log/close store))
