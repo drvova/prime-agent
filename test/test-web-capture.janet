@@ -272,6 +272,25 @@
   (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
   (array/clear facts))
 
+# A page the site answers with an error is in :failed and one that is
+# neither HTML nor text is a note; neither is read as a page (a regression:
+# both were taken for an HTML page and ended the crawl with an error).
+(deftest a-crawl-lists-failed-pages-and-notes-pages-it-cannot-read
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img.png\">i</a>"}
+                         "/img.png" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/"))))
+  (is= [@[(string base "/")] [{:url (string base "/missing") :status 404}]
+        [(string base "/img.png: not HTML or text (image/png)")]]
+       [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
+  (array/clear facts))
+
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.
 (deftest a-stopped-cells-cancel-ends-the-crawl

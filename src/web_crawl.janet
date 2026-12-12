@@ -180,10 +180,12 @@
         [false err] (array/push (entry :notes) (string "nothing extracted: " err))))
     (array/push pages entry)
     (when (< depth depth-limit) (each l (p :links) (enqueue l (inc depth)))))
+  # A page over HTTP: [response body] when it is HTML for the caller to
+  # read; anything else is kept, failed or noted here and answers nil.
   (defn read-http [u depth]
     (match (automate/bounded page-timeout |(fetch u site))
-      [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
-      [:error err] (array/push notes (string u ": " err))
+      [:timeout] (do (array/push notes (string u ": timed out after " page-timeout "s")) nil)
+      [:error err] (do (array/push notes (string u ": " err)) nil)
       [:value r]
       (let [ct (get-in r [:headers "content-type"] "")
             body (string (r :body))]
@@ -192,14 +194,14 @@
                          (string/join (seq [[k v] :pairs (or (r :headers) {})] (string k ": " v "\r\n")))
                          "\r\n" body))
         (cond
-          (>= (r :status) 400) (array/push failed {:url u :status (r :status)})
+          (>= (r :status) 400) (do (array/push failed {:url u :status (r :status)}) nil)
           (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body)))) [r body]
           (string/has-prefix? "text/" ct) (do (array/push pages @{:url u :final-url (r :url) :status (r :status) :title nil
                                                                   :markdown (first (wr/truncate body max-chars))
                                                                   :truncated (> (length body) max-chars)
                                                                   :total-chars (length body) :links [] :notes @[]})
                                             nil)
-          (array/push notes (string u ": not HTML or text (" ct ")"))))))
+          (do (array/push notes (string u ": not HTML or text (" ct ")")) nil)))))
   # A page in the browser: loaded (unless it is the one already there),
   # automated, and read as it is then.
   (defn read-rendered [page u depth first-load]
