@@ -41,6 +41,7 @@
 (def- page-timeout "Seconds one page's read may take." 30)
 (def total-chars "Characters of markdown one crawl's result holds; a page past them is paged out." 400000)
 (def max-budget "The most pages one `:budget` entry may allow." 200)
+(def max-wait "The longest any one browser wait may be, in seconds." 60)
 (def- max-sitemaps "The most sitemap files one crawl reads (an index and the sitemaps it lists)." 10)
 
 (defn patterns
@@ -66,6 +67,29 @@
              (unless (and (int? pages) (<= 1 pages max-budget))
                (errorf "web.crawl budget for %j must be 1 to %d pages" (string path) max-budget))
              [(string path) pages])))
+
+(defn settle-script
+  ```The JavaScript a rendered page runs before it is read, for `waits`
+  ({:delay secs :selector css :idle secs}; each at most `max-wait`): a
+  promise that resolves once the delay passed, the selector matches (or
+  its wait ran out) and the page's resources stopped growing for half a
+  second (at most :idle seconds); nil when there is nothing to wait for.```
+  [waits]
+  (def {:delay delay :selector selector :idle idle} waits)
+  (when (or delay selector idle)
+    (string "(async () => {const sleep = ms => new Promise(r => setTimeout(r, ms));"
+            (if delay (string "await sleep(" (math/round (* 1000 delay)) ");") "")
+            (if selector
+              (string/format "for (const end = Date.now() + %d; !document.querySelector(%j) && Date.now() < end;) await sleep(100);"
+                             (* 1000 max-wait) selector)
+              "")
+            (if idle
+              (string "for (let end = Date.now() + " (math/round (* 1000 idle)) ", seen = -1, still = 0; still < 500 && Date.now() < end;)"
+                      " {const n = performance.getEntriesByType('resource').length;"
+                      " if (n === seen && document.readyState === 'complete') still += 100; else {seen = n; still = 0;}"
+                      " await sleep(100);}")
+              "")
+            "return true;})()")))
 
 (defn sitemap-locations
   "The <loc> URLs of sitemap XML `text`, in order."
@@ -156,7 +180,8 @@
   ```Crawl `url` for `scope`. `opts`: :max-pages :max-depth :subdomains
   :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
   (an absolute path) :include and :exclude (`patterns`), :budget
-  (`budget`), :external-domains, :sitemap, :keep (fn [text] -> a handle
+  (`budget`), :external-domains, :sitemap, :waits (`settle-script`'s),
+  :keep (fn [text] -> a handle
   or nil), :automate (a goal) with :model, :identity, :jar,
   :journal, and the reader's :fetch (fn [url site] -> {:url :status
   :reason :headers :body}) and :read (fn [html url] -> {:title :markdown
@@ -276,7 +301,13 @@
       [:error err] (array/push notes (string u ": " err))
       [:value [false why]] (array/push notes (string u ": " why))
       [:value _]
-      (let [answered (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200")
+      (let [_ (when-let [script (settle-script (or (opts :waits) {}))]
+                (match (automate/bounded (+ (* 3 max-wait) 5) |(browser/try-evaluate page script))
+                  [:value [false why]] (array/push notes (string u ": the wait failed: " why))
+                  [:timeout] (array/push notes (string u ": the wait ran out"))
+                  [:error err] (array/push notes (string u ": the wait failed: " err))
+                  _ nil))
+            answered (browser/evaluate page "performance.getEntriesByType('navigation')[0]?.responseStatus || 200")
             status (if (number? answered) answered 200)]
         (if (>= status 400)
           (array/push failed {:url u :status status})

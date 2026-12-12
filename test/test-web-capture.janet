@@ -22,6 +22,7 @@
 (import ../src/std/png :as png)
 (import ../src/web_capture :as capture)
 (import ../src/web_select :as select)
+(import ../src/web_crawl :as crawler)
 
 # What the fake browser's screenshot is: a white 160x90 PNG.
 (def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
@@ -351,6 +352,24 @@
   (is= [@[(string base "/") (string base "/a") (string base "/b")] 1 @[(string base "/a") (string base "/b")] [] []]
        [(map |($ :url) (result :pages)) (count |($ :argv) log)
         (seq [e :in log :when (= (e :method) "Page.navigate")] (get-in e [:params :url])) (result :failed) (result :notes)])
+  (array/clear facts))
+
+# pa-core's browsing waits: a rendered page waits for its delay, its
+# selector and its network to go quiet before it is read, in one script the
+# page runs; a plain crawl refuses them.
+(deftest a-rendered-page-waits-for-its-delay-selector-and-idle-network-before-it-is-read
+  (def s (http/serve "127.0.0.1" 0 (fn [req] {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"})))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true :max-pages 1
+                                       :wait-delay 0.2 :wait-selector "#ready" :wait-idle 2)))
+  (def script (crawler/settle-script {:delay 0.2 :selector "#ready" :idle 2}))
+  (is= [1 1 [false "web-crawl: :wait-idle works with :render true or :mode :smart"]]
+       [(length (result :pages))
+        (count |(= script (get-in $ [:params :expression])) (browser-log))
+        (protect (crawl (string base "/") :wait-idle 1))])
+  (is (string/find "await sleep(200);" script))
+  (is (string/find `document.querySelector("#ready")` script))
   (array/clear facts))
 
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a

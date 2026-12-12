@@ -384,12 +384,16 @@
   path); :external-domains names other hosts crawled as part of the site;
   :sitemap true also reads the site's /sitemap.xml. A page past the
   result's 400,000-char budget carries :handle (read it with
-  `output-read`) and an empty :markdown.```
+  `output-read`) and an empty :markdown. With :render true or :mode :smart
+  only: :wait-delay (seconds, at most 60) waits a fixed time after the
+  load, :wait-selector (CSS) for an element to appear, and :wait-idle
+  (seconds, at most 60) for the page's requests to stop.```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
    format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
-   include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]]
+   include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]
+   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string]]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -410,6 +414,11 @@
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
     (when (or (empty? (string/trim automate)) (> (length automate) automate/max-prompt-chars))
       (errorf "web-crawl: :automate is the goal, 1 to %d chars" automate/max-prompt-chars)))
+  (each [v name] [[wait-idle ":wait-idle"] [wait-delay ":wait-delay"] [wait-selector ":wait-selector"]]
+    (when v
+      (when (= mode :http) (errorf "web-crawl: %s works with :render true or :mode :smart" name))
+      (when (and (number? v) (not (<= 0 v crawler/max-wait)))
+        (errorf "web-crawl: %s must be 0 to %d seconds" name crawler/max-wait))))
   (def includes (crawler/patterns ":include" include))
   (def excludes (crawler/patterns ":exclude" exclude))
   (def budgets (when budget (crawler/budget budget)))
@@ -452,7 +461,7 @@
                       :timeout (min (or timeout crawler/default-timeout) crawler/max-timeout)
                       :mode mode :format format :extract extract :warc warc-path :automate automate
                       :include includes :exclude excludes :budget budgets :external-domains others
-                      :sitemap sitemap
+                      :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector}
                       :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
                       # The user's proxies, taken in turn.
