@@ -215,5 +215,32 @@
     (is= ["call-3" {:outcome "unknown"}] [(get-in result [:message :toolCallId]) (get-in result [:message :details])])
     (is (index-of again (map |($ :error) (log/read-stream (rt2 :store) "crashes"))))))
 
+(deftest a-revival-of-imported-rust-tasks-leaves-the-serving-daemons-own-work-alone
+  # The Rust daemon's tasks come in while this daemon already serves
+  # (runtime/revive's `only`): its own sessions' tasks, a sub-agent's
+  # included, are live work, never a dead daemon's.
+  (def dir (string tmp "/imported"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (each id ["own" "rust"]
+    (def e (runtime/open-session rt id {:create true :cwd tmp :model "faux" :script @[]}))
+    (lanes/stop (e :lane))
+    (session/close (e :session)))
+  (tm/shutdown (rt :telemetry))
+  (log/close (rt :store))
+  (def rt2 (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt2)
+    (def st (rt2 :store))
+    (log/put-key st "session/kid" (merge (session/record st "own") {:id "kid" :subagentOf "own"}))
+    (each t [{:id "t-own" :session "own" :status "running" :pickedUpMs (transcript/now-ms)}
+             {:id "t-kid" :session "kid" :status "queued"}
+             {:id "t-rust" :session "rust" :status "queued" :source "rust-daemon"}]
+      (log/put-key st (string "task/" (t :id)) (merge {:kind "prompt" :text "go" :attempts 0 :at (os/time)} t)))
+    (is= @["rust"] (runtime/revive rt2 {:model "faux" :script @[{:text "ok"}]} @["own" "rust"]))
+    (is= ["running" "queued" "done"]
+         [((runtime/task rt2 "t-own") :status) ((runtime/task rt2 "t-kid") :status)
+          ((runtime/wait-task rt2 "t-rust" 30) :status)])
+    (is= @[] (log/read-stream st "crashes"))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

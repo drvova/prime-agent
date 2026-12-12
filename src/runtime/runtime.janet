@@ -615,24 +615,30 @@
   the interrupted-turn notice (its calls left without a result answered
   first), one with nothing saved runs again, and one a daemon died under
   before is settled as failed; the death is recorded in the crash log.
-  `only` (ids) limits it to those sessions: the ones a Rust daemon's
-  unfinished tasks were imported for after the boot (src/agent_state.janet).
+  `only` (ids) limits it to those sessions and to the tasks the import
+  brought in (:source "rust-daemon"): the ones a Rust daemon's unfinished
+  tasks were imported for after the boot (src/agent_state.janet), while
+  this daemon already serves, so a task of its own is never judged dead.
   Returns the revived ids.```
   [rt &opt opts only]
   (def ids @[])
   (def store (rt :store))
+  (def wanted? (if only |(index-of ($ :id) only) (fn [_] true)))
+  (def pending (if only
+                 |(filter |(= ($ :source) "rust-daemon") (lanes/pending store $))
+                 |(lanes/pending store $)))
   # A sub-agent's unfinished turn is not run again: its parent lists it as
   # failed (subagents/reopen-children).
-  (each rec (filter |($ :subagentOf) (session/list-sessions store :subagents true))
-    (each t (lanes/pending store (rec :id))
+  (each rec (filter |(and ($ :subagentOf) (wanted? $)) (session/list-sessions store :subagents true))
+    (each t (pending (rec :id))
       (log/put-key store (string "task/" (t :id))
                    (merge t {:status "failed" :error "interrupted: the daemon restarted while it ran"}))))
-  (each rec (if only (filter |(index-of ($ :id) only) (session/list-sessions store)) (session/list-sessions store))
+  (each rec (filter wanted? (session/list-sessions store))
     (def id (rec :id))
     (def work @[])
     (var end nil)
     (var settled false)
-    (each t (lanes/pending store id)
+    (each t (pending id)
       # A compaction cut off by the death just runs again.
       (if (and (= (t :status) "running") (not= (t :kind) "compact"))
         (let [evidence (if (t :pickedUpMs) (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)) :unstarted)
