@@ -537,7 +537,7 @@
   (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers))) nil (ev/chan 1)))
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
-       (fn [cut summary carried]
+       (fn [cut summary carried native]
          (save-new-messages store s)
          (def msgs (s :messages))
          (def id-of (transcript/new-entry-id (s :entry-ids)))
@@ -546,7 +546,13 @@
                                   :timestamp (transcript/iso-time (transcript/now-ms)) :summary summary
                                   :firstKeptEntryId ((msgs cut) :entry-id)
                                   :tokensBefore (compaction/estimate-tokens msgs (s :system))
-                                  :details {:carried carried}}))
+                                  :details {:carried carried}
+                                  # The provider's own compaction (pa-types
+                                  # `CompactionEntry::native`), replayed after a reopen too.
+                                  :native (when native
+                                            (merge {:format (native :format) :provider (native :provider)
+                                                    :api (native :api) :model (native :model) :payload (native :payload)}
+                                                   (if (empty? (get native :companion "")) {} {:companion (native :companion)})))}))
          (put (s :entry-ids) id-of true)
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.

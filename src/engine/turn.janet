@@ -298,12 +298,13 @@
     (def carried (compaction-carry/carry (s :carried) (slice msgs 0 cut) (s :goal) (s :todos) (model :context)))
     (def text (string (r :text) (compaction-carry/render carried)))
     (put s :carried carried)
-    ((s :on-compact) cut text carried)
+    (def native-row (when native-result
+                      (table/to-struct (merge (native-result :native)
+                                              {:companion (compaction-carry/render carried)}))))
+    ((s :on-compact) cut text carried native-row)
     (put s :messages (compaction/compacted msgs cut text))
-    (when native-result
-      (put (s :messages) 0 (struct ;(kvs ((s :messages) 0))
-                                   :native (table/to-struct (merge (native-result :native)
-                                                                   {:companion (compaction-carry/render carried)})))))
+    (when native-row
+      (put (s :messages) 0 (struct ;(kvs ((s :messages) 0)) :native native-row)))
     (when-let [files (compaction-files/row-text (compaction-files/recent-paths (slice msgs 0 cut) (slice msgs cut))
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))

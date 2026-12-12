@@ -259,6 +259,13 @@
                                   compaction/summary-prefix (c :summary))}]
       (when (and snapshot (string? (c :harnessStateFingerprint)))
         (put summary :details {:stateFingerprint (c :harnessStateFingerprint)}))
+      # The provider's own compaction rides the summary, with the digest
+      # snapshot ahead of its companion text (pa-core messages.rs).
+      (when-let [native (c :native)]
+        (put summary :native
+             (struct ;(kvs native)
+                     :companion (string (if snapshot (string digest/prefix (c :harnessDigest) digest/suffix "\n\n") "")
+                                        (get native :companion "")))))
       @[(table/to-struct summary) ;(messages-of start at) ;(messages-of (inc at) (length path))])))
 
 (defn new-entry-id

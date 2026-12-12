@@ -65,8 +65,9 @@
   :compact-native (`compaction.native`: false keeps the provider's own
   compaction off),
   :compact-background-percent (the background summary's start, off when nil)
-  and :on-compact (fn [cut summary carried], called before the conversation
-  is replaced; carried is engine/compaction-carry's state);
+  and :on-compact (fn [cut summary carried native], called before the conversation
+  is replaced; carried is engine/compaction-carry's state, native the
+  provider's own compaction or nil);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :day-ledger and :parent-meter for the spending caps (see engine/cost);
   :on-family (fn [kind data]) hears the sub-agent family's changes
@@ -126,7 +127,7 @@
            :on-event (get opts :on-event (fn [_] nil))
            :auto-compact (get opts :auto-compact true) :compact-threshold (get opts :compact-threshold 0.8)
            :compact-keep-tokens (get opts :compact-keep-tokens 20000)
-           :on-compact (get opts :on-compact (fn [_ _ _] nil))
+           :on-compact (get opts :on-compact (fn [_ _ _ _] nil))
            :compact-reserve-tokens (opts :compact-reserve-tokens) :compact-native (opts :compact-native)
            :compact-background-percent (opts :compact-background-percent)
            :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
