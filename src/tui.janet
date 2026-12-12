@@ -84,6 +84,7 @@
 (import ./tui/autocomplete :as autocomplete)
 (import ./tui/mention_images :as mention-images)
 (import ./tui/image_paste :as image-paste)
+(import ./tui/prepaint :as prepaint)
 (import ./tui/login_view :as login-view)
 (import ./provider_sign_in :as provider-sign-in)
 (import ./settings :as settings)
@@ -160,6 +161,9 @@
     (buffer/clear extra)
     (set placed placements)
     (set shown next))
+  # The last attach's tray, unless this launch names its model (src/tui/prepaint.janet).
+  (def cached (when-let [dir (info :agent-dir) _ (not (info :names-model))] (prepaint/load dir)))
+  (def prepainted (truthy? (prepaint/apply-to (a :status) cached)))
   # First paint: before raw mode settles and before any connection.
   (when raw? ((tty-lib "raw") 0))
   (write enter-modes)
@@ -494,8 +498,12 @@
         (def first-attach (nil? client))
         (set client c)
         (app/attach a sid snap)
-        # This build paints no previous launch's tray before the attach.
-        (when first-attach (track "tui first frames" {:frames frames :prepainted false}))
+        (put (a :status) :predicted nil)
+        # The attach confirmed the tray: the next launch's prepaint, written on a thread.
+        (when-let [dir (info :agent-dir)]
+          (ev/thread (fn [[dir chrome cached]] (prepaint/record dir chrome cached))
+                     [dir (prepaint/of-status (a :status)) cached] :n))
+        (when first-attach (track "tui first frames" {:frames frames :prepainted prepainted}))
         (when-let [_ first-attach name (info :open-screen)] (screens/open a name)))
       [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))

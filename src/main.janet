@@ -271,6 +271,8 @@
       # The TUI reads :session once connected, so --continue and --resume
       # resolve the session after the first paint, on the connecting fiber.
       (def info @{:cwd session-cwd :model model :session (p :session) :env env :script (load-script p) :agent-dir dir
+                  # A launch that names its model draws no prepainted tray (src/tui/prepaint.janet).
+                  :names-model (truthy? (or (p :model) (p :provider)))
                   :launch launch-opts
                   :key-overrides (launch/key-overrides p model)
                   :initial-prompts (launch/prompts (p :messages) (files :text) nil)
