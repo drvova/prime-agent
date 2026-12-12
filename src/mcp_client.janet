@@ -430,6 +430,8 @@
                                                     :client-id (config :clientId) :client-secret (config :clientSecret)}
                                               stored)))
     :conns @{} :locks @{} :errors @{}
+    # The transports of the servers still starting.
+    :starting @{}
     # Per server waiting on a login: the channel a pasted code goes to.
     :pastes @{}
     # Per server: the tools its namespace was last defined from.
@@ -654,6 +656,8 @@
            (stdio-transport name config (settings :launch) on-notice)))
   (def conn @{:server name :settings settings :transport t :call-timeout call-timeout :tools @[]
               :transforms result-transforms})
+  # A session that closes while the server starts stops it at once (close).
+  (put (m :starting) t true)
   (def [done r] (protect (within startup
                  (fn []
                    (def hello (request conn "initialize"
@@ -664,6 +668,7 @@
                    (when-let [negotiated (t :negotiated)] (negotiated (get hello :protocolVersion)))
                    ((t :notify) "notifications/initialized" call-timeout)
                    (described (list-all conn "tools/list" :tools))))))
+  (put (m :starting) t nil)
   (def [ok listed]
     (cond
       (not done) [false r]
@@ -1201,4 +1206,5 @@
   "Stop every server; nothing opens one afterwards."
   [m]
   (put m :closed true)
+  (each t (keys (m :starting)) ((t :close)))
   (each name (keys (m :conns)) (close-server m name)))

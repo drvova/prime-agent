@@ -221,6 +221,19 @@
   (def pid (scan-number (first (log-lines log))))
   (is (not (os/stat (string "/proc/" pid "/status"))) "the mute server was killed"))
 
+(deftest a-server-still-starting-stops-when-its-session-closes
+  # Its startup timeout is a minute away: the close ends the start at once.
+  (def log (string (fresh-dir) "/log"))
+  (def m (mcp/manager (scope) {:fixture (merge (stdio log "mute") {:startupTimeoutMs 60000})}))
+  (def listed (ev/chan 1))
+  (ev/go (fn [] (ev/give listed (op m "list_tools" {:server "fixture"}))) nil (ev/chan 1))
+  (wait-for 5 |(not (empty? (log-lines log))))
+  (def pid (scan-number (first (log-lines log))))
+  (mcp/close m)
+  (def r (ev/with-deadline 5 (ev/take listed)))
+  (is (string/find "closed its connection" (r :error)) (r :error))
+  (is (not (os/stat (string "/proc/" pid "/status"))) "the starting server was killed"))
+
 (deftest the-background-listing-starts-every-server-at-once-within-its-startup-timeout
   # Two servers that never answer: both start before either's startup
   # timeout ends (one after the other, the second would start 6 s later),
