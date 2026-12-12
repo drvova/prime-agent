@@ -202,7 +202,8 @@
 (defn request-headers
   ```The request headers: API version, betas, the Claude Code identity for an
   OAuth token, gateway variants, then the model's and the request's own
-  headers, and the key (x-api-key, or a bearer token).```
+  headers, the key (x-api-key, or a bearer token), and OpenCode's routing
+  identity beneath them all.```
   [model key request]
   (def oauth (oauth-token? key))
   (def betas @[])
@@ -223,7 +224,7 @@
   (if (or oauth (index-of provider [:cloudflare-ai-gateway :github-copilot]))
     (put h "Authorization" (string "Bearer " key))
     (put h "x-api-key" key))
-  (table/to-struct h))
+  (table/to-struct (turn/opencode-headers model (request :session-id) h)))
 
 (def- stop-reasons {"end_turn" :stop "pause_turn" :stop "stop_sequence" :stop
                     "max_tokens" :length "tool_use" :tool-use "refusal" :error "sensitive" :error})

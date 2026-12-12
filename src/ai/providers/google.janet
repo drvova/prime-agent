@@ -316,7 +316,8 @@
   (def url (if vertex
              (vertex-url model env)
              (string root "/models/" (model :id) ":streamGenerateContent?alt=sse")))
-  (def headers (turn/merge-headers (get model :headers {}) (get request :headers {})
+  (def headers (turn/merge-headers (turn/opencode-headers model (request :session-id)
+                                                         (turn/merge-headers (get model :headers {}) (get request :headers {})))
                                    (if vertex (vertex-auth (target :key) env) {"x-goog-api-key" (or (target :key) "")})))
   (def params (build-params model request))
   (defn send [body]

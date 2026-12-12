@@ -127,7 +127,8 @@
     (put body :reasoning_effort (case (request :thinking) :minimal "low" :xhigh "high" :max "high"
                                   (string (request :thinking)))))
   (turn/stream target "/chat/completions"
-               (merge {"Authorization" (string "Bearer " (target :key))}
-                      (get model :headers {}) (get request :headers {}))
+               (turn/opencode-headers model (request :session-id)
+                                      (turn/merge-headers {"Authorization" (string "Bearer " (target :key))}
+                                                          (get model :headers {}) (get request :headers {})))
                (table/to-struct body) request on-event
                |(parse-stream $0 model $1)))

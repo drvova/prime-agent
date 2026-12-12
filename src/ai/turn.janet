@@ -46,6 +46,17 @@
       (when v (put merged k v))))
   merged)
 
+(defn opencode-headers
+  ```headers with OpenCode's routing identity beneath them for an
+  `opencode` or `opencode-go` model (pa-ai opencode_headers): the
+  `prime-agent` User-Agent and the session as `x-opencode-session`, each
+  skipped when the caller names it in any case or (the session) is
+  missing; any other provider's headers as they are.```
+  [model session headers]
+  (if (index-of (model :provider) [:opencode :opencode-go])
+    (merge-headers {"User-Agent" "prime-agent" "x-opencode-session" session} headers)
+    headers))
+
 (def stall-timeout
   ```How long a provider's stream may go without an event before it is cut,
   in seconds: the stream idle timeout Codex CLI keeps. A long prefill or a
