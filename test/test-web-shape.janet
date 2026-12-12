@@ -108,10 +108,15 @@
         [false "the selectors found more than 400000 chars on the page; narrow them (at \"p\")"]]
        [((select/extract long {"p" "p"}) "p") (protect (select/extract many {"p" "p"}))]))
 
-# The cut never splits a character (a regression: a two-byte character
-# across the bound left half of it before the ellipsis).
-(deftest a-cut-value-ends-on-a-whole-character
-  (is= [(string "a" (string/repeat "é" (/ (- select/max-value-chars 2) 2)) "…")]
-       ((select/extract (string "<p>a" (string/repeat "é" select/max-value-chars) "</p>") {"p" "p"}) "p")))
+# The bounds count characters, as pa-core counts them (a regression: they
+# counted bytes, so a value of two-byte characters was cut at half its
+# bound, and the page's total passed at half of its own).
+(deftest a-values-bounds-count-characters-not-bytes
+  (def whole (string/repeat "é" select/max-value-chars))
+  (def many (string/repeat (string "<p>" (string/repeat "é" 9000) "</p>") 44))
+  (is= [[whole] [(string "a" (string/repeat "é" (dec select/max-value-chars)) "…")] 44]
+       [((select/extract (string "<p>" whole "</p>") {"p" "p"}) "p")
+        ((select/extract (string "<p>a" whole "</p>") {"p" "p"}) "p")
+        (length ((select/extract many {"p" "p"}) "p"))]))
 
 (report)
