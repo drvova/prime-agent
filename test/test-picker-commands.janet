@@ -33,7 +33,10 @@
   (def dir (fresh-dir "catalog"))
   (spit (string dir "/settings.json") (json/encode {:recentModels ["faux/faux"]}))
   (spit (string dir "/auth-accounts.json")
-        (json/encode {:version 1 :providers {:anthropic [{:id "a1" :label "work" :credential {:type "api_key" :key "k"}}]}}))
+        (json/encode {:version 1 :providers {:anthropic [{:id "a1" :label "work" :credential {:type "api_key" :key "k"}}]
+                                             :xai [{:id "x1" :label "only" :credential {:type "api_key" :key "x"}}]}}))
+  # anthropic's named credential sits beside its default; xai's is its only one.
+  (spit (string dir "/auth.json") (json/encode {:anthropic {:type "api_key" :key "main"}}))
   (def rt (runtime/make-runtime dir))
   (def call (caller rt))
   (defer (runtime/shutdown rt)
@@ -49,7 +52,8 @@
          [(sonnet :provider) (sonnet :ref) (sonnet :contextWindow) (sonnet :reasoning) (sonnet :cost)
           (sonnet :billing) (sonnet :api)])
     (is= "free" ((find |(= ($ :provider) "faux") (c :models)) :billing))
-    (is= @{"anthropic" @["work"]} (c :accounts))
+    (is= @{"anthropic" @["work"] "xai" @["only"]} (c :accounts))
+    # Only a provider holding several credentials has the account row's choices.
     (is= [@{"anthropic" @[{:id "a1" :label "work"}]} {}] [(c :accountChoices) (c :sessionAccounts)])
     # A session created with the account the picker chose is pinned to it.
     (def pinned ((call "session.create" {:cwd work :model "faux" :script [] :credential "a1"}) :id))
