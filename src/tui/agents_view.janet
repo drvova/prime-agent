@@ -53,6 +53,7 @@
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
+(import ./new_session :as new-session)
 (import ./incident_notices :as incident-notices)
 
 (def traffic-rows "The traffic entries the view shows." 6)
@@ -354,22 +355,13 @@
               # Before the list's down key, which Ctrl+N also is.
               (kb/bound? km "app.agents.new" k)
               (do (put self :message "starting a new session…")
-                (screens/count-use app :feature_new_initiated_count)
-                # The id is the client's (a call names this window's session
-                # otherwise); in a scope, the new session is started under
-                # the scope's agent.
-                (screens/call app "session.create" {:id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
-                                                    :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
-                                                    :env (get-in app [:info :env] {})
-                                                    :parent (last (self :scopes))
-                                                    # The account the model picker chose for new sessions.
-                                                    :credential (app :new-session-credential)}
-                              (fn [app ok r]
-                                (screens/count-use app (if ok :feature_new_completed_count :feature_new_failed_count))
-                                (if ok
-                                  (do (screens/switch-to app (r :id))
-                                    (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
-                                  (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r)))))))
+                # In a scope, the new session is started under the scope's agent.
+                (new-session/create app (last (self :scopes))
+                                    (fn [app ok r]
+                                      (if ok
+                                        (do (screens/switch-to app (r :id))
+                                          (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
+                                        (when-let [s (screens/named app "agents")] (put s :message (string "✖ " r)))))))
               (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
               (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
               (kb/bound? km "tui.select.confirm" k)

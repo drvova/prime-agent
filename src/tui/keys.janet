@@ -128,7 +128,13 @@
                 (do (when-let [k (letter-keys (string/from-bytes f))] (array/push out k)) (+= i 3))
                 (set stop true))
               (= nb 27) (do (array/push out "escape") (++ i))
-              (< nb 32) (do (array/push out (string "alt+" (ctrl-key nb))) (+= i 2))
+              # Alt with a control byte: the key's own modifiers in the
+              # keymap's order ("ctrl+alt+]", "alt+enter").
+              (< nb 32) (do (def ck (ctrl-key nb))
+                          (array/push out (if (string/has-prefix? "ctrl+" ck)
+                                            (string "ctrl+alt+" (string/slice ck 5))
+                                            (string "alt+" ck)))
+                          (+= i 2))
               (= nb 127) (do (array/push out "alt+backspace") (+= i 2))
               (let [[cp len] (width/utf8-at buf (inc i))]
                 (if (> (+ i 1 len) n)

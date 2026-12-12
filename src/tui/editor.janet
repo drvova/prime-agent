@@ -271,6 +271,50 @@
   (table/clear (ed :pastes))
   ed)
 
+(defn- blank-line? [ln] (all |(empty? (string/trim $)) ln))
+
+(defn- paragraph-start [ls row]
+  (var r row)
+  (while (and (pos? r) (blank-line? (ls r))) (-- r))
+  (while (and (pos? r) (not (blank-line? (ls (dec r))))) (-- r))
+  r)
+
+(defn- paragraph-end [ls row]
+  (def last-row (dec (length ls)))
+  (var r row)
+  (while (and (< r last-row) (blank-line? (ls r))) (++ r))
+  (while (and (< r last-row) (not (blank-line? (ls (inc r))))) (++ r))
+  r)
+
+(defn- page [ed dir]
+  (def ls (ed :lines))
+  (def size (max 5 (math/floor (* 0.3 (get ed :terminal-rows 24)))))
+  (def goal (or (ed :goal) (ed :col)))
+  (def target (max 0 (min (dec (length ls)) (+ (ed :row) (* dir size)))))
+  (put ed :row target)
+  (put ed :col (min goal (length (ls target))))
+  (put ed :goal goal))
+
+(defn jump
+  ```The character typed after a jump key (Ctrl+] forward, Ctrl+Alt+]
+  backward; pa-tui `jump_to_char`): the cursor goes to its next (or
+  previous) occurrence, across lines; nothing moves when there is none.
+  `dir` is the pending jump the key left on the editor (:jump).```
+  [ed dir ch]
+  (do
+    (def ls (ed :lines))
+    (def forward (= dir :forward))
+    (var r (ed :row))
+    (var found nil)
+    (while (and (nil? found) (< -1 r (length ls)))
+      (def ln (ls r))
+      (def cols (if forward
+                  (range (if (= r (ed :row)) (inc (ed :col)) 0) (length ln))
+                  (reverse (range 0 (if (= r (ed :row)) (ed :col) (length ln))))))
+      (when-let [c (find |(= (ln $) ch) cols)] (set found [r c]))
+      (if forward (++ r) (-- r)))
+    (when found (put ed :row (found 0)) (put ed :col (found 1)))))
+
 (defn- edit
   ```Perform the editing action `id` (a tui.editor.* or tui.input.newLine
   keybinding id) other than a selection's. Returns true when `id` is one.```
@@ -373,9 +417,31 @@
                                         (put ln c a)
                                         (put ed :col (inc c)))
                                       true)
+      # Paragraphs (pa-tui `motion.rs`): a blank line (whitespace only)
+      # separates them. Up goes to the paragraph's first line, or from there
+      # to the previous one's; Down to the end of its last line, or from
+      # there to the next one's.
+      "tui.editor.cursorParagraphUp"
+      (do (def start (paragraph-start ls row))
+        (def target (if (and (= row start) (pos? start)) (paragraph-start ls (dec start)) start))
+        (put ed :row target) (put ed :col 0)
+        true)
+      "tui.editor.cursorParagraphDown"
+      (do (def end (paragraph-end ls row))
+        (def target (if (and (= row end) (< end last-row)) (paragraph-end ls (inc end)) end))
+        (put ed :row target) (put ed :col (length (ls target)))
+        true)
+      # A page is 30% of the terminal's rows, at least 5 (pa-tui `page_scroll`),
+      # keeping the column as Up and Down do.
+      "tui.editor.pageUp" (do (page ed -1) true)
+      "tui.editor.pageDown" (do (page ed 1) true)
+      # The next typed character is the one to jump to (`jump` below).
+      "tui.editor.jumpForward" (do (put ed :jump :forward) true)
+      "tui.editor.jumpBackward" (do (put ed :jump :backward) true)
       "tui.input.newLine" (do (insert ed "\n" :newline) true)
       false))
-  (unless (index-of id ["tui.editor.cursorUp" "tui.editor.cursorDown"]) (put ed :goal nil))
+  (unless (index-of id ["tui.editor.cursorUp" "tui.editor.cursorDown" "tui.editor.pageUp" "tui.editor.pageDown"])
+    (put ed :goal nil))
   handled)
 
 (def- select-moves
@@ -384,7 +450,9 @@
    "tui.editor.selectUp" "tui.editor.cursorUp" "tui.editor.selectDown" "tui.editor.cursorDown"
    "tui.editor.selectWordLeft" "tui.editor.cursorWordLeft" "tui.editor.selectWordRight" "tui.editor.cursorWordRight"
    "tui.editor.selectLineStart" "tui.editor.cursorLineStart" "tui.editor.selectLineEnd" "tui.editor.cursorLineEnd"
-   "tui.editor.selectDocStart" "tui.editor.cursorDocStart" "tui.editor.selectDocEnd" "tui.editor.cursorDocEnd"})
+   "tui.editor.selectDocStart" "tui.editor.cursorDocStart" "tui.editor.selectDocEnd" "tui.editor.cursorDocEnd"
+   "tui.editor.selectParagraphUp" "tui.editor.cursorParagraphUp"
+   "tui.editor.selectParagraphDown" "tui.editor.cursorParagraphDown"})
 
 (def- deletions
   "The actions that delete the selection instead of what they delete otherwise."

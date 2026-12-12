@@ -392,7 +392,10 @@
                (def [ok r] (protect
                              (provider-sign-in/sign-in
                                (info :agent-dir) provider
-                               {:show-url (fn [url message] (note message) (note url) (provider-sign-in/open-in-browser url env))
+                               {:show-url (fn [url message]
+                                             (note message) (note url)
+                                             (ev/give inbox [:later |(login-view/sign-in-url $ url)])
+                                             (provider-sign-in/open-in-browser url env))
                                 :show-device-code (fn [url code] (note (string "Open " url " on any device and enter the code: " code)))
                                 :progress note
                                 :manual paste

@@ -30,7 +30,7 @@
   [v km k]
   (def n (length (v :rows)))
   (cond
-    (kb/bound? km "tui.select.cancel" k) :close
+    (or (kb/bound? km "tui.select.cancel" k) (kb/bound? km "app.modal.back" k)) :close
     (kb/bound? km "tui.select.up" k) (do (when (pos? n) (put v :selected (mod (dec (v :selected)) n))) nil)
     (kb/bound? km "tui.select.down" k) (do (when (pos? n) (put v :selected (mod (inc (v :selected)) n))) nil)
     (kb/bound? km "tui.select.confirm" k)

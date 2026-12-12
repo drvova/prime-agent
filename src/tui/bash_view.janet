@@ -116,7 +116,8 @@
         (def all (rows (self :jobs) (self :shells)))
         (def row (if-let [d (self :detail)] (d :row) (get all (self :selected))))
         (cond
-          (kb/bound? km "tui.select.cancel" k) (if (self :detail) (put self :detail nil) :close)
+          (or (kb/bound? km "tui.select.cancel" k) (kb/bound? km "app.modal.back" k))
+          (if (self :detail) (put self :detail nil) :close)
           (= k "k") (when row
                       (if (= (row :kind) :job)
                         (screens/call app "session.kill_kernel_bash" {:activityId (row :id)} {:screen "bash" :what :kill})
@@ -135,7 +136,7 @@
           (= k "r") (refresh app)
           (kb/bound? km "tui.select.up" k) (put self :selected (max 0 (dec (self :selected))))
           (kb/bound? km "tui.select.down" k) (put self :selected (min (max 0 (dec (length all))) (inc (self :selected))))
-          (kb/bound? km "tui.select.confirm" k)
+          (or (kb/bound? km "tui.select.confirm" k) (kb/bound? km "app.modal.open" k))
           (when row
             # Each open is numbered: a late answer of an earlier one is dropped.
             (def d @{:row row :scroll 0 :open (inc (get self :opens 0))})

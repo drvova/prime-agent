@@ -55,13 +55,15 @@
   (def n (length rows))
   (if-let [j (v :detail)]
     (cond
-      (kb/bound? km "tui.select.cancel" k) (put v :detail nil)
+      (or (kb/bound? km "tui.select.cancel" k) (kb/bound? km "app.modal.back" k)) (put v :detail nil)
       (kb/bound? km "tui.select.up" k) (put v :action (max 0 (dec (v :action))))
       (kb/bound? km "tui.select.down" k) (put v :action (min 1 (inc (v :action))))
       (kb/bound? km "tui.select.confirm" k) (do (put v :detail nil) [:manage j ((actions-of j) (v :action))]))
     (cond
       (kb/bound? km "tui.select.cancel" k) (if (empty? (v :query)) :close (do (put v :query "") (put v :selected 0) nil))
-      (kb/bound? km "tui.select.confirm" k) (when-let [j (get rows (v :selected))] (put v :detail j) (put v :action 0) nil)
+      (and (empty? (v :query)) (kb/bound? km "app.modal.back" k)) :close
+      (or (kb/bound? km "tui.select.confirm" k) (kb/bound? km "app.modal.open" k))
+      (when-let [j (get rows (v :selected))] (put v :detail j) (put v :action 0) nil)
       (kb/bound? km "tui.select.up" k) (do (when (pos? n) (put v :selected (mod (dec (v :selected)) n))) nil)
       (kb/bound? km "tui.select.down" k) (do (when (pos? n) (put v :selected (mod (inc (v :selected)) n))) nil)
       (= k "backspace") (do (put v :query (string/slice (v :query) 0 (max 0 (dec (length (v :query)))))) (put v :selected 0) nil)

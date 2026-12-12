@@ -60,6 +60,7 @@
 (import ./clipboard)
 (import ./prompt_stash :as prompt-stash)
 (import ./history_search)
+(import ./new_session)
 (import ./autonomous_command)
 (import ./traces_command)
 (import ./update_command)
@@ -453,10 +454,17 @@
       # A directory completes to itself and lists what is inside it next.
       (when (string/has-suffix? "/" (item :value))
         (case (complete :kind) :path (path-complete app) :mention (complete-live app))))
+    # The character after a jump key (Ctrl+] or Ctrl+Alt+]) is where to jump.
+    (and (get-in app [:editor :jump]) (string? k) (= 1 (length (width/graphemes k))))
+    (let [ed (app :editor) dir (ed :jump)]
+      (put ed :jump nil)
+      (editor/jump ed dir k))
     (do
       # The keybinding actions bound to `k`, in the chat (no screen open);
       # the first that applies here takes the key.
       (def ed (app :editor))
+      (put ed :jump nil)
+      (put ed :terminal-rows (get app :rows 24))
       (def page (max 1 (- (get app :rows 24) 8)))
       (var done false)
       (each id (get-in km [:by-key k] [])
@@ -473,11 +481,18 @@
             "tui.editor.cutSelection" (if-let [t (editor/cut-selection ed)]
                                         (do (clipboard/copy app t) (count-use app :tui_selection_count) true)
                                         false)
+            # Ctrl+C with text selected copies it; otherwise it is app.clear's.
+            "tui.input.copy" (if (editor/selection ed)
+                               (do (clipboard/copy app (editor/selected-text ed))
+                                 (put ed :anchor nil)
+                                 (count-use app :tui_selection_count)
+                                 true)
+                               false)
+            # app.clear's ladder without its draft clear and exit (pa-tui).
+            "app.interrupt" (do (cond (app :running) (effect app :abort)
+                                      (app :bash-running) (effect app :call "session.abort_bash" {} :silent))
+                              true)
             "app.clear" (do (cond
-                              # Ctrl+C with text selected copies it (pa-tui tui.input.copy).
-                              (editor/selection ed) (do (clipboard/copy app (editor/selected-text ed))
-                                                      (put ed :anchor nil)
-                                                      (count-use app :tui_selection_count))
                               (app :running) (effect app :abort)
                               # A running `!` command stops before the editor clears.
                               (app :bash-running) (effect app :call "session.abort_bash" {} :silent)
