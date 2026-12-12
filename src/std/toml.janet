@@ -47,15 +47,6 @@
     (and (= (peek st) (chr "\r")) (= (peek st 1) (chr "\n"))) (advance st 2)
     (fail st (string/format "expected the end of the line, found %q" (string/from-bytes (peek st))))))
 
-(defn- utf8 [cp]
-  (cond
-    (< cp 0x80) (string/from-bytes cp)
-    (< cp 0x800) (string/from-bytes (bor 0xC0 (brshift cp 6)) (bor 0x80 (band cp 0x3F)))
-    (< cp 0x10000) (string/from-bytes (bor 0xE0 (brshift cp 12)) (bor 0x80 (band (brshift cp 6) 0x3F))
-                                      (bor 0x80 (band cp 0x3F)))
-    (string/from-bytes (bor 0xF0 (brshift cp 18)) (bor 0x80 (band (brshift cp 12) 0x3F))
-                       (bor 0x80 (band (brshift cp 6) 0x3F)) (bor 0x80 (band cp 0x3F)))))
-
 (def- escapes {(chr "b") "\b" (chr "t") "\t" (chr "n") "\n" (chr "f") "\f" (chr "r") "\r"
                (chr "\"") "\"" (chr "\\") "\\"})
 
@@ -70,7 +61,15 @@
           cp (and (= (length digits) n) (peg/match ~(some (range "09" "af" "AF")) digits) (scan-number digits 16))]
       (unless (and cp (or (< cp 0xD800) (< 0xDFFF cp 0x110000)))
         (fail st "invalid unicode escape"))
-      (buffer/push buf (utf8 cp))
+      # The code point's UTF-8 bytes.
+      (buffer/push buf
+                   (cond
+                     (< cp 0x80) (string/from-bytes cp)
+                     (< cp 0x800) (string/from-bytes (bor 0xC0 (brshift cp 6)) (bor 0x80 (band cp 0x3F)))
+                     (< cp 0x10000) (string/from-bytes (bor 0xE0 (brshift cp 12)) (bor 0x80 (band (brshift cp 6) 0x3F))
+                                                       (bor 0x80 (band cp 0x3F)))
+                     (string/from-bytes (bor 0xF0 (brshift cp 18)) (bor 0x80 (band (brshift cp 12) 0x3F))
+                                        (bor 0x80 (band (brshift cp 6) 0x3F)) (bor 0x80 (band cp 0x3F)))))
       (advance st (inc n)))
     (fail st "invalid escape in a string")))
 
@@ -158,21 +157,19 @@
   (and c (or (<= (chr "a") c (chr "z")) (<= (chr "A") c (chr "Z")) (<= (chr "0") c (chr "9"))
              (= c (chr "_")) (= c (chr "-")))))
 
-(defn- key-part [st]
-  (def c (peek st))
-  (cond
-    (= c (chr "\"")) (if (at? st "\"\"\"") (fail st "a key cannot be a multi-line string") (basic-string st))
-    (= c (chr "'")) (if (at? st "'''") (fail st "a key cannot be a multi-line string") (literal-string st))
-    (bare-key? c) (let [start (st :pos)]
-                    (while (bare-key? (peek st)) (advance st))
-                    (string/slice (st :text) start (st :pos)))
-    (fail st "expected a key")))
-
 (defn- dotted-key [st]
   (def parts @[])
   (forever
     (skip-ws st)
-    (array/push parts (key-part st))
+    (def c (peek st))
+    (array/push parts
+      (cond
+        (= c (chr "\"")) (if (at? st "\"\"\"") (fail st "a key cannot be a multi-line string") (basic-string st))
+        (= c (chr "'")) (if (at? st "'''") (fail st "a key cannot be a multi-line string") (literal-string st))
+        (bare-key? c) (let [start (st :pos)]
+                        (while (bare-key? (peek st)) (advance st))
+                        (string/slice (st :text) start (st :pos)))
+        (fail st "expected a key")))
     (skip-ws st)
     (if (= (peek st) (chr "."))
       (advance st)

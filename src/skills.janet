@@ -11,17 +11,14 @@
 (def max-name-length 64)
 (def max-description-length 1024)
 
-(defn- normalize-newlines [text]
-  (def t (string text))
-  (def t (if (string/has-prefix? "\xEF\xBB\xBF" t) (string/slice t 3) t))
-  (string/replace-all "\r" "\n" (string/replace-all "\r\n" "\n" t)))
-
 (defn parse-frontmatter
   ```[front-matter body] of a markdown file's text: the YAML between leading
   `---` lines as a struct with string keys ({} when absent, empty or not a
   mapping YAML can read) and the rest, trimmed.```
   [content]
-  (def text (normalize-newlines content))
+  (def text (let [t (string content)
+                  t (if (string/has-prefix? "\xEF\xBB\xBF" t) (string/slice t 3) t)]
+              (string/replace-all "\r" "\n" (string/replace-all "\r\n" "\n" t))))
   (def end (and (string/has-prefix? "---" text) (string/find "\n---" text 3)))
   (def yaml-text (and end (> end 3) (string/slice text 4 end)))
   (if (or (not yaml-text) (empty? yaml-text))
@@ -92,19 +89,6 @@
           :kind (if (and (= "SKILL.md" (basename file)) (not (empty? (janet-source-files dir)))) :janet :markdown)}
          diags]))))
 
-(defn- prefixed-rule
-  "An ignore-file line rewritten relative to the discovery root (`prefix` is
-  the file's directory under it), or nil for a blank or comment line."
-  [line prefix]
-  (def t (string/trim line))
-  (unless (or (empty? t) (and (string/has-prefix? "#" t) (not (string/has-prefix? `\#` t))))
-    (var p line)
-    (var negated false)
-    (cond (string/has-prefix? "!" p) (do (set negated true) (set p (string/slice p 1)))
-          (string/has-prefix? `\!` p) (set p (string/slice p 1)))
-    (when (string/has-prefix? "/" p) (set p (string/slice p 1)))
-    (gitignore/rule (string (if negated "!" "") prefix p))))
-
 (defn load-skills-from-dir
   ```{:skills :diagnostics} from a skills root: a directory with SKILL.md is
   that one skill (nothing below it is searched); otherwise its entries are
@@ -121,7 +105,15 @@
       (each f [".gitignore" ".ignore" ".fdignore"]
         (when-let [text (try (slurp (string dir "/" f)) ([_] nil))]
           (each line (string/split "\n" (string text))
-            (when-let [r (prefixed-rule line rel-dir)] (array/push rules r)))))
+            # Rewritten relative to the root; blank and comment lines add none.
+            (def t (string/trim line))
+            (unless (or (empty? t) (and (string/has-prefix? "#" t) (not (string/has-prefix? `\#` t))))
+              (var p line)
+              (var negated false)
+              (cond (string/has-prefix? "!" p) (do (set negated true) (set p (string/slice p 1)))
+                    (string/has-prefix? `\!` p) (set p (string/slice p 1)))
+              (when (string/has-prefix? "/" p) (set p (string/slice p 1)))
+              (array/push rules (gitignore/rule (string (if negated "!" "") rel-dir p)))))))
       (def skill-md (string dir "/SKILL.md"))
       (if (os/stat skill-md)
         (when (and (file? skill-md) (not (gitignore/ignored? rules (string rel-dir "SKILL.md") false)))

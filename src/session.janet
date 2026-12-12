@@ -560,7 +560,6 @@
   (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
                                     # Each Janet-source skill on disk, evaluated in the kernel.
                                     (skill-reload/load-sources s (res :skills))))
-  (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
   (put s :disk-skills (res :skills))
   (put s :note-reuse note-reuse)
