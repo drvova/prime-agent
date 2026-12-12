@@ -240,8 +240,11 @@
   # runtime session/host.rs's OwedRetry consult: the turn ends while the
   # child runs, and its settling runs the goal's continuation as a turn.
   (def dir (string tmp "/g")) (os/mkdir dir)
+  # Its own workspace: each turn's checkpoint records the whole of it, and
+  # the shared tmp grows with every test before this one.
+  (def work (string tmp "/g-work")) (os/mkdir work)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                        (json/encode-string [{:delayMs 300 :text "child done"}])}
                                  :script @[{:code `(goal :start "ship it") (rlm-spawn "work" :background true)`}
