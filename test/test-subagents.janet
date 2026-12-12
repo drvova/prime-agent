@@ -190,6 +190,7 @@
   (is= [true (string/join (session/lines (rt :store) cid))]
        [(truthy? (index-of (string out "/session-artifacts/p1/" cid "/" cid ".jsonl") (report :written)))
         (string/join (session-files/stored-lines (rt :store) locator))])
+  (runtime/shutdown rt))
 
 (deftest a-goal-held-by-a-running-child-continues-once-it-settles
   # runtime session/host.rs's OwedRetry consult: the turn ends while the
