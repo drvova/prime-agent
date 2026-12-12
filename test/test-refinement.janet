@@ -20,6 +20,8 @@
 (defn memory-edit [action id &opt title content] {:action action :kind "memory" :id id :title title :content content})
 (defn proposal [& edits] {:summary "s" :rationale "r" :expectedOutcome "o" :edits edits})
 (defn outcomes [result] (map |[($ :id) ($ :applied) ($ :error)] (result :appliedEdits)))
+# A session's own entries (continual/local-prefix "s").
+(def local "harness-local/s/")
 
 (deftest replies-parse-and-truncation-is-diagnosed
   (is= @["ok" "fenced" "sliced" "Refined continual harness state"]
@@ -37,7 +39,7 @@
   (is= @["unsupported action" "unsupported kind" "base system prompt is not editable" "update requires id"
          "create requires title and content" nil]
        (map |(refinement/validate-edit $ ($ :id))
-            [{:kind "memory"} {:action "create" :kind "subagent"}
+            [{:kind "memory"} {:action "create" :kind "tool"}
              {:action "update" :kind "prompt" :id "base_system_prompt" :title "t" :content "c"}
              {:action "update" :kind "memory" :title "t" :content "c"}
              {:action "create" :kind "memory" :title "t"}
@@ -46,7 +48,7 @@
 (deftest a-proposal-applies-and-is-recorded-then-rolled-back
   (def st (fresh))
   (log/put-key st "harness/memory/old" {:kind "memory" :name "old" :text "stale"})
-  (def r (refinement/apply-proposal st (proposal {:action "create" :kind "memory" :title "Dev Port!" :content "8080"}
+  (def r (refinement/apply-proposal st "harness/" (proposal {:action "create" :kind "memory" :title "Dev Port!" :content "8080"}
                                                  (memory-edit "update" "old" "Old" "fresh")
                                                  (memory-edit "delete" "missing")
                                                  (memory-edit "create" "old" "x" "y"))
@@ -57,7 +59,7 @@
   (is= [@[["dev_port" true nil] ["old" true nil] ["missing" false "entry not found"] ["old" false "entry already exists"]]
         ["8080" "refine" 1 "fresh" 1 "general"]
         "s (create memory:dev_port, update memory:old)\nEvidence: r\nExpected outcome: o"
-        "s\n- create memory [dev_port] Dev Port!: 8080\n- update memory [old] Old: fresh"]
+        "s\n- create memory [global:dev_port] Dev Port!: 8080\n- update memory [global:old] Old: fresh"]
        [(outcomes r) [(created :text) (created :source) (created :version) (updated :text) (updated :version) (updated :path)]
         (recorded :text) (refinement/notice-body r)])
   (def back (refinement/run st [] {:context 100000 :max-output 4096} (fn [&] (error "no model call for a rollback"))
@@ -73,7 +75,7 @@
   (log/put-key st "harness/memory/old" {:kind "memory" :name "old" :text "stale"})
   (log/put-key st "harness/memory/gone" {:kind "memory" :name "gone" :text "x"})
   (def heard @[])
-  (refinement/apply-proposal st (proposal (memory-edit "create" "new" "New" "n")
+  (refinement/apply-proposal st "harness/" (proposal (memory-edit "create" "new" "New" "n")
                                           (memory-edit "update" "old" "Old" "fresh")
                                           (memory-edit "delete" "gone"))
                              "refine_2" :note (fn [event keys] (array/push heard [event keys])))
@@ -87,7 +89,7 @@
              {:text (json/encode-string {:summary "s" :edits [{:action "update" :kind "memory" :id "m" :title "M" :content "refined"}
                                                              {:action "create" :kind "memory" :id "n" :title "N" :content "new"}]})
               :stop :stop}))
-  (def r (refinement/run st [{:role :user :text "hi"}] {:context 100000 :max-output 4096} ask))
+  (def r (refinement/run st [{:role :user :text "hi"}] {:context 100000 :max-output 4096} ask :global true))
   (is= [@[["m" false "entry changed during refinement planning"] ["n" true nil]] "changed by the session"]
        [(outcomes r) (get (log/get-key st "harness/memory/m") :text)]))
 
@@ -101,7 +103,7 @@
         (= max-tokens (min 1000 (- 4000 (+ 3 1024 (length prompt)))))])
   (throws (refinement/fit-request {:context 1000 :max-output 1000} (string/repeat "s" 2000) "" |$ 100)
           "leaves no room for output")
-  (throws (refinement/plan (fresh) [] {:context 100000 :max-output 4096} (fn [_ _ _] {:text "{" :stop :length}))
+  (throws (refinement/plan (fresh) [] {:context 100000 :max-output 4096} (fn [_ _ _] {:text "{" :stop :length}) :local local)
           "Refinement failed: the model hit its output limit"))
 
 (deftest the-review-gate-reads-its-verdict
@@ -114,7 +116,7 @@
   (def events @[])
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp)
-            :harness-store st
+            :harness-store st :harness-local local
             :on-event |(when (= ($ :type) :refinement) (array/push events $))
             :script @[{:code `(refine :instructions "remember the port")`}
                       {:text "Noted."}
@@ -125,8 +127,58 @@
     (refine-flight/settle s)
     (def notice (last (s :messages)))
     (is= ["Noted." "8080" "refinement_notice" 1 true]
-         [(r :text) (get (log/get-key st "harness/memory/port") :text) (notice :custom) (length events)
+         [(r :text) (get (log/get-key st (string local "harness/memory/port")) :text) (notice :custom) (length events)
           (string/has-prefix? "[refinement: refine_" (notice :text))])))
+
+(deftest a-pass-edits-the-sessions-own-store-unless-global
+  # session_engine/refine.rs prepare_refinement: a local pass plans over the
+  # merged state and writes the session's store; `global: #t` plans over and
+  # writes the cross-session one; a session with no store of its own refuses
+  # a local pass; a rollback edits the store its pass edited.
+  (defn pass [id content]
+    @{:text (json/encode-string {:summary id :rationale "r"
+                                :edits [{:action "create" :kind "memory" :id id :title id :content content}
+                                        # The overview's display prefix names the bare id.
+                                        {:action "update" :kind "memory" :id "global:shared" :title "Shared" :content content}]})})
+  (def st (fresh))
+  (log/put-key st "harness/memory/shared" {:kind "memory" :name "shared" :text "cross-session"})
+  (def local-pass (pass "mine" "session only"))
+  (def global-pass (pass "ours" "everywhere"))
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :harness-store st :harness-local local
+            :script @[{:code `(refine)`} {:text "a"} local-pass
+                      {:code `(refine :global true)`} {:text "b"} global-pass]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "one")
+    (refine-flight/settle s)
+    (agent/run-turn s "two")
+    (refine-flight/settle s)
+    (def recorded (refinement/history st local))
+    (def [mine ours] (map |($ :id) recorded))
+    (is= [@[(string local "harness/memory/mine") (string local "harness/refinement/" mine)]
+          @["harness/memory/ours" "harness/memory/shared" (string "harness/refinement/" ours)]
+          "everywhere" @["local" "global"]
+          # The local pass could not update the global entry: it saw it only as context.
+          @[["mine" true nil] ["shared" false "entry not found"]]
+          true true]
+         [(sort (log/keys-with-prefix st local)) (sort (log/keys-with-prefix st "harness/"))
+          (get (log/get-key st "harness/memory/shared") :text)
+          (map |($ :scope) recorded)
+          (outcomes (first recorded))
+          (truthy? (string/find "- [global:shared] shared (general, v1): cross-session" ((first (local-pass :seen)) :text)))
+          (truthy? (string/find "Requested refinement scope: global." ((first (global-pass :seen)) :text)))]))
+  # A rollback of the local pass edits the session's store.
+  (def back (refinement/run st [] {:context 100000 :max-output 4096} (fn [&] (error "no model call"))
+                            :rollback ((first (refinement/history st local)) :id) :local local))
+  (is= ["local" nil "everywhere"]
+       [(back :scope) (log/get-key st (string local "harness/memory/mine")) (get (log/get-key st "harness/memory/shared") :text)])
+  # A session kept nowhere: its local pass is refused.
+  (def kept-nowhere (agent/open-session {:scope (types/make-scope :cwd tmp) :harness-store (fresh)
+                                         :script @[{:code `(refine)`} {:text "c"}]}))
+  (defer (agent/close-session kept-nowhere)
+    (agent/run-turn kept-nowhere "three")
+    (refine-flight/settle kept-nowhere)
+    (is= (string "[refinement failed]\n\n" refinement/local-required) ((last (kept-nowhere :messages)) :text))))
 
 (deftest the-auto-refine-gates-arm-a-review-by-turns-or-a-compaction
   (is= nil (auto-refine/gates {:turnInterval 3}))
@@ -149,7 +201,7 @@
                                                  :edits [{:action "create" :kind "memory" :id "tabs" :title "Tabs" :content "use tabs"}]})})
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp)
-            :harness-store st :auto-refine {:enabled true :everyTurn true}
+            :harness-store st :harness-local local :auto-refine {:enabled true :everyTurn true}
             :on-fact |(facts/note counts $0 $1)
             :on-event |(when (= ($ :type) :refinement) (array/push events $))
             :script @[{:text "Done."}
@@ -161,7 +213,7 @@
     (is= "Done." ((agent/run-turn s "always use tabs") :text))
     (refine-flight/settle s)
     (is= ["use tabs" "refinement_notice" 1]
-         [(get (log/get-key st "harness/memory/tabs") :text) ((last (s :messages)) :custom) (length events)])
+         [(get (log/get-key st (string local "harness/memory/tabs")) :text) ((last (s :messages)) :custom) (length events)])
     # The pass is told why the review approved it.
     (is (string/find "Automatic refine review triggered by turns." ((last (pass-request :seen)) :text)))
     # A declined review runs no pass.
@@ -183,7 +235,7 @@
     (def pass @{:text (json/encode-string {:summary "s" :rationale "r" :edits []})})
     (def s (agent/open-session
              {:scope (types/make-scope :cwd tmp)
-              :harness-store (fresh) :auxiliary-model "session"
+              :harness-store (fresh) :harness-local local :auxiliary-model "session"
               :auto-refine {:enabled true :everyTurn true :sharedPrefix shared-prefix}
               :script @[{:text "Done."} review pass]}))
     (defer (agent/close-session s)
@@ -209,7 +261,7 @@
                                          :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}]})})
   (def second @{:gate (ev/chan 1) :text "Second."})
   (def s (agent/open-session
-           {:scope (types/make-scope :cwd tmp) :harness-store st
+           {:scope (types/make-scope :cwd tmp) :harness-store st :harness-local local
             :script @[{:code `(refine :instructions "remember the port")`} {:text "Noted."} pass second]}))
   (defer (agent/close-session s)
     # The turn answers while its pass is still waiting on its model.
@@ -224,7 +276,7 @@
     (refine-flight/settle s)
     (is= @[[:user "and next?"] [:assistant "Second."] [:user "refinement_notice"]]
          (map |[($ :role) (or ($ :custom) ($ :text))] (slice (s :messages) -4)))
-    (is= "8080" (get (log/get-key st "harness/memory/port") :text))))
+    (is= "8080" (get (log/get-key st (string local "harness/memory/port")) :text))))
 
 (deftest a-pass-refuses-while-harness-refinements-are-off
   (def st (fresh))
@@ -232,7 +284,7 @@
   (def pass @{:gate (ev/chan 1) :text (json/encode-string {:summary "s" :rationale "r"
                                                            :edits [{:action "create" :kind "memory" :id "m" :title "M" :content "x"}]})})
   (def s (agent/open-session
-           {:scope (types/make-scope :cwd tmp) :harness-store st :refinements-enabled |(first on)
+           {:scope (types/make-scope :cwd tmp) :harness-store st :harness-local local :refinements-enabled |(first on)
             :script @[{:code `(refine)`} {:text "a"} {:code `(refine)`} {:text "b"} pass]}))
   (defer (agent/close-session s)
     (put on 0 false)
@@ -248,7 +300,7 @@
     (refine-flight/settle s)
     (is= [(string "[refinement failed]\n\n" refine-flight/disabled-error)
           (string "[refinement failed]\n\n" refine-flight/discarded-error) nil]
-         [refused ((last (s :messages)) :text) (log/get-key st "harness/memory/m")])))
+         [refused ((last (s :messages)) :text) (log/get-key st (string local "harness/memory/m"))])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -58,12 +58,12 @@
   (length (get s :refine-flights [])))
 
 (defn- commit
-  "At the next idle boundary, apply `plan` and append its notice; nil when the session closed meanwhile."
-  [s plan baseline]
+  "At the next idle boundary, apply `plan` to its store and append its notice; nil when the session closed meanwhile."
+  [s plan]
   (await-idle s)
   (unless (s :closed)
     (unless (enabled? s) (error discarded-error))
-    (refinement/apply-proposal (s :harness-store) (plan :proposal) (plan :id) :baseline baseline
+    (refinement/apply-proposal (s :harness-store) (plan :base) (plan :proposal) (plan :id) :baseline (plan :baseline)
                                :rollback-of (plan :rollback-of) :note (s :harness-note))))
 
 (defn- report
@@ -113,11 +113,11 @@
     (fly s (fn []
              (def [ok r] (protect (do
                                     (unless (enabled? s) (error disabled-error))
-                                    (def baseline (refinement/snapshot store))
                                     (def plan (refinement/plan store messages ((refiner-target) :model) ask
                                                                :instructions (req :instructions)
-                                                               :rollback (req :rollback)))
-                                    (commit s plan baseline))))
+                                                               :rollback (req :rollback) :global (req :global)
+                                                               :local (s :harness-local)))
+                                    (commit s plan))))
              (when (or r (not ok)) (report s ok r)))))
   # The automatic review (engine/auto_refine), when its gates arm one.
   (def now (math/floor (* 1000 (os/clock :realtime))))
@@ -148,12 +148,11 @@
     (fly s (fn []
              (def asking (if shared ask-shared ask))
              (def [ok r] (protect (do
-                                    (def baseline (refinement/snapshot store))
                                     (def plan (auto-refine/plan (s :auto-refine-state) store messages
                                                                 ((refiner-target) :model)
                                                                 (fn [& args] (note-round shared) (asking ;args))
-                                                                trigger now :forked shared))
-                                    (when plan (commit s plan baseline)))))
+                                                                trigger now :forked shared :local (s :harness-local)))
+                                    (when plan (commit s plan)))))
              (when (or r (not ok)) (report s ok r))))))
 
 (defn settle

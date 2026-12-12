@@ -31,7 +31,7 @@
     ["goal"]]
    ["subagents" "Sub-agents: `rlm-spawn` runs a child session on a task and returns its answer (or, with `:background true`, an id for `agent-wait`); `agent-send` and `agent-receive` talk to the family."
     ["rlm-" "agent-"]]
-   ["harness" "The continual harness store: memories, notes, prompts and skills that outlive the turn and compaction; `refine` runs a refinement pass over it, and `better` deepens a prompt or checks a brief against the repository, with acceptance checks that run when the turn ends."
+   ["harness" "The continual harness store: memories, notes, prompts, skills and subagent specs that outlive the turn and compaction, this session's own or (:global true) the cross-session ones; `refine` runs a refinement pass over them, and `better` deepens a prompt or checks a brief against the repository, with acceptance checks that run when the turn ends."
     ["harness-" "refine" "better"]]
    ["web" "Web search, page reading, capture to a png or pdf (`web-read` with `:save`, through a local Chrome or Chromium: the whole page, numbered marks on its interactive elements, a printed pdf) and crawling with the user's `web.crawl` identity; `web-automate` hands a browser task to the model the user's `web.crawl.ai` setting names, and is off until the user sets it. Every call ends with its cell; an untrusted turn is refused them."
     ["web-"]]

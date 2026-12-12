@@ -11,17 +11,26 @@
             {:kind "skill" :name "twice" :text "(defn twice [x] (* 2 x))"}])
 
 (deftest the-digest-renders-each-kind-and-an-empty-state
+  # Each entry is named with its store's scope, and subagent specs say how
+  # one is spawned (ranking.rs format_harness_state_for_prompt).
   (is= "# Continual Harness State\n\nNo saved harness entries yet." (digest/render []))
   (is= (string "# Continual Harness State\n\n"
+               "Local entries belong to this session; global entries persist across Prime Agent sessions.\n"
                "The entries below are compact summaries; read one whole with (harness-get kind name) when detail matters.\n\n"
-               "memory: 1\n- [pref] user likes tabs\n\n"
-               "skill: 1\n- [twice] (defn twice [x] (* 2 x))")
-       (digest/render state)))
+               "memory: 2\n- [global:pref] user likes tabs\n- [local:pref] this run uses spaces\n\n"
+               "skill: 1\n- [global:twice] (defn twice [x] (* 2 x))\n\n"
+               "subagent: 1 (invoke a spec by turning it into a concise task prompt and spawning with"
+               " (rlm-spawn \"<task>\" :name \"<worker>\"); it returns the child's answer)\n"
+               "- [global:reviewer] Review a diff for missed tests.")
+       (digest/render [;state {:kind "memory" :name "pref" :text "this run uses spaces" :scope "local"}
+                       {:kind "subagent" :name "reviewer" :text "Review a diff for missed tests." :scope "global"}])))
 
 (deftest the-fingerprint-follows-the-state-not-its-order
   (is= (digest/fingerprint state) (digest/fingerprint (reverse state)))
   (is (not= (digest/fingerprint state)
-            (digest/fingerprint [(first state) {:kind "skill" :name "twice" :text "(defn twice [x] (+ x x))"}]))))
+            (digest/fingerprint [(first state) {:kind "skill" :name "twice" :text "(defn twice [x] (+ x x))"}])))
+  # The same entry in the session's own store is another state.
+  (is (not= (digest/fingerprint state) (digest/fingerprint [(first state) (merge (state 1) {:scope "local"})]))))
 
 (deftest a-digest-is-delivered-once-per-state
   (def msgs @[{:role :user :text "hi"}])

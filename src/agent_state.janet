@@ -13,12 +13,13 @@
 #   cron         the jobs and claimed dispatches, into the scheduled-jobs
 #                store (src/cron/store.janet); a job the store holds is
 #                replaced only by a copy updated later
-#   harness      the agent dir's own harness store: its memory and prompt
-#                entries become harness/<kind>/<id> entries, and a
-#                session's own (session-artifacts/<id>/harness/) that
-#                session's (src/continual.janet's harness-local/<id>/); their
-#                Scheme skills and subagents do not run in the Janet kernel
-#                and stay in the Rust store
+#   harness      the agent dir's own harness store: its memory, prompt and
+#                subagent entries become harness/<kind>/<id> entries, and a
+#                session's own (session-artifacts/<id>/harness/, a
+#                sub-agent's session-artifacts/<parent>/session-artifacts/
+#                <id>/harness/) that session's (src/continual.janet's
+#                harness-local/<id>/); their Scheme skills do not run in the
+#                Janet kernel and stay in the Rust store
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
 #                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
@@ -46,7 +47,7 @@
 (import ./events :as events)
 (import ./continual :as continual)
 
-(def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
+(def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt" "subagent"])
 
 (defn- marker [name] (string "import/state/" name))
 
@@ -106,8 +107,10 @@
           (string? r) (do (array/push (report :kept) [name r]) (log/put-key store (marker name) {:kept r}))
           (do (array/push (report :imported) name) (log/put-key store (marker name) {:imported true}))))))
   (defn harness [path doc]
-    # A session's own store: <agent dir>/session-artifacts/<id>/harness/harness_state.json.
+    # A session's own store: <agent dir>/session-artifacts/<id>/harness/harness_state.json,
+    # a sub-agent's under its parent's: session-artifacts/<parent>/session-artifacts/<id>/harness/.
     (def own (peg/match ~(* ,(lease/canonical-session-path (string agent-dir "/session-artifacts")) "/"
+                            (? (* (some (if-not "/" 1)) "/session-artifacts/"))
                             (<- (some (if-not "/" 1))) "/harness/harness_state.json" -1)
                         (lease/canonical-session-path path)))
     (def kept
@@ -197,18 +200,23 @@
   # The agent dir's harness store, then each session's own.
   (def sessions (distinct (map |(get (string/split "/" $) 1) (log/keys-with-prefix store "harness-local/"))))
   (each [prefix file] [["" "harness/harness_state.json"]
-                       ;(map |[(continual/local-prefix $) (string "session-artifacts/" $ "/harness/harness_state.json")]
+                       ;(map (fn [id]
+                               (def parent (get (log/get-key store (string "rlm-ledger/" id)) :parent))
+                               [(continual/local-prefix id)
+                                (string "session-artifacts/" (if parent (string parent "/session-artifacts/") "")
+                                        id "/harness/harness_state.json")])
                              sessions)]
     (def by-kind (tabseq [k :in harness-kinds] k @{}))
     (each key (log/keys-with-prefix store (string prefix "harness/"))
       (def e (log/get-key store key))
       (when-let [m (by-kind (e :kind))]
         (def at (transcript/iso-time (* 1000 (get e :at 0))))
-        (put m (e :name) {:id (e :name) :kind (e :kind) :title (e :name) :content (e :text) :path ""
-                          :reference {} :arguments {} :metadata {} :source "janet"
-                          :created_at at :updated_at at :version 1})))
+        (put m (e :name) {:id (e :name) :kind (e :kind) :title (get e :title (e :name)) :content (e :text)
+                          :path (get e :path "") :reference {} :arguments {} :metadata {}
+                          :source (get e :source "janet") :created_at (get e :created_at at)
+                          :updated_at (get e :updated_at at) :version (get e :version 1)})))
     (unless (all empty? (values by-kind))
-      (array/push out [file (string (json/encode {:schema 1 :entries (merge {:skill {} :subagent {}} by-kind) :refinements []}) "\n")])))
+      (array/push out [file (string (json/encode {:schema 1 :entries (merge {:skill {}} by-kind) :refinements []}) "\n")])))
   (def crashes (log/read-stream store "crashes"))
   (unless (empty? crashes)
     (array/push out ["runtime-daemon/session-crashes.jsonl"

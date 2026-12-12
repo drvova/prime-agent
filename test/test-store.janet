@@ -169,7 +169,7 @@
   (is= session/kernel-reset-notice ((last (s2 :messages)) :text))
   (session/turn st2 s2 "again")
   # The memory reaches the model in the harness digest delivered before the prompt.
-  (is (string/find "- [pref] user likes tabs" ((last (filter |(= ($ :custom) "harness_digest") (s2 :messages))) :text)))
+  (is (string/find "- [local:pref] user likes tabs" ((last (filter |(= ($ :custom) "harness_digest") (s2 :messages))) :text)))
   (def texts (map |($ :text) (filter |(= ($ :role) :tool) (s2 :messages))))
   (is= ["42" "error: compile error: unknown symbol secret"] (tuple/slice texts -3 -1))
   (session/close s2)
@@ -186,7 +186,7 @@
   (session/turn st a "keep")
   (session/close a)
   (def b (session/open st "own-b" {:dir tmp :create true :cwd tmp :model "faux"
-                                   :script @[{:code "[(map |($ :name) (harness-query)) (map |($ :name) (harness-query :global true)) (harness-get \"memory\" \"mine\")]"}
+                                   :script @[{:code "[(map |($ :name) (harness-query)) (map |($ :name) (harness-query :global true)) (harness-get \"memory\" \"mine\") (harness-get \"memory\" \"global:ours\")]"}
                                              {:text "read"}]}))
   (session/turn st b "read")
   (session/close b)
@@ -198,7 +198,8 @@
   (def c-read ((find |(= ($ :role) :tool) (c :messages)) :text))
   (session/close c)
   (defn tool-text [s] ((last (filter |(= ($ :role) :tool) (s :messages))) :text))
-  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil)" "(@[] nil)"
+  # A name written as the digest shows it, global:<name>, reads the cross-session store.
+  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil \"everywhere\")" "(@[] nil)"
         "error: harness: an unsaved session has no store of its own: pass :global true"]
        [(tool-text a) (tool-text b) c-read (tool-text c)]))
 

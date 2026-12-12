@@ -17,13 +17,15 @@
 (def suffix "The text after a digest's body." "\n</harness_state>")
 (def custom-type "The :custom kind of a digest row." "harness_digest")
 
-(def- kind-order ["prompt" "memory" "skill" "refinement"])
+(def- kind-order ["prompt" "memory" "skill" "subagent" "refinement"])
 (def- line-chars 160)
 (def- refinement-limit 10)
 
+(defn- scope-name [e] (get e :scope "global"))
+
 (defn- entry-line [e]
   (def first-line (or (first (string/split "\n" (string/trim (e :text)))) ""))
-  (string "- [" (e :name) "] "
+  (string "- [" (scope-name e) ":" (e :name) "] "
           (if (> (length first-line) line-chars)
             (string (string/slice first-line 0 line-chars) "...")
             first-line)))
@@ -38,19 +40,26 @@
     (take ranking/digest-entry-limit (ranking/ranked of-kind terms))))
 
 (defn render
-  ```The digest's body for `entries` ([{:kind :name :text} ...]). Each kind
-  shows its first three entries (harness_ranking's order: by relevance to
-  `terms`, {term weight}, when given) and counts the rest; refinements show
-  their ten newest.```
+  ```The digest's body for `entries` ([{:kind :name :text :scope} ...],
+  continual/merged's; an entry without :scope is a cross-session one). Each
+  kind shows its first three entries, each named with its scope
+  (harness_ranking's order: by relevance to `terms`, {term weight}, when
+  given) and counts the rest; refinements show their ten newest. Subagent
+  specs say how one is spawned.```
   [entries &opt terms]
   (if (empty? entries)
     "# Continual Harness State\n\nNo saved harness entries yet."
     (let [lines @["# Continual Harness State" ""
+                  "Local entries belong to this session; global entries persist across Prime Agent sessions."
                   "The entries below are compact summaries; read one whole with (harness-get kind name) when detail matters."]]
       (each kind kind-order
         (def of-kind (filter |(= ($ :kind) kind) entries))
         (unless (empty? of-kind)
-          (array/push lines "" (string kind ": " (length of-kind)))
+          (array/push lines "" (if (= kind "subagent")
+                                 (string kind ": " (length of-kind)
+                                         " (invoke a spec by turning it into a concise task prompt and spawning with"
+                                         " (rlm-spawn \"<task>\" :name \"<worker>\"); it returns the child's answer)")
+                                 (string kind ": " (length of-kind))))
           (def limit (if (= kind "refinement") refinement-limit ranking/digest-entry-limit))
           (when (and (not= kind "refinement") terms (not (empty? terms)) (> (length of-kind) limit))
             (array/push lines "(entries ranked by relevance to the current task; see (harness-query query))"))
@@ -81,11 +90,11 @@
   (ranking/digest-terms (when (= (get goal :status) "active") (goal :objective)) recent))
 
 (defn fingerprint
-  "The fingerprint of the state `entries` hold: their kinds, names and texts."
+  "The fingerprint of the state `entries` hold: their scopes, kinds, names and texts."
   [entries]
   (context-edits/handle
-    (string/join (map |(string ($ :kind) "\0" ($ :name) "\0" ($ :text))
-                      (sort-by |(string ($ :kind) "/" ($ :name)) (array ;entries)))
+    (string/join (map |(string (scope-name $) "\0" ($ :kind) "\0" ($ :name) "\0" ($ :text))
+                      (sort-by |(string (scope-name $) "/" ($ :kind) "/" ($ :name)) (array ;entries)))
                  "\0\0")))
 
 (defn latest-fingerprint

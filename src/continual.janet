@@ -6,12 +6,15 @@
 #   skill       Janet source, loaded into every new session's kernel
 #   memory      a note the system prompt lists in later sessions
 #   prompt      an addition to the system prompt
+#   subagent    a reusable brief for rlm-spawn (a delegation role)
 #   refinement  a record of a refinement pass
 # A cell reaches the store through the kernel's host calls (the daemon owns
 # the file); skills are simply code evaluated in the session's sandbox. A
 # session's own entries reach only that session (its prompt, digest and
 # kernel when it opens again); a session kept nowhere has no store of its
-# own. The reuse ledger counts the cross-session entries only.
+# own. The reuse ledger counts the cross-session entries only. What a
+# session sees is both stores merged (`merged`, pa-core
+# merge_harness_states): each entry with its scope, "global" or "local".
 
 (use ./dsl)
 (import ./log :as log)
@@ -19,7 +22,7 @@
 (import ./reuse :as reuse)
 (import ./harness_ranking :as ranking)
 
-(def kinds "Entry kinds." ["skill" "memory" "prompt" "refinement"])
+(def kinds "Entry kinds." ["skill" "memory" "prompt" "subagent" "refinement"])
 
 (defn- key-of [kind name] (string "harness/" kind "/" name))
 
@@ -40,6 +43,12 @@
   call did to the entries for the reuse ledger: :created, :used or :forget.```
   [store call payload &opt note session-id local]
   (defn check-kind [k] (unless (index-of k kinds) (errorf "harness: unknown kind %v" k)) k)
+  # A name written as the digest and the overview show it, global:<name> or
+  # local:<name>, selects its store.
+  (def [shown name] (or (when (string? (payload :name))
+                          (peg/match ~(* (<- (+ "global" "local")) ":" (<- (some 1)) -1) (payload :name)))
+                        [nil (payload :name)]))
+  (def payload (merge payload {:name name} (if shown {:global (= shown "global")} {})))
   (def global (payload :global))
   # A session kept nowhere has no store of its own: a write there is refused,
   # a read finds it empty (harness.rs `writable` and `read`).
@@ -93,6 +102,20 @@
   (when local (array/concat ks (log/keys-with-prefix store (string local (key-of kind "")))))
   (map |(log/get-key store $) ks))
 
+(defn merged
+  ```Every entry the session whose own entries `local` (local-prefix; nil
+  for none) addresses sees, kind by kind: the cross-session ones, then its
+  own, each with its :scope ("global" or "local").```
+  [store &opt local]
+  (def out @[])
+  (each kind kinds
+    (each k (log/keys-with-prefix store (key-of kind ""))
+      (array/push out (merge (log/get-key store k) {:scope "global"})))
+    (when local
+      (each k (log/keys-with-prefix store (string local (key-of kind "")))
+        (array/push out (merge (log/get-key store k) {:scope "local"})))))
+  out)
+
 (defn load-skills
   "Evaluate every stored skill in a kernel (with the session's own, `local`); returns [{:name :status :error}]."
   [store k &opt local]
@@ -102,25 +125,27 @@
        (entries store "skill" local)))
 
 (def-tool harness-put
-  ```Keep an entry: kind "skill" (Janet source), "memory", "prompt" or
-  "refinement". It goes to this session's own store, which only this
-  session reads, unless :global true selects the cross-session one; a
-  session kept nowhere has no store of its own.```
+  ```Keep an entry: kind "skill" (Janet source), "memory", "prompt",
+  "subagent" (a reusable brief for rlm-spawn) or "refinement". It goes to
+  this session's own store, which only this session reads, unless :global
+  true selects the cross-session one; a name written global:<name> or
+  local:<name>, as the digest shows it, selects its store too. A session
+  kept nowhere has no store of its own.```
   {:effect :state}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string text :string
+  [kind [:enum "skill" "memory" "prompt" "subagent" "refinement"] name :string text :string
    &named global [:maybe :boolean]]
   ((ctx :host-call) "harness.put" {:kind kind :name name :text text :global global}))
 
 (def-tool harness-get
   "An entry's text, or nil (:global true reads the cross-session store)."
   {:effect :read}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string &named global [:maybe :boolean]]
+  [kind [:enum "skill" "memory" "prompt" "subagent" "refinement"] name :string &named global [:maybe :boolean]]
   ((ctx :host-call) "harness.get" {:kind kind :name name :global global}))
 
 (def-tool harness-delete
   "Remove an entry (:global true from the cross-session store)."
   {:effect :state}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string &named global [:maybe :boolean]]
+  [kind [:enum "skill" "memory" "prompt" "subagent" "refinement"] name :string &named global [:maybe :boolean]]
   ((ctx :host-call) "harness.delete" {:kind kind :name name :global global}))
 
 (def-tool harness-query
@@ -134,6 +159,6 @@
   own store unless :global true.```
   {:effect :read}
   [&opt query [:maybe :string]
-   &named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]] view [:maybe [:enum "reuse"]]
+   &named kind [:maybe [:enum "skill" "memory" "prompt" "subagent" "refinement"]] view [:maybe [:enum "reuse"]]
    limit [:maybe :integer] global [:maybe :boolean]]
   ((ctx :host-call) "harness.query" {:kind kind :view view :query query :limit limit :global global}))
