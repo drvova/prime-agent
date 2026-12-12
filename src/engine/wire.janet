@@ -15,7 +15,8 @@
 # result's own fields in `result.details`: status, result, stdout, error); turn_end {message toolResults};
 # agent_end {messages} at the run's end, with the run's :stop (and :error
 # when it failed). The live context-usage estimate rides each message_update
-# and the reply's message_end as `contextUsage`. A snapshot's text blocks are the stream's buffers until
+# (the last reading grown by the reply streamed so far, `estimated`) and the
+# reply's message_end (its settled reading) as `contextUsage`. A snapshot's text blocks are the stream's buffers until
 # `settled` turns them into strings as the frame is sent, so a delta costs
 # nothing in proportion to the reply.
 #
@@ -32,9 +33,6 @@
 
 (import ../ai/control :as control)
 (import ./agent_events :as agent-events)
-
-(defn- context-usage-wire [u]
-  {:tokens (u :tokens) :contextWindow (u :context-window) :percent (u :percent)})
 
 (defn- result-wire
   # A cell's result as a tool execution's result, as the Rust daemon sends
@@ -55,6 +53,9 @@
   stream it needs without an agent_start.```
   [messages model]
   (var usage nil)
+  # The characters of the streaming reply so far (its text, thinking, and
+  # calls' names and arguments), which its updates' estimate grows by.
+  (var streamed 0)
   (var stream nil)
   (def out @[])
   # The executions the reply's calls start, sent behind its message_end.
@@ -66,15 +67,24 @@
       "tool_execution_start" nil
       "tool_execution_end" nil
       "message_start" (array/push out (if (= (get-in f [:message :role]) "assistant")
-                                        (merge f {:assistantMessageEvent {:type "start"}})
+                                        (do (set streamed 0) (merge f {:assistantMessageEvent {:type "start"}}))
                                         f))
       "message_end" (if (= (get-in f [:message :role]) "assistant")
-                      (do (array/push out (if usage (merge f {:contextUsage (context-usage-wire usage)}) f))
+                      (do (array/push out (if usage (merge f {:contextUsage {:tokens (usage :tokens) :contextWindow (usage :context-window) :percent (usage :percent)}}) f))
                         (started))
                       (array/push out f))
       "message_update" (let [ae (f :assistantMessageEvent)]
+                         # A call's name counts once its block starts; a delta by its UTF-8 characters.
+                         (when (= (ae :type) "toolcall_start") (+= streamed (length "eval")))
+                         (when-let [d (ae :delta)] (+= streamed (count |(not= 0x80 (band $ 0xC0)) d)))
+                         # The live estimate (wire_events `streaming_context_usage`): the
+                         # last reading plus the reply so far by the chars/4 heuristic
+                         # (pa-types `estimate_tokens`), counted as each delta arrives.
+                         (def estimate (when usage (+ (usage :tokens) (math/ceil (/ streamed 4)))))
                          (array/push out (merge f {:assistantMessageEvent (if (ae :delta) {:type (ae :type) :delta (ae :delta)} {:type (ae :type)})}
-                                                (if usage {:contextUsage (context-usage-wire usage)} {}))))
+                                                (if usage {:contextUsage {:tokens estimate :contextWindow (usage :context-window)
+                                                                          :percent (* 100 (/ estimate (usage :context-window)))
+                                                                          :estimated true}} {}))))
       (array/push out f)))
   (defn open []
     (set stream (agent-events/make-stream |(or (messages) @[]) (model) emit))

@@ -210,9 +210,10 @@
   (if (d :transient) (side-question/fold-bash app d) (chat/apply-event (app :chat) d))
   (attention/on-event app d)
   (def st (app :status))
-  # The live context estimate rides a reply's updates and its end.
+  # The context reading rides a reply's updates (an estimate) and its end
+  # (its settled reading).
   (when-let [u (d :contextUsage)]
-    (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated true}))
+    (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated (truthy? (u :estimated))}))
   (case (d :type)
     "agent_end" (do (put app :running false) (effect app :call "session.usage" {} :usage))
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))

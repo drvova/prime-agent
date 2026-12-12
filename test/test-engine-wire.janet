@@ -35,7 +35,12 @@
            "text_delta" "text_end" "message_end" "turn_end" "agent_end"]
          (map |(if (= "message_update" ($ :type)) (get-in $ [:assistantMessageEvent :type]) ($ :type)) out))
     (is= "done" (get-in (find |(= "todo_update" ($ :type)) out) [:items 0 :status]))
-    (is (get-in (find |(= "text_delta" (get-in $ [:assistantMessageEvent :type])) (reverse out)) [:contextUsage :tokens]))
+    # The second reply's update carries the first reply's reading grown by
+    # what it streamed ("done": one token), marked as an estimate.
+    (def reading ((find |(= "message_end" ($ :type)) (filter |(get $ :contextUsage) out)) :contextUsage))
+    (def tokens (+ (reading :tokens) 1))
+    (is= {:tokens tokens :contextWindow (reading :contextWindow) :percent (* 100 (/ tokens (reading :contextWindow))) :estimated true}
+         ((find |(= "text_delta" (get-in $ [:assistantMessageEvent :type])) (reverse out)) :contextUsage))
     (is= ["answered" "done"] [((last out) :stop) (get-in (last out) [:messages 3 :content 0 :text])])))
 
 (deftest the-coalescer-sends-the-leading-edge-and-merges-the-rest

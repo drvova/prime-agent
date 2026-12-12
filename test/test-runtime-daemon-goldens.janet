@@ -68,7 +68,7 @@
 
 (defn- frame-text
   ```App `a`'s frame at 100 x 30 as text, times of day as ##:##, and the
-  context estimate's tenths of a thousand as # (the system prompt names the
+  context reading's tenths of a thousand as # (the system prompt names the
   built-in skills by their path, so the estimate moves with the checkout's
   location).```
   [a]
@@ -76,7 +76,7 @@
   (def text (string/join (map (fn [row] (string/trimr (string/join (map first row)))) (scr :cells)) "\n"))
   (string (peg/replace-all ~(* (range "02") (range "09") ":" (range "05") (range "09"))
                            "##:##"
-                           (peg/replace-all ~(* (<- (* "~" (some (range "09")) ".")) (range "09") (<- "k/")) (fn [_ a b] (string a "#" b)) text))))
+                           (peg/replace-all ~(* (<- (* (? "~") (some (range "09")) ".")) (range "09") (<- "k/")) (fn [_ a b] (string a "#" b)) text))))
 
 (defn- seed
   ```goldens.rs's attach_paging seed: the recording's header and `turns`
