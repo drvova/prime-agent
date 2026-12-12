@@ -393,7 +393,10 @@
   (def results (ev/chan (length credentials)))
   (eachp [i [provider credential]] credentials
     (ev/go (fn []
-             (def key [dir provider (get-in credential [:account :id])])
+             # Keyed by what the fetch reads: the credential's token and the
+             # origin the calling scope points at, so a session whose scope
+             # sees another key or origin never gets another's card.
+             (def key [dir provider (get-in credential [:account :id]) origin (hash (credential :token))])
              (def cached (quota-cache key))
              (def ttl (if (= "failed" (get-in cached [:state :kind])) failed-quota-cache-ttl-ms quota-cache-ttl-ms))
              (ev/give results
