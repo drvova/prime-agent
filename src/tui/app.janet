@@ -229,6 +229,10 @@
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
     "queue_update" (do (put app :queue (d :queue)) (queue-browse/refresh app))
     "todo_update" (put app :todos (d :items))
+    # A settled cell its card titles as bash reports its bash share.
+    "result" (when-let [e (find |(and (= ($ :kind) :call) (= ($ :id) (d :id))) (reverse (get-in app [:chat :entries])))
+                        b (chat/bash-outline (string/trimr (or (e :code) "")))]
+               (effect app :track "tui ipython bash rendered" {:bash_lines (b :lines) :cell_lines (b :cell-lines) :count (b :count)}))
     "bash_start" (put app :bash-running true)
     "bash_end" (put app :bash-running false)
     "question_open"
