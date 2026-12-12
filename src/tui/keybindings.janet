@@ -61,6 +61,8 @@
     ["tui.select.down" ["down" "ctrl+n"] "Move selection down"]
     ["tui.select.pageUp" ["pageup"] "Selection page up"]
     ["tui.select.pageDown" ["pagedown"] "Selection page down"]
+    ["tui.select.top" ["home" "ctrl+home" "super+home" "super+up"] "Selection to first item"]
+    ["tui.select.bottom" ["end" "ctrl+end" "super+end" "super+down"] "Selection to last item"]
     ["tui.select.confirm" ["enter"] "Confirm selection"]
     ["tui.select.cancel" ["escape" "ctrl+c"] "Cancel selection"]
     ["app.clear" ["ctrl+c"] "Interrupt running work, else clear the draft, then exit"]

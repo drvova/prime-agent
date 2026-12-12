@@ -83,6 +83,8 @@
       (kb/bound? km "tui.select.down" k) (do (when (pos? n) (put p :selected (mod (inc (p :selected)) n))) nil)
       (kb/bound? km "tui.select.pageUp" k) (do (put p :selected (max 0 (- (p :selected) 8))) nil)
       (kb/bound? km "tui.select.pageDown" k) (do (put p :selected (max 0 (min (dec n) (+ (p :selected) 8)))) nil)
+      (kb/bound? km "tui.select.top" k) (do (put p :selected 0) nil)
+      (kb/bound? km "tui.select.bottom" k) (do (put p :selected (max 0 (dec n))) nil)
       (= k "backspace") (do (put p :query (string/slice (p :query) 0 (max 0 (dec (length (p :query)))))) (put p :selected 0) nil)
       (and (string? k) (= 1 (length (width/graphemes k))))
       (do (put p :query (string (p :query) k)) (put p :selected 0) nil))))

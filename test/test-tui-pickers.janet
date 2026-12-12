@@ -40,6 +40,10 @@
          ["anthropic"] ["anthropic/claude-sonnet"]]
        (map |(if ($ :header) [($ :header)] [(model-picker/key-of ($ :model))]) (model-picker/rows p)))
   (is= "faux" ((model-picker/selected-model p) :id))
+  # End and Home go to the last and the first model.
+  (is= ["claude-sonnet" "claude-haiku"]
+       [(do (press model-picker/apply-key p "end") ((model-picker/selected-model p) :id))
+        (do (press model-picker/apply-key p "home") ((model-picker/selected-model p) :id))])
   # A query keeps the models every word matches, an id prefix first.
   (press model-picker/apply-key p "c" "l" "a")
   (is= @["claude-sonnet" "claude-haiku"] (map |(get-in $ [:model :id]) (model-picker/rows p)))

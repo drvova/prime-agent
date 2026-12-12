@@ -316,6 +316,8 @@
     (kb/bound? km "tui.select.down" k) (move 1)
     (kb/bound? km "tui.select.pageUp" k) (do (put p :navigated true) (put p :selected (max 0 (- (p :selected) 8))) nil)
     (kb/bound? km "tui.select.pageDown" k) (do (put p :navigated true) (put p :selected (max 0 (min (dec n) (+ (p :selected) 8)))) nil)
+    (kb/bound? km "tui.select.top" k) (do (put p :navigated true) (put p :selected 0) nil)
+    (kb/bound? km "tui.select.bottom" k) (do (put p :navigated true) (put p :selected (max 0 (dec n))) nil)
     (kb/bound? km "tui.select.confirm" k)
     (when-let [m (selected-model p)]
       [:switch m (when (get-in p [:edited (key-of m)]) (effort-of p m))])
