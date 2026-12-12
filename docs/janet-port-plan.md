@@ -2704,7 +2704,10 @@ by the Janet build.
     the Rust journal are counted in the answers to the interrupted calls
     (`revival/rust-reaped-key`;
     `a-revived-rust-notice-turn-counts-the-programs-the-import-reaped`,
-    test-revival).
+    test-revival); the count is kept only for a session with work brought
+    in, and the revival takes it whether or not a turn continues, so a
+    later death's notice never counts it again (review fix,
+    `a-rust-reaped-count-no-turn-continues-is-not-left-for-a-later-revival`).
   - The fixture is regenerated (the generator wrote it under the runs'
     working directory, which it removes): it holds the Rust checkpoints'
     shadow store, whose record of alpha's jobs turn a rewind replays
