@@ -112,7 +112,7 @@
                        :shell (fam :shell) :on-family (fam :on-family)
                        :script (when (= (p :model) "faux") (child-script parent))}))
   (put child :session s)
-  (changed fam :spawned (merge (roster-row child) {:task (p :task) :depth depth :model (p :model)}))
+  (changed fam :spawned (merge (roster-row child) {:task (p :task) :depth depth :model (p :model) :spawn-code (p :spawn-code)}))
   (if (p :background)
     (do (put child :fiber (ev/go (fn [] (try (run-child ops child s (p :task)) ([_] nil))) nil (ev/chan 1)))
       id)
@@ -249,7 +249,9 @@
      :max-turns (or max-turns (config :max-turns) 30)
      :name (or name (get agent :name))
      :background background
-     :policy (ctx :policy-spec) :tool-modules (ctx :tool-modules)}))
+     :policy (ctx :policy-spec) :tool-modules (ctx :tool-modules)
+     # The cell that spawns it, for the agents view's program key (bounded).
+     :spawn-code (when-let [code (get-in (fiber/getenv (fiber/root)) [:pa-cell :code])] (string/slice code 0 (min 4096 (length code))))}))
 
 (def-tool agent-list
   "This agent's children: [{:id :name :status :result :error :worktree} ...]."

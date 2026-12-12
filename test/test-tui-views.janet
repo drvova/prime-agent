@@ -497,6 +497,35 @@
   (press a "escape")
   (is= nil (screens/top a)))
 
+(deftest the-agents-view-folds-a-parent-shows-its-spawn-program-and-hides-the-scoped-traffic
+  (def a (attached))
+  (press a "alt+a")
+  (app/reply a {:screen "agents" :what :roster} true
+             [{:id "s1" :root "s1" :status "active"}
+              {:id "agent_a" :parent "s1" :root "s1" :name "helper" :status "running" :created 1
+               :spawnCode "(rlm-spawn \"fix\"\n  background: #t)"}
+              {:id "agent_b" :parent "agent_a" :root "s1" :name "inner" :status "done" :created 2}])
+  (app/reply a {:screen "agents" :what :saved} true {:sessions []})
+  (app/stream-event a {:event "runtime/traffic" :data {:root "s1" :from "agent_a" :to "s1" :text "halfway"}})
+  # Alt+Right folds the root's sub-agents; Ctrl+O unfolds them under their program.
+  (press a "alt+right")
+  (is= @["› ● s1  active  ▸ 1 sub-agent hidden"] (array/slice (shown a 60 12) 1 2))
+  (press a "ctrl+o")
+  (is= @["› ● s1  active" "    │ (rlm-spawn \"fix\"" "    │   background: #t)" "    ● helper  running"]
+       (array/slice (shown a 60 12) 1 5))
+  (press a "down" "ctrl+o")
+  (is= "No program recorded for these subagents" (last (shown a 90 12)))
+  # In helper's scope, `m` hides the traffic pane and shows it again.
+  (press a "right" "up")
+  (def traffic? |(truthy? (index-of "Traffic" (shown a 60 12))))
+  (def seen @[(traffic?)])
+  (press a "m")
+  (array/push seen (traffic?))
+  (press a "m")
+  (array/push seen (traffic?))
+  (is= @[true false true] seen)
+  (is= 3 (get-in a [:counters :tui_agents_action_count])))
+
 (deftest the-agents-view-lists-the-saved-catalog-and-acts-on-it
   (def a (attached))
   (press a "alt+a")

@@ -48,8 +48,8 @@
                                  :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
   (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
   (def [row] (subagents/ledger-rows (rt :store) "p1"))
-  (is= ["helper" "p1" "p1" "help" "done" "child done"]
-       [(row :name) (row :parent) (row :root) (row :task) (row :status) (row :result)])
+  (is= ["helper" "p1" "p1" "help" "done" "child done" `(rlm-spawn "help" :name "helper")`]
+       [(row :name) (row :parent) (row :root) (row :task) (row :status) (row :result) (row :spawnCode)])
   # Its display file read "running" from the spawn and "completed" once it settled.
   (def shown (json/decode (slurp (subagents/display-path dir "p1" (row :id)))))
   (is= {:type "rlm_subagent" :childId (row :id) :sessionName "helper" :prompt "help" :status "completed"
