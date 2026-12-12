@@ -25,6 +25,7 @@
 (import ../auth :as auth)
 (import ../settings :as settings)
 (import ./bus :as bus)
+(import ./session_stream :as session-stream)
 
 (def usage "The family's usage line."
   "Usage: /traces [status|on|off|preview|upload|upload-current|upload-all|cancel|login [key]]")
@@ -100,11 +101,10 @@
                 (traces-login/paste scope (rt :dir) key))
               (if (rt :traces-login)
                 "A Prime Agent Traces login is already waiting: finish it in the browser, or paste a key with /traces login <key>."
-                (let [topic (string "agent/" id "/stream")
-                      login @{}
+                (let [login @{}
                       # Once a pasted key ended it, the login tells nothing more
                       # (its cancellation reaches the browser flow as a failure).
-                      notify |(unless (login :pasted) (bus/publish (rt :bus) topic {:type "notify" :text $}))]
+                      notify |(unless (login :pasted) (session-stream/publish rt id {:type "notify" :text $}))]
                   (put rt :traces-login login)
                   (put login :fiber
                        (ev/go (fn []

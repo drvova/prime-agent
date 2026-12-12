@@ -16,7 +16,6 @@
 # the kernel's `(mcp-reload "server" :login true)` shows it too.
 
 (import ../mcp_client :as mcp)
-(import ./bus :as bus)
 (import ./session_stream :as session-stream)
 
 (defn- client-of [rt p]
@@ -45,10 +44,9 @@
     (fn [rt conn p]
       (def m (client-of rt p))
       (def server (server-of p))
-      (def topic (string "agent/" (p :id) "/stream"))
       (ev/go (fn []
                (def r (mcp/login m server))
-               (bus/publish (rt :bus) topic
+               (session-stream/publish rt (p :id)
                             {:type "notify" :text (string "MCP " server ": " (r :status) " (" (r :message) ")")}))
              nil (ev/chan 1))
       {:started true})
