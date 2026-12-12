@@ -79,6 +79,11 @@
   (array/push catalog e)
   entry)
 
+(defn built-in?
+  "Whether catalog entry `m` is built in (not one settings or a launch registered)."
+  [m]
+  (nil? (index-of m registered)))
+
 (defn adopt
   ```Register `entry` (a custom model a launch built, possibly back from JSON,
   its provider a string) unless the catalog has its provider and id; returns

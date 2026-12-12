@@ -206,7 +206,7 @@
     (def file (string (os/getenv "TMPDIR" "/tmp") "/pa-responses-transport-" (os/time) "-" (math/floor (* 1e6 (math/random))) ".json"))
     (ws/set-capability-path file)
     (defer (do (ws/set-capability-path nil) (when (os/stat file) (os/rm file)))
-      (ws/record-capability (string base "/v1") false)
+      (ws/record-learned (string base "/v1") {:websocket false})
       (while (not (os/stat file)) (ev/sleep 0.01))
       (def key (ws/endpoint-key base))
       (var stored nil)

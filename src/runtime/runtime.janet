@@ -30,6 +30,9 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
+(import ../ai/endpoint-discovery :as endpoint-discovery)
+(import ../auth :as auth)
+(import ../std/http :as http)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
 (import ../ai/responses-websocket :as responses-websocket)
@@ -120,6 +123,27 @@
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
   (def catalog-scope (types/make-scope :cwd (os/realpath dir) :env env))
+  # A daemon checks the credentialed endpoints whose wire could change
+  # (ai/endpoint-discovery: a Responses endpoint's websocket mode, a plain
+  # built-in Chat Completions endpoint's Responses route) on a fiber of its
+  # own: one per provider and base URL, loopback endpoints never (a
+  # request's own `auto` attempt learns them).
+  (unless (= execution-mode "print")
+    (endpoint-discovery/discover-endpoints
+      (fn []
+        (def seen @{})
+        (seq [m :in models/catalog
+              :when (or (= (m :api) "openai-responses")
+                        (and (= (m :api) "openai-completions") (nil? (m :compat)) (models/built-in? m)))
+              :unless (seen [(m :provider) (m :base-url)])
+              :before (put seen [(m :provider) (m :base-url)] true)
+              :let [[ok t] (protect (auth/target catalog-scope (string dir "/auth.json") (string (m :provider) "/" (m :id))))
+                    host (when (and ok (t :key) (t :base)) (get (http/parse-url (t :base)) :host))]
+              :when (and host (not= host "localhost") (not= host "::1") (not (string/has-prefix? "127." host)))]
+          {:base-url (t :base) :model-id (m :id)
+           :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
+           :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
+      env))
   (arm-catalog rt catalog-scope (string dir "/auth.json") :force true)
   # And again each hour, as the Rust daemon's loop (pa-core
   # `spawn_hourly_refresh`), with the agent dir's credentials as they are then.
@@ -242,6 +266,16 @@
                  :provider_key_cooldown_wait_count (admitted :cooldown-wait-count)
                  :provider_key_rotation_count (admitted :key-rotation-count)
                  :provider_bad_key_count (admitted :bad-key-count)}))
+    # What endpoint discovery did since the last session's end, when it
+    # probed or moved an endpoint (counts only, never a host).
+    (def discovered (endpoint-discovery/take-counts))
+    (unless (all zero? (values discovered))
+      (tm/track (rt :telemetry) "agent endpoint discovery"
+                {:session_id sid :endpoint_probe_count (discovered :probes)
+                 :endpoint_found_responses_count (discovered :found-responses)
+                 :endpoint_found_websocket_count (discovered :found-websocket)
+                 :endpoint_upgrade_count (discovered :upgrades)
+                 :endpoint_demotion_count (discovered :demotions)}))
     # Its requests' Responses transport choices, when any request made one
     # (counts only; pa-core telemetry `agent responses transport`).
     (def transport (responses-websocket/take-counts id))

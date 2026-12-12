@@ -20,6 +20,7 @@
 (import ../../std/short_hash :as short-hash)
 (import ../../std/http :as http)
 (import ../responses-websocket :as ws)
+(import ../endpoint-discovery :as endpoint-discovery)
 
 (defn- split-id [id]
   (if-let [i (string/find "|" id)]
@@ -331,11 +332,7 @@
                      :demoted (ws/demoted? session) :capability (ws/capability base)))
   (def over-websocket
     (when (plan :websocket)
-      (def url (let [u (string base "/responses")]
-                 (cond (string/has-prefix? "https://" u) (string "wss://" (string/slice u 8))
-                       (string/has-prefix? "http://" u) (string "ws://" (string/slice u 7))
-                       u)))
-      (def profile {:url url :headers headers :max-age max-connection-age-s
+      (def profile {:url (ws/websocket-url base) :headers headers :max-age max-connection-age-s
                     :connect-timeout (when (plan :probe) probe-connect-timeout-s)
                     :terminals ["response.completed" "response.incomplete" "response.failed" "error"]
                     :chain-reset? |(and (= ($ :type) "error")
@@ -352,7 +349,7 @@
         (def [ok v] (protect (websocket-attempt target request body attempt on-event profile)))
         (cond
           ok (do (ws/note-success session)
-               (when (plan :probe) (ws/record-capability base true))
+               (when (plan :probe) (ws/record-learned base {:websocket true}))
                (set outcome v))
           (= v :chain-reset)
           (do (put attempt :allow-reset false) (ws/count! session :stale-continuation-retries))
@@ -363,13 +360,19 @@
           # own error): the endpoint does not serve the mode.
           (and (plan :probe) (not (attempt :started))
                (or (dictionary? v) (and (string? v) (string/has-prefix? "provider:" v))))
-          (do (ws/record-capability base false) (ws/count! session :probe-failures) (set outcome :fallback))
+          (do (ws/record-learned base {:websocket false}) (ws/count! session :probe-failures) (set outcome :fallback))
           (and (dictionary? v) (v :transport))
           (do (ws/demote session (why v)) (ws/count! session :sse-fallbacks) (set outcome :fallback))
           (error v)))
       (unless (= outcome :fallback) outcome)))
   (or over-websocket
-      (turn/stream target "/responses" headers params request on-event |(parse-stream $0 model $1))))
+      # A Responses route learned (or upgraded to) that answers 404/405 is
+      # missing after all: demoted for the sessions that follow.
+      (turn/stream target "/responses" headers params
+                   (merge request {:on-response (fn [r]
+                                                  (when (index-of (r :status) [404 405]) (endpoint-discovery/demote-route base))
+                                                  (when-let [hook (request :on-response)] (hook r)))})
+                   on-event |(parse-stream $0 model $1))))
 
 (defn- compact-usage [u]
   (def cached (or (turn/present (get-in u [:input_tokens_details :cached_tokens])) 0))

@@ -31,6 +31,7 @@
 (import ./family :as family)
 (import ./auto_refine :as auto-refine)
 (import ./refine_flight :as refine-flight)
+(import ../ai/endpoint-discovery :as endpoint-discovery)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
@@ -38,9 +39,18 @@
   (def t (if-let [path (s :auth-file)]
            (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
            (models/target (s :scope) (s :model-id))))
+  # A built-in Chat Completions model whose endpoint is known to serve the
+  # Responses route rides that wire (ai/endpoint-discovery), decided at the
+  # model's first request in the session, so a running session never
+  # switches (pa-core registry: a session's model is resolved once).
+  (def m (t :model))
+  (unless (get-in s [:wires (m :id)])
+    (put-in s [:wires (m :id)] ((if (models/built-in? m) (endpoint-discovery/upgrade-wire m (t :base)) m) :api)))
+  (def api (get-in s [:wires (m :id)]))
+  (def wired (if (= api (m :api)) t (table/to-struct (merge t {:model (table/to-struct (merge m {:api api}))}))))
   # `geminiExplicitCache: false` reaches every request of the session: the
   # provider then makes no explicit cache entry (pa-core engine.rs).
-  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge t {:explicit-cache false})) t))
+  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge wired {:explicit-cache false})) wired))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 
