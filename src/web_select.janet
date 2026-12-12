@@ -27,8 +27,9 @@
                (/ :attr ,(fn [a op v] [:attr (string/ascii-lower a) op v]))
                (/ ":first-child" ,(fn [] [:first]))
                (/ ":last-child" ,(fn [] [:last])))
-      :compound (/ (* (+ (/ (<- :ident) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any])) (constant [:any]))
-                      (any :part))
+      # Never empty, so the space before a comma or at the end is no combinator.
+      :compound (/ (+ (* (+ (/ (<- :ident) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any]))) (any :part))
+                      (* (constant [:any]) (some :part)))
                    ,(fn [& parts] parts))
       :combinator (+ (* :ws ">" :ws (constant :child)) (* (some (set " \t\r\n")) (constant :descendant)))
       :complex (/ (* :compound (any (* :combinator :compound))) ,(fn [& xs] xs))

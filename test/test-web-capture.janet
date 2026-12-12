@@ -21,6 +21,7 @@
 (import ../src/std/http :as http)
 (import ../src/std/png :as png)
 (import ../src/web_capture :as capture)
+(import ../src/web_select :as select)
 
 # What the fake browser's screenshot is: a white 160x90 PNG.
 (def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
@@ -283,6 +284,16 @@
   (is= 2 (length (string/find-all "WARC-Type: response" warc)))
   (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
   (array/clear facts))
+
+# A space before a comma or at a selector's end is no descendant
+# combinator (a regression: "h1 , p" read as "h1 *, p" and gave h1's
+# children), and a combinator with nothing after it is no selector.
+(deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
+  (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
+  (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
+        [false "extract k: \"div >\" is not a CSS selector"]]
+       [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
+        (protect (select/extract html {"k" "div >"}))]))
 
 # A rendered crawl whose start page robots.txt disallows starts no browser
 # (a regression: the browser loaded the start page before robots.txt was
