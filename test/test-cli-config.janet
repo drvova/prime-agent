@@ -44,7 +44,10 @@
   (is= [5 6 7] (freeze (s :filtered)))
   (def [tag it enabled] (config-command/handle-key s km " "))
   (is= [:toggle "beta" false] [tag (it :name) enabled])
-  (is (string/find "[ ] beta" (string/join (map |(string/join (map first $)) (config-command/render s 80)) "\n")))
+  (def frame (map |(string/join (map first $)) (config-command/render s km 40)))
+  (is= @["" "  Resource Configuration" "" (string/repeat "─" 40) " > bet▏" (string/repeat "─" 40)
+         "  Project (.prime/agent)" "    Skills" "› [ ] beta                        Skills" "" "Up move · Space toggle · Esc close"]
+       frame)
   # Esc clears the filter first, then closes.
   (is= nil (config-command/handle-key s km "escape"))
   (is= "" (s :query))

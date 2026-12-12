@@ -82,6 +82,10 @@
 (import ./telemetry/platform :as platform)
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
+(import ./tui/mention_images :as mention-images)
+(import ./tui/login_view :as login-view)
+(import ./provider_sign_in :as provider-sign-in)
+(import ./settings :as settings)
 (import ./tui/theme :as theme)
 (import ./kernel/processes :as processes)
 
@@ -209,7 +213,9 @@
                    # A first run with no model signed in says how to sign in.
                    (when-let [check (info :onboarding)
                               row (check (get-in r [1 :model]))]
-                     (ev/give inbox [:notice row]))
+                     (ev/give inbox (if-let [arg (get row :onboarding)]
+                                      [:later |(screens/open $ "onboarding" arg)]
+                                      [:notice row])))
                    (follow c))))))
          nil tasks)
   # A connection that ended (src/tui/reconnect.janet; `kind` :lost, or
@@ -292,11 +298,30 @@
              (def [ok r] (protect ((c :call) method (merge {:id sid} params))))
              (ev/give inbox [:reply tag ok r]))
            nil tasks))
+  # The prompts, sent one at a time in the order they were typed by one
+  # fiber: the @file images ride the first, and the images a prompt's `@`
+  # mentions are read on a thread of their own before it is sent (a prompt
+  # typed after one whose images are still being read waits for it).
+  (def prompts (ev/chan 256))
+  (ev/go (fn []
+           (forever
+             (def [c sid text kind given cwd] (ev/take prompts))
+             (def mentioned
+               (if (empty? (mention-images/paths text))
+                 []
+                 (let [ch (ev/thread-chan 1)]
+                   (ev/thread (fn [[ch text cwd]] (ev/give ch (protect (mention-images/read-images text cwd)))) [ch text cwd])
+                   (def [ok r] (ev/take ch))
+                   (if ok r (do (ev/give inbox [:notice [(string "@ mention images not attached: " r) :warning]]) [])))))
+             (def all [;given ;mentioned])
+             (def [ok r] (protect ((c :call) "session.prompt" {:id sid :text text :kind kind
+                                                                :images (unless (empty? all) all)})))
+             (ev/give inbox [:reply :silent ok r])))
+         nil tasks)
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text kind] (call-async "session.prompt" {:text text :kind kind :images (take-images)} :silent)
-      [:prompt text] (call-async "session.prompt" {:text text :images (take-images)} :silent)
+      [:prompt text & kind] (ev/give prompts [client (a :sid) text (first kind) (or (take-images) []) (info :cwd)])
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))
@@ -344,6 +369,41 @@
         (write enter-modes)
         (set shown nil)
         (update-in a [:counters :tui_suspend_count] |(inc (or $ 0))))
+      # /login and the first run (src/tui/login_view.janet): the providers
+      # list, an API key's save and an OAuth sign-in run on fibers of their
+      # own; what they show comes back through the inbox.
+      [:sign-in :providers]
+      (ev/go (fn []
+               (def [ok r] (protect (provider-sign-in/providers (info :agent-dir) (or (info :env) {}))))
+               (ev/give inbox [:later |(login-view/providers-loaded $ ok r)]))
+             nil tasks)
+      [:sign-in :api-key provider key]
+      (ev/go (fn []
+               (def [ok r] (protect (provider-sign-in/save-api-key (info :agent-dir) provider key)))
+               (ev/give inbox [:later |(login-view/finished $ provider "api_key" (if ok :ok [:failed (string r)]))]))
+             nil tasks)
+      [:sign-in :oauth provider paste cancel]
+      (ev/go (fn []
+               (def env (or (info :env) {}))
+               (defn note [text] (ev/give inbox [:later |(login-view/sign-in-note $ text)]))
+               (def [ok r] (protect
+                             (provider-sign-in/sign-in
+                               (info :agent-dir) provider
+                               {:show-url (fn [url message] (note message) (note url) (provider-sign-in/open-in-browser url env))
+                                :show-device-code (fn [url code] (note (string "Open " url " on any device and enter the code: " code)))
+                                :progress note
+                                :manual paste
+                                :prompt (fn [message] (note message) (ev/take paste))
+                                :cancelled? (fn [] (cancel :cancelled))}
+                               :env env :cwd (info :cwd))))
+               (def result (cond (cancel :cancelled) :cancelled ok (r :result) [:failed (string r)]))
+               (ev/give inbox [:later |(login-view/finished $ provider "oauth" result)]))
+             nil tasks)
+      [:sign-in :onboarded]
+      (ev/go (fn []
+               (def [ok r] (protect (settings/set-global (settings/open (info :agent-dir)) "onboardingShown" true)))
+               (unless ok (ev/give inbox [:notice [(string "the welcome could not be recorded: " r) :warning]])))
+             nil tasks)
       # The folder's `@` file index, walked on a thread of its own.
       [:index-files cwd]
       (ev/go (fn []
@@ -359,6 +419,8 @@
         (do (put a :update-running nil)
           (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
+      # A screen's timer (screens/later): its function runs on this loop when due.
+      [:after seconds f] (ev/go (fn [] (ev/sleep seconds) (ev/give inbox [:later f])) nil tasks)
       # A copy through the machine's clipboard programs (src/tui/clipboard.janet), tried in turn.
       [:clipboard text programs]
       (ev/go (fn [] (ev/give inbox [:clipboard-done text (some |(when (clipboard/pipe-to $ text) ($ 0)) programs)]))
@@ -427,6 +489,7 @@
       [:eof] (set quit "daemon_closed")
       [:resize] (set shown nil)
       [:tick] nil
+      [:later f] (f a)
       [:file-index entries] (app/file-index a entries)
       [:image-rendered key r] (put (a :image-renders) key r)
       [:clipboard-done text tool] (clipboard/done a text tool)

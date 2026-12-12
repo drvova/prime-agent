@@ -11,7 +11,10 @@
 # between the session's scoped models and the whole catalog, the sort key
 # cycles recent (grouped), name, price and context; the actions key opens the
 # highlighted model's actions: the default for new sessions, a favorite, the
-# effort of the running model, and its details (api, context and max output,
+# effort of the running model, for a provider holding named credentials the
+# account new sessions pin (Left/Right step it from the session's own, Enter
+# keeps it for the sessions this window starts: session.create's
+# `credential`), and its details (api, context and max output,
 # inputs, effort levels, the four prices, how it is billed, the provider's
 # named accounts; Esc back to the actions). The filter chips under the
 # search (pa-tui `model_picker/filters.rs`), each cycled by its key: the
@@ -160,20 +163,45 @@
            :scope (if (empty? (get catalog :scopedModels [])) :all :scoped) :sort :recent
            :query (or query "") :selected 0 :navigated false :efforts @{} :edited @{}
            :view :list :action 0 :accounts (get catalog :accounts {})
+           # The account row's choices per provider ({:id :label}), its picks
+           # (provider -> position: 0 default, n the nth choice), and the
+           # account the session serves each pinned provider with.
+           :account-choices (get catalog :accountChoices {}) :account-picks @{}
+           :session-accounts (get catalog :sessionAccounts {})
            :filters @{:provider nil :billing "any" :capability "any" :context 0}
            :stats @{:chip_change_count 0 :sort_change_count 0 :action_menu_count 0 :favorite_toggle_count 0
                     :default_set_count 0 :effort_set_count 0 :details_count 0 :account_set_count 0}})
   (select-key p (p :current))
   p)
 
+(defn- account-position
+  ```The account row's position for `provider`: 0 is `default`, n its nth
+  named credential; it starts on the account the session serves it with.```
+  [p provider]
+  (or (get-in p [:account-picks provider])
+      (let [label (get-in p [:session-accounts provider])]
+        (if-let [i (find-index |(= ($ :label) label) (get-in p [:account-choices provider] []))] (inc i) 0))))
+
+(defn account-choice
+  "The named credential the account row stands on for `provider` ({:id :label}), or nil for `default`."
+  [p provider]
+  (def at (account-position p provider))
+  (when (pos? at) (get-in p [:account-choices provider (dec at)])))
+
 (defn actions-of
-  "The action menu's rows for model `m`: [{:label :do}]."
+  ```The action menu's rows for model `m`: [{:label :do}]. A provider holding
+  named credentials has the account row: the credential new sessions pin
+  (Left/Right step it, Enter keeps it).```
   [p m]
   (def favorite (index-of (key-of m) (p :favorites)))
   (def level (effort-of p m))
+  (def provider (m :provider))
   [{:label "Set as default for new sessions" :do :default}
    {:label (if favorite "Remove from favorites" "Add to favorites") :do :favorite}
    ;(if (and level (= (key-of m) (p :current))) [{:label (string "Apply effort " level) :do :effort}] [])
+   ;(if (empty? (get-in p [:account-choices provider] []))
+      []
+      [{:label (string "Account for new sessions ← " (get (account-choice p provider) :label "default") " →") :do :account}])
    {:label "Details" :do :details}])
 
 (defn details-of
@@ -196,7 +224,8 @@
 (defn apply-key
   ```One key on picker `p` with keymap `km`. Returns what the caller does:
   :close, [:switch model effort-or-nil], [:default model], [:favorites keys],
-  [:effort level], or nil (the picker's own state changed, or nothing).```
+  [:effort level], [:account provider choice-or-nil], or nil (the picker's
+  own state changed, or nothing).```
   [p km k]
   (def ms (listed p))
   (def n (length ms))
@@ -213,6 +242,14 @@
         (kb/bound? km "tui.select.cancel" k) (put p :view :list)
         (kb/bound? km "tui.select.up" k) (put p :action (max 0 (dec (p :action))))
         (kb/bound? km "tui.select.down" k) (put p :action (min (dec (length acts)) (inc (p :action))))
+        # The arrows step the account row's value.
+        (and (= :account (get-in acts [(p :action) :do]))
+             (or (kb/bound? km "tui.editor.cursorLeft" k) (kb/bound? km "tui.editor.cursorRight" k)))
+        (let [provider (m :provider)
+              n (inc (length (get-in p [:account-choices provider])))]
+          (put-in p [:account-picks provider]
+                  (mod (+ (account-position p provider) (if (kb/bound? km "tui.editor.cursorLeft" k) -1 1)) n))
+          nil)
         (kb/bound? km "tui.select.confirm" k)
         (do
           (put p :view :list)
@@ -227,6 +264,8 @@
                         (select-key p key)
                         [:favorites (tuple/slice (p :favorites))])
             :effort (do (update-in p [:stats :effort_set_count] inc) [:effort (effort-of p m)])
+            :account (do (update-in p [:stats :account_set_count] inc)
+                       [:account (m :provider) (account-choice p (m :provider))])
             :details (do (update-in p [:stats :details_count] inc) (put p :view :details) nil)))))
     (some |(kb/bound? km $ k) ["app.model.filterProvider" "app.model.filterBilling"
                                 "app.model.filterCapability" "app.model.filterContext"])
@@ -401,6 +440,11 @@
                                                  (screens/notice app (string "error: " r) :error))))
                   [:favorites keys] (screens/call app "settings.set_favorite_models" {:favorites keys}
                                                   (fn [app ok r] (unless ok (screens/notice app (string "error: " r) :error))))
+                  # New sessions this window starts pin the account (the
+                  # create's `credential`); this session keeps its own.
+                  [:account provider choice]
+                  (do (put app :new-session-credential (get choice :id))
+                    (screens/notice app (string "New sessions: " provider " account " (get choice :label "default"))))
                   [:effort level] (screens/call app "session.set_effort" {:level level}
                                                 (fn [app ok r] (unless ok (screens/notice app (string "error: " r) :error))))
                   _ nil)))

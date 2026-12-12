@@ -865,11 +865,13 @@ fi
 # require glibc symbols no newer than 2.35. Refuse installs on older
 # glibc (or non-glibc) systems up front with the exact floor instead of
 # installing a payload the dynamic loader will refuse to start.
-if [ "$OS" = "Linux" ]; then
+# A musl system (Alpine) takes the -musl build instead: a GNU archive never
+# rides a musl name (docs/legacy-upgrade-contract.md).
+if [ "$OS" = "Linux" ] && ls /lib/ld-musl-* > /dev/null 2>&1; then
+  CHANNEL_PLATFORM="${CHANNEL_PLATFORM}-musl"
+  say "musl libc: the ${CHANNEL_PLATFORM} build"
+elif [ "$OS" = "Linux" ]; then
   ldd_line="$(ldd --version 2>&1 | head -n 1)"
-  case "$ldd_line" in
-    *musl*) die "musl libc is not supported: the Linux builds are GNU (glibc >= 2.35, Ubuntu 22.04 or newer) binaries" ;;
-  esac
   glibc="${ldd_line##* }"
   case "$glibc" in
     [0-9]*.[0-9]*) ;;

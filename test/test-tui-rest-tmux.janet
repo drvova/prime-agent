@@ -2,6 +2,7 @@
 # window that reconnects after its daemon is killed.
 (use ./harness)
 (use ./tui_tmux)
+(import ../src/std/json :as json)
 (import ../src/lease :as lease)
 (import ../src/kernel/processes :as processes)
 
@@ -118,6 +119,49 @@
         ((t :tmux) "send-keys" "-t" "pa" "-l" (string "\e[<0;" x ";" y "M" "\e[<32;" (+ x 11) ";" y "M"
                                                      "\e[<0;" (+ x 11) ";" y "m"))
         (is= "across these" (wait-until |(let [b ((t :tmux) "show-buffer")] (unless (empty? b) b))))))
+
+    (deftest prompts-reach-the-session-in-the-order-typed-while-a-mentions-image-is-read
+      # A mentioned image that takes a while to read and encode: the prompt
+      # typed after it waits for it rather than overtaking it.
+      (def gif (string tmp "/big.gif"))
+      (spit gif (string "GIF89a\x01\x00\x01\x00\x00\x00\x00" (string/repeat "x" (* 2 1024 1024))))
+      (def t (launch "prompt-order" [{:text "reply one"} {:text "reply two"}]))
+      (defer (do ((t :stop)) (os/rm gif))
+        ((t :wait-for) "faux:off")
+        (type-in t (string "first @" gif) "Enter" "second" "Enter")
+        ((t :wait-for) "reply two")
+        # The tree is the session's own order.
+        ((t :wait-gone) "working")
+        (type-in t "/tree" "Enter")
+        ((t :wait-for) "Session tree")
+        (def s ((t :wait-gone) "loading…"))
+        (def at-first (string/find "first @" s (string/find "Session tree" s)))
+        (def at-second (string/find "second" s (string/find "Session tree" s)))
+        (is (and at-first at-second (< at-first at-second)) s)))
+
+    (deftest the-first-run-welcome-signs-in-with-an-api-key-and-is-recorded
+      # A model nothing signs in, on an agent dir that never showed the welcome.
+      (def t (launch "welcome" [] :model "claude-sonnet-5-5"
+                     :env ["ANTHROPIC_API_KEY=" "ANTHROPIC_OAUTH_TOKEN=" "GROQ_API_KEY=" "GROQ_API_KEYS="]))
+      (defer ((t :stop))
+        ((t :wait-for) "Welcome to Prime Agent")
+        (type-in t "Down" "Enter")
+        ((t :wait-for) "type to filter")
+        (type-in t "groq")
+        ((t :wait-for) "› Groq")
+        (type-in t "Enter")
+        ((t :wait-for) "Enter API key")
+        (type-in t "gsk-1" "Enter")
+        ((t :wait-for) "Signed in to groq")
+        (def settings-path (string (t :dir) "/settings.json"))
+        (def read-back |(when-let [st (os/stat settings-path)] (json/decode (slurp settings-path) :string)))
+        (var settings (read-back))
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (not (get settings "onboardingShown")) (< (os/clock :monotonic) deadline))
+          (ev/sleep 0.05)
+          (set settings (read-back)))
+        (is= [{"type" "api_key" "key" "gsk-1"} true]
+             [(get (json/decode (slurp (string (t :dir) "/auth.json")) :string) "groq") (get settings "onboardingShown")])))
 
     (deftest the-tree-saves-a-label-and-folds-its-root
       (def t (launch "tree-label" [{:text "the answer"}]))

@@ -3,6 +3,9 @@
 #
 #   package-janet.sh --bin-dir DIR --version X.Y.Z --out-dir DIR [--platform P]
 #
+# P is linux-x64, linux-arm64, linux-x64-musl or linux-arm64-musl (default:
+# this machine's).
+#
 # --bin-dir holds what `make` built for this platform: the release binary
 # `prime-agent` (csrc/standalone.c, the Janet VM linked in) and the shims
 # tls.so, slice.so, tty.so and fs.so, and, when the build generated it
@@ -52,10 +55,15 @@ if [ -z "$platform" ]; then
     Linux:aarch64) platform=linux-arm64 ;;
     *) echo "package-janet.sh: no release platform for $(uname -s) $(uname -m)" >&2; exit 1 ;;
   esac
+  # A musl system (Alpine) builds the -musl archive: a glibc build never
+  # rides a musl name, nor the reverse (docs/legacy-upgrade-contract.md).
+  if ls /lib/ld-musl-* > /dev/null 2>&1; then platform="${platform}-musl"; fi
 fi
 case "$platform" in
   linux-x64) target=x86_64-unknown-linux-gnu ;;
   linux-arm64) target=aarch64-unknown-linux-gnu ;;
+  linux-x64-musl) target=x86_64-unknown-linux-musl ;;
+  linux-arm64-musl) target=aarch64-unknown-linux-musl ;;
   *) echo "package-janet.sh: unknown platform ${platform}" >&2; exit 2 ;;
 esac
 for f in prime-agent tls.so slice.so tty.so fs.so; do

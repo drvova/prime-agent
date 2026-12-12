@@ -129,6 +129,20 @@
         (put (pool :slots) key slot)
         slot)))
 
+(defn pacing
+  ```What `pool`'s controllers allow each provider/model now, for the /usage
+  page (pa-ai's `pacing`): [{:provider :model :concurrency :ratePerMin
+  :concurrencyCeiling :rateCeiling :inFlight :reason}], sorted by provider
+  and model. Read-only: learned from responses, never configured.```
+  [pool]
+  (sort-by |[($ :provider) ($ :model)]
+           (seq [[key slot] :pairs (pool :slots)
+                 :let [l (control/learned (slot :controller))]]
+             {:provider (key :provider) :model (key :scope)
+              :concurrency (l :concurrency) :ratePerMin (l :rate-per-min)
+              :concurrencyCeiling (l :concurrency-ceiling) :rateCeiling (l :rate-ceiling)
+              :inFlight (slot :in-flight) :reason (string/replace-all "-" "_" (string (l :reason)))})))
+
 (defn- wake [slot]
   (each ch (slot :wakers) (when (zero? (ev/count ch)) (ev/give ch :wake)))
   (array/clear (slot :wakers)))

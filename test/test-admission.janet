@@ -114,6 +114,18 @@
   (ev/take done)
   (is= @["foreground" "background"] order))
 
+(deftest the-pacing-rows-read-what-each-controller-allows-now
+  (def pool (admission/make-pool admission/provider-config))
+  (def now (admission/now-ms))
+  (def held (admission/acquire pool {:key {:provider "zeta" :credential "" :scope "m2"} :priority :foreground :enqueued-at-ms now}))
+  (def g (admission/acquire pool {:key {:provider "alpha" :credential "" :scope "m1"} :priority :foreground :enqueued-at-ms now}))
+  (admission/finish-grant g {:outcome :throttled :limits {}})
+  (is= @[{:provider "alpha" :model "m1" :concurrency 2 :ratePerMin 300 :concurrencyCeiling 4 :rateCeiling 600
+          :inFlight 0 :reason "throttled"}
+         {:provider "zeta" :model "m2" :concurrency 4 :ratePerMin 600 :inFlight 1 :reason "initial"}]
+       (admission/pacing pool))
+  (admission/finish-grant held (success)))
+
 (defn scripted
   ```A paced scripted provider answering per API key: `answers` maps a key
   to :ok, :hold (answer once its channel is given) or [status headers]. It

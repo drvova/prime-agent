@@ -398,10 +398,18 @@
   # A plain query matches the names only and asks nothing.
   (press a "p" "a" "r")
   (is= @[] (app/take-effects a))
-  (press a "backspace" "backspace" "backspace" "?" "p" "a" "r" "s")
-  # Each edit of a `?` query asks again; only the newest answer lands.
-  (is= [:call "sessions.search_text" {:text "pars"} {:screen "agents" :what :content :generation 11}]
-       (last (app/take-effects a)))
+  (press a "backspace" "backspace" "backspace" "?" "p" "a" "r")
+  # A `?` query asks once it rests (pa-tui's 150 ms debounce): a timer per
+  # edit, and only the newest edit's timer asks.
+  (def stale (app/take-effects a))
+  (is= [:after agents-view/content-search-debounce] (tuple/slice (last stale) 0 2))
+  (press a "s")
+  (def [timer] (app/take-effects a))
+  (each [_ _ f] stale (f a))
+  (is= @[] (app/take-effects a))
+  ((timer 2) a)
+  (is= @[[:call "sessions.search_text" {:text "pars"} {:screen "agents" :what :content :generation 11}]]
+       (app/take-effects a))
   (app/reply a {:screen "agents" :what :content :generation 10} true {:hits [{:id "s2" :count 9}]})
   (is= @["parser work"] (map |($ :title) (filter |(= ($ :kind) :saved) (agents-view/rows (screens/top a) a))))
   (app/reply a {:screen "agents" :what :content :generation 11} true {:hits [{:id "s2" :count 2}]})
@@ -420,6 +428,32 @@
   ((tag :on-reply) a true {:id (params :id)})
   (is= [[:switch (params :id)] (string "started " (params :id))]
        [(last (app/take-effects a)) ((screens/named a "agents") :message)]))
+
+(deftest ctrl-n-in-a-scope-starts-the-session-under-the-scopes-agent
+  (def a (attached))
+  (press a "alt+a")
+  (app/take-effects a)
+  (app/reply a {:screen "agents" :what :roster} true
+             [{:id "s1" :root "s1" :status "active"}
+              {:id "agent_a" :parent "s1" :root "s1" :name "helper" :status "running" :created 1}
+              {:id "agent_b" :parent "agent_a" :root "s1" :name "inner" :status "done" :created 2}])
+  (app/reply a {:screen "agents" :what :saved} true
+             {:sessions [{:id "agent_a" :cwd tmp :path "/x/agent_a.jsonl"}
+                         {:id "s7" :cwd "/elsewhere" :sessionName "started under helper" :parentSessionPath "/x/agent_a.jsonl"}
+                         {:id "s8" :cwd tmp :sessionName "a root"}]})
+  # Unscoped, the folder's saved sessions; in helper's scope, its subtree and
+  # the saved session started under it.
+  (is= @["s1" "agent_a" "agent_b" "s8"] (map |($ :id) (agents-view/rows (screens/top a) a)))
+  (press a "down" "right")
+  (is= @["agent_a" "agent_b" "s7"] (map |($ :id) (agents-view/rows (screens/top a) a)))
+  (app/take-effects a)
+  (press a "ctrl+n")
+  (def [_ method params tag] (last (app/take-effects a)))
+  (is= ["session.create" "agent_a"] [method (params :parent)])
+  ((tag :on-reply) a false "refused")
+  (is= {:scoped 1 :new-initiated 1 :new-failed 1}
+       {:scoped (get-in a [:counters :tui_scoped_agent_count]) :new-initiated (get-in a [:counters :feature_new_initiated_count])
+        :new-failed (get-in a [:counters :feature_new_failed_count])}))
 
 (deftest the-agents-view-follows-the-feeds-cancels-and-pauses
   (def a (attached))
@@ -517,6 +551,24 @@
   (press a "enter")
   (is= @[[:switch "s7"]] (app/take-effects a)))
 
+(deftest the-usage-page-shows-the-request-pacing-under-the-cards
+  (def a (attached))
+  (press a "/" "u" "s" "a" "g" "e" "enter")
+  (app/take-effects a)
+  (app/reply a {:screen "usage"} true
+             {:quotas {:providers []
+                       :pacing [{:provider "anthropic" :model "claude-sonnet-5-5" :concurrency 2 :ratePerMin 300
+                                 :concurrencyCeiling 4 :rateCeiling 600 :inFlight 1 :reason "throttled"}
+                                {:provider "openai" :model "gpt-5" :concurrency 4 :ratePerMin 600 :inFlight 0 :reason "initial"}]}
+              :spend {:today {:inputTokens 0 :outputTokens 0 :cacheReadTokens 0 :cacheWriteTokens 0 :cost 0 :requests 0}}})
+  (is= @["  Provider quotas"
+         "    No subscription sign-in reports quotas (/login adds one)."
+         ""
+         "  Request pacing"
+         "    anthropic/claude-sonnet-5-5  1/2 in flight · ceiling 4 · 300/min · backed off (429)"
+         "    openai/gpt-5                 0/4 in flight · 600/min · starting point"]
+       (array/slice (shown a 90 20) 1 7)))
+
 (deftest the-usage-page-shows-the-quota-cards-over-the-spend-and-refreshes
   (def a (attached))
   (press a "/" "u" "s" "a" "g" "e" "enter")
@@ -543,11 +595,15 @@
   # The reset reads with its local clock.
   (def clock (usage-view/local-when now reset-at))
   (is (peg/match ~(* (any (* (some (range "AZ" "az" "09")) " ")) (2 (range "09")) ":" (2 (range "09")) -1) clock))
+  # The bars give the reset's clock its room: a weekday or a date (a reset
+  # past midnight) narrows them.
+  (def bar (- 24 (- (length clock) 5)))
   (is= @["Usage  checked 0s ago"
          "  Provider quotas"
          "  ● Anthropic · max · from provider"
-         (string "    5-hour " (string/repeat "━" 9) (string/repeat "─" 15) " 37% used  resets " clock " (in 2h 13m)")
-         (string "    Weekly " (string/repeat "━" 23) "─" " 95% used")
+         (string "    5-hour " (string/repeat "━" (math/round (* bar 0.37))) (string/repeat "─" (- bar (math/round (* bar 0.37))))
+                 " 37% used  resets " clock " (in 2h 13m)")
+         (string "    Weekly " (string/repeat "━" (math/round (* bar 0.95))) (string/repeat "─" (- bar (math/round (* bar 0.95)))) " 95% used")
          ""
          "  ● GitHub Copilot · from provider"
          "    the usage endpoint did not answer in time"

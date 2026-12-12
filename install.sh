@@ -100,21 +100,25 @@ case "$(uname -s):$(uname -m)" in
   *) die "no build is published for $(uname -s) $(uname -m): Prime Agent's Janet build
 ships for Linux x86_64 and aarch64" ;;
 esac
-# The binaries are built on glibc 2.35 (Ubuntu 22.04): refuse an older or a
-# non-glibc system before installing something its loader will not start.
-ldd_line="$(ldd --version 2>&1 | head -n 1)"
-case "$ldd_line" in
-  *musl*) die "musl libc is not supported: the Linux builds need glibc 2.35 or newer" ;;
-esac
-glibc="${ldd_line##* }"
-glibc_major="$(printf '%s' "${glibc%%.*}" | tr -cd '0-9')"
-glibc_minor="$(printf '%s' "${glibc#*.}" | sed 's/\..*//' | tr -cd '0-9')"
-if [ -z "$glibc_major" ] || [ -z "$glibc_minor" ] || [ "$glibc_major" -lt 2 ] \
-   || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 35 ]; }; then
-  die "glibc ${glibc:-unknown} is below the supported floor 2.35 (Ubuntu 22.04)"
+# A musl system (Alpine) takes the -musl build. The glibc builds are built on
+# glibc 2.35 (Ubuntu 22.04): refuse an older glibc before installing
+# something its loader will not start.
+if ls /lib/ld-musl-* > /dev/null 2>&1; then
+  PLATFORM="${PLATFORM}-musl"
+else
+  ldd_line="$(ldd --version 2>&1 | head -n 1)"
+  glibc="${ldd_line##* }"
+  glibc_major="$(printf '%s' "${glibc%%.*}" | tr -cd '0-9')"
+  glibc_minor="$(printf '%s' "${glibc#*.}" | sed 's/\..*//' | tr -cd '0-9')"
+  if [ -z "$glibc_major" ] || [ -z "$glibc_minor" ] || [ "$glibc_major" -lt 2 ] \
+     || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 35 ]; }; then
+    die "glibc ${glibc:-unknown} is below the supported floor 2.35 (Ubuntu 22.04)"
+  fi
 fi
 
 # --- paths ---------------------------------------------------------------------
+# BusyBox's realpath (Alpine's default) has no -m.
+realpath -m / > /dev/null 2>&1 || die "install.sh needs GNU coreutils' realpath (on Alpine: apk add coreutils)"
 case "$PREFIX" in
   /*) ;;
   *) die "PRIME_AGENT_RUST_PREFIX must be an absolute path: ${PREFIX}" ;;

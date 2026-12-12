@@ -1772,16 +1772,13 @@ Done, the TUI and CLI remainders (branch `port/r8-ui`):
   `test-picker-commands`, `test-switch-commands`, `test-cli-commands` and
   `test-cli-launch`.
 
-Remains (port/r8-ui): the first-run login flow (the TUI still names
-`/login` in a notice); picking an account in the model picker with a
-credential pin (accounts are listed in the details view only); the
-agents view's program rows (Ctrl+O: the spawn cell's code; the Janet
-ledger records none, as the Rust runtime daemon's writes none either);
-a scoped Ctrl+N starts a root session (the daemon has no create under a
-parent); the `?` search is not debounced (each edit asks once); `@`
-mentions attach no images; no selection inside screens; the `/usage`
-request pacing rows; the agents view's `?` search reads stored
-transcripts only (an open session's unsaved prompt is not searched).
+Remains (port/r8-ui; the login flow, the account pick, the scoped Ctrl+N,
+the debounce, `@` images and the pacing rows were closed in
+port/r9-ui-release, see W13): the agents view's program rows (Ctrl+O: the
+spawn cell's code; the Janet ledger records none, as the Rust runtime
+daemon's writes none either); no selection inside screens; the agents
+view's `?` search reads stored transcripts only (an open session's unsaved
+prompt is not searched).
 
 Review (branch `port/r8-ui-review`): the PNG decoder was checked against
 52 generated images (every colour type and depth, both interlace modes,
@@ -1885,14 +1882,12 @@ half-block image once per width it was decoded at.
   `pa_types::incident` and `pa-cli/src/incident/`, reconstructs a timeline
   from the old supervisor's `logs/agent.jsonl` messages; the Janet daemon
   writes no such log, so a port needs the daemon's log first);
-  `config` draws in the Janet
-  picker's style rather than pa-tui's menu-panel grammar, takes no mouse
-  and does not list built-in skills (this build discovers none as
+  `config` (drawn in pa-tui's menu-panel grammar since port/r9-ui-release)
+  takes no mouse and does not list built-in skills (this build discovers none as
   packages); `session export` reads a transcript without the Rust
   session manager's repair and version migration, and its data carries no
   system prompt, tools or pre-rendered tool HTML (as the Rust CLI's file
-  export); `login` opens a browser only where a display is set; the
-  `/usage` page has no request pacing rows.
+  export); `login` opens a browser only where a display is set.
 - Done (branch `port/r8-ui`): `--daemon-socket` (and
   `PRIME_AGENT_DAEMON_SOCKET`, `~` expanded, a relative path from the
   launch directory) reaches every daemon command (`list`, `sessions`,
@@ -2006,10 +2001,12 @@ half-block image once per width it was decoded at.
     session's billed calls) and `usage.quotas` (the quota cards, `true`
     re-reads them) from the runtime.
 - Remains:
-  - The TUI's own counters and events as pa-tui sends them (the TUI modules
-    are W10's; `tui exit` carries the counters those modules bump today).
-  - The admission pacing rows: the Janet runtime has no adaptive admission
-    controller to read them from.
+  - The TUI's own events as pa-tui sends them (`tui context window
+    closed`, `tui transcript search`, `tui first frames`, ...) and the
+    `tui exit` counters no screen bumps yet (the live tool timer, the
+    stall row, the queue edits and dispatches, image pastes, the bash
+    shortcut, scoped models, the activity view, the goal, logout, summary
+    and rewind features, the terminal's key and hyperlink capabilities).
   - The spare kernels: the daemon builds each session's kernel on its
     create (about 0.28 s, `kernel-first-eval`); pre-built spares, and the
     warm-first-eval benchmark that measures one, need the kernel's session
@@ -2099,21 +2096,71 @@ Done (branch `port/w13-cutover`):
   --archive` in a temporary HOME and uploads the combined `janet-release`
   artifact.
 
+Done (branch `port/r9-ui-release`, the TUI, CLI and release remainders):
+- The first-run login flow (`src/tui/login_view.janet`,
+  `src/provider_sign_in.janet`): `/login [provider]` lists the subscription
+  and models.json sign-ins, then the API-key providers (✓ when signed in);
+  an OAuth sign-in runs on a fiber of the run loop, its URL, device code
+  and progress in the screen, a pasted redirect URL its fallback, Esc
+  closing its paste channel; an API key is typed masked into auth.json.
+  The first run of a model nothing signs in opens the welcome once
+  (`onboardingShown`); later runs keep the notice row. `prime-agent login`
+  runs on the same sign-in. Telemetry: `onboarding completed`, `agent
+  credential added`, the login feature counters.
+- The model picker's account row (`model_catalog`'s `accountChoices` and
+  `sessionAccounts`): the credential the window's next new session pins
+  (`session.create {credential}`).
+- A scoped Ctrl+N creates under the scope's agent (`session.create
+  {parent}`, the transcript header's `parentSession`; the scope lists the
+  saved sessions started under it); the `?` search is debounced (0.15 s,
+  `screens/later`); a prompt's `@` mentions of image files attach them
+  (read on a thread, 20 MiB each); `--no-session` in the TUI takes no
+  lease; `/usage` shows the request pacing rows (`admission/pacing`).
+- `config` draws in pa-tui's menu-panel grammar; `tui exit` counts queued
+  prompts, `!` commands, draft recalls, `/clone`, new sessions, scopes and
+  the agents view's opens.
+- `release.yml` publishes the Janet Linux archives: `build-gnu` runs `make
+  janet-dist` in the reviewed ubuntu:22.04 image (the GLIBC 2.35 gate, then
+  `install.sh` and `install-rust.sh --archive` in a temporary HOME);
+  `build-musl` builds linux-x64-musl and linux-arm64-musl in alpine:3.20
+  (`scripts/build-janet-musl.sh`, also janet.yml's `dist-musl`); the
+  channel's rows include the musl builds; `tag-check` also checks the
+  port's version. The served installer stays `install-rust.sh`, which keeps
+  the npm and TS takeovers and the `prime-agent-rust` layout migration and
+  installs the Janet archive (same layout); it, `install.sh` and
+  `prime-agent update` pick the -musl build on a musl system. `csrc`: the
+  binary finds itself and `fs/exchange` swaps on macOS.
+- The empty one-turn print run: the launch guard's 30 s read deadline cut
+  off a print run still working under a loaded full suite (exit 0, its
+  answer unread); the guards now wait 120 s. 90 parallel print runs (three
+  per agent dir, continuing their sessions) all printed their answers.
+- Already done on port/incident: the announced stop's 60 s wait for the
+  successor and the `incident` command.
+
 Remains:
-- Promoting the Janet archives to the release channel (the workflow stops
-  at an artifact; `release.yml` still publishes the Rust build) and the
-  telemetry endpoint's default (W12).
-- macOS, Windows and musl archives; the TS daemon handoff
-  (`--internal-update-restart-coordinator`) and the npm and TS takeover
-  steps of `install-rust.sh`; the old `prime-agent-rust` layout's
-  migration; `--source`; `--archive` for a managed root; the opaque
-  build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK`
-  knobs.
-- Open bug seen once in a full `make janet-test` run and not reproduced
-  since (40 parallel print runs, CPU load): a one-turn print run exited 0
-  without printing its answer (`print-run` prints nothing when the settled
-  task's result has no text). The telemetry launch guards' 1 s bounds also
-  fail under CPU load.
+- Not verified here (no docker daemon): the musl and the release.yml
+  builds run only in CI. Windows keeps the Rust build (the port's csrc and
+  sources are POSIX); macOS has no archive (the sources read /proc for
+  leases and processes). The telemetry endpoint's default (W12).
+- The TS daemon handoff (`--internal-update-restart-coordinator`) in the
+  Janet `update`; `install.sh`'s own npm/TS takeover (the channel serves
+  `install-rust.sh` for it); `--source`; `--archive` for a managed root; the
+  opaque build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/
+  `ROLLBACK_CHECK` knobs.
+- The telemetry launch guards' 1 s bounds fail under CPU load.
+
+Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
+were read on a thread was sent after a prompt typed behind it (the session
+ran them swapped); one sender fiber now sends the prompts in the order
+typed (`prompts-reach-the-session-in-the-order-typed-while-a-mentions-image-is-read`,
+red without it). `model_catalog`'s `accountChoices` listed a provider
+whose one named credential is its only one; as pa-core's `account_choices`,
+only a provider holding several credentials has the row. The run loop's
+sign-in effects had no test: a tmux test drives the first run's welcome to
+an API key's save and the `onboardingShown` write. Not changed: the
+subscription sign-ins report their telemetry flow as `browser` (Copilot's
+and xAI's are device codes); the welcome left by Esc from the login screen
+is not recorded, so it shows again on the next run.
 
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.

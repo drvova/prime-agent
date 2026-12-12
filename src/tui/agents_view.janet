@@ -35,8 +35,9 @@
 # one this window follows); the pause key pauses or resumes the agent
 # messages delivered to the session (`agent_messages.pause`/`.resume`); the
 # new key (Ctrl+N) starts a session in this window's folder on its model and
-# follows it (a root session, also in a scope: the Janet daemon has no
-# create under a parent).
+# follows it; in a scope it is started under the scope's agent (`session.create
+# {parent}`: its header names the agent's transcript as its parent), and the
+# scope lists the saved sessions started under it.
 # The traffic shown is the selected agent's (every agent's on the root row),
 # newest last.
 #
@@ -115,15 +116,25 @@
     (def rest (string/trim (string/slice q 1)))
     (unless (or (empty? rest) (string/has-prefix? "re:" rest)) rest)))
 
+(def content-search-debounce
+  "How long a `?` query rests before the conversations are searched (pa-tui's CONTENT_SEARCH_DEBOUNCE)."
+  0.15)
+
 (defn- search-content
-  ```A query edit: the last conversation answer drops, and a `?` query asks the
-  daemon to search the conversations; only the newest query's answer lands.```
+  ```A query edit: the last conversation answer drops, and a `?` query that
+  rests for `content-search-debounce` asks the daemon to search the
+  conversations; only the newest query's answer lands.```
   [self app]
   (put self :hits @{})
-  (put self :generation (inc (get self :generation 0)))
-  (when-let [needle (transcript-needle (self :query))]
-    (screens/call app "sessions.search_text" {:text needle}
-                  {:screen "agents" :what :content :generation (self :generation)})))
+  (def generation (inc (get self :generation 0)))
+  (put self :generation generation)
+  (when (transcript-needle (self :query))
+    (screens/later app content-search-debounce
+                   (fn [app]
+                     (when-let [_ (= (self :generation) generation)
+                                needle (transcript-needle (self :query))]
+                       (screens/call app "sessions.search_text" {:text needle}
+                                     {:screen "agents" :what :content :generation (self :generation)}))))))
 
 (defn rows
   ```The view's rows: the family under the scope's root (each {:kind :family
@@ -152,7 +163,14 @@
   (put held root true)
   [;(seq [r :in scoped :when (or (hits (r :id)) (matches? q [(r :name) (r :id) (r :task)]))]
       {:kind :family :id (r :id) :title (string (or (r :name) (r :id))) :depth (r :depth) :row r})
-   ;(if scope []
+   ;(if scope
+      # Scoped: the saved sessions started under the scope's agent (their
+      # header names its transcript as their parent), in any folder.
+      (let [path (get (find |(= ($ :id) scope) (or (self :saved) [])) :path)]
+        (seq [r :in (or (self :saved) [])
+              :when (and path (= (r :parentSessionPath) path) (not (held (r :id))))
+              :when (or (hits (r :id)) (matches? q [(saved-title r) (r :id) (r :cwd)]))]
+          {:kind :saved :id (r :id) :title (saved-title r) :row r}))
       (seq [r :in (or (self :saved) [])
             :when (not (held (r :id)))
             :when (or (= (self :folder) :all) (= (r :cwd) (get-in app [:info :cwd])))
@@ -336,11 +354,18 @@
               # Before the list's down key, which Ctrl+N also is.
               (kb/bound? km "app.agents.new" k)
               (do (put self :message "starting a new session…")
-                # The id is the client's (a call names this window's session otherwise).
+                (screens/count-use app :feature_new_initiated_count)
+                # The id is the client's (a call names this window's session
+                # otherwise); in a scope, the new session is started under
+                # the scope's agent.
                 (screens/call app "session.create" {:id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))
                                                     :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
-                                                    :env (get-in app [:info :env] {})}
+                                                    :env (get-in app [:info :env] {})
+                                                    :parent (last (self :scopes))
+                                                    # The account the model picker chose for new sessions.
+                                                    :credential (app :new-session-credential)}
                               (fn [app ok r]
+                                (screens/count-use app (if ok :feature_new_completed_count :feature_new_failed_count))
                                 (if ok
                                   (do (screens/switch-to app (r :id))
                                     (when-let [s (screens/named app "agents")] (put s :message (string "started " (r :id)))))
@@ -353,7 +378,8 @@
                   (do (screens/count-use app :feature_agents_open_count) (screens/switch-to app (row :id)) :close)))
               (kb/bound? km "app.agents.open" k)
               (if (and (= (get row :kind) :family) (find |(= ($ :parent) (row :id)) (or (app :roster) [])))
-                (do (array/push (self :scopes) (row :id)) (put self :selected 0))
+                (do (array/push (self :scopes) (row :id)) (put self :selected 0)
+                  (screens/count-use app :tui_scoped_agent_count))
                 (put self :message "select an agent with sub-agents to drill into"))
               (kb/bound? km "app.agents.back" k)
               (when-let [s (array/pop (self :scopes))]

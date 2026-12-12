@@ -16,7 +16,9 @@
 #     Spend · local sessions
 #       Today      $0.42  12.3k tokens  3 calls
 #
-# The Rust page's request pacing rows are not here.
+# Under the cards, the daemon's live request pacing (src/ai/admission.janet
+# `pacing`): each provider/model's requests in flight against what its
+# controller allows, its ceiling, its rate and why it last changed.
 
 (import ./width :as width)
 (import ./keybindings :as kb)
@@ -34,6 +36,7 @@
 (def- min-bar 8)
 (def- max-bar 24)
 (def- max-label 18)
+(def- max-table-label 28)
 
 (defn countdown
   ```A span of milliseconds as the page's countdown: `45s`, `13m`, `2h 13m`,
@@ -151,6 +154,12 @@
              ;(if-let [at (win :resets-at-ms)] [[(string "  " (reset-label now at (columns :clock))) :dim]] [])]
            w)))])
 
+(def- pacing-reasons
+  "Why the controller last changed a pacing row, as pa-tui words it."
+  {"initial" "starting point" "restored" "restored" "headroom" "scaling up" "limit_reported" "provider limit"
+   "throttled" "backed off (429)" "overloaded" "backed off (overloaded)" "latency_rise" "backed off (latency)"
+   "decay" "re-probing"})
+
 (defn- quota-rows [report w now details]
   (def cards (get report :providers []))
   (def out @[@[[chrome-indent nil] ["Provider quotas" :accent-bold]]])
@@ -169,6 +178,24 @@
   (eachp [i card] cards
     (when (> i 0) (array/push out @[]))
     (array/concat out (card-rows card w now columns details)))
+  # The live request pacing: what the admission controller allows each
+  # provider/model now, and why it last changed.
+  (def pacing (get report :pacing []))
+  (unless (empty? pacing)
+    (array/push out @[])
+    (array/push out @[[chrome-indent nil] ["Request pacing" :accent-bold]])
+    (def labels (map |(string ($ :provider) "/" ($ :model)) pacing))
+    (def label-width (min max-table-label (max 0 ;(map width/str-width labels))))
+    (each [row label] (map tuple pacing labels)
+      (def detail (filter identity [(string (row :inFlight) "/" (row :concurrency) " in flight")
+                                    (when-let [c (row :concurrencyCeiling)] (string "ceiling " c))
+                                    (string (row :ratePerMin) "/min")
+                                    (get pacing-reasons (row :reason) (row :reason))]))
+      (def shown (width/truncate label label-width))
+      (array/push out (width/truncate-line @[[row-indent nil] [shown :text]
+                                             [(string/repeat " " (+ 2 (- label-width (width/str-width shown)))) nil]
+                                             [(string/join detail separator) :muted]]
+                                           w))))
   out)
 
 (defn- totals-tokens [t] (+ (t :inputTokens) (t :outputTokens) (t :cacheReadTokens) (t :cacheWriteTokens)))

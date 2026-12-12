@@ -355,7 +355,8 @@
   to the catalog at each open), :scoped-models (the runtime's cycle list),
   :credential-pin (the named credential its provider's requests use) and
   :session-dir (its transcript's locator directory). :kept-nowhere marks a session a run keeps no trace of
-  (--no-session): it records no workspace checkpoints.```
+  (--no-session): it takes no lease and records no workspace checkpoints.
+  :parent-session (a new session's) is the locator its header names as its parent.```
   [store id opts]
   (def known (record store id))
   (def launch (or (get known :launch) (opts :launch) {}))
@@ -365,11 +366,13 @@
   (def rec (or known
                (if (opts :create)
                  (create store :cwd (opts :cwd) :id id :launch (opts :launch) :subagent-of (opts :subagent-of)
+                         :parent-session (opts :parent-session)
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
                          :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
                  (errorf "no saved session %s" id))))
-  # A replacement (session.fork_entry) hands over the lease it kept held.
-  (def held (or (opts :lease) (lease/acquire (opts :dir) (rec :locator) id)))
+  # A replacement (session.fork_entry) hands over the lease it kept held; a
+  # --no-session session takes none (its transcript is nowhere to share).
+  (def held (or (opts :lease) (unless (opts :kept-nowhere) (lease/acquire (opts :dir) (rec :locator) id))))
   # Programs an ended kernel of this session left running are stopped first.
   (def journal (orphans/journal-path (opts :dir) id))
   (def reaped (orphans/reap journal))
@@ -651,4 +654,5 @@
   (agent/close-session s)
   (mcp/close (s :mcp))
   (ev/cancel (s :mcp-settle) "session closed")
-  (unless keep-lease (lease/release (s :lease))))
+  (when-let [held (s :lease)]
+    (unless keep-lease (lease/release held))))

@@ -17,6 +17,7 @@
 (import ../tui/keys :as keys)
 (import ../tui/screen :as screen)
 (import ../tui/width :as width)
+(import ../tui/screens :as screens)
 (import ./report :as report)
 
 (def- type-labels {:skills "Skills" :prompts "Prompts" :themes "Themes"})
@@ -221,36 +222,53 @@
     nil))
 
 (defn render
-  "The selector's frame as lines of [text style] spans, `w` columns wide."
-  [s w]
-  (def out @[@[] @[["  Resource Configuration" :accent-bold]] @[]
-             @[["  › " :accent] (if (empty? (s :query)) ["Type to filter resources" :dim] [(s :query) :text])]
-             @[]])
+  ```The selector's frame as lines of [text style] spans, `w` columns wide,
+  in pa-tui's menu-panel grammar: the title, the search field between two
+  rules, the grouped rows (`›` marking the selected one, its kind flush
+  right), the (n/total) row of a list that scrolls, and the key hints of
+  keymap `km`.```
+  [s km w]
+  (def rule @[[(string/repeat "─" (max 1 w)) :border]])
+  (def out @[@[] @[["  Resource Configuration" :accent]] @[] rule
+             (if (empty? (s :query))
+               @[[" > " nil] [" " :selected] ["Type to filter resources" :dim]]
+               (width/truncate-line @[[" > " nil] [(s :query) :text] ["▏" :accent]] w))
+             rule])
   (def f (s :filtered))
   (def n (length f))
   (def items-shown (count |(item-at s $) (range n)))
+  (def cancel-key (kb/hint km "tui.select.cancel"))
   (if (zero? items-shown)
-    (array/push out @[[(if (empty? (s :query)) "  No resources found" (string "  No matches for \"" (s :query) "\"")) :dim]])
+    (array/push out @[[(string "  " (if (empty? (s :query))
+                                      "No resources found"
+                                      (string "no match for “" (s :query) "”"
+                                              (if cancel-key (string " · " (string/ascii-lower cancel-key) " clears") ""))))
+                       :muted]])
     (let [start (max 0 (min (- (s :selected) (div max-visible 2)) (- n max-visible)))
           end (min n (+ start max-visible))]
       (for p start end
         (def [kind v] ((s :rows) (f p)))
         (array/push out
-          (width/truncate-line
-            (case kind
-              :group @[["  " nil] [v :accent]]
-              :subgroup @[["    " nil] [v :dim]]
-              (let [it ((s :items) v)
-                    on (= p (s :selected))]
-                @[[(if on "› " "  ") :accent]
-                  [(if (it :enabled) "[x]" "[ ]") (if (it :enabled) :success :dim)]
-                  [" " nil] [(width/clean (it :name)) (if on :accent-bold :text)]
-                  ["  " nil] [(type-labels (it :type)) :dim]]))
-            w)))
+          (case kind
+            :group (width/truncate-line @[["  " nil] [v :accent]] w)
+            :subgroup (width/truncate-line @[["    " nil] [v :dim]] w)
+            # One menu row: the marker, the checkbox and name, and the kind
+            # flush with the right edge two columns after them.
+            (let [it ((s :items) v)
+                  on (= p (s :selected))
+                  kind-label (type-labels (it :type))
+                  inner (max 1 (- w 2))
+                  trailing (width/truncate kind-label (max 1 (- inner 5)))
+                  primary (width/truncate-line @[[(if (it :enabled) "[x]" "[ ]") (if (it :enabled) :success :dim)]
+                                                 [" " nil] [(width/clean (it :name)) (if on :accent-bold :text)]]
+                                               (max 1 (- inner (width/str-width trailing) 2)))]
+              @[[(if on "›" " ") :accent] [" " nil] ;primary
+                [(string/repeat " " (max 0 (- inner (width/line-width primary) (width/str-width trailing)))) nil]
+                [trailing :muted]]))))
       (when (or (> start 0) (< end n))
-        (array/push out @[[(string "  (" (count |(item-at s $) (range (inc (s :selected)))) "/" items-shown ")") :dim]]))))
+        (array/push out @[[(string "  (" (count |(item-at s $) (range (inc (s :selected)))) "/" items-shown ")") :muted]]))))
   (array/push out @[])
-  (array/push out @[[(string "  ↑↓ move · Space toggle · Esc close") :dim]])
+  (array/push out (screens/footer {:keymap km} w [["move" "tui.select.up"] "Space toggle" ["close" "tui.select.cancel"]]))
   out)
 
 # ------------------------------------------------------------------
@@ -277,7 +295,7 @@
   (defn paint []
     (def [cols lines] ((tty-lib "size") 1))
     (def next (screen/make cols lines))
-    (eachp [r line] (render s cols) (screen/put-line next r line))
+    (eachp [r line] (render s km cols) (screen/put-line next r line))
     (write (screen/diff shown next))
     (set shown next))
   ((tty-lib "raw") 0)

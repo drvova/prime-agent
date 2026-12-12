@@ -136,6 +136,36 @@
   (press model-picker/apply-key p "escape")
   (is= :actions (p :view)))
 
+(deftest the-account-row-picks-the-credential-new-sessions-pin
+  (def p (model-picker/make (merge catalog {:accountChoices {"anthropic" [{:id "a1" :label "work"} {:id "a2" :label "home"}]}
+                                            :sessionAccounts {"anthropic" "home"}})
+                            ""))
+  (while (not= "claude-sonnet" (get (model-picker/selected-model p) :id)) (press model-picker/apply-key p "down"))
+  (press model-picker/apply-key p "tab" "down" "down")
+  # It starts on the session's own account and steps around default.
+  (is= "› Account for new sessions ← home →" ((texts (model-picker/render p @{:keymap km} 90 20)) 5))
+  (press model-picker/apply-key p "right")
+  (is= "› Account for new sessions ← default →" ((texts (model-picker/render p @{:keymap km} 90 20)) 5))
+  (is= [:account "anthropic" {:id "a1" :label "work"}] (press model-picker/apply-key p "right" "enter"))
+  # A provider without named credentials has no account row.
+  (while (not= "gpt-x" (get (model-picker/selected-model p) :id)) (press model-picker/apply-key p "down"))
+  (is= @["Set as default for new sessions" "Add to favorites" "Details"]
+       (map |($ :label) (model-picker/actions-of p (model-picker/selected-model p))))
+  # Kept, the window's next new session asks for it.
+  (def a (app/make {:cwd "/tmp" :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux"})
+  (app/take-effects a)
+  (screens/open a "model" "")
+  (def [[_ _ _ tag]] (app/take-effects a))
+  ((tag :on-reply) a true (merge catalog {:accountChoices {"anthropic" [{:id "a1" :label "work"}]}}))
+  (each _ (range 2) (app/key a "down"))
+  (each k ["tab" "down" "down" "right" "enter"] (app/key a k))
+  (is= "a1" (a :new-session-credential))
+  (screens/open a "agents")
+  (app/take-effects a)
+  (app/key a "ctrl+n")
+  (is= "a1" (get-in (last (app/take-effects a)) [2 :credential])))
+
 (deftest the-effort-command-applies-a-level-or-opens-the-picker
   (is= {:screen "effort" :name "effort"} (commands/parse "/effort"))
   (is= {:method "session.set_effort" :params {:level "high" :unlisted true} :name "effort"} (commands/parse "/effort HIGH"))

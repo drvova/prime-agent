@@ -31,6 +31,9 @@
 (import ./saved_list :as saved-list)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
+(import ../session :as session)
+(import ../auth :as auth)
+(import ../ai/admission :as admission)
 (import ../types :as types)
 (import ../events :as events)
 
@@ -61,7 +64,17 @@
   @{"session.create"
     (fn [rt conn p]
       (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
-      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch (p :launch)
+      # `parent` (a session id): the new session's header names that
+      # session's transcript as its parent (the agents view's scoped new key).
+      (def parent-session (when-let [pid (p :parent)]
+                            (get (or (session/record (rt :store) pid) (errorf "no session %s" pid)) :locator)))
+      # `credential` (a named credential's id or label, the model picker's
+      # account for new sessions) pins the new session to it.
+      (def launch (if-let [selector (p :credential)]
+                    (merge (or (p :launch) {}) {:credential-pin (auth/select-credential (rt :dir) selector)})
+                    (p :launch)))
+      (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch launch
+                                   :parent-session parent-session
                                    :key-overrides (p :keyOverrides)
                                    :env (get p :env {}) :script (when (p :script) (array ;(p :script)))})
       {:id id})
@@ -105,8 +118,11 @@
     "usage" (fn [rt conn p]
               (def now (transcript/now-ms))
               {:spend (usage-report/spend-history (rt :store) now)
-               :quotas (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
-                                                  now :refresh (p :refresh))})})
+               # The quota cards, with this process's request pacing (its
+               # sessions' requests are admitted here).
+               :quotas (merge (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                         now :refresh (p :refresh))
+                              {:pacing (admission/pacing admission/local-pool)})})})
 
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)

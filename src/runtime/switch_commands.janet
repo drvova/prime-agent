@@ -43,9 +43,12 @@
 #     stored sign-in (an OAuth credential), "free" for the faux provider,
 #     else "pay_as_you_go" when the catalog prices it, else "unknown";
 #     :accounts names each provider's named credentials (auth-accounts.json:
-#     provider -> [label], never a credential); the answer never waits on
-#     the network: it arms the catalog's background refresh
-#     (runtime/arm-catalog), and a refresh that changes the catalog
+#     provider -> [label], never a credential), :accountChoices the same as
+#     [{:id :label}] for each provider holding several credentials (what
+#     session.create's `credential` takes) and
+#     :sessionAccounts the account this session is pinned to (provider -> label);
+#     the answer never waits on the network: it arms the catalog's background
+#     refresh (runtime/arm-catalog), and a refresh that changes the catalog
 #     publishes `runtime/models` (the old model_catalog_changed)
 #   settings.set_default_model {provider model}  the default for new sessions
 #   settings.set_favorite_models {favorites}     the favorites (provider/id keys)
@@ -192,6 +195,13 @@
                   :billing (billing $) :thinkingLevels (supported-levels $)}
                 models/catalog)
    :accounts (tabseq [[p xs] :pairs (usage-report/named-credentials (rt :dir))] p (map |($ "label") xs))
+   # Only a provider holding several credentials (its named ones and its
+   # auth.json default) has a choice to make (pa-core `account_choices`).
+   :accountChoices (tabseq [[p xs] :pairs (usage-report/named-credentials (rt :dir))
+                            :when (> (+ (length xs) (if (get stored p) 1 0)) 1)]
+                     p (map |{:id ($ "id") :label ($ "label")} xs))
+   # The named credential this session serves its pinned provider with.
+   :sessionAccounts (if-let [pin (s :credential-pin)] {(pin :provider) (pin :label)} {})
    # The faux provider needs no key.
    :configuredProviders ["faux" ;(distinct (map |(string ($ :provider)) (available-models (s :scope) (s :auth-file))))]
    :current {:provider (string (running :provider)) :id (running :id)}
