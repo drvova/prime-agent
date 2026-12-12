@@ -382,8 +382,12 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - Checked, no change needed: the Responses transport counts are already
     collected per session as it ends (children and print runs are runtime
     sessions that end through `stop-session`) and cleared after.
-- Remains: the OpenCode headers on the Chat Completions, Google and
-  Anthropic providers (Rust applies them in each).
+- Done (`port/r12-mcp-providers`): the OpenCode headers on the Chat
+  Completions, Google and Anthropic providers (`turn/opencode-headers`,
+  shared with Responses: the `prime-agent` User-Agent and the session as
+  `x-opencode-session` beneath the caller's headers, in any case, for
+  `opencode` and `opencode-go` only); pa-ai's `opencode_session.rs` ported
+  whole over the four transports (`test-opencode-session`).
 - Review (`port/r11-engine-review`): the daemon's sweep targets are
   `runtime/discovery-targets`, with pa-core's
   `discovery_targets_skip_declared_chat_completions_and_loopback_endpoints`
@@ -552,7 +556,9 @@ that closes it. Sizes are the Rust non-test lines it covers.
   mode's session/update mapping from the session events is tested
   (`stdio-rpc-and-acp`). Remains: the settled reading itself is the
   Janet estimate over the conversation, not anchored on the provider's
-  reported usage as pa-core's `session_context_usage` is.
+  reported usage as pa-core's `session_context_usage` is. Not taken in
+  `port/r12-mcp-providers`: anchoring moves every recorded reading, so it
+  re-blesses the daemon and TUI goldens the engine and UI lanes own.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -1054,11 +1060,41 @@ Status (branch `port/w6-mcp`):
   (`bundle_catalog.py generate --out <bin-dir>`). The catalog's adoption
   telemetry: the Rust catalog emits no catalog event (pa-telemetry lists
   none), so there is nothing to port.
-- Remains: the connection records and endpoint pins the Rust catalog keeps
-  per service (`mcp-connections.json`), and multi-account services
-  (`acme-2`). Both need the catalog's services to be dispatchable
-  connections first; a Janet session dispatches only its declared servers.
-  Not taken in `port/r11-engine` (its time went to the wire shape above).
+- Done (`port/r12-mcp-providers`, `src/mcp_connections.janet`): the
+  connection records (`<agent dir>/mcp-connections.json`, read and written
+  as pa-core's connection_store does: serde's pretty form byte for byte, a
+  file that does not parse whole is empty, an incomplete record dropped,
+  locked read-modify-write, owner-only replace) and the endpoint pins: the
+  catalog's services are dispatchable connections (each service with an
+  endpoint under its id, each other account its records name, `acme-2`,
+  with its own `mcp:<id>` credential), opened at the endpoint a connected,
+  verified record pins even after the catalog's URL moved; a record whose
+  service left the catalog keeps a definition pinned from it (never
+  one-click connectable; its card says the source is unavailable only
+  while a validated snapshot proves it) and survives the 500-entry cap. A
+  user's settings entry for a legacy built-in's id disables or blocks it
+  (`reserved_mcp_ownership`), never replaces it. A connected catalog
+  service (a usable grant or pasted token bound to its endpoint, or a
+  public no-login one) is enabled like a declared server: the background
+  listing opens it and the prompt names it. Cards count every account by
+  pa-core's status rules (`http_connection_status`: a grant without a
+  record is pending, a cross-endpoint one an error) with the newest
+  connected account's tool count; `mcp-list :kind "connections"` has one
+  row per account. The paste install (`install_static_token`: the token
+  bound to the endpoint, a real handshake probe, the record kept unless
+  the credential changed meanwhile) is `mcp_client/install-token` and the
+  daemon's `session.mcp_paste_token`; `/mcp logout` removes the credential
+  and the record together (`remove_mcp_connection`). Tests:
+  `test/test-mcp-connections.janet` (manager_catalog's pinning, vanished
+  source and paste tests, catalog_plugin_views' account rows, the store's
+  writer), `test-mcp-catalog` updated (a grant alone is pending, as in Rust).
+- Remains: adding a second account by an OAuth login (`acme-2`): Rust
+  reads account records but writes them only through the paste install
+  (its OAuth login stores the credential and no record), so there is no
+  Rust writer to port; the eligibility rule is ported. The TUI's masked
+  paste prompt for a token (pa-cli `mcp_login` `paste_inner`): the daemon
+  method is there, the TUI does not offer it yet (a token typed on the
+  command line would show and land in history).
   Found in review, closed in `port/r10-engine`: the snapshot is read from
   the primary path, then the historical locations beside the agent files
   and under `catalog/` (`historical-locations-read-after-the-primary`); a
