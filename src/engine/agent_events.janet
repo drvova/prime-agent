@@ -92,7 +92,8 @@
           (emit {:type "tool_execution_start" :toolCallId (m :id) :toolName "eval"
                  :args {:code (get call :code "")}})
           (emit (tool-execution-end m))
-          (when turn (array/push (turn :results) json)))
+          # turn_end's toolResults are the tool results, not their messages: no role.
+          (when turn (array/push (turn :results) (table/to-struct (put (merge json) :role nil)))))
         (array/push run json)
         (emit {:type "message_start" :message json})
         (emit {:type "message_end" :message json})))

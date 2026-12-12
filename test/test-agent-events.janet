@@ -56,4 +56,17 @@
   (def answer (find |(and (= "message_end" ($ :type)) (= "assistant" (get-in $ [:message :role]))) events))
   (is= ["json answer" "stop"] [(get-in answer [:message :content 0 :text]) (get-in answer [:message :stopReason])]))
 
+(deftest a-turns-tool-results-are-results-not-messages
+  # pa-core's turn_end carries each ToolResult as it is: no role.
+  (def messages @[])
+  (def events
+    (run-stream messages
+                [(fn [s] (array/push messages {:role :user :text "hi"}))
+                 (fn [s] ((s :event) {:type :call :id "call-1" :code "(+ 1 2)"}))
+                 (fn [s] (array/push messages {:role :assistant :text "" :calls [{:id "call-1" :code "(+ 1 2)"}]})
+                   ((s :event) {:type :context-usage}))
+                 (fn [s] (array/push messages {:role :tool :id "call-1" :text "3"}))]))
+  (is= [{:toolCallId "call-1" :toolName "eval" :content [{:type "text" :text "3"}] :isError false}]
+       (tuple ;(map |(table/to-struct (put (merge $) :timestamp nil)) (get (find |(= "turn_end" ($ :type)) events) :toolResults)))))
+
 (report)
