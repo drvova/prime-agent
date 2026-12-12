@@ -905,7 +905,7 @@
   "The service catalog's cards for this session: its servers, credentials and PATH."
   [m]
   (def scope (m :scope))
-  (mcp-catalog/cards (mcp-catalog/resolve (m :agent-dir))
+  (mcp-catalog/cards (mcp-catalog/resolve (m :agent-dir) (get scope :env {}))
                      (merge (m :specs) (m :client-specs))
                      (if-let [path (auth-file m)] (auth/load path) {})
                      (get scope :env {})

@@ -190,6 +190,31 @@
   (is= [true (string/join (session/lines (rt :store) cid))]
        [(truthy? (index-of (string out "/session-artifacts/p1/" cid "/" cid ".jsonl") (report :written)))
         (string/join (session-files/stored-lines (rt :store) locator))])
+
+(deftest a-goal-held-by-a-running-child-continues-once-it-settles
+  # runtime session/host.rs's OwedRetry consult: the turn ends while the
+  # child runs, and its settling runs the goal's continuation as a turn.
+  (def dir (string tmp "/g")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                       (json/encode-string [{:delayMs 300 :text "child done"}])}
+                                 :script @[{:code `(goal :start "ship it") (rlm-spawn "work" :background true)`}
+                                           {:text "Waiting on the child."}
+                                           {:code `(goal :complete true)`} {:text "Shipped."}]})
+  (def tasks (bus/subscribe (rt :bus) "agent/p1/tasks"))
+  (def first-turn (runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10))
+  (def s (get-in rt [:sessions "p1" :session]))
+  (def follow-up (ev/with-deadline 10
+                   (var done nil)
+                   (while (not done)
+                     (def t ((ev/take (tasks :chan)) :data))
+                     (when (and (= (t :kind) "follow-up") (= (t :status) "done")) (set done t)))
+                   done))
+  (is= ["done" "Waiting on the child." "Shipped." "complete"]
+       [(first-turn :status) (get-in first-turn [:result :text]) (get-in follow-up [:result :text])
+        (get-in s [:goal :status])])
+  (is (string/has-prefix? "[goal: continuation]" (follow-up :text)) (follow-up :text))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

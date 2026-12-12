@@ -823,9 +823,18 @@ Status (branch `port/w6-mcp`):
   - The `[mcp]` lines are kept per manager with a counter per kernel
     (`:lines-seen`), so every kernel (a child's included) prints each line
     once; past 256 kept lines a kernel is told how many it missed.
-- Remains: the bundled catalog snapshot shipped in the binary and the
-  connection records and pins the Rust catalog keeps per service;
-  multi-account services; the catalog's adoption telemetry. Found in
+- Done (`port/r9-extensions`): the bundled catalog snapshot. A resolution
+  with no kept snapshot serves `mcp-services.bundled.json` from the package
+  directory (`PI_PACKAGE_DIR`, else the release root), and
+  `scripts/package-janet.sh` ships it when the build generated it
+  (`bundle_catalog.py generate --out <bin-dir>`). The catalog's adoption
+  telemetry: the Rust catalog emits no catalog event (pa-telemetry lists
+  none), so there is nothing to port.
+- Remains: the connection records and endpoint pins the Rust catalog keeps
+  per service (`mcp-connections.json`), and multi-account services
+  (`acme-2`). Both need the catalog's services to be dispatchable
+  connections first; a Janet session dispatches only its declared servers.
+  Found in
   review: the refresh fetches at every daemon start whatever the kept
   snapshot's age (an ETag makes it cheap; Rust's cache skips a fresh one)
   and reads only the primary cache path, not the historical locations;
@@ -915,8 +924,12 @@ Status (branch `port/w6-mcp`):
     uninstalls from the project. The startup update check: the Rust
     release defines `check_for_available_updates` but nothing calls it, so
     there is nothing to port.
-  - Remains: reloading the skills in a running session (a new session
-    reads them).
+  - Done (`port/r9-extensions`): `(session-info "reload")` re-reads the
+    skills, prompt templates and context files in a running session
+    (`src/skill_reload.janet`). It rebuilds the system prompt and loads a new
+    or changed skill's Janet source before the next cell. The call is
+    `:privileged` for the trust gate, and it counts the `agent repl reload`
+    facts.
   - Done (`port/core-rest`): the project card learns from the session's
     `bash` commands (a `bash.command` host notice, `project-card/learn`,
     saved off the cell's path); the TUI completes `/skill:` commands only
@@ -1028,20 +1041,48 @@ Status (branch `port/w6-mcp`):
   - The subagent keep-alive valve: the Rust release defines its text and
     setting but no code delivers it; the Janet port has the same.
 - Remains:
-  - Autonomous: the RLM-work hold and the threshold arm's held
-    continuation; the `--autonomous-*` CLI flags beyond launch (W11).
-  - Refinement: running a pass and the auto-refine round off the turn's
-    path (Rust starts them and commits at the next idle boundary; here
-    they run at the turn's end, holding the lane), the local/global stores
-    and `subagent` entries (the Janet harness is one store with kinds
-    prompt, memory, skill, refinement), the rounds' adoption counters.
+  - Autonomous: the `--autonomous-*` CLI flags beyond launch (W11). Done
+    (`port/r9-extensions`), the RLM-work hold:
+    - A goal or autonomous continuation is held while a sub-agent of the
+      session runs (`autonomous/hold-for-rlm-work`, the goal's
+      `:owed-for-rlm-work`).
+    - When the last child settles, the daemon submits the owed continuation
+      as a follow-up on the parent's lane (`agent/take-owed-continuation`).
+    - The threshold arm compacts before its held continuation; a test pins
+      this.
+    - Review (`port/r9-extensions-review`): a print run (`-p`) waits for the
+      owed continuation and its follow-up tasks (it exited after the held
+      turn, reporting success); an autonomous take stays owed while its
+      gates run, so a second settle takes nothing. Not ported: the goal's
+      backoff window before an owed continuation (the in-turn continuation
+      waits it out; the owed one is submitted at once).
+  - Refinement: the local/global stores and `subagent` entries. The Janet
+    harness is one store, with kinds prompt, memory, skill and refinement.
+    Done (`port/r9-extensions`):
+    - A pass and the auto-refine review run off the turn's path
+      (`src/engine/refine_flight.janet`). They commit at the next idle
+      boundary, never holding the lane.
+    - Each run re-reads the `harnessRefinements` gate, with the Rust
+      refusal and discard texts.
+    - The rounds' adoption counters (`agent auto refine`: the review
+      triggers and the shared-prefix and standalone rounds).
     Done (`port/r8-extensions`): the shared-prefix request
     (`autoRefine.sharedPrefix`, on unless false): a round on the session's
     model whose history fits forks the session's own request view with the
     refiner's prompt as one user message after it (the placement is chosen
     once per round, for the pass's output reserve).
-  - Traces: a browser login flow (`/traces login` takes a key), and the
-    outbox's mutation locks (the daemon is the one writer).
+  - Traces, done (`port/r9-extensions`):
+    - `/traces login` runs the Prime browser challenge
+      (`src/traces_login.janet`): the stock Prime CLI key when there is one,
+      else an RSA-OAEP-SHA256 challenge whose URL and outcome are notify
+      lines. `csrc/tls.c` gained `rsa-keypair` and `rsa-oaep-decrypt`.
+    - `/traces login <key>` checks the key's `agent_traces` write scope
+      (`whoami`) before saving it, and cancels a waiting browser login.
+    - The outbox's mutation locks are an in-process lease, because the
+      daemon is the one writer: one upload of a session runs at a time, and
+      the delivery fiber never waits behind one; it retries later instead.
+    - Review (`port/r9-extensions-review`): a key pasted while the browser
+      login waits ends it without its "Browser sign-in unavailable" line.
   - The reuse ledger's `/skill:` expansion tracking. Done
     (`port/core-rest`): `fs-read` of a tracked skill's file counts a use
     and `fs-write` of `skills/<name>/SKILL.md` records it, through the

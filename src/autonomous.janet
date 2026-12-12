@@ -291,6 +291,18 @@
         :failed (if limit {:continue false :reason :limit-reached} {:continue true :reason :gate-failed})
         (if limit {:continue false :reason :limit-reached} {:continue true :reason :missing-terminal-evidence})))))
 
+(defn hold-for-rlm-work
+  ```Hold the continuation of a settled turn while sub-agents of the session
+  still run (TS `_holdAutonomousContinuationForRlmWork`): only a flag
+  (:awaits-rlm-work) is set, nothing is decided or counted until they
+  settle (engine/turn's take-owed-continuation). A disabled run or one past
+  a limit holds nothing, so the usual decision applies its stop. Returns
+  whether the hold owns the turn's end.```
+  [state]
+  (when (and (state :enabled) (nil? (limit-reason state (now-ms))))
+    (put state :awaits-rlm-work true)
+    true))
+
 (defn after-turn
   ```The follow-up of one settled turn whose last model message ended with
   `stop-reason`: {:follow :inactive} (the run does not apply), {:follow

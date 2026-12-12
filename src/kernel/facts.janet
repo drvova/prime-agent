@@ -32,6 +32,15 @@
             ["test_summary_failure_handle_count" (p :failures)]
             ["test_summary_stored_count" (if (p :stored) 1 0)]])
    "output.condensed" (fn [_] [["condensed_output_count" 1]])
+   # `(session-info "reload")`'s (src/skill_reload.janet).
+   "repl.reload" (fn [p] [["repl_reload_count" 1] ["repl_reload_skills_added_count" (p :added)]])
+   # The automatic refine rounds' (engine/refine_flight): a review by what
+   # armed it, and each review or pass request by how it went out.
+   "auto_refine.review"
+   (fn [p] [[(if (= (p :trigger) :compaction) "auto_refine_compact_review_count" "auto_refine_turn_review_count") 1]
+            ["auto_refine_every_turn_review_count" (if (p :every-turn) 1 0)]])
+   "auto_refine.round"
+   (fn [p] [[(if (p :forked) "auto_refine_shared_prefix_round_count" "auto_refine_standalone_round_count") 1]])
    # The session engine's own: `better`'s (engine/better) and a brief scaled
    # to the delegation bound.
    "better.fact"

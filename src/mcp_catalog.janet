@@ -8,7 +8,11 @@
 # reviewed nor ready by its own say, never a built-in's id), and the remote
 # plugins catalog, a discovery-only snapshot the background refresh keeps in
 # `<agent dir>/mcp-service-catalog.v2.json` (served at any age, only when it
-# is a snapshot of this catalog's URL). The refresh runs at the daemon's
+# is a snapshot of this catalog's URL), else the bundled snapshot the release
+# ships beside the binary (`mcp-services.bundled.json` in the package
+# directory: `PI_PACKAGE_DIR`, else the release root holding `src/`; a bare
+# catalog document, generated at build time by
+# scripts/release/bundle_catalog.py). The refresh runs at the daemon's
 # start and hourly after (`start`); a fetch that fails or a catalog that does
 # not validate keeps the last good snapshot. A catalog file validates whole
 # or not at all. At most 500 entries are kept, built-ins first.
@@ -19,8 +23,9 @@
 # counts as connected when auth.json holds its `mcp:<id>` credential bound to
 # its endpoint; no secret is ever in a card.
 #
-# Not ported: the bundled snapshot beside the release binary, connection
-# records and their pinned definitions, multiple accounts per service.
+# Not ported: connection records and their pinned definitions, multiple
+# accounts per service (the Janet catalog's services are not dispatchable
+# connections yet: a session dispatches only its declared servers).
 
 (import ./std/json :as json)
 (import ./auth :as auth)
@@ -32,6 +37,12 @@
   "https://raw.githubusercontent.com/PrimeIntellect-ai/prime-agent-catalog/main/plugins/catalog.v2.json")
 (def cache-file "The remote snapshot's file in the agent dir." "mcp-service-catalog.v2.json")
 (def local-file "The user's local source in the agent dir." "mcp-services.json")
+(def bundled-file "The bundled snapshot's file in the package directory." "mcp-services.bundled.json")
+(def release-root
+  "The directory holding the sources (`src/`): the release root, where the bundled snapshot ships."
+  (let [f (dyn :current-file)
+        abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
+    (string/slice abs 0 (- (length abs) (length "/src/mcp_catalog.janet")))))
 (def max-entries "The merged catalog's bound." 500)
 (def max-local-entries 50)
 (def max-local-bytes (* 256 1024))
@@ -219,6 +230,13 @@
           ((parse (json/encode (stored "payload"))) :entries)))))
   (when ok entries))
 
+(defn read-bundled
+  ```The bundled snapshot's entries (remote_source.rs bundled_plugins_snapshot):
+  `package-dir`'s `mcp-services.bundled.json` when it validates; else nil.```
+  [package-dir]
+  (def [ok catalog] (protect (parse (slurp (string package-dir "/" bundled-file)))))
+  (when ok (catalog :entries)))
+
 (defn make-refresher
   ```The background refresh of agent dir `dir`'s remote snapshot. Options:
   :url (default the published catalog), :fetcher (live-catalog's `fetch`
@@ -260,8 +278,9 @@
 (defn resolve
   ```The merged services of agent dir `dir` (nil: the built-ins alone):
   {:services [entry ...] :diagnostics [text ...] :remote (whether a remote
-  snapshot served)}.```
-  [dir]
+  snapshot served)}. The remote source is the kept snapshot, else the
+  bundled one in `env`'s `PI_PACKAGE_DIR` (the release root when unset).```
+  [dir &opt env]
   (def out @[])
   (def diagnostics @[])
   (defn add [e local]
@@ -275,7 +294,8 @@
     (each e (or local []) (add e true))
     (array/push diagnostics (string/format "MCP catalog source failed to load: %s: %s" local-path
                                            (string/slice (string local) 0 (min 200 (length (string local)))))))
-  (def remote (when dir (read-snapshot dir)))
+  (def package-dir (let [v (get env "PI_PACKAGE_DIR")] (if (or (nil? v) (empty? v)) release-root v)))
+  (def remote (when dir (or (read-snapshot dir) (read-bundled package-dir))))
   (each e (or remote []) (add e false))
   (when (> (length out) max-entries)
     (array/push diagnostics

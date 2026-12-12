@@ -39,6 +39,8 @@
    # Reading the session's spend and the plan quota cards (`usage.session`,
    # `usage.quotas`), which fetch with the user's sign-ins.
    "session-info usage" :privileged
+   # Re-reading the skills runs their Janet source in the kernel.
+   "session-info reload" :privileged
    # An untrusted turn reads its own context but never changes what an
    # owner's later turns re-read.
    "context-edit" :privileged "compact" :privileged "goal" :privileged "refine" :privileged

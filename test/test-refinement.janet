@@ -1,10 +1,13 @@
 # Refinement passes (ported from pa-core refinement/{planner,executor,mod}.rs):
 # proposal parsing, edit validation and application, the planning-race
 # refusal, rollback, request fitting, the review gate, and a session's
-# `refine` running once its turn has ended.
+# `refine` running once its turn has ended, off the turn's path, committed at
+# the next idle boundary.
 (use ./harness)
 (import ../src/refinement :as refinement)
 (import ../src/engine/auto_refine :as auto-refine)
+(import ../src/engine/refine_flight :as refine-flight)
+(import ../src/kernel/facts :as facts)
 (import ../src/log :as log)
 (import ../src/agent :as agent)
 (import ../src/types :as types)
@@ -119,6 +122,7 @@
                                                   :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}]})}]}))
   (defer (agent/close-session s)
     (def r (agent/run-turn s "the dev port is 8080"))
+    (refine-flight/settle s)
     (def notice (last (s :messages)))
     (is= ["Noted." "8080" "refinement_notice" 1 true]
          [(r :text) (get (log/get-key st "harness/memory/port") :text) (notice :custom) (length events)
@@ -140,11 +144,13 @@
 (deftest an-approved-review-runs-a-pass-after-the-turn
   (def st (fresh))
   (def events @[])
+  (def counts @{})
   (def pass-request @{:text (json/encode-string {:summary "Keep tabs" :rationale "said twice"
                                                  :edits [{:action "create" :kind "memory" :id "tabs" :title "Tabs" :content "use tabs"}]})})
   (def s (agent/open-session
            {:scope (types/make-scope :cwd tmp)
             :harness-store st :auto-refine {:enabled true :everyTurn true}
+            :on-fact |(facts/note counts $0 $1)
             :on-event |(when (= ($ :type) :refinement) (array/push events $))
             :script @[{:text "Done."}
                       {:text (json/encode-string {:shouldRefine true :rationale "a durable preference"})}
@@ -153,13 +159,20 @@
                       {:text (json/encode-string {:shouldRefine false :rationale "noise"})}]}))
   (defer (agent/close-session s)
     (is= "Done." ((agent/run-turn s "always use tabs") :text))
+    (refine-flight/settle s)
     (is= ["use tabs" "refinement_notice" 1]
          [(get (log/get-key st "harness/memory/tabs") :text) ((last (s :messages)) :custom) (length events)])
     # The pass is told why the review approved it.
     (is (string/find "Automatic refine review triggered by turns." ((last (pass-request :seen)) :text)))
     # A declined review runs no pass.
     (agent/run-turn s "thanks")
-    (is= [1 "Again."] [(length events) ((last (s :messages)) :text)])))
+    (refine-flight/settle s)
+    (is= [1 "Again."] [(length events) ((last (s :messages)) :text)])
+    # Its adoption counters: two turn reviews under everyTurn, three requests forked from the session's own.
+    (is= ["agent auto refine" {"session_id" "sid" "auto_refine_compact_review_count" 0
+                               "auto_refine_turn_review_count" 2 "auto_refine_every_turn_review_count" 2
+                               "auto_refine_shared_prefix_round_count" 3 "auto_refine_standalone_round_count" 0}]
+         (find |(= (first $) "agent auto refine") ((facts/capability-events counts "sid") :after)))))
 
 (deftest a-round-on-the-session-model-forks-the-sessions-own-request
   # On the session's model the review and the pass are the session's request
@@ -175,6 +188,7 @@
               :script @[{:text "Done."} review pass]}))
     (defer (agent/close-session s)
       (agent/run-turn s "always use tabs")
+      (refine-flight/settle s)
       (map (fn [step] (map |[($ :role) (string/slice (get $ :text "") 0 (min 22 (length (get $ :text ""))))
                               (truthy? (string/find refinement/in-history (get $ :text "")))]
                            (step :seen)))
@@ -183,4 +197,58 @@
   (is= @[forked forked] (round true))
   (is= @[@[[:user "<trigger>\nturns; 1 ass" false]] @[[:user "<current_harness_state" false]]] (round false)))
 
+(defn- until [pred]
+  (ev/with-deadline 10 (while (not (pred)) (ev/sleep 0.005))))
+
+(deftest a-pass-never-holds-its-turn-and-commits-at-the-next-idle-boundary
+  # session_engine/refine.rs: the pass plans on a task of its own and its
+  # commit reserves the agent idle, so it never lands inside a turn.
+  (def st (fresh))
+  (def pass @{:gate (ev/chan 1)
+              :text (json/encode-string {:summary "Keep the port" :rationale "said so"
+                                         :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}]})})
+  (def second @{:gate (ev/chan 1) :text "Second."})
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :harness-store st
+            :script @[{:code `(refine :instructions "remember the port")`} {:text "Noted."} pass second]}))
+  (defer (agent/close-session s)
+    # The turn answers while its pass is still waiting on its model.
+    (is= "Noted." ((ev/with-deadline 10 (agent/run-turn s "the dev port is 8080")) :text))
+    (until |(pass :seen))
+    (def next-turn (ev/go (fn [] (agent/run-turn s "and next?")) nil (ev/chan 1)))
+    (until |(second :seen))
+    # The pass's plan arrives mid-turn: its commit waits for the turn's end.
+    (ev/give (pass :gate) true)
+    (until |(not (empty? (get s :idle-waiters @[]))))
+    (ev/give (second :gate) true)
+    (refine-flight/settle s)
+    (is= @[[:user "and next?"] [:assistant "Second."] [:user "refinement_notice"]]
+         (map |[($ :role) (or ($ :custom) ($ :text))] (slice (s :messages) -4)))
+    (is= "8080" (get (log/get-key st "harness/memory/port") :text))))
+
+(deftest a-pass-refuses-while-harness-refinements-are-off
+  (def st (fresh))
+  (def on @[true])
+  (def pass @{:gate (ev/chan 1) :text (json/encode-string {:summary "s" :rationale "r"
+                                                           :edits [{:action "create" :kind "memory" :id "m" :title "M" :content "x"}]})})
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :harness-store st :refinements-enabled |(first on)
+            :script @[{:code `(refine)`} {:text "a"} {:code `(refine)`} {:text "b"} pass]}))
+  (defer (agent/close-session s)
+    (put on 0 false)
+    (agent/run-turn s "one")
+    (refine-flight/settle s)
+    (def refused ((last (s :messages)) :text))
+    # Turned off while the pass planned: the plan is discarded at its commit.
+    (put on 0 true)
+    (agent/run-turn s "two")
+    (until |(pass :seen))
+    (put on 0 false)
+    (ev/give (pass :gate) true)
+    (refine-flight/settle s)
+    (is= [(string "[refinement failed]\n\n" refine-flight/disabled-error)
+          (string "[refinement failed]\n\n" refine-flight/discarded-error) nil]
+         [refused ((last (s :messages)) :text) (log/get-key st "harness/memory/m")])))
+
+(os/execute ["rm" "-rf" tmp] :p)
 (report)

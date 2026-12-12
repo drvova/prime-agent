@@ -12,8 +12,9 @@
 # the review runs only where `autoRefine.enabled` is true: unconfigured, a
 # session makes no model request the user did not ask for.
 #
-# The round runs at the turn's end, after the reply settled and after a pass
-# the model scheduled; its notice is the conversation's next row. Under
+# The round starts at the turn's end, after the reply settled, on a task of
+# its own (engine/refine_flight), and its pass commits at the session's next
+# idle boundary; its notice is the conversation's next row. Under
 # `autoRefine.sharedPrefix` (on unless false) its two requests are forked
 # from the session's own request (session_engine/refine_prefix.rs): the
 # conversation is their history and the refiner's prompt one user message
@@ -70,12 +71,12 @@
                     (< (- now (state :last-review-at)) (g :cooldown-ms))))
   (when (and trigger (not cooling)) trigger))
 
-(defn run
-  ```Review the trajectory for `trigger` and, when approved, run a pass:
-  `ask` and `model` as refinement/review's, `note` as refinement/run's,
-  `forked` when `ask` forks the session's own request. Resets the counts.
-  Returns nil (declined) or the pass's result.```
-  [state store messages model ask trigger now &named note forked]
+(defn plan
+  ```Review the trajectory for `trigger` and, when approved, plan a pass:
+  `ask` and `model` as refinement/review's, `forked` when `ask` forks the
+  session's own request. Resets the counts. Returns nil (declined) or the
+  plan (refinement/plan's), which engine/refine_flight commits.```
+  [state store messages model ask trigger now &named forked]
   (def reason (if (= trigger :compaction) compact-reason turns-reason))
   (def turns (state :settled))
   (put state :compaction-pending false)
@@ -83,4 +84,4 @@
   (put state :last-review-at now)
   (def review (refinement/review store messages model ask reason turns :forked forked))
   (when (review :should-refine)
-    (refinement/run store messages model ask :instructions (instructions reason review) :note note :forked forked)))
+    (refinement/plan store messages model ask :instructions (instructions reason review) :forked forked)))

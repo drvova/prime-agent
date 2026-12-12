@@ -17,6 +17,7 @@
 (import ../ai/models :as models)
 (import ../autonomous :as autonomous)
 (import ./auto_refine :as auto-refine)
+(import ./refine_flight :as refine-flight)
 (import ./cache-warming :as cache-warming)
 (import ../ai/providers :as providers)
 (import ../ai/responses-websocket :as responses-websocket)
@@ -38,6 +39,9 @@
       (string (string/trimr (get-in scope [:env "TMPDIR"] "/tmp") "/") "/prime-agent-spill/" (scope :session-id))))
 
 (defn close-session "End a session's kernel, and its children's." [s]
+  # Its refinement runs end with it, committing nothing more.
+  (put s :closed true)
+  (refine-flight/cancel s "session closed")
   # A background summary still running ends with the session.
   (when-let [b (s :background-compaction)]
     (unless (get b :result) (ev/cancel (b :fiber) "session closed")))
@@ -98,7 +102,10 @@
   deletes (the reuse ledger's); :auto-refine is the settings' `autoRefine`
   block, whose review runs only when it is enabled (engine/auto_refine);
   :spares is a pool of spare kernels (src/kernel/spares.janet) the
-  session's kernel is taken from when one fits.```
+  session's kernel is taken from when one fits;
+  :reload (fn [s] report) answers `(session-info "reload")` (src/skill_reload.janet);
+  :refinements-enabled (fn [] bool) reads the `harnessRefinements` switch
+  live (engine/refine_flight; on without it).```
 
   [opts]
   (def scope (or (opts :scope) (error "agent: a session needs a scope")))
@@ -142,6 +149,7 @@
            :harness-store (opts :harness-store) :harness-note (opts :harness-note)
            # The automatic review's gates (an `autoRefine` block) and its counts (engine/auto_refine).
            :auto-refine (auto-refine/gates (opts :auto-refine)) :auto-refine-state (auto-refine/make-state)
+           :refinements-enabled (opts :refinements-enabled)
            # The model one-off passes run on (engine/auxiliary-model).
            :auxiliary-model (opts :auxiliary-model) :model-allowlist (opts :model-allowlist)
            # `better`'s armed acceptance checks, rows owed to the next turn,
@@ -176,7 +184,10 @@
                  (do ((s :on-event) {:type :notify :text (payload :text) :ping true}) true)
                  "context.edit" (context-edits/serve s payload)
                  "goal" (goals/serve s payload judge-with)
-                 "refine.status" {:pending (truthy? (s :pending-refine))}
+                 "session.reload" (if-let [reload (opts :reload)]
+                                    (reload s)
+                                    (error "session-info: this session reads no resources to reload"))
+                 "refine.status" {:pending (truthy? (s :pending-refine)) :in-flight (refine-flight/in-flight s)}
                  "web.crawl" (web-identity/serve (opts :agent-dir) scope payload)
                  "better.run" (better/run s (turn/session-target s) payload)
                  "better.checks" (better/checks-status s)

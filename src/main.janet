@@ -129,6 +129,10 @@
           (put s :on-event (fn [e] (when stream ((stream :event) e)) (emit e))))
         (var code 0)
         (var last-text nil)
+        # Sub-agents still running when a turn ends hold the session's
+        # continuation, and their settling runs it as a follow-up task
+        # (engine/turn's take-owed-continuation): the run waits for those too.
+        (def tasks (bus/subscribe (rt :bus) (string "agent/" id "/tasks")))
         (eachp [i text] prompts
           (when (zero? code)
             (when json-mode
@@ -136,7 +140,20 @@
               (set stream (agent-events/make-stream |(s :messages) (models/find-model (s :model-id))
                                                     |(print (json/encode $))))
               ((stream :begin)))
-            (def done (runtime/wait-task rt ((runtime/prompt rt id text nil :images (when (zero? i) images)) :id) 3600))
+            (var done (runtime/wait-task rt ((runtime/prompt rt id text nil :images (when (zero? i) images)) :id) 3600))
+            (def s (entry :session))
+            (def follow-ups @{})
+            (while (and (= (done :status) "done")
+                        (do
+                          (while (pos? (ev/count (tasks :chan)))
+                            (def t ((ev/take (tasks :chan)) :data))
+                            (when (= (t :kind) "follow-up")
+                              (if (index-of (t :status) ["queued" "running"])
+                                (put follow-ups (t :id) true)
+                                (do (put follow-ups (t :id) nil) (set done t)))))
+                          (or (get-in s [:goal :owed-for-rlm-work]) (get-in s [:autonomous :awaits-rlm-work])
+                              (s :owed-submitting) (not (empty? follow-ups)))))
+              (ev/sleep 0.02))
             (when stream ((stream :finish)) (flush))
             (if (= (done :status) "done")
               (set last-text (get-in done [:result :text]))

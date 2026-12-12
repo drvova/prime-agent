@@ -5,7 +5,7 @@
 (import ./commands :as commands)
 
 (commands/define "traces"
-                 {:usage "/traces [status|on|off|preview|upload|upload-all|cancel|login <key>]"
+                 {:usage "/traces [status|on|off|preview|upload|upload-all|cancel|login [key]]"
                   :doc "share this session's trace with Prime Agent Traces"
                   :to (fn [_ rest] {:method "session.traces" :params {:command rest}})
                   :render |($ :text)})

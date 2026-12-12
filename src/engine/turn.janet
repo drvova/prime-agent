@@ -28,8 +28,9 @@
 (import ./stalled-reply :as stalled-reply)
 (import ./cache-warming :as cache-warming)
 (import ../autonomous :as autonomous)
+(import ./family :as family)
 (import ./auto_refine :as auto-refine)
-(import ../refinement :as refinement)
+(import ./refine_flight :as refine-flight)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
@@ -266,6 +267,9 @@
   (def adopted (if instructions (do (drop-background s) nil) (adopt-background s)))
   (def cut (if adopted (adopted :cut) (compaction/cut-point msgs (s :compact-keep-tokens))))
   (when (pos? cut)
+    # A refinement's commit waits until the conversation is replaced.
+    (refine-flight/busy s)
+    (defer (refine-flight/idle s)
     ((s :on-event) {:type :compaction :phase :start})
     # The provider's own compaction, where the model's provider serves one
     # (`compaction.native`, on by default), runs beside the readable
@@ -307,7 +311,7 @@
     (deliver-digest s nil)
     (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
     ((s :on-event) {:type :compaction :phase :end :replaced cut})
-    {:replaced cut :kept (- (length msgs) cut) :summary text}))
+    {:replaced cut :kept (- (length msgs) cut) :summary text})))
 
 (defn- compaction-due? [s]
   (def [tokens window max-output] (context-measure s))
@@ -327,6 +331,10 @@
     (def r (worker/kernel-eval k (call :code) :timeout (s :cell-timeout) :announce true))
     # A dead kernel ends the turn: there is nothing left to run cells on.
     (when-let [why (k :crashed)] (errorf "kernel crashed: %s" why))
+    # What the cell asked to run once it ended (a reload's skill sources).
+    (when-let [after (s :after-cell)]
+      (put s :after-cell nil)
+      (after))
     ((s :on-event) {:type :result :id (call :id) :result r})
     (def text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap)))
     (def guarded (loop-guard/after-cell (s :messages) call text))
@@ -388,6 +396,8 @@
                    (s :todo-reminder)))
   (when reminder (todos/run-started reminder (s :todos)))
   (defn push-context [text kind] (array/push (s :messages) {:role :user :text text :custom kind}))
+  # A refinement's commit waits until this turn ends.
+  (refine-flight/busy s)
   (try
     (while (and (not stop) (< steps (s :max-steps)))
       (++ steps)
@@ -443,15 +453,20 @@
                                                         :budget-spent (or (cost/spent-out? (s :meter))
                                                                           (= (get-in s [:goal :status]) "budget_limited"))))]
             (push-context text "todo_reminder")
-            (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
-              (do
-                # An answer without output continues only after its backoff window.
-                (when-let [until (get-in s [:goal :backoff-until])]
-                  (put (s :retry-abort) :aborted false)
-                  (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
-                    (error "goal continuation aborted during its backoff window")))
-                (push-context text "goal_context"))
-              (do (set final (msg :text)) (set stop :answered)))))
+            (if (and (= (get-in s [:goal :status]) "active") (family/unsettled? (s :family)))
+              # Sub-agents still running hold the goal's continuation: the
+              # turn ends, and their settling delivers it
+              # (take-owed-continuation; goal_driver's owed continuation).
+              (do (put (s :goal) :owed-for-rlm-work true) (set final (msg :text)) (set stop :answered))
+              (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
+                (do
+                  # An answer without output continues only after its backoff window.
+                  (when-let [until (get-in s [:goal :backoff-until])]
+                    (put (s :retry-abort) :aborted false)
+                    (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
+                      (error "goal continuation aborted during its backoff window")))
+                  (push-context text "goal_context"))
+                (do (set final (msg :text)) (set stop :answered))))))
         (do
           (when-let [m (run-cells s msg reminder)]
             (set final (m :text))
@@ -465,76 +480,64 @@
             (push-context (if done (string "(Compacted: " (done :replaced) " earlier messages summarized.)")
                             "(Nothing to compact yet.)")
                           "compaction_notice"))))
-      # A settled reply: the autonomous driver decides what follows it.
-      (when-let [run (and stop (s :autonomous))]
-        (def follow (autonomous/after-turn run :stop (s :gate-runner)))
-        (case (follow :follow)
-          :continue (do (set stop nil) (set final nil)
-                      (array/push (s :messages) {:role :user :text (follow :text)}))
-          :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
-                  ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
-          :inactive nil)))))
+      # A settled reply: the autonomous driver decides what follows it,
+      # unless sub-agents still running hold it (a goal's owed continuation
+      # owns the wake-up; `autonomous/hold-for-rlm-work` decides nothing
+      # until they settle).
+      (when-let [run (and stop (not (get-in s [:goal :owed-for-rlm-work])) (s :autonomous))]
+        (unless (and (family/unsettled? (s :family)) (autonomous/hold-for-rlm-work run))
+          (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+          (case (follow :follow)
+            # The threshold arm's held continuation (turn/continuation.rs
+            # ThresholdDue) is this loop's own: a conversation past its
+            # threshold compacts at the top of the step that sends the
+            # continuation, and the cut keeps the newest user row, so the
+            # continuation follows the summary.
+            :continue (do (set stop nil) (set final nil)
+                        (array/push (s :messages) {:role :user :text (follow :text)}))
+            :stop (do (set autonomous-stop {:reason (follow :reason) :status (follow :status)})
+                    ((s :on-event) {:type :autonomous-stop :reason (follow :reason) :status (follow :status)}))
+            :inactive nil))))))
     ([err fib]
       # An aborted turn drops the compaction and the refinement it scheduled.
       (put s :pending-compaction nil)
       (put s :pending-refine nil)
+      (refine-flight/idle s)
       (goals/fail (s :goal) (string err))
       (propagate err fib)))
-  # A refinement a cell scheduled runs once the turn has ended; its notice
-  # (or its failure) is the conversation's next row.
-  # A pass runs on the auxiliary model (engine/auxiliary-model); its notice
-  # (or its failure) is the conversation's next row.
-  (var refiner nil)
-  (defn refiner-target []
-    (or refiner (set refiner ((auxiliary/resolve s "refinement" target) :target))))
-  (defn ask [system user max-tokens]
-    # A helper call: the turn the user waits on is admitted first.
-    (def t (providers/stream-turn (refiner-target) {:system system :max-tokens max-tokens :script (s :script)
-                                                    :priority :helper :messages [{:role :user :text user}]}))
-    (cost/record (s :meter) (models/cost ((refiner-target) :model) (get t :usage {})))
-    {:text (get-in t [:message :text] "") :stop (t :stop)})
-  (defn report-pass [ok r]
-    (push-context (if ok
-                    (string "[refinement: " (r :id) "]\n\n" (refinement/notice-body r))
-                    (string "[refinement failed]\n\n" r))
-                  "refinement_notice")
-    ((s :on-event) (if ok {:type :refinement :result r} {:type :refinement :error (string r)})))
-  (when-let [req (s :pending-refine)]
-    (put s :pending-refine nil)
-    (def [ok r] (protect (refinement/run (s :harness-store) (s :messages) ((refiner-target) :model) ask
-                                         :instructions (req :instructions) :rollback (req :rollback)
-                                         :note (s :harness-note))))
-    (report-pass ok r))
-  # The automatic review (engine/auto_refine), when its gates arm one.
-  (def now (math/floor (* 1000 (os/clock :realtime))))
-  (when-let [g (and (s :harness-store) (s :auto-refine))
-             trigger (auto-refine/due (s :auto-refine-state) g now)]
-    # The round forks the session's own request when its model serves the
-    # round and the history leaves room for the refiner's prompt and reply
-    # (a reply that ended on a tool call is left out: it has no result).
-    (def history (let [view (request-view s)
-                       tail (last view)]
-                   (if (and tail (= (tail :role) :assistant) (not (empty? (or (tail :calls) []))))
-                     (slice view 0 -2)
-                     view)))
-    (def shared (and (g :shared-prefix)
-                     (deep= (map |(get-in (refiner-target) [:model $]) [:provider :id :api])
-                        (map |(get-in target [:model $]) [:provider :id :api]))
-                     (<= (+ (compaction/estimate-tokens history (s :system)) auto-refine/instructions-reserve-tokens
-                            refinement/max-output-tokens)
-                         (get-in target [:model :context] 0))))
-    (defn ask-shared [system user max-tokens]
-      (def t (providers/stream-turn target {:system (s :system) :system-prefix-len (s :system-prefix-len)
-                                            :thinking (s :thinking-level) :max-tokens max-tokens :script (s :script)
-                                            :messages [;history {:role :user :text (auto-refine/shared-prefix-instructions system user)}]}))
-      (cost/record (s :meter) (models/cost (target :model) (get t :usage {})))
-      {:text (get-in t [:message :text] "") :stop (t :stop)})
-    (def [ok r] (protect (auto-refine/run (s :auto-refine-state) (s :harness-store) (s :messages)
-                                          ((refiner-target) :model) (if shared ask-shared ask) trigger now
-                                          :note (s :harness-note) :forked shared)))
-    (when (or r (not ok)) (report-pass ok r)))
+  (refine-flight/idle s)
+  # A pass a cell scheduled and the automatic review its gates arm start on
+  # tasks of their own and commit at the next idle boundary
+  # (engine/refine_flight): the turn returns now.
+  (refine-flight/start s target (request-view s))
   # The settled turn is the boundary where a background summary may start,
   # and where armed acceptance checks run.
   (start-background s)
   (better/after-turn s)
   {:text (or final "") :steps steps :stop (or stop :step-limit) :autonomous autonomous-stop})
+
+(defn take-owed-continuation
+  ```The continuation the settled sub-agents of `s` were holding, once: the
+  goal's (minted now, as its continuation would have been), else the
+  autonomous run's (decided now from the last settled reply, its gates
+  included; dropped while a goal is active, whose own continuation owns the
+  wake-up). Returns its text, the next turn's prompt, or nil. Nothing is
+  taken while a sub-agent still runs.```
+  [s]
+  (def g (s :goal))
+  (def run (s :autonomous))
+  (cond
+    (family/unsettled? (s :family)) nil
+    (g :owed-for-rlm-work)
+    (do (put g :owed-for-rlm-work nil)
+      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
+        (goals/continuation g msg (s :goal-backoff-base))))
+    (= true (get run :awaits-rlm-work))
+    # Taken while its gates run (they may yield): a second settle takes
+    # nothing, and a headless run (main) still sees it owed until the
+    # follow-up is queued.
+    (do (put run :awaits-rlm-work :taking)
+      (defer (put run :awaits-rlm-work nil)
+        (unless (= (g :status) "active")
+          (def follow (autonomous/after-turn run :stop (s :gate-runner)))
+          (when (= (follow :follow) :continue) (follow :text)))))))

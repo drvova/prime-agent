@@ -32,6 +32,9 @@
 (import ../session :as session)
 (import ../catalog :as catalog)
 (import ../engine/family :as family)
+(import ../agent :as agent)
+(import ../types :as types)
+(import ./lanes :as lanes)
 (import ./bus :as bus)
 (import ../std/json :as json)
 
@@ -152,7 +155,22 @@
                               (merge r {:status (string (data :status)) :result (data :result)
                                         :error (data :error) :updated (os/clock :realtime)}))
                  (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
-                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"}))))
+                   (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "completed"})))
+                 # The continuation the parent's running children held runs
+                 # as its next turn once the last of them settled (the
+                 # gates it may run never hold the child's settle).
+                 # A headless run waits while :owed-submitting is set: the
+                 # continuation is taken, and its task queued, under it.
+                 (when-let [e (get-in rt [:sessions (data :parent)])]
+                   (put (e :session) :owed-submitting true)
+                   (ev/go (fn []
+                            (def [ok err] (protect (when-let [text (agent/take-owed-continuation (e :session))]
+                                                     (lanes/submit (e :lane) "follow-up" text))))
+                            (put (e :session) :owed-submitting nil)
+                            (unless ok
+                              (types/scope-log (get-in e [:session :scope]) :warn
+                                               "owed continuation failed" {:error (string err)})))
+                          nil (ev/chan 1))))
       # A deleted child's row goes (its parent opened again does not seed
       # it); its display file reads "deleted" and is never written over.
       # Its spend, with its own deleted descendants', is kept under its

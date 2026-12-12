@@ -244,5 +244,29 @@
     (def tail (string/slice (s :system) (s :system-prefix-len)))
     (is (and (string/has-prefix? "\n\n" tail) (string/find "Kernel reference:" tail)) tail)))
 
+(deftest a-reload-loads-new-and-changed-skills-for-the-next-cell
+  # resource_reload.rs and kernel/scheme/skills.rs: `(session-info "reload")`
+  # re-reads the skills; their source loads after the cell that asked.
+  (def dir (fresh))
+  (def root (mkdirs (string dir "/skills")))
+  (write-skill root "greet" "Greets people")
+  (spit (string root "/greet/skill.janet") "(defn greet [who] (string \"hello \" who))")
+  (def st (log/open (string dir "/agent.wal")))
+  (def facts @[])
+  (def first-cell @{:code `(session-info "reload")`})
+  (def s (session/open st "r1" {:dir dir :create true :cwd (fresh) :model "faux"
+                                :on-fact (fn [name props] (array/push facts [name props]))
+                                :script @[first-cell {:code `[(greet "you") (wave "you")]`} {:text "done"}]}))
+  (defer (session/close s)
+    (write-skill root "wave" "Waves")
+    (spit (string root "/wave/skill.janet") "(defn wave [who] (string \"wave at \" who))")
+    (spit (string root "/greet/skill.janet") "(defn greet [who] (string \"hi \" who))")
+    (session/turn st s "reload please")
+    (def results (filter |(= :tool ($ :role)) (s :messages)))
+    (is (string/find `:skills-added @["wave"]` ((first results) :text)) ((first results) :text))
+    (is= `("hi you" "wave at you")` ((last results) :text))
+    (is (string/find "<name>wave</name>" (s :system)))
+    (is= @[["repl.reload" {:added 1}]] (filter |(= "repl.reload" (first $)) facts))))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

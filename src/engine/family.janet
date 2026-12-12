@@ -117,6 +117,11 @@
       id)
     (run-child ops child s (p :task))))
 
+(defn unsettled?
+  "Whether any child of family `fam` is still running (descendant work a continuation waits for)."
+  [fam]
+  (truthy? (find |(= ($ :status) :running) (values (get fam :children {})))))
+
 (defn close-children
   "Cancel a family's running children (their sessions close as their fibers end)."
   [fam]
