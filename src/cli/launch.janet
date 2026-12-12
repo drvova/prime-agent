@@ -9,6 +9,7 @@
 (import ../profiles :as profiles)
 (import ./args :as args)
 (import ../attach :as attach)
+(import ../std/natives :as natives)
 
 (defn app-mode
   ```The execution mode: --mode's daemon, rpc, acp or json; else print with
@@ -213,8 +214,9 @@
 
 (defn read-piped-stdin
   ```Piped standard input, trimmed (nil when there is none): a file's whole
-  text; a pipe's until it closes or stays silent for the idle window (then
-  a notice on stderr). A terminal is never read.```
+  text; a pipe's or a socket's until it closes or stays silent for the idle
+  window (then a notice on stderr), read from descriptor 0 itself (a socket
+  cannot be reopened by path) by the fs shim. A terminal is never read.```
   [env]
   (def idle (stdin-idle-ms env))
   (def text
@@ -223,16 +225,9 @@
       (cond
         (= kind :file) (string (file/read stdin :all))
         (index-of kind [:fifo :socket])
-        (let [s (os/open "/dev/stdin" :r)
-                    buf @""]
-                (defer (:close s)
-                  (var open true)
-                  (while open
-                    (def [ok r] (protect (ev/read s 65536 buf (/ idle 1000))))
-                    (cond
-                      (not ok) (do (eprint "stdin did not close within " idle
-                                           "ms; continuing without waiting for more piped input")
-                                 (set open false))
-                      (nil? r) (set open false))))
-                (string buf)))))
+        (let [read-stdin (get-in (native (string (natives/native-dir) "/fs.so")) ['read-stdin :value])
+              [buf closed] (read-stdin idle)]
+          (unless closed
+            (eprint "stdin did not close within " idle "ms; continuing without waiting for more piped input"))
+          (string buf)))))
   (when text (let [t (string/trim text)] (unless (empty? t) t))))

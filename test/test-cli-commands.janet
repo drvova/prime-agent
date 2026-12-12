@@ -543,6 +543,18 @@
   (def rows (map json/decode (filter |(not (empty? $)) (string/split "\n" (slurp (string out "/sessions/" (first (os/dir (string out "/sessions")))))))))
   (def users (map |(let [c (get-in $ [:message :content])] (if (string? c) c (get-in c [0 :text]))) (filter |(= "user" (get-in $ [:message :role])) rows)))
   (is= @[(string "piped text\n\n<file name=\"" tmp "/attached.txt\">\nattached text\n</file>\n\n\nfirst") "second"] users)
+  # A socket as stdin (a harness's; /dev/stdin cannot reopen it) is read as
+  # a pipe is.
+  (def server (net/listen "127.0.0.1" "0"))
+  (def client (net/connect "127.0.0.1" ((net/localname server) 1)))
+  (def conn (net/accept server))
+  (ev/write client "socket text")
+  (net/shutdown client :w)
+  (def p (os/spawn [(or (dyn *executable*) "janet") bin "--no-session" "--model" "faux" "--script" script "-p"] :pe
+                   (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp} {:out :pipe :err :pipe :in conn})))
+  (is= {:code 0 :out "one\n" :err ""}
+       {:out (string (ev/read (p :out) :all)) :err (string (ev/read (p :err) :all)) :code (os/proc-wait p)})
+  (each s [conn client server] (:close s))
   # A run with --no-session leaves no session behind, and no checkpoint of
   # its workspace (the test's working directory).
   (def fresh (string tmp "/print-fresh"))
