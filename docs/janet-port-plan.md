@@ -2174,6 +2174,12 @@ Done (branch `port/r11-ui-release`): the screens and keys listed above.
 Remains: the changes panel's per-cell diffs and test evidence; selection
 inside screens (the transcript search reports `history: complete`, as the
 attach loads every row).
+Still open after `port/r12-ui-release`: both of the above. The per-cell
+diffs and the evidence are pa-tui's ledger over each `eval` result's
+`details.diffs` and `details.bashCommands` (pa-core `kernel_cell.rs`); the
+Janet engine's cell results carry neither yet (W4's to add), so the panel
+keeps reading the turn's files from the workspace checkpoints, and `tui
+session changes` reports `untested` 0.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
@@ -2445,6 +2451,25 @@ attach loads every row).
     one tool, `eval`), `first_reasoning_ms`, the loop-guard, stub, idle and
     native compaction, continuation and cache-prefix-break counts, `agent
     session ended`'s auth strategy counts, and W1's table-fill observation.
+  - Done (branch `port/r12-ui-release`): `agent run completed` carries the
+    `eval` tool's aggregates as pa-telemetry names its category
+    (`tool_scheme_call_count`, `_error_count`, `_duration_ms`,
+    `_max_duration_ms`, added to the Janet catalog), `first_reasoning_ms`,
+    `loop_guard_trip_count`/`_retry_count`/`tool_repeat_nudge_count`, the
+    three continuation counts, `native_compaction_count`,
+    `compaction_context_percent_min/max`, `cache_read_break_count` (a
+    read more than 1024 tokens below the previous prompt of the same model,
+    session-lived baseline) and `cache_prefix_break_count`/`_bytes`
+    (`src/engine/cache-prefix.janet`, pa-core `cache_prefix.rs`). The
+    launch benchmark's over-budget reading is taken again once and the
+    better kept, the machine's load recorded as the reason
+    (`perf/launch.janet` `checked`; a real regression stays over, both
+    tested); the budgets are unchanged. Still open: the stub and idle
+    compaction counts (the Janet engine has neither kind) and the
+    fast-model compaction count; `agent session ended`'s auth strategy
+    counts; the cold launch's cost, which is compiling about 300 modules
+    from source in each process (about 0.75 s of CPU; cold-ready's median
+    2.65 s against its 3 s budget): a precompiled image would remove it.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust
@@ -2570,6 +2595,32 @@ Remains:
   `PRIME_AGENT_ROLLBACK_CHECK` pre-flights. Still open: the TS daemon
   handoff in `update`, and install.sh's own npm/TS takeover (the channel
   keeps serving `install-rust.sh`, which has it).
+- Done (branch `port/r12-ui-release`): install.sh's TypeScript takeover:
+  the earlier daemons (the TS one on `prime-agent-<uid>/daemon.sock` and
+  `PRIME_AGENT_DAEMON_SOCKET`, the Rust one on
+  `prime-agent-rust-<uid>/daemon.sock`) are stopped by their own shutdown
+  requests through the new build (`--internal-stop-legacy-daemon`,
+  `src/cli/legacy_daemon.janet`: the hello classified, graceful then
+  forced, the drain confirm scaled to the session count; an unrecognized
+  daemon is left running and named; `PRIME_AGENT_DEFER_DAEMON_STOP` and
+  `PRIME_AGENT_STOP_LIVE_DAEMON` as install-rust.sh's), and the npm
+  package `prime-agent` is uninstalled unless it is the Rust bridge or
+  `PRIME_AGENT_PRESERVE_NPM_BRIDGE` is set, the launcher kept and the
+  restore command printed. The TS daemon handoff:
+  `update --internal-update-restart-coordinator` (`src/cli/legacy_restart.janet`)
+  writes the v1 status under `<agent dir>/update-restarts/` (each phase and a
+  1 s heartbeat), asks the old daemon to prepare, stops it with its own
+  shutdown, waits for its supervisor to exit, starts this build's daemon
+  kept and restores each manifest row there (`session.restore_legacy`,
+  `src/runtime/legacy_restore.janet`: the transcript imported or its new
+  tail appended, the origin's update-complete notice, the next-turn
+  messages, the actions validated as a whole and queued, the
+  continuation of a cut-off turn ahead of them). Both against a fake TS
+  daemon on a unix socket (`test/fake_ts_daemon.janet`; Janet 1.37's
+  `net/listen :unix` fails, so csrc/fs.c has `unix-listen`). Still open: a
+  prepare whose reply was lost (Rust recovers the manifest the old daemon
+  wrote to disk), and the restore of a row's `runtimeMetadata` and
+  `config` (the session reopens with what its transcript holds).
 
 Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
 were read on a thread was sent after a prompt typed behind it (the session
