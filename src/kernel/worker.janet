@@ -208,6 +208,10 @@
         (let [out-lines (string/split "\n" (string/trimr (string (c :output)) "\n"))]
           (reply (m :rid) {:status :ok :tail (string/join (array/slice out-lines (max 0 (- (length out-lines) (m :lines)))) "\n")}))
         (reply (m :rid) {:status :error :error (string "no job " (m :id))}))
+      # The reference's overview for the system prompt: not a lookup of the
+      # model's, so no api-help fact.
+      :reference
+      (reply (m :rid) {:status :ok :text (api-help-call all-tools [])})
       :set-trust
       (do (put K :trust (m :trust))
         (reply (m :rid) {:status :ok}))
@@ -406,6 +410,11 @@
   untrusted task's turn, nil to return to the session's own policy.```
   [k trust]
   (request k {:op :set-trust :trust trust}))
+
+(defn kernel-reference
+  "The kernel's `(api-help)` overview, as the system prompt carries it, without counting a lookup."
+  [k]
+  ((request k {:op :reference}) :text))
 
 (defn kernel-jobs
   "Every cell and job of a kernel, oldest first: [{:id :status :steps :code ...}]."
