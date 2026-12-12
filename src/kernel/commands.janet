@@ -84,12 +84,16 @@
       (let [epoch (c :epoch)
             # The built-in shell unless the settings chose a shell program.
             system (get ctx :shell)
-            r (merge (if (= :system (get system :kind))
-                       (shell/run scope command :timeout timeout :stdin stdin
-                                  :journal (ctx :orphan-journal) :program (system :path))
-                       (shell/run-builtin scope command :timeout timeout :stdin stdin
-                                          :journal (ctx :orphan-journal)))
-                     {:cached false})]
+            ran (if (= :system (get system :kind))
+                  (shell/run scope command :timeout timeout :stdin stdin
+                             :journal (ctx :orphan-journal) :program (system :path))
+                  (shell/run-builtin scope command :timeout timeout :stdin stdin
+                                     :journal (ctx :orphan-journal)))
+            r (merge ran {:cached false})]
+        # A command on the built-in shell reports where what it named ran.
+        (when-let [counts (ran :counts)]
+          (put r :counts nil)
+          (fact ctx "shell.fact" counts))
         # Kept only when its inputs held while it ran.
         (when (and stamps (not (r :timed-out)) (deep= stamps (cache/fingerprint (scope :cwd) plan)))
           (cache/remember c command stamps epoch (table/to-struct r)))

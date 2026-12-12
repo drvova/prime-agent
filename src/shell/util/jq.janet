@@ -13,7 +13,7 @@
 # and `include` find modules in the directories -L names (~/.jq when none
 # does), and a ~/.jq file is included in every filter. `debug`, `stderr`
 # and errors go to the command's standard error; `halt` ends the command.
-# JSON nested deeper than 10,000 levels is refused wherever it is read, and
+# JSON nested deeper than 256 levels (jq 1.7's MAX_PARSING_DEPTH) is refused wherever it is read, and
 # a filter longer than 16 KiB or nesting brackets deeper than 256 goes to
 # the program. A long filter yields now and then, so a stop ends it.
 

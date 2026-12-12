@@ -203,7 +203,8 @@ jq -a . f.json; echo "option rc=$?"```)
   (ev/with-deadline 60 (while (not (os/stat (string (scope :cwd) "/started"))) (ev/sleep 0.01)))
   (ev/cancel cell "cell stopped")
   (is= [{:exit -1 :stdout "" :stderr "" :timed-out true :truncated 0} [:error "cell stopped"]]
-       [timed (ev/with-deadline 60 (ev/take ended))]))
+       # Its counts depend on how far the loop got.
+       [(table/to-struct (put (merge timed) :counts nil)) (ev/with-deadline 60 (ev/take ended))]))
 
 (deftest kill-0-only-asks-and-an-ended-job-keeps-its-status
   # `kill -0` probes a job without ending it (and is how the script waits

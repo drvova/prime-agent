@@ -6,9 +6,12 @@
 # (`[a]`, `[a=v]`, `[a~=v]`, `[a^=v]`, `[a$=v]`, `[a*=v]`, quoted or not)
 # and `:first-child` / `:last-child`. A match gives the element's text
 # (whitespace collapsed), or a `meta`'s `content`, a `link`'s `href`, a
-# `script`'s or an `img`'s `src`. XPath is not read.
+# `script`'s or an `img`'s `src`. A selector that is not CSS is read as
+# XPath, which gives the string value of what it selects first
+# (./web_xpath).
 
 (import ./web_read :as wr)
+(import ./web_xpath :as xpath)
 
 (def max-names "The most names one extraction takes." 100)
 (def max-values "The most values kept for one name." 1000)
@@ -18,6 +21,9 @@
   (peg/compile
     ~{:ws (any (set " \t\r\n"))
       :ident (some (+ (range "az" "AZ" "09") (set "-_") (range "\x80\xff")))
+      # A type selector's name starts as a CSS identifier does: no digit,
+      # nor a hyphen and a digit (`1 div 0` is XPath, not CSS).
+      :tag (* (! (+ (range "09") (* "-" (range "09")))) :ident)
       :quoted (+ (* "\"" (<- (any (if-not "\"" 1))) "\"") (* "'" (<- (any (if-not "'" 1))) "'"))
       :attr (* "[" :ws (<- :ident) :ws
                (+ (* (<- (+ "~=" "^=" "$=" "*=" "|=" "=")) :ws (+ :quoted (<- :ident)) :ws "]")
@@ -28,7 +34,7 @@
                (/ ":first-child" ,(fn [] [:first]))
                (/ ":last-child" ,(fn [] [:last])))
       # Never empty, so the space before a comma or at the end is no combinator.
-      :compound (/ (+ (* (+ (/ (<- :ident) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any]))) (any :part))
+      :compound (/ (+ (* (+ (/ (<- :tag) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any]))) (any :part))
                       (* (constant [:any]) (some :part)))
                    ,(fn [& parts] parts))
       :combinator (+ (* :ws ">" :ws (constant :child)) (* (some (set " \t\r\n")) (constant :descendant)))
@@ -109,19 +115,29 @@
 
 (defn extract
   ```The values `spec` ({name selector-or-list-of-them}) finds in `html`:
-  {name [values]}. Raises naming a selector that is not CSS (an XPath one
-  included) and a spec past `max-names`.```
+  {name [values]}: its CSS selectors' matches in turn, then its XPath
+  expressions' values, each trimmed and an empty one dropped (pa-core's
+  web_crawl/extract.rs over spider_utils). Raises naming a selector that is
+  neither CSS nor XPath, and a spec past `max-names`.```
   [html spec]
   (when (> (length spec) max-names) (errorf "extract takes at most %d names" max-names))
   (def parsed
     (tabseq [[name sel] :pairs spec]
       name (seq [s :in (if (indexed? sel) sel [sel])]
              (unless (string? s) (errorf "extract %s: a selector is a string" name))
-             (when (or (string/has-prefix? "/" s) (string/has-prefix? "(" s)
-                       (peg/match '(* (some (range "az")) "(") s))
-               (errorf "extract %s: %j is an XPath expression, which this build does not read; use a CSS selector" name s))
-             (or (parse s) (errorf "extract %s: %j is not a CSS selector" name s)))))
+             # CSS first, then XPath, as spider_utils' build_selectors_base.
+             (if-let [css (parse s)]
+               [:css css]
+               (match (protect (xpath/parse s))
+                 [true tree] [:xpath tree]
+                 _ (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))))))
   (def root (wr/parse-html html))
   (table/to-struct
     (tabseq [[name sels] :pairs parsed]
-      name (tuple/slice (take max-values (select root (array/concat @[] ;sels)))))))
+      name (tuple/slice
+             (take max-values
+                   (seq [v :in [;(mapcat |(select root ($ 1)) (filter |(= :css ($ 0)) sels))
+                                ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
+                         :let [t (string/trim v)]
+                         :unless (empty? t)]
+                     (string/slice t 0 (min (length t) max-value-chars))))))))

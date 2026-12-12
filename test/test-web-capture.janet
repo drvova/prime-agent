@@ -22,6 +22,7 @@
 (import ../src/std/png :as png)
 (import ../src/web_capture :as capture)
 (import ../src/web_select :as select)
+(import ../src/web_crawl :as crawler)
 
 # What the fake browser's screenshot is: a white 160x90 PNG.
 (def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
@@ -285,13 +286,40 @@
   (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
   (array/clear facts))
 
+# pa-core's XPath extraction: an expression gives the string value of what
+# it selects first (an attribute, a text node, a function's value), nothing
+# when it selects nothing; one that does not parse is refused naming it. A
+# name's CSS matches come before its XPath values, and every value is
+# trimmed with an empty one dropped (a regression: an empty string value
+# was kept, and a list's values came in its order). A selector is read as
+# CSS first and as XPath when it is not CSS, so `1 div 0` is XPath (a
+# regression: it read as CSS and found nothing), and XPath 1.0's `*`,
+# `div`, `mod`, substring, translate, boolean, floor, ceiling and round
+# are read (a regression: they were refused).
+(deftest an-xpath-selector-gives-the-string-of-what-it-selects-first
+  (def html (string "<html><head><title>T</title><meta name=d content=desc></head><body><h1>Head <b>x</b></h1>"
+                    "<ul><li>a</li><li class=k>b</li><li>c</li></ul><a href=\"/one\">1</a><a href=\"/two\">2</a><p> </p><i> pad </i></body></html>"))
+  (is= [{"href" ["/one"] "h1" ["Head x"] "n" ["3"] "second" ["b"] "k" ["b"] "last" ["/two"] "none" []
+         "sum" ["4"] "desc" ["desc"] "par" ["Head"] "both" ["Head x" "T"] "blank" [] "pad" ["pad"]}
+        {"inf" ["Infinity"] "mod" ["-1"] "times" ["6"] "sub" ["ell"] "tr" ["ABc"] "bool" ["false"]
+         "rounds" ["2" "-3" "-2"] "half" ["1.5"]}
+        [false "extract bad: \"//a[@\" is neither a CSS selector nor an XPath expression"]]
+       [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
+                              "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
+                              "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
+                              "both" ["//title" "h1"] "blank" ["string(//p)" "p"] "pad" "//i"})
+        (select/extract html {"inf" "1 div 0" "mod" "-1 mod 3" "times" "count(//li) * 2" "sub" "substring('hello', 2, 3)"
+                              "tr" "translate('abc', 'ab', 'AB')" "bool" "boolean(//table)"
+                              "rounds" ["floor(2.5)" "ceiling(-3.5)" "round(-2.5)"] "half" "3 div 2"})
+        (protect (select/extract html {"bad" "//a[@"}))]))
+
 # A space before a comma or at a selector's end is no descendant
 # combinator (a regression: "h1 , p" read as "h1 *, p" and gave h1's
 # children), and a combinator with nothing after it is no selector.
 (deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
   (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
   (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
-        [false "extract k: \"div >\" is not a CSS selector"]]
+        [false "extract k: \"div >\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
         (protect (select/extract html {"k" "div >"}))]))
 
@@ -330,6 +358,62 @@
   (is= [@[(string base "/")] [{:url (string base "/missing") :status 404}]
         [(string base "/img.png: not HTML or text (image/png)")]]
        [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
+  (array/clear facts))
+
+# A smart crawl starts one browser, at the first page that needs
+# JavaScript, and loads every later such page in it (a regression: each
+# page that needed it started a browser of its own).
+(deftest a-smart-crawl-starts-one-browser-for-the-pages-that-need-javascript
+  (def app "<html><body><div id=app></div><script src=/app.js></script>")
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>Home</title><p>A static home page with enough words to read as one.</p><a href=/a>a</a> <a href=/b>b</a>"}
+                         "/a" {:status 200 :headers {"Content-Type" "text/html"} :body app}
+                         "/b" {:status 200 :headers {"Content-Type" "text/html"} :body app}
+                         {:status 404 :body "no"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def result (defer (:close s) ((dsl/bind-tool web/web-crawl with-browser) (string base "/") :mode :smart)))
+  (def log (browser-log))
+  (is= [@[(string base "/") (string base "/a") (string base "/b")] 1 @[(string base "/a") (string base "/b")] [] []]
+       [(map |($ :url) (result :pages)) (count |($ :argv) log)
+        (seq [e :in log :when (= (e :method) "Page.navigate")] (get-in e [:params :url])) (result :failed) (result :notes)])
+  (array/clear facts))
+
+# pa-core's browsing waits: a rendered page waits for its delay, its
+# selector and its network to go quiet before it is read, in one script the
+# page runs; a plain crawl refuses them.
+(deftest a-rendered-page-waits-for-its-delay-selector-and-idle-network-before-it-is-read
+  (def s (http/serve "127.0.0.1" 0 (fn [req] {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"})))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true :max-pages 1
+                                       :wait-delay 0.2 :wait-selector "#ready" :wait-idle 2)))
+  (def script (crawler/settle-script {:delay 0.2 :selector "#ready" :idle 2}))
+  (is= [1 1 [false "web-crawl: :wait-idle works with :render true or :mode :smart"]]
+       [(length (result :pages))
+        (count |(= script (get-in $ [:params :expression])) (browser-log))
+        (protect (crawl (string base "/") :wait-idle 1))])
+  (is (string/find "await sleep(200);" script))
+  (is (string/find `document.querySelector("#ready")` script))
+  (array/clear facts))
+
+# pa-core's `actions:`: the automation steps named for a page's path or URL
+# run on it, in order, before it is read; a step that fails is a note; a
+# plain crawl refuses them.
+(deftest a-rendered-crawl-runs-the-actions-named-for-a-page-before-it-is-read
+  (def s (http/serve "127.0.0.1" 0 (fn [req] {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"})))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true :max-pages 1
+                                       :actions {"/" [{:Evaluate "window.x = 1"} {"ScrollY" 120} "Teleport"]
+                                                 "/elsewhere" [{:Evaluate "window.never = 1"}]})))
+  (def asked (seq [e :in (browser-log) :let [x (get-in e [:params :expression])]
+                   :when (and x (string/has-prefix? "window." x))] x))
+  (is= [@["window.x = 1" "window.scrollBy(0, 120)"] [(string base "/: Teleport failed: unknown action")]
+        [false "web-crawl: :actions works with :render true or :mode :smart"]]
+       [asked (result :notes) (protect (crawl (string base "/") :actions {"/" ["WaitForNavigation"]}))])
   (array/clear facts))
 
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a

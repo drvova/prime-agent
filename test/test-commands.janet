@@ -36,6 +36,23 @@
   (w/close-kernel builtin)
   (w/close-kernel system))
 
+(deftest the-built-in-shell-runs-utilities-itself-and-counts-them
+  # pa-core's the_built_in_shell_runs_utilities_itself_and_counts_them: no
+  # program for what the shell runs itself, `PRIME_AGENT_SHELL` says which
+  # shell runs the script, and each command reports where what it named ran.
+  (def dir (string tmp "/counts"))
+  (os/mkdir dir)
+  (def k (open dir))
+  (array/clear facts)
+  (is= [``("a\nbuiltin\n" "ls: option --zero is not supported by Prime Agent's built-in ls, and no ls program is installed on this machine\n" 2)``
+        ``("from-a-program\n" 0)``
+        @[["shell.fact" {:in-process 2 :spawned 0 :handed-over 0 :unavailable 1}]
+         ["shell.fact" {:in-process 0 :spawned 1 :handed-over 0 :unavailable 0}]]]
+       [(value k `(let [r (bash "PATH=/nonexistent-bin; printf 'b\\na\\n' > f; sort f | head -n 1; echo $PRIME_AGENT_SHELL; ls --zero")] [(r :stdout) (r :stderr) (r :exit)])`)
+        (value k `(let [r (bash "/bin/sh -c 'echo from-a-program'")] [(r :stdout) (r :exit)])`)
+        (filter |(= "shell.fact" (first $)) facts)])
+  (w/close-kernel k))
+
 (deftest an-unchanged-read-only-command-is-answered-from-the-cache
   (def dir (string tmp "/cache"))
   (os/mkdir dir)

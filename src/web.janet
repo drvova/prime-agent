@@ -87,8 +87,9 @@
   ```The `method` request of `url`, following redirects, with `headers`
   over the default ones on every hop and `site`'s (`{:host :headers}`)
   only on a hop to its host (a leading www. aside), so a redirect off the
-  site never carries them (pa-core's RequestIdentity).```
-  [scope method url &named headers body site]
+  site never carries them (pa-core's RequestIdentity). Through `proxy`
+  when one is named, else the scope's environment's.```
+  [scope method url &named headers body site proxy]
   (var url url)
   (var res nil)
   (var hops 0)
@@ -99,7 +100,7 @@
     (def r (http/request method url {:headers (merge {"User-Agent" "prime-agent" "Accept" "*/*"} (or headers {})
                                                      (if on-site (site :headers) {}))
                                      :body body :timeout 30
-                                     :proxy (http/proxy-for (scope :env) u)}))
+                                     :proxy (or proxy (http/proxy-for (scope :env) u))}))
     (if (and (index-of (r :status) [301 302 303 307 308]) (get-in r [:headers "location"]) (< hops 5))
       (do (++ hops) (set url (resolve-url url (get-in r [:headers "location"]))))
       (set res (merge r {:url url}))))
@@ -365,10 +366,13 @@
   :mode :render) loads every page in a local headless Chrome or Chromium,
   so script-built pages read as a browser shows them; :mode :smart reads
   each page over HTTP and loads in the browser only one whose HTML needs
-  JavaScript. :format "text" or "html" shapes each page instead of
-  markdown; :extract {name css-selector-or-list} gives each page :extract,
-  every name's values; :warc path appends every response to a WARC file
-  (relative: under the session's working directory) and :warc in the
+  JavaScript. :format "commonmark" (no heading anchors), "text", "html" or
+  "xml" (the page made well-formed XML) shapes each page instead of
+  markdown; :extract {name selector-or-list} gives each page :extract,
+  every name's values (a CSS selector's matches, an XPath expression's
+  string value of what it selects first: `//a/@href`, `count(//li)`);
+  :warc path appends every response to a WARC file (relative: under the
+  session's working directory) and :warc in the
   result is {:path :records}. :automate goal (with :render only) hands each
   page to the model the user's `web.crawl.ai` names for up to 3 rounds
   before it is read; each page then carries :automation {:llm-calls
@@ -376,11 +380,30 @@
   {:llm-calls :total-tokens}: off unless the user turned it on, and billed
   to their account. :cookies as for `web-read` (rendered pages). The
   requests carry the user's `web.crawl` identity (user agent; headers,
-  cookies and Basic credentials to the site's hosts only).```
+  cookies and Basic credentials to the site's hosts only) and go through
+  the user's `web.crawl.proxies` in turn. Reach: :include and :exclude are
+  URL regexes (one or a list) a followed link must match / must not match;
+  :budget {path-prefix pages} caps the pages under a path ("*" every
+  path); :external-domains names other hosts crawled as part of the site;
+  :sitemap true also reads the site's /sitemap.xml. A page past the
+  result's 400,000-char budget carries :handle (read it with
+  `output-read`) and an empty :markdown. With :render true or :mode :smart
+  only: :wait-delay (seconds, at most 60) waits a fixed time after the
+  load, :wait-selector (CSS) for an element to appear, and :wait-idle
+  (seconds, at most 60) for the page's requests to stop; :actions
+  {url-or-path [step ...]} runs spider's automation steps on that page
+  before it is read, each a one-entry struct or a name ({:Click "css"},
+  {:Fill {:selector "css" :value "text"}}, {:Evaluate "js"}, {:Wait ms},
+  {:WaitFor "css"}, {:ScrollY px}, {:InfiniteScroll times},
+  "WaitForNavigation", ...); a step that fails is a note. :retry (0-3)
+  asks again for a page that timed out, failed or answered 5xx.```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
-   format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any]
+   format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
+   include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]
+   wait-idle [:maybe :number] wait-delay [:maybe :number] wait-selector [:maybe :string] actions :any
+   retry [:maybe :integer]]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -395,12 +418,34 @@
   (when (and format (not (index-of format crawler/formats)))
     (errorf "web-crawl: :format is one of %s" (string/join crawler/formats ", ")))
   (when (and extract (not (dictionary? extract)))
-    (error "web-crawl: :extract is {name css-selector} (or a list of selectors)"))
+    (error "web-crawl: :extract is {name selector} (CSS or XPath, or a list of them)"))
   (when automate
     (when (not= mode :render)
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
     (when (or (empty? (string/trim automate)) (> (length automate) automate/max-prompt-chars))
       (errorf "web-crawl: :automate is the goal, 1 to %d chars" automate/max-prompt-chars)))
+  (each [v name] [[wait-idle ":wait-idle"] [wait-delay ":wait-delay"] [wait-selector ":wait-selector"]]
+    (when v
+      (when (= mode :http) (errorf "web-crawl: %s works with :render true or :mode :smart" name))
+      (when (and (number? v) (not (<= 0 v crawler/max-wait)))
+        (errorf "web-crawl: %s must be 0 to %d seconds" name crawler/max-wait))))
+  (when actions
+    (when (= mode :http) (error "web-crawl: :actions works with :render true or :mode :smart"))
+    (unless (and (dictionary? actions)
+                 (all |(and (indexed? $) (all (fn [step] (or (string? step) (keyword? step)
+                                                            (and (dictionary? step) (= 1 (length step)))))
+                                              $))
+                      (values actions)))
+      (error "web-crawl: :actions is {url-or-path [step ...]}, each step a one-entry struct or an action's name")))
+  (when (and retry (not (<= 0 retry 3))) (error "web.crawl retry must be 0 to 3"))
+  (def includes (crawler/patterns ":include" include))
+  (def excludes (crawler/patterns ":exclude" exclude))
+  (def budgets (when budget (crawler/budget budget)))
+  (def others (cond (nil? external-domains) [] (string? external-domains) [external-domains]
+                    (and (indexed? external-domains) (all string? external-domains)) external-domains
+                    (error "web.crawl externalDomains must be a host or a list of them")))
+  (when-let [any (find |(string/find "*" $) others)]
+    (errorf "web.crawl externalDomains names hosts; %j is a pattern" any))
   (def scope (ctx :scope))
   (def started (os/clock :monotonic))
   (def fact (or (ctx :fact) (fn [_ _])))
@@ -426,6 +471,7 @@
   (defn note [o]
     (fact "web.crawl" (merge {:identity (id :changed) :mode mode :ms (math/round (* 1000 (- (os/clock :monotonic) started)))}
                              o)))
+  (var proxy-turn -1)
   (def [result outcome]
     (try
       (crawler/crawl scope url
@@ -433,8 +479,16 @@
                       :subdomains subdomains :max-chars (or max-chars crawler/default-chars)
                       :timeout (min (or timeout crawler/default-timeout) crawler/max-timeout)
                       :mode mode :format format :extract extract :warc warc-path :automate automate
+                      :include includes :exclude excludes :budget budgets :external-domains others
+                      :sitemap sitemap :waits {:idle wait-idle :delay wait-delay :selector wait-selector}
+                      :actions actions :retry retry
+                      :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
-                      :fetch (fn [u site] (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site))
+                      # The user's proxies, taken in turn.
+                      :fetch (fn [u site]
+                               (def ps (id :proxies))
+                               (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site
+                                      :proxy (unless (empty? ps) (ps (% (++ proxy-turn) (length ps))))))
                       :read (fn [html base]
                               (def md (wr/html->markdown html |(resolve-url base $)))
                               (def pg (html->page html))

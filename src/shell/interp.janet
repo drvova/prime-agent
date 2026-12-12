@@ -118,11 +118,20 @@
   [pid]
   (processes/signal-group pid "KILL"))
 
+(defn- count-run
+  ```Count one run of `kind` (:in-process, :spawned, :handed-over or
+  :unavailable) in the shell's counts, which the bash tool reports as its
+  `shell.fact` (pa-shell's `Counts`).```
+  [sh kind]
+  (def counts (get-in sh [:shared :counts]))
+  (put counts kind (+ 1 (counts kind))))
+
 (defn- run-program [sh path argv io extra-env]
   (def shared (sh :shared))
   (def env (merge (b/env-of sh extra-env) {:in :pipe :out :pipe :err :pipe}))
   (def proc (os/spawn [;(if setsid [setsid] []) "/bin/sh" "-c" trampoline "sh" (sh :cwd) path ;(slice argv 1)] :e env))
   (def pid (proc :pid))
+  (count-run sh :spawned)
   (def journal (shared :journal))
   (def log (shared :log))
   (when journal (orphans/record journal pid true log))
@@ -320,9 +329,10 @@
                        70))
               nil))))))
   (cond
-    (nil? handed) (sh :util-status)
-    (find-program sh name) (run-program sh (find-program sh name) argv io env)
-    (do (io/write (io 2) name ": " handed " is not supported by Prime Agent's built-in " name
+    (nil? handed) (do (count-run sh :in-process) (sh :util-status))
+    (find-program sh name) (do (count-run sh :handed-over) (run-program sh (find-program sh name) argv io env))
+    (do (count-run sh :unavailable)
+      (io/write (io 2) name ": " handed " is not supported by Prime Agent's built-in " name
                   ", and no " name " program is installed on this machine\n")
       2)))
 
@@ -732,7 +742,8 @@
     :locals @[] :name "bash"
     :cmdsub cmdsub-run :procsub procsub-run :job-pid (fn [sh n] (string n))
     :shared @{:children @{} :fibers @{} :jobs @{} :next-job 2 :journal journal :log log :err err
-              :exec-files @{} :temps @[]}})
+              :exec-files @{} :temps @[]
+              :counts @{:in-process 0 :spawned 0 :handed-over 0 :unavailable 0}}})
 
 (defn stop
   ```Stop everything a shell started: its fibers and its programs' process

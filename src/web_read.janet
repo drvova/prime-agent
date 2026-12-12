@@ -257,6 +257,49 @@
           [(or (first (find-all-tag root "body" @[])) root) true]))
   {:title (when (and title (not= title "")) title) :markdown (render body resolve drop-chrome)})
 
+(defn to-xml
+  ```The `html` made well-formed XML (pa-core's web_read/html.rs `to_xml`):
+  every element closed, text and attribute values escaped, names XML has
+  no form for dropped (their content kept), characters XML 1.0 has no form
+  for dropped, the whole under one `html` element.```
+  [html]
+  (def root (parse-html html))
+  (defn xml-name? [n] (truthy? (peg/match '(* (+ (range "az" "AZ") "_") (any (+ (range "az" "AZ" "09") (set "-_."))) -1) n)))
+  (def out @"")
+  (defn escape [text]
+    (each c text
+      (case c
+        38 (buffer/push out "&amp;") 60 (buffer/push out "&lt;") 62 (buffer/push out "&gt;") 34 (buffer/push out "&quot;")
+        (unless (or (< c 9) (= c 11) (= c 12) (< 13 c 32)) (buffer/push-byte out c)))))
+  (defn write [node raw]
+    (if (string? node)
+      (escape (if raw node (decode-entities node)))
+      (let [name (node :tag) named (xml-name? name)]
+        (when named
+          (buffer/push out "<" name)
+          (each k (sort (keys (node :attrs)))
+            (when (xml-name? k) (buffer/push out " " k "=\"") (escape ((node :attrs) k)) (buffer/push out "\"")))
+          (buffer/push out ">"))
+        (each c (node :children) (write c (index-of name ["script" "style"])))
+        (when named (buffer/push out "</" name ">")))))
+  (def elements (filter table? (root :children)))
+  (def only-html (and (= 1 (length elements)) (= "html" ((first elements) :tag))
+                      (all |(or (table? $) (= "" (string/trim $))) (root :children))))
+  (unless only-html (buffer/push out "<html>"))
+  (each c (root :children) (write c false))
+  (unless only-html (buffer/push out "</html>"))
+  (string out))
+
+(defn commonmark
+  "`markdown` (html->markdown's) as plain CommonMark: its headings' `{#id}` anchors dropped."
+  [markdown]
+  (string/join (seq [line :in (string/split "\n" markdown)]
+                 (if-let [[head] (and (string/has-prefix? "#" line)
+                                      (peg/match '(* (<- (to (* " {#" (some (if-not "}" 1)) "}" -1)))) line))]
+                   head
+                   line))
+               "\n"))
+
 # ------------------------------------------------------------------
 # Markdown: outline, sections, truncation
 

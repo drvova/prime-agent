@@ -280,22 +280,80 @@
         (buffer/push-byte out (band (brushift acc bits) 0xff)))))
   out)
 
+(def- proxy-grammar
+  (peg/compile
+    ~{:userinfo (? (* (<- (any (if-not (set ":@/") 1))) (? (* ":" (<- (any (if-not (set "@/") 1))))) "@"))
+      :main (* (<- (+ "socks5h" "socks5" "https" "http")) "://" (group :userinfo)
+               (<- (some (if-not (set ":/") 1))) (? (* ":" (/ (<- (some (range "09"))) ,scan-number))) (? "/") -1)}))
+
+(defn parse-proxy
+  ```A proxy URL (http, https, socks5 or socks5h, with an optional
+  user:password@) as {:scheme :host :port :user :password}; raises naming
+  it when it is none of those.```
+  [proxy]
+  (def m (peg/match proxy-grammar proxy))
+  (unless m (errorf "http: invalid proxy URL %v" proxy))
+  (def [scheme [user password] host port] m)
+  {:scheme scheme :host host :user user :password password
+   :port (or port (case scheme "https" 443 "http" 80 1080))})
+
+(defn- read-exactly [stream n]
+  (def buf @"")
+  (while (< (length buf) n)
+    (unless (ev/read stream (- n (length buf)) buf) (error "http: the SOCKS proxy closed the connection")))
+  buf)
+
+(defn- socks5-connect
+  ```Ask the SOCKS5 proxy on `stream` (`pu`, parse-proxy's) for a tunnel to
+  `host`:`port` (RFC 1928, the name resolved by the proxy; RFC 1929's
+  user and password when `pu` has them).```
+  [stream pu host port]
+  (def auth (pu :user))
+  (ev/write stream (if auth (string/from-bytes 5 2 0 2) (string/from-bytes 5 1 0)))
+  (def [version method] (read-exactly stream 2))
+  (unless (= version 5) (error "http: the proxy does not speak SOCKS5"))
+  (case method
+    0 nil
+    2 (let [u (or auth "") p (or (pu :password) "")]
+        (ev/write stream (string (string/from-bytes 1 (length u)) u (string/from-bytes (length p)) p))
+        (unless (= 0 ((read-exactly stream 2) 1)) (error "http: the SOCKS proxy refused the user and password")))
+    (error "http: the SOCKS proxy accepts none of the offered authentication methods"))
+  (when (> (length host) 255) (errorf "http: the host %s is too long for SOCKS5" host))
+  (ev/write stream (string (string/from-bytes 5 1 0 3 (length host)) host
+                           (string/from-bytes (band (brshift port 8) 0xff) (band port 0xff))))
+  (def [_ reply _ kind] (read-exactly stream 4))
+  (unless (= reply 0) (errorf "http: the SOCKS proxy refused the connection to %s:%d (reply %d)" host port reply))
+  (read-exactly stream (+ 2 (case kind 1 4 4 16 3 ((read-exactly stream 1) 0)
+                                  (errorf "http: the SOCKS proxy answered an unknown address type %d" kind)))))
+
 (defn open-conn
   ```A connection to the parsed URL `u` (parse-url): plain or TLS, through
-  the HTTP proxy `opts` :proxy names (HTTPS tunnelled with CONNECT), with
-  :verify for TLS. Returns [conn absolute], `absolute` when requests go to
-  a plain-HTTP proxy with the whole URL as their target.```
+  the proxy `opts` :proxy names (parse-proxy's URLs: an HTTP proxy tunnels
+  HTTPS with CONNECT, a SOCKS5 one every scheme), with :verify for TLS.
+  Returns [conn absolute headers], `absolute` when requests go to a
+  plain-HTTP proxy with the whole URL as their target, `headers` the
+  proxy's credentials such a request carries.```
   [u opts]
   (def proxy (opts :proxy))
-  (if proxy
-    (let [pu (parse-url proxy)
-          stream (net/connect (pu :host) (string (pu :port)) :stream)
+  (def pu (when proxy (parse-proxy proxy)))
+  (def credentials
+    (when (and pu (pu :user))
+      {"Proxy-Authorization" (string "Basic " (base64 (string (pu :user) ":" (or (pu :password) ""))))}))
+  (cond
+    (and pu (string/has-prefix? "socks5" (pu :scheme)))
+    (let [stream (net/connect (pu :host) (string (pu :port)) :stream)]
+      (try (socks5-connect stream pu (u :host) (u :port))
+        ([err f] (ev/close stream) (propagate err f)))
+      [(if (= (u :scheme) "https") (tls-conn stream (u :host) (get opts :verify true)) (stream-conn stream))
+       false nil])
+    pu
+    (let [stream (net/connect (pu :host) (string (pu :port)) :stream)
           raw (stream-conn stream)]
       (if (= (u :scheme) "https")
         (do
           # Tunnel: CONNECT, then TLS end to end inside it.
           (def authority (string (u :host) ":" (u :port)))
-          ((raw :write) (request-bytes "CONNECT" authority authority {"Connection" "keep-alive"} nil))
+          ((raw :write) (request-bytes "CONNECT" authority authority (merge {"Connection" "keep-alive"} (or credentials {})) nil))
           (def r (reader raw))
           (def [status] (read-status r))
           (parse-headers r)
@@ -303,12 +361,12 @@
             ((raw :close))
             (errorf "http: proxy refused CONNECT to %s (status %d)" authority status))
           (unless (empty? (r :buf)) (error "http: proxy sent data before the tunnel opened"))
-          [(tls-conn stream (u :host) (get opts :verify true)) false])
-        [raw true]))
+          [(tls-conn stream (u :host) (get opts :verify true)) false nil])
+        [raw true credentials]))
     (let [stream (net/connect (u :host) (string (u :port)) :stream)]
       [(if (= (u :scheme) "https") (tls-conn stream (u :host) (get opts :verify true))
          (stream-conn stream))
-       false])))
+       false nil])))
 
 (defn open
   ```Send a request and read the response head. Returns
@@ -317,13 +375,13 @@
   [method url &opt opts]
   (default opts {})
   (def u (parse-url url))
-  (def [conn absolute] (open-conn u opts))
+  (def [conn absolute credentials] (open-conn u opts))
   (def host (if (or (= (u :port) 80) (= (u :port) 443)) (u :host) (string (u :host) ":" (u :port))))
   (def body (when-let [b (opts :body)] (string b)))
   (def ok
     (try
       (do
-        ((conn :write) (request-bytes method (if absolute url (u :target)) host (opts :headers) body))
+        ((conn :write) (request-bytes method (if absolute url (u :target)) host (merge (or (opts :headers) {}) (or credentials {})) body))
         (def r (reader conn))
         (var [status reason] (read-status r))
         (var headers (parse-headers r))

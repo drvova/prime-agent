@@ -8,7 +8,7 @@
 # -execdir; -ok asks on standard error and reads the answer from standard
 # input). Operators: !, -not, -a, -and, -o, -or, parentheses. Options:
 # -maxdepth, -mindepth, -depth. Links are not followed, and a directory's
-# entries are visited in name order.
+# entries are visited in the directory's order, as find visits them.
 
 (import ../expand :as ex)
 (import ./invocation :as inv)

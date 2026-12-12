@@ -34,6 +34,7 @@
                 :value (cond
                          (= e "document.title") "Fake page"
                          (= e "location.href") loaded
+                         (= e "document.documentElement.outerHTML") (string "<title>Rendered</title><p>" loaded "</p>")
                          (string/has-prefix? "((fullPage, limit)" e)
                          [{:tag "a" :role :null :name "Next" :href "https://example.test/next" :selector "#next"
                            :left 10 :top 20 :width 30 :height 10}
