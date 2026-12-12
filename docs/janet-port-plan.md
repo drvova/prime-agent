@@ -505,7 +505,13 @@ Status (branch `port/w4-tools4`):
   not spilled to a file past a budget. The rotating user agent picks from a
   short fixed list; stealth and fingerprint settings are not applied; a
   plain `web-crawl` does not go through the `web.crawl.proxies` (pa-core
-  takes them in turn). Fixed in review
+  takes them in turn). Fixed in review (`port/r9-shell-web-review`): a
+  plain or smart crawl took a page the site answered with an error, or one
+  neither HTML nor text, for an HTML page and ended with an error; they are
+  in `:failed` and `:notes` now. The marks overlay (decode, draw, encode:
+  seconds on a long page) held the kernel's thread, past the stuck-cell
+  grace on a long page; it runs on a thread of its own now, so a cancel
+  ends the capture at once. Fixed in review
   (`port/r8-shell-web-review`): `web-crawl` sent the user's headers,
   cookies and Basic credentials to every host it reached (a link with
   `:same-host false`, a redirect off the site); they now go to the crawled
