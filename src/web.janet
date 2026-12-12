@@ -366,7 +366,8 @@
   :mode :render) loads every page in a local headless Chrome or Chromium,
   so script-built pages read as a browser shows them; :mode :smart reads
   each page over HTTP and loads in the browser only one whose HTML needs
-  JavaScript. :format "text" or "html" shapes each page instead of
+  JavaScript. :format "commonmark" (no heading anchors), "text", "html" or
+  "xml" (the page made well-formed XML) shapes each page instead of
   markdown; :extract {name selector-or-list} gives each page :extract,
   every name's values (a CSS selector's matches, an XPath expression's
   string value of what it selects first: `//a/@href`, `count(//li)`);

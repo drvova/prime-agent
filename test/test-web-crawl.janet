@@ -106,6 +106,18 @@
     (is (string/find "4. Three" (result :text)))
     (is (string/find "chars, paged out as out:1)" (result :text))))
 
+  (deftest a-page-shapes-as-commonmark-or-well-formed-xml
+    (def [s base] (site {"/" {:status 200 :headers {"Content-Type" "text/html"}
+                              :body "<title>T</title><h1 id=top>Top</h1><p class=a>x &lt; y<br>z</p>"}}
+                        @[]))
+    (def crawl (crawler {}))
+    (def shaped (defer (:close s)
+                  (seq [f :in ["markdown" "commonmark" "xml"]]
+                    ((first ((crawl (string base "/") :format f) :pages)) :markdown))))
+    (is= @["# Top {#top}\n\nx < y\nz" "# Top\n\nx < y\nz"
+           "<html><title>T</title><h1 id=\"top\">Top</h1><p class=\"a\">x &lt; y<br></br>z</p></html>"]
+         shaped))
+
   (deftest a-crawl-goes-through-the-users-proxies-in-turn
     (def heard @[])
     (def [s base] (site {"/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")} heard))

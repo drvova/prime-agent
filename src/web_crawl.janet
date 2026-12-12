@@ -37,7 +37,7 @@
 (def default-timeout "The whole crawl's deadline in seconds unless asked otherwise." 60)
 (def max-timeout "The longest deadline a crawl may ask for, in seconds." 600)
 (def automate-rounds "Model rounds `:automate` runs on each page." 3)
-(def formats "The renderings `:format` takes." ["markdown" "text" "html"])
+(def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html" "xml"])
 (def- page-timeout "Seconds one page's read may take." 30)
 (def total-chars "Characters of markdown one crawl's result holds; a page past them is paged out." 400000)
 (def max-budget "The most pages one `:budget` entry may allow." 200)
@@ -248,7 +248,8 @@
   # One page read: kept, failed or noted.
   (defn keep-page [u final-url status html depth automation]
     (def p (read-html html final-url))
-    (def shaped (case (opts :format) "text" (p :text) "html" html (p :markdown)))
+    (def shaped (case (opts :format) "text" (p :text) "html" html "xml" (wr/to-xml html)
+                   "commonmark" (wr/commonmark (p :markdown)) (p :markdown)))
     (def [shown truncated] (wr/truncate shaped max-chars))
     (def entry @{:url u :final-url final-url :status status :title (p :title) :markdown shown
                  :truncated truncated :total-chars (length shaped) :links (tuple/slice (take 200 (p :links))) :notes @[]})
