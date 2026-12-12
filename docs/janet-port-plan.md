@@ -2162,11 +2162,55 @@ subscription sign-ins report their telemetry flow as `browser` (Copilot's
 and xAI's are device codes); the welcome left by Esc from the login screen
 is not recorded, so it shows again on the next run.
 
+Cutover verifier (branch `port/r10-cutover`): a Rust-made agent dir opened
+by the Janet build.
+- Done: `make rust-agent-dir-fixture` builds pa-cli's release binary and runs
+  `scripts/rust-agent-dir-fixture.janet`, which drives it under a temporary
+  HOME on its faux provider (`PRIME_AGENT_FAUX_SCRIPT`, offline) and writes
+  `test/fixtures/rust_agent_dir/`: `agent.sql` (`agent.db`'s dump and
+  `user_version`), the rest of the agent dir (settings, a fake-key
+  `auth.json`, session artifacts, info caches), and the print (`-p`) and
+  `--mode json` output of one faux conversation. The agent dir holds two
+  print sessions (one continued, with eval cells and global and local harness
+  entries), a session that spawned a subagent, a REPL schedule, a CLI
+  `schedule add` job and a heartbeat made on the Rust daemon, and a
+  `daemon_restart` crash (the daemon killed mid-cell and revived).
+  `test/test-rust-agent-dir.janet` (no cargo; needs `sqlite3`) rebuilds
+  `agent.db` from the dump under a fresh HOME of the same length and checks:
+  a print `--continue` keeps the Rust transcript byte for byte and continues
+  from its leaf, with the global harness entry carried; the daemon's boot
+  import report whole, the sessions list (the subagent under its parent), a
+  transcript replayed and continued, settings, auth, the crash record, the
+  three jobs listed and fired when due; and the print and json runs equal to
+  the Rust ones but for what each run makes anew.
+- Incompatibilities fixed, each red without its fix: the state import failed
+  on `agent.db`'s path-less partitions (`runtime-daemon`, `runtime-sources`;
+  now kept, as the Rust daemon's roster and timers); a print run read
+  nothing of a Rust install (it now runs the boot imports when no daemon
+  holds the agent dir); a first run on a fresh HOME failed making the agent
+  dir (its parents are made); a print run whose stdin is a socket failed
+  (`fs/read-stdin` reads descriptor 0 with poll, leaving its flags alone);
+  json mode sent no `toolcall_delta`, put `role` on `turn_end`'s
+  `toolResults` and left `rlmDepth` off the session header.
+- Deliberate json differences (kept): the Rust run writes a
+  `harness_digest` custom message at every run's start (Janet only when one
+  is due); Rust cell results carry `details` (`status`, `dialect`,
+  `durationMs`, `result`) and assistant messages `diagnostics: []`; a
+  partial message's `stopReason`, how a call's arguments split into deltas,
+  usage numbers (Janet's carry billing), ids (UUIDv7 vs `session_<hex>`) and
+  a transcript row's key order.
+- Remains: the Janet daemon keeps but does not revive the Rust daemon's
+  unfinished tasks (the `runtime-daemon` roster and `tasks` table); the RPC
+  and ACP modes do not run the import; an imported session whose Rust model
+  the Janet catalog lacks falls back to the default model; Rust checkpoints
+  (the shadow git repositories) are left in place, not carried; the fixture
+  covers one Rust release's `agent.db` (migration 4).
+
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
 2. W5: the importer run against a real Rust `agent.db` with the real
    `sqlite3`, and the first launch after an upgrade importing the Rust
-   agent dir.
+   agent dir (done by the cutover verifier above, but for its Remains).
 3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon.
 4. W10: the tmux tests for every screen and pa-tui's inbound goldens on
    the Janet wire for the screens not yet ported (the four TUI test files
