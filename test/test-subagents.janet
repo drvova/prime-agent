@@ -109,9 +109,10 @@
           (get (log/get-key (rt :store) (string "harness-local/" (row :id) "/harness/memory/n")) :text)
           (log/get-key (rt :store) "harness/memory/n")])))
 
-(deftest a-reopened-parent-opens-its-live-children-with-it
+(deftest a-reopened-parents-children-are-passive-until-first-used
   # family.rs: a parent opened again reopens the children its ledger
-  # records, each on its own transcript, as settled children.
+  # records as settled children, passive (`open_passive`): a child's
+  # session opens, on its own transcript under the family, at its first use.
   (def dir (string tmp "/reopen")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
   (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
@@ -122,13 +123,18 @@
   (runtime/stop-session rt "p1")
   (is= nil (get-in rt [:sessions cid]))
   (runtime/open-session rt "p1" {})
-  (until "the child's session" |(get-in rt [:sessions cid]))
-  (is= ["p1" :done]
-       [(get-in rt [:sessions cid :parent]) (get-in rt [:sessions "p1" :session :family :children cid :status])])
+  # Back in the family, settled, with no session (no kernel) built for it.
+  (is= [:done nil "p1"]
+       [(get-in rt [:sessions "p1" :session :family :children cid :status]) (get-in rt [:sessions cid]) (get-in rt [:passive cid])])
+  # A prompt is its first use: it opens under its parent and answers.
   (is= "child again" (get-in (runtime/wait-task rt ((runtime/prompt rt cid "once more") :id) 10) [:result :text]))
-  # It ends with its parent again.
+  (is= ["p1" nil] [(get-in rt [:sessions cid :parent]) (get-in rt [:passive cid])])
+  # It ends with its parent again; a passive one is let go unopened.
   (runtime/stop-session rt "p1")
   (is= nil (get-in rt [:sessions cid]))
+  (runtime/open-session rt "p1" {})
+  (runtime/stop-session rt "p1")
+  (is= [nil nil] [(get-in rt [:sessions cid]) (get-in rt [:passive cid])])
   (runtime/shutdown rt))
 
 (deftest a-childs-spend-is-attributed-in-its-parents-transcript
