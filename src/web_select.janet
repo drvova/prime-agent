@@ -6,7 +6,7 @@
 # (`[a]`, `[a=v]`, `[a~=v]`, `[a^=v]`, `[a$=v]`, `[a*=v]`, quoted or not)
 # and `:first-child` / `:last-child`. A match gives the element's text
 # (whitespace collapsed), or a `meta`'s `content`, a `link`'s `href`, a
-# `script`'s or an `img`'s `src`. A selector that is not CSS is read as
+# `script`'s `src`, an `img`'s `[src]("alt")`. A selector that is not CSS is read as
 # XPath, which gives the string value of what it selects first
 # (./web_xpath).
 
@@ -98,11 +98,16 @@
 
 (defn- value-of [el]
   (def a (el :attrs))
+  # An image is `[src]("alt")` (either part alone when the other is
+  # missing), as spider_utils writes one.
   (def v (case (el :tag)
-           "meta" (a "content")
+           "meta" (or (a "content") "")
            "link" (a "href")
            "script" (a "src")
-           "img" (a "src")
+           "img" (let [src (string/trim (or (a "src") "")) alt (or (a "alt") "")]
+                   (cond (and (not= src "") (not= alt "")) (string "[" src "](\"" alt "\")")
+                         (not= src "") (string "[" src "]")
+                         alt))
            nil))
   (or v
       (do (defn text [n] (if (string? n) n (string/join (map text (n :children)) " ")))

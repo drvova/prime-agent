@@ -1,0 +1,105 @@
+# Shaping a page and extracting from it (pa-core's web_read/shape/tests.rs
+# and web_crawl/extract/tests.rs): each format is the page's rendering, a
+# transform runs on the HTML first, a page nested past the bound and an
+# unknown option are refused by name; `web-read` fences a code view and
+# notes a page it does not shape; selectors find CSS and XPath values on
+# HTML given as text, and the values' bounds hold.
+
+(use ./harness)
+(import ../src/web :as web)
+(import ../src/web_shape :as shape)
+(import ../src/web_select :as select)
+(import ../src/dsl :as dsl)
+(import ../src/types :as types)
+(import ../src/std/http :as http)
+
+(def page "<!doctype html><html><head><title>Shaped</title></head><body><nav><a href=\"/\">Home</a></nav><article><h1>The article</h1><p>Its <b>first</b> paragraph.</p><aside class=\"ad\">Buy now</aside></article><footer>Footer text</footer></body></html>")
+
+(defn- shaped [format transform]
+  (shape/shape page |(string "https://example.org" $) (shape/parse "web.read" format transform)))
+
+# Text, html2text and html are spider's renderings of the page.
+(deftest each-format-is-spiders-rendering-of-the-page
+  (is= [{:title "Shaped" :text "Shaped\nHome The article Its first paragraph. Buy now Footer text"}
+        "[Home][1]\n\n# The article\n\nIts first paragraph.\n\nBuy nowFooter text\n\n[1]: /\n"
+        page]
+       [(shaped "text" nil) ((shaped "html2text" nil) :text) ((shaped "html" nil) :text)]))
+
+# A root and an exclude selector leave the article without its aside, under
+# the page's own title, and readability keeps the article's words only.
+(deftest a-transform-runs-before-the-format
+  (is= [{:title "Shaped" :text "# The article\n\nIts **first** paragraph."}
+        "Shaped\nThe article Its first paragraph."]
+       [(shaped nil {:root "article" :exclude ".ad"}) ((shaped "text" {:readability true}) :text)]))
+
+# spider's parsers recurse with the nesting, so a deeper page is refused,
+# for shaping and for extraction alike.
+(deftest a-page-nested-past-the-bound-is-refused
+  (def deep (string "<html><body>" (string/repeat "<div>" (+ select/max-nesting 10)) "</body></html>"))
+  (def says (string "the page nests " (+ select/max-nesting 12) " elements deep, past the " select/max-nesting
+                    " spider's parsers are given; read it without format:, transform: or extraction"))
+  (is= [[false says] [false says]]
+       [(protect (shape/shape deep identity (shape/parse "web.read" "text" nil)))
+        (protect (select/extract deep {"d" "div"}))]))
+
+(deftest unknown-formats-and-transforms-are-refused
+  (is= [[false "web.read format must be markdown, commonmark, text, html2text, html or xml; got \"pdf\""]
+        [false "web.read transform has no \"main_content\"; it takes readability, main-content, filter-images, filter-svg, clean-html, root and exclude"]
+        [false "web.read transform root: \"//div\" is not a CSS selector"]]
+       [(protect (shape/parse "web.read" "pdf" nil))
+        (protect (shape/parse "web.read" nil {"main_content" true}))
+        (protect (shape/parse "web.read" nil {:root "//div"}))]))
+
+# pa-core's a_read_shapes_html_and_notes_other_kinds: a shaped HTML page is
+# html-transformed in a fenced code view (its section a line range), and a
+# page that is not HTML is shown as usual with a note.
+(deftest a-read-shapes-html-and-notes-other-kinds
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (case (req :target)
+                         "/post" {:status 200 :headers {"Content-Type" "text/html"} :body page}
+                         {:status 200 :headers {"Content-Type" "text/markdown"} :body "# Plain"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def read (dsl/bind-tool web/web-read {:scope (types/make-scope :cwd "/" :env {}) :kernel @{}}))
+  (defn seen [r] [(r :method) (r :text) (r :notes) (r :section)])
+  (is= [["html-transformed" "```text\nShaped\nHome The article Its first paragraph. Buy now Footer text\n```" nil nil]
+        [nil "# Plain" ["format: and transform: shape HTML pages; this text/markdown is shown as usual"] nil]
+        ["html-transformed" "Lines 3-4 of 9\n\n```text\n# The article\n\n```" nil "L3-L4"]
+        [false (string "web-read: " base "/post is a code view; its section takes a line range such as L10-L20")]]
+       (defer (:close s)
+         [(seen (read (string base "/post") :format "text"))
+          (seen (read (string base "/plain") :format "text"))
+          (seen (read (string base "/post") :format "html2text" :section "L3-L4"))
+          (protect (read (string base "/post") :format "html" :section "intro"))])))
+
+(def extracted "<!doctype html><html><head><title>Extracted</title><meta name=\"description\" content=\"A page to extract from\"></head><body><h1>The heading</h1><svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#icon\"></use></svg><ul><li><a href=\"/one\">One</a></li><li><a href=\"/two\">Two</a></li></ul><img src=\"/cat.png\" alt=\"A cat\"><p>Unclosed<br>paragraph &amp; more</ul></body></html>")
+
+# CSS gives each match's text (a meta's content, an image's source and alt);
+# XPath answers on a page that is not XML; a name nothing matched is empty.
+# `web-read :select` reads HTML given as text, and a selector that is
+# neither CSS nor XPath is refused naming it.
+(deftest css-and-xpath-find-their-values-on-html-given-to-web-read
+  (def facts @[])
+  (def read (dsl/bind-tool web/web-read {:scope (types/make-scope :cwd "/" :env {}) :kernel @{}
+                                         :fact (fn [n p] (array/push facts [n p]))}))
+  (is= [{"heading" ["The heading"] "links" ["One" "Two"] "description" ["A page to extract from"]
+         "image" ["[/cat.png](\"A cat\")"] "first-href" ["/one"] "items" ["2"]
+         "both" ["The heading" "Extracted"] "missing" []}
+        [false "web.extract selectors \"title\": \"h1[[\" is neither a CSS selector nor an XPath expression"]
+        @[["web.extract" {:ok true}] ["web.extract" {:ok false}]]]
+       [(read extracted :select {"heading" "h1" "links" "a" "description" "meta[name=description]" "image" "img"
+                                 "first-href" "//a/@href" "items" "count(//li)" "both" ["h1" "string(//title)"]
+                                 "missing" ".nothing-has-this"})
+        (protect (read extracted :select {"title" ["h1" "h1[["]}))
+        facts]))
+
+# A value is cut at its bound with an ellipsis, and values past the page's
+# total are refused naming where they passed it.
+(deftest extracted-values-keep-their-bounds
+  (def long (string "<p>" (string/repeat "x" (+ select/max-value-chars 5)) "</p>"))
+  (def many (string/repeat (string "<p>" (string/repeat "y" 9000) "</p>") 50))
+  (is= [[(string (string/repeat "x" select/max-value-chars) "…")]
+        [false "the selectors found more than 400000 chars on the page; narrow them (at \"p\")"]]
+       [((select/extract long {"p" "p"}) "p") (protect (select/extract many {"p" "p"}))]))
+
+(report)

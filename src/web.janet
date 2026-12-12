@@ -366,9 +366,10 @@
         (if-let [language (p :language)]
           # A code view: its section is a line range, the view fenced.
           (do
-            (def lines (string/split "\n" (p :text)))
+            # Lines as Rust's `lines` takes them: no empty one after a last newline.
+            (def lines (let [ls (string/split "\n" (p :text))] (if (and (> (length ls) 1) (= "" (last ls))) (slice ls 0 -2) ls)))
             (def range (when wanted
-                         (when-let [[a b] (peg/match ~(* (any "#") (set "Ll") (<- :d+) (? (* "-" (? (set "Ll")) (<- :d+))) -1)
+                         (when-let [[a b] (peg/match ~(* (any "#") (set "Ll") (<- (some (range "09"))) (? (* "-" (? (set "Ll")) (<- (some (range "09"))))) -1)
                                                      (string/trim wanted))]
                            (def a (scan-number a))
                            (def b (if b (scan-number b) a))
