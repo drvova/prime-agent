@@ -241,6 +241,26 @@
   (press a "alt+shift+left" "shift+enter")
   (is= "alpha \n" (editor/text ed)))
 
+(deftest alt-page-keys-jump-between-the-prompts
+  (def a (attached))
+  (each [q n] [["q1" 20] ["q2" 20] ["q3" 2]]
+    (chat/add (a :chat) @{:kind :user :text q})
+    (chat/add (a :chat) @{:kind :notice :role :text :text (string/join (map |(string q " line " $) (range n)) "\n")}))
+  (defn top-line [] (frame-text a 40 12) ((string/split "\n" (frame-text a 40 12)) 1))
+  (frame-text a 40 12)
+  # q3 shows at the end: the previous prompt is q2, then q1; the next is q2
+  # again, and q3 cannot reach the top, so the window follows the end.
+  (def seen @[])
+  (each k ["alt+pageup" "alt+pageup" "alt+pagedown" "alt+pagedown"]
+    (app/key a k)
+    (array/push seen [(top-line) (get-in a [:chat :scroll])]))
+  (is= @["› q2" "› q1" "› q2" "q2 line 17"] (map first seen))
+  (is= 0 (get-in seen [3 1]))
+  # Each jump is reported once per run.
+  (is= @[[:track "tui transcript navigation" {:action "previous_prompt"}]
+         [:track "tui transcript navigation" {:action "next_prompt"}]]
+       (filter |(= :track ($ 0)) (app/take-effects a))))
+
 (deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
   (def a (attached))
   (chat/add (a :chat) @{:kind :notice :text "alpha beta" :role :text})

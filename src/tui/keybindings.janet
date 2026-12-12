@@ -55,6 +55,8 @@
     ["tui.viewport.pageDown" ["pagedown"] "Scroll transcript down a page"]
     ["tui.viewport.top" ["alt+shift+up"] "Scroll transcript to top"]
     ["tui.viewport.follow" ["ctrl+shift+down"] "Scroll to bottom and follow output"]
+    ["tui.viewport.previousPrompt" ["alt+pageup"] "Jump to the previous prompt in the transcript"]
+    ["tui.viewport.nextPrompt" ["alt+pagedown"] "Jump to the next prompt in the transcript"]
     ["tui.select.up" ["up" "ctrl+p"] "Move selection up"]
     ["tui.select.down" ["down" "ctrl+n"] "Move selection down"]
     ["tui.select.pageUp" ["pageup"] "Selection page up"]
