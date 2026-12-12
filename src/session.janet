@@ -355,7 +355,9 @@
   to the catalog at each open), :scoped-models (the runtime's cycle list),
   :credential-pin (the named credential its provider's requests use) and
   :session-dir (its transcript's locator directory). :kept-nowhere marks a session a run keeps no trace of
-  (--no-session): it takes no lease and records no workspace checkpoints.
+  (--no-session): it takes no lease, records no workspace checkpoints and
+  has no harness store of its own unless :own-harness (a sub-agent, whose
+  transcript the runtime keeps).
   :parent-session (a new session's) is the locator its header names as its parent.```
   [store id opts]
   (def known (record store id))
@@ -491,7 +493,8 @@
                         :harness-store store :harness-note note-reuse
                         :host-handler (fn [call payload]
                                         (var r (continual/handle store call payload note-reuse id
-                                                                 (unless (opts :kept-nowhere) (continual/local-prefix id))))
+                                                                 (when (or (not (opts :kept-nowhere)) (opts :own-harness))
+                                                                   (continual/local-prefix id))))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))

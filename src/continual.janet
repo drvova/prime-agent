@@ -32,7 +32,8 @@
   ```Answer a kernel host call against `store`, or return :unhandled.
   Calls: harness.put {:kind :name :text}, harness.get, harness.delete,
   harness.query {:kind :view :query :limit}, each on the session's own
-  entries (`local`, its local-prefix; nil for a session kept nowhere) or,
+  entries (`local`, its local-prefix; nil for a session kept nowhere, whose
+  writes are refused and reads find nothing) or,
   with :global true, the cross-session ones; a :query answers the entries
   ranked by it (src/harness_ranking.janet), :view "reuse" the reuse ledger's rows
   (src/reuse.janet) as `session-id` sees them. `note` (fn [event keys]), when given, hears what the
@@ -40,8 +41,10 @@
   [store call payload &opt note session-id local]
   (defn check-kind [k] (unless (index-of k kinds) (errorf "harness: unknown kind %v" k)) k)
   (def global (payload :global))
-  (when (and (index-of call ["harness.put" "harness.get" "harness.delete" "harness.query"])
-             (not global) (not local) (not= (payload :view) "reuse"))
+  # A session kept nowhere has no store of its own: a write there is refused,
+  # a read finds it empty (harness.rs `writable` and `read`).
+  (def unsaved (and (not global) (not local)))
+  (when (and unsaved (index-of call ["harness.put" "harness.delete"]))
     (error "harness: an unsaved session has no store of its own: pass :global true"))
   (def ledger (or note (fn [_ _])))
   # A session's own entries are not counted by the reuse ledger.
@@ -56,7 +59,7 @@
                     (note :created [key])
                     true)
     "harness.get" (let [key (key-of (check-kind (payload :kind)) (payload :name))
-                        e (log/get-key store key)]
+                        e (unless unsaved (log/get-key store key))]
                     (when e (note :used [key]))
                     (get e :text))
     "harness.delete" (let [key (key-of (check-kind (payload :kind)) (payload :name))]
@@ -64,7 +67,7 @@
                        (note :forget [key])
                        true)
     "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") base)
-                          keys (log/keys-with-prefix store prefix)
+                          keys (if unsaved @[] (log/keys-with-prefix store prefix))
                           found (map |(log/get-key store $) keys)]
                       (cond
                         (payload :query)

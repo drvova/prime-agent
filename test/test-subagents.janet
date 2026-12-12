@@ -93,6 +93,22 @@
   (is= "failed" ((log/get-key (rt :store) "rlm-ledger/agent_b") :status))
   (runtime/shutdown rt))
 
+(deftest a-childs-harness-entries-go-to-its-own-store
+  # A sub-agent's transcript is kept, so it has a store of its own (harness.rs).
+  (def dir (string tmp "/own-harness")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt)
+    (runtime/open-session rt "ph" {:create true :cwd tmp :model "faux"
+                                   :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                         (json/encode-string [{:code `(harness-put "memory" "n" "the child's own") (end-turn :message (harness-get "memory" "n"))`}])}
+                                   :script @[{:code `(rlm-spawn "keep a note" :name "noter")`} {:text "ok"}]})
+    (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "ph" "go") :id) 10) :status))
+    (def [row] (subagents/ledger-rows (rt :store) "ph"))
+    (is= ["done" "the child's own" "the child's own" nil]
+         [(row :status) (row :result)
+          (get (log/get-key (rt :store) (string "harness-local/" (row :id) "/harness/memory/n")) :text)
+          (log/get-key (rt :store) "harness/memory/n")])))
+
 (deftest a-reopened-parent-opens-its-live-children-with-it
   # family.rs: a parent opened again reopens the children its ledger
   # records, each on its own transcript, as settled children.

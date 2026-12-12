@@ -191,13 +191,16 @@
   (session/turn st b "read")
   (session/close b)
   (def c (session/open st "own-c" {:dir tmp :create true :cwd tmp :model "faux" :kept-nowhere true
-                                   :script @[{:code "(harness-put \"memory\" \"x\" \"y\")"} {:text "no"}]}))
+                                   :script @[{:code "[(harness-query) (harness-get \"memory\" \"mine\")]"}
+                                             {:code "(harness-put \"memory\" \"x\" \"y\")"} {:text "no"}]}))
   (session/turn st c "try")
+  # Its reads find an empty store; only a write is refused.
+  (def c-read ((find |(= ($ :role) :tool) (c :messages)) :text))
   (session/close c)
   (defn tool-text [s] ((last (filter |(= ($ :role) :tool) (s :messages))) :text))
-  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil)"
+  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil)" "(@[] nil)"
         "error: harness: an unsaved session has no store of its own: pass :global true"]
-       [(tool-text a) (tool-text b) (tool-text c)]))
+       [(tool-text a) (tool-text b) c-read (tool-text c)]))
 
 (deftest watch-and-webhook-sources
   (def dir (string tmp "/watched"))

@@ -270,6 +270,8 @@
                 (when-let [e (get-in rt [:sessions id])] (break e))
                 (merge opts {:depth (child :depth) :role :child :max-steps (child :max-steps)
                              :tool-modules (child :tool-modules) :kept-nowhere true
+                             # Its transcript is kept, so it has a harness store of its own.
+                             :own-harness (not (rt :kept-nowhere))
                              :policy (merge pol {:reach (keyword (get pol :reach "full")) :trust (keyword (get pol :trust "owner"))})
                              :parent-meter (get-in pe [:session :meter])
                              :child-host (fn [call payload] (family/child-calls (get-in rt [:sessions parent :session :family]) id call payload))}))))
@@ -303,6 +305,7 @@
                ((open-session rt cid (merge child
                                             {:create true :cwd (scope :cwd) :model (copts :model) :env (scope :env)
                                              :subagent-of id :script (copts :script) :role :child :kept-nowhere true
+                                             :own-harness (not (rt :kept-nowhere))
                                              :parent-meter (copts :parent-meter)
                                              :launch {:session-dir (string (rt :dir) "/session-artifacts/" id "/" cid)
                                                       :child child}
