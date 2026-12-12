@@ -6,8 +6,8 @@
 # A pass is planned (a rollback of an earlier pass, or one capped model
 # request), then applied against the store as it is after the request: an
 # edit whose entry changed while the model planned is refused, never
-# overwritten. The harness store is the agent's one store, so the Rust
-# release's local/global scopes are one scope here.
+# overwritten. A pass edits the cross-session entries (src/continual.janet),
+# where the Rust release's refine edits the session's own unless `global:`.
 #
 # The record (harness/refinement/<id>) is {:kind "refinement" :name id :text
 # notice :result result}: :text is the notice the digest and the session read,

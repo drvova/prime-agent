@@ -357,7 +357,9 @@
   to the catalog at each open), :scoped-models (the runtime's cycle list),
   :credential-pin (the named credential its provider's requests use) and
   :session-dir (its transcript's locator directory). :kept-nowhere marks a session a run keeps no trace of
-  (--no-session): it takes no lease and records no workspace checkpoints.
+  (--no-session): it takes no lease, records no workspace checkpoints and
+  has no harness store of its own unless :own-harness (a sub-agent, whose
+  transcript the runtime keeps).
   :parent-session (a new session's) is the locator its header names as its parent.```
   [store id opts]
   (def known (record store id))
@@ -463,6 +465,7 @@
                    # A tier the settings name is the session's preference.
                    :service-tier (when (conf :defaultServiceTier) (settings/service-tier {:merged conf}))
                    :orphan-journal journal :persistent-home (string (opts :dir) "/persistent-shells")
+                   :edit-check-dir (string (opts :dir) "/edit-checks")
                    # What the kernel's tools did, heard beside the turn: the
                    # project card learns its commands; the reuse ledger a read
                    # of a tracked skill's file (a use) and a new skill's
@@ -491,7 +494,9 @@
                         :auth-file (string (opts :dir) "/auth.json")
                         :harness-store store :harness-note note-reuse
                         :host-handler (fn [call payload]
-                                        (var r (continual/handle store call payload note-reuse id))
+                                        (var r (continual/handle store call payload note-reuse id
+                                                                 (when (or (not (opts :kept-nowhere)) (opts :own-harness))
+                                                                   (continual/local-prefix id))))
                                         (when (= r :unhandled) (set r (mcp/handle servers call payload)))
                                         (when (= r :unhandled) (set r (checkpoints/handle (opts :dir) scope call payload)))
                                         (when (= r :unhandled) (set r (history-call store call payload)))
@@ -512,13 +517,13 @@
                                              :before-cell (fn [] {:mcp (mcp/between-cells servers)})})
                         :project-card (project-card/render card (string (opts :dir) "/spill/" id))
                         :host (prompt/current-host)
-                        :skills (map |($ :name) (continual/entries store "skill"))
-                        :notes (map |($ :text) (continual/entries store "prompt"))
+                        :skills (map |($ :name) (continual/entries store "skill" (continual/local-prefix id)))
+                        :notes (map |($ :text) (continual/entries store "prompt" (continual/local-prefix id)))
                         :disk-skills (res :skills) :skill-standings skill-standings
                         :context-files (res :context-files)
                         :custom-prompt (res :system-prompt) :append-prompt (res :append-prompt)
                         :model-extras (extras :extras)
-                        :harness-state |(mapcat |(continual/entries store $) continual/kinds)})))
+                        :harness-state |(mapcat |(continual/entries store $ (continual/local-prefix id)) continual/kinds)})))
   (put s :id id)
   # A turn's rows are saved as it goes (its prompt and each model message,
   # at each step's context-usage event), so a daemon that dies under it
@@ -553,7 +558,7 @@
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
          (put s :saved (inc (- (length msgs) cut)))))
-  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel))
+  (put s :skill-loads (array/concat (continual/load-skills store (s :kernel) (continual/local-prefix id))
                                     # Each Janet-source skill on disk, evaluated in the kernel.
                                     (skill-reload/load-sources s (res :skills))))
   (put s :resource-diagnostics (res :diagnostics))

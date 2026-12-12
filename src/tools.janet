@@ -10,6 +10,7 @@
 (import ./seen :as seen)
 (import ./kernel/scheduler :as scheduler)
 (import ./symbol_index :as symbols)
+(import ./kernel/edit_checks :as edit-checks)
 
 (def max-read-lines "Lines fs-read returns by default." 2000)
 (def max-walk "Files fs-find and fs-grep visit at most." 20000)
@@ -112,7 +113,10 @@
 (def-tool fs-write
   ```Write `content` to a file (creating directories), replacing it whole;
   returns the bytes written. A generated file (a lockfile, or one whose
-  header says it is generated) is refused unless :force true.```
+  header says it is generated) is refused unless :force true. A Python,
+  Rust, TypeScript or Go file under the session's directory is checked
+  after the write (ruff or py_compile, cargo check, tsc, go vet: the
+  cheapest that applies), and what the check says is printed.```
   {:effect :write}
   [path :string content :string &named force [:boolean false]]
   (def full (resolve ctx path))
@@ -122,6 +126,7 @@
   (write-atomically full content)
   (seen/written (seen-of ctx) full (length (string/split "\n" content)))
   (notify ctx "fs.write" full)
+  (when-let [check (edit-checks/after-edit ctx full)] (print check))
   (length content))
 
 (def-tool fs-edit
@@ -129,7 +134,9 @@
   exactly, else with line endings, trailing whitespace, indentation, curly
   punctuation or literal escapes read alike (the reply says how; check the
   result then). More than one match is refused, naming the lines. :all true
-  replaces every exact occurrence instead and returns the count.```
+  replaces every exact occurrence instead and returns the count. The file
+  is then checked as fs-write's is: the check's line ends the reply's
+  :text and is its :check (printed after an :all edit).```
   {:effect :write}
   [path :string old :string new :string &named all [:boolean false] force [:boolean false]]
   (when (= old "") (error "fs-edit: old text is empty"))
@@ -142,6 +149,7 @@
     (let [n (length (string/find-all old text))]
       (when (zero? n) (errorf "fs-edit: old text not found in %s" path))
       (write-atomically full (string/replace-all old new text))
+      (when-let [check (edit-checks/after-edit ctx full)] (print check))
       n)
     (let [r (try (edit/replace-once path text old new) ([err] (error (string "fs-edit: " err))))
           before (seen/stamp full)]
@@ -153,10 +161,12 @@
       (def text (if (= (r :matched-by) "exact")
                   (string "Edited " full)
                   (string "Edited " full " (old-str matched " (r :how) " at line " first-line "; check the result)")))
-      {:path full :start-line first-line :matched-by (r :matched-by)
-       :text (if unread
-               (string text "\n" (seen/note unread path first-line (+ first-line (max 0 (dec added)))))
-               text)})))
+      (def text (if unread
+                  (string text "\n" (seen/note unread path first-line (+ first-line (max 0 (dec added)))))
+                  text))
+      (def check (edit-checks/after-edit ctx full))
+      {:path full :start-line first-line :matched-by (r :matched-by) :check check
+       :text (if check (string text "\n" check) text)})))
 
 (defn- walk [root visit]
   (def stack @[root])

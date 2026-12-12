@@ -99,13 +99,13 @@
 (deftest the-harness-calls-record-creation-use-and-forgetting
   (def st (fresh))
   (defn note-of [session] (fn [event keys] (if (= event :forget) (reuse/forget st keys) (reuse/record st event keys session "/p"))))
-  (continual/handle st "harness.put" {:kind "memory" :name "port" :text "dev port 8080"} (note-of "a") "a")
-  (continual/handle st "harness.query" {:kind "memory"} (note-of "b") "b")
-  (continual/handle st "harness.get" {:kind "memory" :name "port"} (note-of "b") "b")
+  (continual/handle st "harness.put" {:kind "memory" :name "port" :text "dev port 8080" :global true} (note-of "a") "a")
+  (continual/handle st "harness.query" {:kind "memory" :global true} (note-of "b") "b")
+  (continual/handle st "harness.get" {:kind "memory" :name "port" :global true} (note-of "b") "b")
   (def rows (continual/handle st "harness.query" {:view "reuse"} (note-of "b") "b"))
   (def k "harness/memory/port")
   (def before (reuse/record-of st k))
-  (continual/handle st "harness.delete" {:kind "memory" :name "port"} (note-of "a") "a")
+  (continual/handle st "harness.delete" {:kind "memory" :name "port" :global true} (note-of "a") "a")
   (is= [@[{:key k :kind "memory" :name "port" :standing "used-once" :creator_known true :created_here false
            :offered_sessions 0 :used_sessions 1 :uses 2 :own_uses 0 :prompt_bytes 13 :prompt_tokens 4}]
         2 nil]

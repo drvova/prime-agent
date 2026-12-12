@@ -106,6 +106,8 @@
             :step-budget (msg :step-budget)
             :output-store (msg :output-store) :orphan-journal (msg :orphan-journal)
             :persistent-home (msg :persistent-home) :shell (msg :shell)
+            # Where edit-then-check keeps what it learned (kernel/edit_checks).
+            :edit-check-dir (msg :edit-check-dir)
             # Facts for adoption telemetry: counts only, and never waited on.
             :fact (fn [name props] (ev/give out-ch {:op :fact :fact name :props props}))
             # The todo list as a cell sets it, never waited on.
@@ -114,6 +116,8 @@
             # cell ran, a file it read or wrote): sent, never waited on.
             :notice (fn [name payload] (ev/give out-ch {:op :notice :notice name :payload payload}))
             :policy (fn [call] ((gates (if (= (current-trust K) :untrusted) :untrusted :owner)) call))})
+  # The scheduler's own facts (the step budget's) go the same way.
+  (put K :fact (ctx :fact))
   (each [name m] [['def-agent (S dsl "def-agent")] ['def-skill (S dsl "def-skill")]]
     (put env name @{:value m :macro true}))
   (def bind (S dsl "bind-tool"))
@@ -127,7 +131,7 @@
     (put env (symbol (t :name)) @{:value (bind t ctx) :doc ((S dsl "tool-doc") t)}))
   # The session-bound eval and the API's own help.
   (put env 'api-help
-       @{:value (fn api-help [& args] (api-help-call all-tools args))
+       @{:value (fn api-help [& args] (api-help-call all-tools args (ctx :fact)))
          :doc "(api-help [topic] :search query :limit n)"})
   # A tool module may define what the kernel holds from its start (an MCP
   # server's namespace): its `kernel-init` runs once with the call context.
@@ -160,7 +164,10 @@
     (def m (ev/take in-ch))
     (case (m :op)
       :eval
-      (let [first-lines (when-let [pre (m :pre)] (string ;(keep |($ ctx pre) before-cell-hooks)))
+      (let [hooked (when-let [pre (m :pre)] (string ;(keep |($ ctx pre) before-cell-hooks)))
+            # A late edit check's diagnostics come first, then the hooks' lines.
+            late (when-let [xs (K :late-notices)] (put K :late-notices nil) (string/join xs "\n"))
+            first-lines (when (or late hooked) (string (or late "") (or hooked "")))
             cell (start-cell K (m :code) :id (m :id) :timeout (m :timeout) :budget (m :budget))]
         # The cell's task has not run yet: these lines come first in its output.
         (when first-lines (buffer/push (cell :output) first-lines))
@@ -201,6 +208,10 @@
         (let [out-lines (string/split "\n" (string/trimr (string (c :output)) "\n"))]
           (reply (m :rid) {:status :ok :tail (string/join (array/slice out-lines (max 0 (- (length out-lines) (m :lines)))) "\n")}))
         (reply (m :rid) {:status :error :error (string "no job " (m :id))}))
+      # The reference's overview for the system prompt: not a lookup of the
+      # model's, so no api-help fact.
+      :reference
+      (reply (m :rid) {:status :ok :text (api-help-call all-tools [])})
       :set-trust
       (do (put K :trust (m :trust))
         (reply (m :rid) {:status :ok}))
@@ -289,6 +300,7 @@
                :policy (opts :policy)
                :step-budget (opts :step-budget) :output-store (opts :output-store)
                :orphan-journal (opts :orphan-journal) :persistent-home (opts :persistent-home) :depth (opts :depth) :model (opts :model)
+               :edit-check-dir (opts :edit-check-dir)
                :shell (opts :shell)
                :extra (if test-build (opts :extra) (put (merge (opts :extra)) :test-seams nil))})
   (if spare
@@ -398,6 +410,11 @@
   untrusted task's turn, nil to return to the session's own policy.```
   [k trust]
   (request k {:op :set-trust :trust trust}))
+
+(defn kernel-reference
+  "The kernel's `(api-help)` overview, as the system prompt carries it, without counting a lookup."
+  [k]
+  ((request k {:op :reference}) :text))
 
 (defn kernel-jobs
   "Every cell and job of a kernel, oldest first: [{:id :status :steps :code ...}]."

@@ -32,6 +32,33 @@
             ["test_summary_failure_handle_count" (p :failures)]
             ["test_summary_stored_count" (if (p :stored) 1 0)]])
    "output.condensed" (fn [_] [["condensed_output_count" 1]])
+   # The step budget's (kernel/scheduler) and the reference's (kernel/api_help).
+   "step_budget.fact"
+   (fn [p] [[(case (p :kind)
+               :exhausted "cell_step_budget_exhausted_count"
+               :changed "cell_step_budget_changed_count"
+               (errorf "step budget fact %v is not counted" (p :kind))) 1]])
+   "api_help.fact"
+   (fn [p] (case (p :kind)
+             :help [["api_help_count" 1]]
+             :found [["api_search_count" 1]]
+             :missed [["api_search_count" 1] ["api_search_miss_count" 1]]
+             (errorf "api-help fact %v is not counted" (p :kind))))
+   # Edit-then-check's (kernel/edit_checks): a clean, finding or failed check
+   # also counts as a run; a late or skipped one does not.
+   "edit_check.fact"
+   (fn [p] (case (p :outcome)
+             :clean [["edit_check_run_count" 1]]
+             :found [["edit_check_run_count" 1] ["edit_check_found_count" 1]]
+             :failed [["edit_check_run_count" 1] ["edit_check_failed_count" 1]]
+             :late [["edit_check_late_count" 1]]
+             :skipped [["edit_check_skipped_count" 1]]
+             (errorf "edit check outcome %v is not counted" (p :outcome))))
+   # A finished `rlm-spawn :approaches` run's (kernel/hypotheses).
+   "hypotheses.record"
+   (fn [p] [["hypotheses_run_count" 1] ["hypotheses_approach_count" (p :approaches)]
+            ["hypotheses_passed_count" (p :passed)]
+            ["hypotheses_no_winner_count" (if (p :winner) 0 1)]])
    # `(session-info "reload")`'s (src/skill_reload.janet).
    "repl.reload" (fn [p] [["repl_reload_count" 1] ["repl_reload_skills_added_count" (p :added)]])
    # The automatic refine rounds' (engine/refine_flight): a review by what

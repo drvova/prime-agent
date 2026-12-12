@@ -1,12 +1,17 @@
 # The continual harness: what a session learns and keeps, as data and code.
 #
-# Entries are kept in the agent store under harness/<kind>/<name>:
+# Entries are kept in the agent store, a session's own under
+# harness-local/<session id>/<kind>/<name> and the cross-session ones
+# (`:global true`) under harness/<kind>/<name>:
 #   skill       Janet source, loaded into every new session's kernel
 #   memory      a note the system prompt lists in later sessions
 #   prompt      an addition to the system prompt
 #   refinement  a record of a refinement pass
 # A cell reaches the store through the kernel's host calls (the daemon owns
-# the file); skills are simply code evaluated in the session's sandbox.
+# the file); skills are simply code evaluated in the session's sandbox. A
+# session's own entries reach only that session (its prompt, digest and
+# kernel when it opens again); a session kept nowhere has no store of its
+# own. The reuse ledger counts the cross-session entries only.
 
 (use ./dsl)
 (import ./log :as log)
@@ -18,33 +23,51 @@
 
 (defn- key-of [kind name] (string "harness/" kind "/" name))
 
+(defn local-prefix
+  "Where the entries of session `session-id` are kept."
+  [session-id]
+  (string "harness-local/" session-id "/"))
+
 (defn handle
   ```Answer a kernel host call against `store`, or return :unhandled.
   Calls: harness.put {:kind :name :text}, harness.get, harness.delete,
-  harness.query {:kind :view :query :limit}; a :query answers the entries
+  harness.query {:kind :view :query :limit}, each on the session's own
+  entries (`local`, its local-prefix; nil for a session kept nowhere, whose
+  writes are refused and reads find nothing) or,
+  with :global true, the cross-session ones; a :query answers the entries
   ranked by it (src/harness_ranking.janet), :view "reuse" the reuse ledger's rows
   (src/reuse.janet) as `session-id` sees them. `note` (fn [event keys]), when given, hears what the
   call did to the entries for the reuse ledger: :created, :used or :forget.```
-  [store call payload &opt note session-id]
+  [store call payload &opt note session-id local]
   (defn check-kind [k] (unless (index-of k kinds) (errorf "harness: unknown kind %v" k)) k)
-  (default note (fn [_ _]))
+  (def global (payload :global))
+  # A session kept nowhere has no store of its own: a write there is refused,
+  # a read finds it empty (harness.rs `writable` and `read`).
+  (def unsaved (and (not global) (not local)))
+  (when (and unsaved (index-of call ["harness.put" "harness.delete"]))
+    (error "harness: an unsaved session has no store of its own: pass :global true"))
+  (def ledger (or note (fn [_ _])))
+  # A session's own entries are not counted by the reuse ledger.
+  (def note (if global ledger (fn [_ _])))
+  (def base (if global "harness/" (string local "harness/")))
+  (defn key-of [kind name] (string base kind "/" name))
   (case call
     "harness.put" (let [key (key-of (check-kind (payload :kind)) (payload :name))]
                     (log/put-key store key
                                  {:kind (payload :kind) :name (payload :name) :text (payload :text)
-                                  :at (os/time)})
+                                  :at (os/time) :scope (unless global "local")})
                     (note :created [key])
                     true)
     "harness.get" (let [key (key-of (check-kind (payload :kind)) (payload :name))
-                        e (log/get-key store key)]
+                        e (unless unsaved (log/get-key store key))]
                     (when e (note :used [key]))
                     (get e :text))
     "harness.delete" (let [key (key-of (check-kind (payload :kind)) (payload :name))]
                        (log/delete-key store key)
                        (note :forget [key])
                        true)
-    "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") "harness/")
-                          keys (log/keys-with-prefix store prefix)
+    "harness.query" (let [prefix (if (payload :kind) (key-of (check-kind (payload :kind)) "") base)
+                          keys (if unsaved @[] (log/keys-with-prefix store prefix))
                           found (map |(log/get-key store $) keys)]
                       (cond
                         (payload :query)
@@ -57,40 +80,48 @@
                         (payload :limit) (error "harness: :limit goes with a query")
                         (case (payload :view)
                           nil (do (note :used keys) found)
-                          "reuse" (reuse/report store found session-id)
+                          "reuse" (reuse/report store (map |(log/get-key store $) (log/keys-with-prefix store "harness/"))
+                                                session-id)
                           (errorf "harness: unknown view %v" (payload :view)))))
     :unhandled))
 
 (defn entries
-  "Every entry of `kind`, oldest first by name."
-  [store kind]
-  (map |(log/get-key store $) (log/keys-with-prefix store (key-of kind ""))))
+  ```Every entry of `kind`, by name: the cross-session ones, then those of
+  the session whose entries `local` (local-prefix) addresses, when given.```
+  [store kind &opt local]
+  (def ks (log/keys-with-prefix store (key-of kind "")))
+  (when local (array/concat ks (log/keys-with-prefix store (string local (key-of kind "")))))
+  (map |(log/get-key store $) ks))
 
 (defn load-skills
-  "Evaluate every stored skill in a kernel; returns [{:name :status :error}]."
-  [store k]
+  "Evaluate every stored skill in a kernel (with the session's own, `local`); returns [{:name :status :error}]."
+  [store k &opt local]
   (map (fn [e]
          (def r (worker/kernel-eval k (e :text) :timeout 30))
          {:name (e :name) :status (r :status) :error (r :error)})
-       (entries store "skill")))
+       (entries store "skill" local)))
 
 (def-tool harness-put
-  "Keep an entry: kind \"skill\" (Janet source), \"memory\", \"prompt\" or \"refinement\"."
+  ```Keep an entry: kind "skill" (Janet source), "memory", "prompt" or
+  "refinement". It goes to this session's own store, which only this
+  session reads, unless :global true selects the cross-session one; a
+  session kept nowhere has no store of its own.```
   {:effect :state}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string text :string]
-  ((ctx :host-call) "harness.put" {:kind kind :name name :text text}))
+  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string text :string
+   &named global [:maybe :boolean]]
+  ((ctx :host-call) "harness.put" {:kind kind :name name :text text :global global}))
 
 (def-tool harness-get
-  "An entry's text, or nil."
+  "An entry's text, or nil (:global true reads the cross-session store)."
   {:effect :read}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string]
-  ((ctx :host-call) "harness.get" {:kind kind :name name}))
+  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string &named global [:maybe :boolean]]
+  ((ctx :host-call) "harness.get" {:kind kind :name name :global global}))
 
 (def-tool harness-delete
-  "Remove an entry."
+  "Remove an entry (:global true from the cross-session store)."
   {:effect :state}
-  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string]
-  ((ctx :host-call) "harness.delete" {:kind kind :name name}))
+  [kind [:enum "skill" "memory" "prompt" "refinement"] name :string &named global [:maybe :boolean]]
+  ((ctx :host-call) "harness.delete" {:kind kind :name name :global global}))
 
 (def-tool harness-query
   ```Entries (all, or of :kind) as [{:kind :name :text :at} ...]. With a
@@ -98,9 +129,11 @@
   (default 10): a word counts more in more of an entry's title, text and
   name, and a word few entries hold outweighs one most of them hold. With
   :view "reuse", each entry's reuse instead: its standing ("new", "unused",
-  "used-once", "reused") and how many later sessions were offered and used it.```
+  "used-once", "reused") and how many later sessions were offered and used it:
+  the cross-session entries, the only ones it counts. Reads this session's
+  own store unless :global true.```
   {:effect :read}
   [&opt query [:maybe :string]
    &named kind [:maybe [:enum "skill" "memory" "prompt" "refinement"]] view [:maybe [:enum "reuse"]]
-   limit [:maybe :integer]]
-  ((ctx :host-call) "harness.query" {:kind kind :view view :query query :limit limit}))
+   limit [:maybe :integer] global [:maybe :boolean]]
+  ((ctx :host-call) "harness.query" {:kind kind :view view :query query :limit limit :global global}))

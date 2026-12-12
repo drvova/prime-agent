@@ -2,6 +2,7 @@
 (import ../src/kernel/worker :as w)
 (import ../src/types :as types)
 (import ../src/spill :as spill)
+(import ../src/kernel/facts :as kfacts)
 
 (def here (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
 (def test-dir (string/slice here 0 (- (length here) (length "/test-commands.janet"))))
@@ -103,6 +104,44 @@
   (def k2 (open dir :no-store))
   (is= `(nil true)` (value k2 `(def r (bash "git status")) [(r :condensed) (truthy? (string/find "\tfile19.txt" (r :stdout)))]`))
   (w/close-kernel k2))
+
+(deftest reference-reads-and-step-budget-changes-ride-their-capability-events
+  # pa-core's ReferenceLookupFact and StepBudgetFact: counts only.
+  (def k (open tmp))
+  (array/clear facts)
+  (value k `(api-help)`)
+  (value k `(api-help :search "bash")`)
+  (value k `(api-help :search "zqxjzqxj")`)
+  (value k `(session-info "step-budget" 1000)`)
+  (def r (w/kernel-eval k "(while true)" :timeout 30))
+  (is= :stopped (r :status))
+  (def counts @{})
+  (each [name props] facts (kfacts/note counts name props))
+  (def events (kfacts/capability-events counts "s-1"))
+  (is= @[["agent kernel reference lookups" {"session_id" "s-1" "api_help_count" 1 "api_search_count" 2
+                                            "api_search_miss_count" 1}]
+        ["agent kernel step budget" {"session_id" "s-1" "cell_step_budget_exhausted_count" 1
+                                     "cell_step_budget_changed_count" 1}]]
+       (filter |(index-of ($ 0) ["agent kernel reference lookups" "agent kernel step budget"])
+               (array/concat @[] (events :before) (events :after))))
+  (w/close-kernel k))
+
+(deftest edit-check-outcomes-and-hypotheses-runs-ride-their-own-events
+  # pa-core's edit_checks_ride_their_own_event and hypotheses_runs_ride_their_own_event.
+  (def counts @{})
+  (each outcome [:late :found :clean :skipped :skipped]
+    (kfacts/note counts "edit_check.fact" {:outcome outcome :kind "cargo"}))
+  (each [approaches passed winner] [[2 1 true] [3 0 false]]
+    (kfacts/note counts "hypotheses.record" {:approaches approaches :passed passed :winner winner}))
+  (throws (kfacts/note counts "edit_check.fact" {:outcome :exploded}) "edit check outcome :exploded is not counted")
+  (def events (kfacts/capability-events counts "s-1"))
+  (is= @[["agent repl hypotheses" {"session_id" "s-1" "hypotheses_run_count" 2 "hypotheses_approach_count" 5
+                                   "hypotheses_passed_count" 1 "hypotheses_no_winner_count" 1}]
+         ["agent edit checks" {"session_id" "s-1" "edit_check_run_count" 2 "edit_check_found_count" 1
+                               "edit_check_late_count" 1 "edit_check_skipped_count" 2
+                               "edit_check_failed_count" 0}]]
+       (filter |(index-of ($ 0) ["agent repl hypotheses" "agent edit checks"])
+               (array/concat @[] (events :before) (events :after)))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

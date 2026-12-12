@@ -182,14 +182,24 @@
       (record-crash rt id why "stuck")
       true)))
 
+(defn- concurrently
+  ```Run `(f x)` for every `x` of `xs` at once and wait for all of them; the
+  first failure is raised once every one ended. A stop's sessions each wait
+  their own stuck-cell grace, so they wait it together, never one after
+  another.```
+  [f xs]
+  (def done (ev/chan (length xs)))
+  (each x xs (ev/go (fn [] (ev/give done (try [true (f x)] ([err fib] [false err fib])))) nil (ev/chan 1)))
+  (def failed (find |(not (first $)) (seq [_ :in xs] (ev/take done))))
+  (when failed (propagate (failed 1) (failed 2))))
+
 (defn stop-session
   "Close a session: abort its turn, end its kernel, release its lease."
   [rt id]
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
     # A session's sub-agents end with it.
-    (each cid (seq [[cid ce] :pairs (rt :sessions) :when (= id (ce :parent))] cid)
-      (stop-session rt cid))
+    (concurrently |(stop-session rt $) (seq [[cid ce] :pairs (rt :sessions) :when (= id (ce :parent))] cid))
     # The user's running `!` command is killed first (runtime/user_bash).
     (when-let [b (e :user-bash)] ((b :abort)))
     (side-runs/stop-session rt id)
@@ -261,6 +271,8 @@
                 (when-let [e (get-in rt [:sessions id])] (break e))
                 (merge opts {:depth (child :depth) :role :child :max-steps (child :max-steps)
                              :tool-modules (child :tool-modules) :kept-nowhere true
+                             # Its transcript is kept, so it has a harness store of its own.
+                             :own-harness (not (rt :kept-nowhere))
                              :policy (merge pol {:reach (keyword (get pol :reach "full")) :trust (keyword (get pol :trust "owner"))})
                              :parent-meter (get-in pe [:session :meter])
                              :child-host (fn [call payload] (family/child-calls (get-in rt [:sessions parent :session :family]) id call payload))}))))
@@ -294,6 +306,7 @@
                ((open-session rt cid (merge child
                                             {:create true :cwd (scope :cwd) :model (copts :model) :env (scope :env)
                                              :subagent-of id :script (copts :script) :role :child :kept-nowhere true
+                                             :own-harness (not (rt :kept-nowhere))
                                              :parent-meter (copts :parent-meter)
                                              :launch {:session-dir (string (rt :dir) "/session-artifacts/" id "/" cid)
                                                       :child child}
@@ -303,14 +316,10 @@
        :run (fn [s text]
               (def cid ((s :scope) :session-id))
               (def lane (get-in rt [:sessions cid :lane]))
-              (def t (lanes/submit lane "prompt" text))
-              (var r nil)
-              (while (not (index-of (get r :status) ["done" "failed" "aborted"]))
-                # A stopped lane leaves its running task as it was, for a
-                # revival: the child's own stop ends the wait.
-                (unless (= lane (get-in rt [:sessions cid :lane])) (error "the child's session stopped"))
-                (ev/sleep 0.02)
-                (set r (log/get-key (rt :store) (string "task/" (t :id)))))
+              # A stopped lane leaves its running task as it was, for a
+              # revival: the child's own stop ends the wait.
+              (def r (or (lanes/await-task lane ((lanes/submit lane "prompt" text :source "rlm-spawn") :id))
+                         (error "the child's session stopped")))
               (if (= (r :status) "done") (r :result) (error (or (r :error) (string "the child's turn was " (r :status))))))
        :close (fn [s] nil)
        :cancel (fn [c]
@@ -400,6 +409,8 @@
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
         (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted) :images (task :images))))
         (when script (log/put-key store (string "faux/" id) script))
+        # A sub-agent's spend since its last turn lands in its parent's transcript.
+        (when parent (subagents/attribute-child-usage rt id (if (= (task :source) "rlm-spawn") "spawn_task" "direct_user")))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
                                            :final-text (get result :text) :error (unless ok r)))
@@ -442,7 +453,19 @@
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
-    (subagents/reopen-children rt id)
+    # The live children its ledger records open again with it, each on its
+    # own transcript, as settled children (family.rs), off the parent's open:
+    # one the parent's stop overtook is not opened, or stopped once open.
+    (def children (subagents/reopen-children rt id))
+    (unless (empty? children)
+      (ev/go (fn []
+               (each cid children
+                 (when (and (= entry (get-in rt [:sessions id])) (not (entry :stopping)))
+                   (try
+                     (do (open-session rt cid {})
+                       (when (or (entry :stopping) (not= entry (get-in rt [:sessions id]))) (stop-session rt cid)))
+                     ([err] (note rt "warn" (string "Session " cid " was not reopened with its parent " id ": " err)))))))
+             nil (ev/chan 1)))
     # A sub-agent's roster row is its ledger row's (subagents/on-family).
     (unless parent (subagents/session-changed rt id))
     (unless (or revived parent) (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))
@@ -704,7 +727,9 @@
                        {:id next-id :session id :kind "prompt" :text continuation-prompt :status "queued"
                         :attempts 0 :at 0 :trust (task :trust) :source "daemon" :continuation true})))))
   (events/stop-all (rt :events))
-  (each id (keys (rt :sessions)) (stop-session rt id))
+  # Every root at once (each stops its own sub-agents).
+  (concurrently |(stop-session rt $)
+                (seq [[id e] :pairs (rt :sessions) :unless (get-in rt [:sessions (e :parent)])] id))
   (when-let [pool (rt :spares)] (spares/close pool))
   (bus/close-all (rt :bus))
   # What the worker holds gets one last, bounded delivery.

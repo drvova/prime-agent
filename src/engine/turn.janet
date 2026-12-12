@@ -191,7 +191,9 @@
     (def terms (digest/query-terms (s :goal) (s :messages) user-text))
     (when (digest/deliver (s :messages) entries terms)
       (when-let [note (s :note-reuse)]
-        (def keys (map |(string "harness/" ($ :kind) "/" ($ :name)) (digest/shown entries terms)))
+        # A session's own entries (:scope "local") are not the ledger's.
+        (def keys (seq [e :in (digest/shown entries terms) :unless (= (e :scope) "local")]
+                    (string "harness/" (e :kind) "/" (e :name))))
         (ev/spawn (note :offered keys))))))
 
 (defn- context-measure

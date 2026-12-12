@@ -176,6 +176,32 @@
   # The revived session's first turn carries the digest of the kept state.
   (is= 14 (length (session/load-messages (log/open p) "sess1"))))
 
+(deftest a-sessions-own-harness-entries-reach-only-it
+  # Rust's per-session harness store: an entry stays with the session that
+  # kept it unless :global true puts it in the cross-session one.
+  (def st (log/open (string tmp "/own-harness.wal")))
+  (def a (session/open st "own-a" {:dir tmp :create true :cwd tmp :model "faux"
+                                   :script @[{:code "(harness-put \"memory\" \"mine\" \"only here\") (harness-put \"memory\" \"ours\" \"everywhere\" :global true) (map |($ :name) (harness-query))"}
+                                             {:text "kept"}]}))
+  (session/turn st a "keep")
+  (session/close a)
+  (def b (session/open st "own-b" {:dir tmp :create true :cwd tmp :model "faux"
+                                   :script @[{:code "[(map |($ :name) (harness-query)) (map |($ :name) (harness-query :global true)) (harness-get \"memory\" \"mine\")]"}
+                                             {:text "read"}]}))
+  (session/turn st b "read")
+  (session/close b)
+  (def c (session/open st "own-c" {:dir tmp :create true :cwd tmp :model "faux" :kept-nowhere true
+                                   :script @[{:code "[(harness-query) (harness-get \"memory\" \"mine\")]"}
+                                             {:code "(harness-put \"memory\" \"x\" \"y\")"} {:text "no"}]}))
+  (session/turn st c "try")
+  # Its reads find an empty store; only a write is refused.
+  (def c-read ((find |(= ($ :role) :tool) (c :messages)) :text))
+  (session/close c)
+  (defn tool-text [s] ((last (filter |(= ($ :role) :tool) (s :messages))) :text))
+  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil)" "(@[] nil)"
+        "error: harness: an unsaved session has no store of its own: pass :global true"]
+       [(tool-text a) (tool-text b) c-read (tool-text c)]))
+
 (deftest watch-and-webhook-sources
   (def dir (string tmp "/watched"))
   (os/mkdir dir)

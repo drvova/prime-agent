@@ -55,6 +55,7 @@
     (when (> n (s :budget))
       (def msg (budget-exhausted (s :budget)))
       (put s :stopped msg)
+      (put s :exhausted true)
       (error msg))))
 
 # ------------------------------------------------------------------
@@ -88,7 +89,9 @@
       (def verdict (admit))
       (unless (= verdict true) (error verdict)))
     (put K :step-budget limit)
-    (when S (put S :budget limit)))
+    (when S (put S :budget limit))
+    # Adoption telemetry (a count: never a limit or a count of steps).
+    (when-let [f (K :fact)] (f "step_budget.fact" {:kind :changed})))
   (def limit (if S (S :budget) (K :step-budget)))
   {:limit (if (= limit math/inf) :none limit) :used (if S (S :steps) 0)})
 
@@ -149,6 +152,7 @@
   (when-let [t (S :timer)] (when (fiber/can-resume? t) (ev/cancel t "done")))
   (each c (S :children) (when (fiber/can-resume? c) (ev/cancel c "cell finished")))
   (running- K)
+  (when (S :exhausted) (when-let [f (K :fact)] (f "step_budget.fact" {:kind :exhausted})))
   (each w (S :waiters) (ev/give w (S :result)))
   (array/clear (S :waiters)))
 
