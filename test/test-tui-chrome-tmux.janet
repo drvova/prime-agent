@@ -83,7 +83,7 @@
         (is (string/find "> x" ((t :wait-gone) "Type to start a message")))
         (type-in t "C-u" "/keys" "Enter")
         (def s3 ((t :wait-for) "taken: Ctrl+E"))
-        (is (string/find "End/Super+Right                   Move to line end  tui.editor.cursorLineEnd" s3) s3)
+        (is (string/find "End/Super+Right                     Move to line end  tui.editor.cursorLineEnd" s3) s3)
         (type-in t "Escape")
         (is (not (string/find "taken: Ctrl+E" ((t :wait-gone) "taken: Ctrl+E"))))))
 
