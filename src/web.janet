@@ -575,6 +575,16 @@
                           out (and (dictionary? shot) (string? (shot :output)) (shot :output))]
                    {:Screenshot (merge shot {:output (if (string/has-prefix? "/" out) out (string ((ctx :scope) :cwd) "/" out))})}
                    step)))))
+  # Saving a screenshot writes a file, as :warc does: the call policy is
+  # asked for each one before anything is fetched.
+  (eachp [target steps] (or actions {})
+    (each step steps
+      (when-let [out (and (dictionary? step) (get-in step [:Screenshot :output]))]
+        (def verdict ((or (ctx :policy) (fn [_] true))
+                      {:tool "web-crawl screenshot" :effect :write :args [url :actions out]
+                       :call (string/format "(web-crawl %j :actions {%j [{:Screenshot {:output %j}}]})" url target out)}))
+        (unless (= verdict true)
+          (error (if (string? verdict) verdict (string/format "refused: (web-crawl %j :actions ... %j)" url out)))))))
   (when (and retry (not (<= 0 retry 3))) (error "web.crawl retry must be 0 to 3"))
   (def includes (crawler/patterns ":include" include))
   (def excludes (crawler/patterns ":exclude" exclude))

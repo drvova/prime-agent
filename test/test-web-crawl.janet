@@ -234,6 +234,19 @@
           (protect (crawl "http://127.0.0.1:1/" :locale "de-DE"))
           (protect (crawl "http://127.0.0.1:1/" :mode :smart :block ["images" "gifs"]))
           (protect (crawl "http://127.0.0.1:1/" :throttle :fast))
-          (protect (crawl "http://127.0.0.1:1/" :render true :viewport [9000 10]))])))
+          (protect (crawl "http://127.0.0.1:1/" :render true :viewport [9000 10]))]))
+
+  # A Screenshot step writes a file, so a gate that admits the crawl but
+  # no write (a read-only web worker's) refuses it before anything is fetched.
+  (deftest a-screenshot-step-asks-the-call-policy-for-its-write
+    (def asked @[])
+    (def crawl (dsl/bind-tool web/web-crawl
+                              {:scope (types/make-scope :cwd tmp :env {}) :kernel @{}
+                               :policy (fn [call] (array/push asked [(call :tool) (call :effect)])
+                                         (if (= (call :effect) :write) (string "refused for a read-only worker: " (call :call)) true))}))
+    (is= [[false "refused for a read-only worker: (web-crawl \"http://127.0.0.1:1/\" :actions {\"/\" [{:Screenshot {:output \"/elsewhere/x.png\"}}]})"]
+          @[["web-crawl" :net] ["web-crawl screenshot" :write]]]
+         [(protect (crawl "http://127.0.0.1:1/" :render true :actions {"/" [{:Screenshot {:output "/elsewhere/x.png"}}]}))
+          asked])))
 
 (report)
