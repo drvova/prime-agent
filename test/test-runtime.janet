@@ -96,14 +96,23 @@
     (def t (call "session.prompt" {:id sid :text "answer?"}))
     (def done (call "task.wait" {:id (t :id) :timeout 10}))
     (is= ["done" "42"] [(done :status) (get-in done [:result :text])])
-    # The stream's turn events, behind the subscription's backfilled marker;
+    # The stream's turn events in the Rust daemon's session_event shape, behind the subscription's backfilled marker;
     # the queue view's updates ride the same stream.
     (is= "backfilled" ((ev/take (c :events)) :event))
     (def types @[])
-    (while (not= "turn_end" (last types))
-      (def t (get-in (ev/take (c :events)) [:data :type]))
-      (unless (= t "queue_update") (array/push types t)))
-    (is= @["text" "call" "result" "text" "turn_end"] types)
+    (while (not= "agent_end" (last types))
+      (def data ((ev/take (c :events)) :data))
+      (case (data :type)
+        "queue_update" nil
+        "message_update" (array/push types (get-in data [:assistantMessageEvent :type]))
+        "message_start" (array/push types (string "start:" (get-in data [:message :role])))
+        "message_end" (array/push types (string "end:" (get-in data [:message :role])))
+        (array/push types (data :type))))
+    (is= @["agent_start" "turn_start" "start:user" "end:user" "start:assistant" "text_start" "text_delta" "text_end"
+           "toolcall_start" "toolcall_delta" "toolcall_end" "end:assistant" "tool_execution_start" "tool_execution_end"
+           "start:toolResult" "end:toolResult" "turn_end" "turn_start" "start:assistant" "text_start" "text_delta"
+           "text_end" "end:assistant" "turn_end" "agent_end"]
+         types)
     (is= ["user" "assistant" "tool" "assistant"] (tuple/slice (map |($ :role) (call "session.messages" {:id sid}))))
     (throws (call "session.prompt" {:id "nope" :text "x"}) "no open session nope")
     (throws (call "bogus" {}) "unknown method bogus")
@@ -125,21 +134,21 @@
       (ev/with-deadline 10
         (while (nil? found)
           (def data ((ev/take (c :events)) :data))
-          (when (= type (get data :type)) (set found data))))
+          (when (= type (or (get-in data [:assistantMessageEvent :type]) (get data :type))) (set found data))))
       found)
     # An aborted run ends as aborted.
     (call "session.prompt" {:id sid :text "hold"})
-    (next-of "call")
+    (next-of "toolcall_end")
     (call "session.abort" {:id sid})
-    (def aborted (next-of "turn_end"))
-    (is= {:type "turn_end" :stop "aborted" :sequence (aborted :sequence)} aborted)
+    (def aborted (next-of "agent_end"))
+    (is= ["aborted" nil] [(aborted :stop) (aborted :error)])
     (call "session.resume" {:id sid})
     # A failed one ends with its reason: the faux model, out of turns,
     # refuses the first request, before any row.
     (def t (call "session.prompt" {:id sid :text "anyone?"}))
     (is= "failed" ((call "task.wait" {:id (t :id) :timeout 10}) :status))
-    (def failed (next-of "turn_end"))
-    (is= {:type "turn_end" :stop "error" :error "provider: the faux script is exhausted" :sequence (failed :sequence)} failed)
+    (def failed (next-of "agent_end"))
+    (is= ["error" "provider: the faux script is exhausted"] [(failed :stop) (failed :error)])
     ((c :close))))
 
 (deftest a-failed-model-call-leaves-an-assistant-error-row-the-model-never-reads
@@ -154,6 +163,28 @@
   # The next request carries the prompts, not the error row.
   (is= @[[:user "first"] [:user "second"]]
        (map |[($ :role) ($ :text)] (filter |(not (string/has-prefix? "[harness]" (get $ :text ""))) (second :seen))))
+  (runtime/shutdown rt))
+
+(deftest a-users-prompt-cancels-a-goal-continuations-backoff-window
+  # goal_driver: a consult inside the no-progress backoff window mints
+  # nothing, so a user's turn then runs as itself; the continuation it
+  # replaced was never sent, nor counted as used.
+  (def rt (runtime/make-runtime (fresh-dir "goal-backoff")))
+  (def after @{:text "Here."})
+  (def e (runtime/open-session rt "g1" {:create true :cwd tmp :model "faux"
+                                        :script @[{:code `(goal :start "finish")`} {:text ""} after
+                                                  {:code `(goal :complete true)`} {:text "Done."}]}))
+  (def s (e :session))
+  (def first-task (runtime/prompt rt "g1" "go"))
+  (def deadline (+ (os/clock :monotonic) 10))
+  (while (and (nil? (get-in s [:goal :backoff-until])) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+  (def second-task (runtime/prompt rt "g1" "where are we?"))
+  (is= ["done" "done"] [((runtime/wait-task rt (first-task :id) 10) :status)
+                        ((runtime/wait-task rt (second-task :id) 10) :status)])
+  # The user's answer had output: the goal goes on behind the one
+  # continuation actually sent, after it.
+  (is= ["where are we?" 1 "complete"] [((last (after :seen)) :text) (get-in s [:goal :continuations-used])
+                                       (get-in s [:goal :status])])
   (runtime/shutdown rt))
 
 (deftest a-compaction-on-a-parked-lane-is-refused-at-once
@@ -215,6 +246,28 @@
   (rpc/write-json aw {:jsonrpc "2.0" :id 2 :method "session/new" :params {:cwd tmp :mcpServers []}})
   (def acp-sid (get-in (json/decode (acp-line)) [:result :sessionId]))
   (is acp-sid)
+  # A prompt's session/update notifications come from the session events:
+  # the reply's text, its call as its block ends, the cell's result.
+  (runtime/open-session rt2 "acp-s" {:create true :cwd tmp :model "faux"
+                                     :script @[{:text "on it" :code "(+ 1 2)"} {:text "done"}]})
+  (runtime/stop-session rt2 "acp-s")
+  (rpc/write-json aw {:jsonrpc "2.0" :id 3 :method "session/load" :params {:sessionId "acp-s" :cwd tmp :mcpServers []}})
+  (is= :null (get (json/decode (acp-line)) :result :missing))
+  (rpc/write-json aw {:jsonrpc "2.0" :id 4 :method "session/prompt" :params {:sessionId "acp-s" :prompt [{:type "text" :text "go"}]}})
+  (def updates @[])
+  (var reply nil)
+  (while (nil? reply)
+    (def msg (json/decode (acp-line)))
+    (if (= 4 (msg :id)) (set reply msg) (array/push updates (get-in msg [:params :update]))))
+  (def call-id (get (find |(= "tool_call" ($ :sessionUpdate)) updates) :toolCallId))
+  (is= [{:sessionUpdate "agent_message_chunk" :content {:type "text" :text "on it"}}
+        {:sessionUpdate "tool_call" :toolCallId call-id :title "eval" :kind "execute" :status "in_progress"
+         :rawInput {:code "(+ 1 2)"}}
+        {:sessionUpdate "tool_call_update" :toolCallId call-id :status "completed"
+         :content [{:type "content" :content {:type "text" :text "3"}}]}
+        {:sessionUpdate "agent_message_chunk" :content {:type "text" :text "done"}}
+        "end_turn"]
+       [;updates (get-in reply [:result :stopReason])])
   (ev/close aw)
   (runtime/shutdown rt2))
 

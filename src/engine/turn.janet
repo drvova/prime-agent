@@ -31,6 +31,7 @@
 (import ./family :as family)
 (import ./auto_refine :as auto-refine)
 (import ./refine_flight :as refine-flight)
+(import ../ai/endpoint-discovery :as endpoint-discovery)
 
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
@@ -38,9 +39,18 @@
   (def t (if-let [path (s :auth-file)]
            (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
            (models/target (s :scope) (s :model-id))))
+  # A built-in Chat Completions model whose endpoint is known to serve the
+  # Responses route rides that wire (ai/endpoint-discovery), decided at the
+  # model's first request in the session, so a running session never
+  # switches (pa-core registry: a session's model is resolved once).
+  (def m (t :model))
+  (unless (get-in s [:wires (m :id)])
+    (put-in s [:wires (m :id)] ((if (models/built-in? m) (endpoint-discovery/upgrade-wire m (t :base)) m) :api)))
+  (def api (get-in s [:wires (m :id)]))
+  (def wired (if (= api (m :api)) t (table/to-struct (merge t {:model (table/to-struct (merge m {:api api}))}))))
   # `geminiExplicitCache: false` reaches every request of the session: the
   # provider then makes no explicit cache entry (pa-core engine.rs).
-  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge t {:explicit-cache false})) t))
+  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge wired {:explicit-cache false})) wired))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 
@@ -72,6 +82,23 @@
       (set waiting false)
       (ev/sleep (min 0.05 delay))))
   waiting)
+
+(defn- goal-backoff-wait
+  ```Wait out the goal's armed no-progress backoff window, if any: :elapsed
+  once it ends, :aborted when the session's retry is aborted, :input when
+  a user's turn waits for the session (`:user-input-waiting`, the runtime's
+  lane), which cancels the continuation: the user's turn runs instead.```
+  [s]
+  (def until (get-in s [:goal :backoff-until]))
+  (when until (put (s :retry-abort) :aborted false))
+  (var outcome (if until nil :elapsed))
+  (while (nil? outcome)
+    (cond
+      (get-in s [:retry-abort :aborted]) (set outcome :aborted)
+      (when-let [waiting (s :user-input-waiting)] (waiting)) (set outcome :input)
+      (>= (os/clock :monotonic) until) (set outcome :elapsed)
+      (ev/sleep (min 0.05 (max 0 (- until (os/clock :monotonic)))))))
+  outcome)
 
 (defn- request-view
   ```The messages a request of the session sends: its conversation without
@@ -464,14 +491,15 @@
               # turn ends, and their settling delivers it
               # (take-owed-continuation; goal_driver's owed continuation).
               (do (put (s :goal) :owed-for-rlm-work true) (set final (msg :text)) (set stop :answered))
-              (if-let [text (goals/continuation (s :goal) msg (s :goal-backoff-base))]
-                (do
-                  # An answer without output continues only after its backoff window.
-                  (when-let [until (get-in s [:goal :backoff-until])]
-                    (put (s :retry-abort) :aborted false)
-                    (unless (abortable-wait s (max 0 (- until (os/clock :monotonic))))
-                      (error "goal continuation aborted during its backoff window")))
-                  (push-context text "goal_context"))
+              # An answer without output continues only after its backoff
+              # window; a user's turn waiting cancels the continuation, which
+              # then was never sent (nor counted).
+              (if-let [text (and (goals/continuation-due? (s :goal) msg (s :goal-backoff-base))
+                                 (case (goal-backoff-wait s)
+                                   :aborted (error "goal continuation aborted during its backoff window")
+                                   :input nil
+                                   :elapsed (goals/mint (s :goal))))]
+                (push-context text "goal_context")
                 (do (set final (msg :text)) (set stop :answered))))))
         (do
           (when-let [m (run-cells s msg reminder)]
@@ -537,14 +565,14 @@
     (family/unsettled? (s :family)) nil
     (g :owed-for-rlm-work)
     (do (put g :owed-for-rlm-work nil)
-      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))
-                 text (goals/continuation g msg (s :goal-backoff-base))]
+      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
         # A reply without output armed the backoff window: the continuation
-        # waits it out, as the in-turn one does, and goes only to a goal
-        # still active then (goal_driver mints nothing inside the window).
-        (when-let [until (g :backoff-until)]
-          (ev/sleep (max 0 (- until (os/clock :monotonic)))))
-        (when (= (g :status) "active") text)))
+        # waits it out, as the in-turn one does, and is minted only for a
+        # goal still active then (goal_driver mints nothing inside the
+        # window); a user's turn waiting takes its place.
+        (when (and (goals/continuation-due? g msg (s :goal-backoff-base))
+                   (= :elapsed (goal-backoff-wait s)))
+          (goals/mint g))))
     (= true (get run :awaits-rlm-work))
     # Taken while its gates run (they may yield): a second settle takes
     # nothing, and a headless run (main) still sees it owed until the

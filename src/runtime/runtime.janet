@@ -3,7 +3,9 @@
 # The daemon, the stdio RPC mode and the ACP mode all drive a runtime; it
 # owns the agent store (one writer), runs each session's turns on its lane,
 # and publishes what happens:
-#   agent/<id>/stream   live: {:type "text" :delta} {:type "call" :id :code} {:type "result" ...}
+#   agent/<id>/stream   live: each run's session events (engine/wire: agent_start,
+#                       message_start/_update/_end, tool_execution_*, turn_end,
+#                       agent_end) and the session's other frames
 #   agent/<id>/tasks    durable: each task status change
 #   runtime/sessions    durable: session created / stopped
 #   runtime/models      live: the model catalog changed (see arm-catalog)
@@ -30,6 +32,9 @@
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
+(import ../ai/endpoint-discovery :as endpoint-discovery)
+(import ../auth :as auth)
+(import ../std/http :as http)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
 (import ../ai/responses-websocket :as responses-websocket)
@@ -81,6 +86,29 @@
     (fn [] (bus/publish (rt :bus) "runtime/models" {}))
     :force force))
 
+(defn discovery-targets
+  ```The endpoints background discovery checks (pa-core registry
+  `discovery_targets`), as ai/endpoint-discovery takes them: each
+  credentialed Responses model's endpoint (its websocket mode) and each
+  plain built-in Chat Completions model's (its Responses route; a
+  registered one keeps its declared API, so its route is never probed),
+  one per provider and base URL. Loopback endpoints are never checked in
+  the background: a request's own `auto` attempt learns them. Resolving a
+  credential may refresh a token, so this runs on discovery's own fiber.```
+  [scope auth-path]
+  (def seen @{})
+  (seq [m :in models/catalog
+        :when (or (= (m :api) "openai-responses")
+                  (and (= (m :api) "openai-completions") (nil? (m :compat)) (models/built-in? m)))
+        :unless (seen [(m :provider) (m :base-url)])
+        :before (put seen [(m :provider) (m :base-url)] true)
+        :let [[ok t] (protect (auth/target scope auth-path (string (m :provider) "/" (m :id))))
+              host (when (and ok (t :key) (t :base)) (get (http/parse-url (t :base)) :host))]
+        :when (and host (not= host "localhost") (not= host "::1") (not (string/has-prefix? "127." host)))]
+    {:base-url (t :base) :model-id (m :id)
+     :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
+     :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
+
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
@@ -120,6 +148,10 @@
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
   (def catalog-scope (types/make-scope :cwd (os/realpath dir) :env env))
+  # A daemon checks the credentialed endpoints whose wire could change on a
+  # fiber of its own (ai/endpoint-discovery).
+  (unless (= execution-mode "print")
+    (endpoint-discovery/discover-endpoints |(discovery-targets catalog-scope (string dir "/auth.json")) env))
   (arm-catalog rt catalog-scope (string dir "/auth.json") :force true)
   # And again each hour, as the Rust daemon's loop (pa-core
   # `spawn_hourly_refresh`), with the agent dir's credentials as they are then.
@@ -242,6 +274,16 @@
                  :provider_key_cooldown_wait_count (admitted :cooldown-wait-count)
                  :provider_key_rotation_count (admitted :key-rotation-count)
                  :provider_bad_key_count (admitted :bad-key-count)}))
+    # What endpoint discovery did since the last session's end, when it
+    # probed or moved an endpoint (counts only, never a host).
+    (def discovered (endpoint-discovery/take-counts))
+    (unless (all zero? (values discovered))
+      (tm/track (rt :telemetry) "agent endpoint discovery"
+                {:session_id sid :endpoint_probe_count (discovered :probes)
+                 :endpoint_found_responses_count (discovered :found-responses)
+                 :endpoint_found_websocket_count (discovered :found-websocket)
+                 :endpoint_upgrade_count (discovered :upgrades)
+                 :endpoint_demotion_count (discovered :demotions)}))
     # Its requests' Responses transport choices, when any request made one
     # (counts only; pa-core telemetry `agent responses transport`).
     (def transport (responses-websocket/take-counts id))
@@ -329,6 +371,12 @@
     # spawn ledger, its turn a task in its lane; it stays open, settled,
     # once its run ends (a heartbeat of its own prompts it there) and ends
     # with its parent. A cancel aborts its turn; a delete stops it.
+    # The session's wire payloads (engine/wire): a run's frames between its
+    # begin and finish, over the session's conversation as it is then (a
+    # rebuild's included).
+    (def wire-builder (wire/make-builder |(get-in rt [:sessions id :session :messages])
+                                         |(when-let [mid (get-in rt [:sessions id :session :model-id])]
+                                            (try (models/find-model mid) ([_] nil)))))
     (def family-ops
       {:open (fn [copts]
                (def scope (copts :scope))
@@ -400,8 +448,7 @@
                                                  (if (= r :unhandled)
                                                    (events/handle (rt :events) id (get-in rt [:sessions id :session :scope]) call payload)
                                                    r))
-                            :on-event (let [build (wire/make-builder)]
-                                        (fn [e]
+                            :on-event (fn [e]
                                           # The running task's metrics (telemetry/run_metrics).
                                           (when-let [m (get-in rt [:sessions id :run-meter])]
                                             (run-metrics/note m e (os/clock :monotonic)))
@@ -411,7 +458,7 @@
                                           # A scripted reply was read: what is left is kept.
                                           (when (and script (= (e :type) :model-request))
                                             (log/put-key store (string "faux/" id) script))
-                                          (when-let [w (build e)] (publish-stream rt id w))))
+                                          (each w ((wire-builder :event) e) (publish-stream rt id w)))
                             # A failed acceptance-check round steers onto the session.
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
@@ -434,7 +481,14 @@
           (session/save-new-messages store s)
           (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
+        (each w ((wire-builder :begin)) (publish-stream rt id w))
         (put s :take-steers |(lanes/take-steers (entry :lane)))
+        # A user's turn waiting in the lane (the owner's prompt, follow-up
+        # or steer) cancels a goal continuation's backoff window.
+        (put s :user-input-waiting
+             (fn [] (truthy? (find |(and (= (keyword ($ :trust)) :owner) (not ($ :continuation))
+                                         (index-of ($ :kind) ["prompt" "follow-up" "steer"]))
+                                   (get-in entry [:lane :queue])))))
         (def started (os/clock :monotonic))
         (put entry :run-meter (run-metrics/start started))
         # A continuation's notice is the daemon's own text, never wrapped as untrusted.
@@ -466,13 +520,14 @@
           # The stream's clients see the run end (aborted, or failed with its
           # reason), never a turn left running (a provider refusing the first
           # request leaves no other event).
-          (publish-stream rt id (if (= r lanes/abort-reason)
-                                             {:type "turn_end" :stop "aborted"}
-                                             {:type "turn_end" :stop "error" :error (string r)}))
+          (each w ((wire-builder :finish) (if (= r lanes/abort-reason)
+                                            {:stop "aborted"}
+                                            {:stop "error" :error (string r)}))
+            (publish-stream rt id w))
           (error r))
         (put entry :crashes 0)
         (run-completed "success" r)
-        (publish-stream rt id {:type "turn_end" :text (r :text) :stop (string (r :stop))})
+        (each w ((wire-builder :finish) {:stop (string (r :stop))}) (publish-stream rt id w))
         {:text (r :text) :stop (string (r :stop)) :steps (r :steps)}))
     (def lane (lanes/make-lane store id runner
                                |(bus/publish (rt :bus) (string "agent/" id "/tasks") $ :durable true)

@@ -48,7 +48,8 @@
   [app d]
   (def term (get-in app [:info :terminal] {}))
   (def setting (get term :notifyOnTurnEnd "off"))
-  (def reason (case (d :type) "turn_end" :turn-end "question_open" :question nil))
+  # A run's end (agent_end) is the turn the user waits for.
+  (def reason (case (d :type) "agent_end" :turn-end "question_open" :question nil))
   (cond
     reason
     (when-let [bytes (waiting-signal reason setting (get app :focused true))]

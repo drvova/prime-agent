@@ -76,8 +76,8 @@
     (var ended nil)
     (while (not ended)
       (def e (ev/take (c :events)))
-      (when (= "turn_end" (get-in e [:data :type])) (set ended (e :data))))
-    (is= "hello back" (ended :text))
+      (when (= "agent_end" (get-in e [:data :type])) (set ended (e :data))))
+    (is= "hello back" (get-in (last (ended :messages)) [:content 0 :text]))
     ((c :close)))
   # Nothing of the run is in the agent dir: no store, no workspace
   # checkpoint, no session lease.

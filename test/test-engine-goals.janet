@@ -39,23 +39,26 @@
   (is (string/find "reached its cost cap" (goals/charge g {} 0.3)))
   (is= "budget_limited" (g :status)))
 
-(deftest continuations-increment-and-carry-the-gap-once
+(deftest continuations-are-counted-as-sent-and-carry-the-gap-once
   (def g (goals/make-goal))
   (goals/start g "ship <it>")
   (put g :verification-gap "tests fail")
-  (def first-text (goals/continuation g {:text "progress" :calls []}))
+  (is (goals/continuation-due? g {:text "progress" :calls []}))
+  # Owed is not sent: nothing is counted until the continuation is minted.
+  (is= 0 (g :continuations-used))
+  (def first-text (goals/mint g))
   (is (string/find "<objective>\nship &lt;it&gt;\n</objective>" first-text))
   (is (string/find "<verification_gap>\ntests fail\n</verification_gap>" first-text))
-  (is (not (string/find "verification_gap" (goals/continuation g {:text "more" :calls []}))))
+  (is (not (string/find "verification_gap" (goals/mint g))))
   (is= 2 (g :continuations-used)))
 
 (deftest no-output-turns-count-to-the-cap
   (def g (goals/make-goal))
   (goals/start g "ship it")
-  (is (goals/continuation g {:text "" :calls []}))
-  (is (goals/continuation g {:text "  " :calls []}))
-  (is= nil (goals/continuation g {:text "" :calls []}))
-  (is= ["error" goals/no-progress-reason] [(g :status) (g :last-reason)]))
+  (is (goals/continuation-due? g {:text "" :calls []}))
+  (is (goals/continuation-due? g {:text "  " :calls []}))
+  (is= false (goals/continuation-due? g {:text "" :calls []}))
+  (is= ["error" goals/no-progress-reason nil] [(g :status) (g :last-reason) (goals/mint g)]))
 
 (deftest an-errored-turn-fails-the-goal
   (def g (goals/make-goal))

@@ -31,7 +31,7 @@
   (def sid ((call "session.create" {:cwd work :model "faux" :script script}) :id))
   (call "subscribe" {:topic (string "agent/" sid "/stream")})
   (def first-task (publish call sid text))
-  (frames-until c |(= "call" (stream-type $)))
+  (frames-until c |(= "toolcall_end" (stream-type $)))
   [sid work first-task])
 
 (deftest steers-parked-mid-cell-co-deliver-and-follow-ups-run-one-turn-each
@@ -109,7 +109,7 @@
     (status-of call (publish call sid "one"))
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def held (publish call sid "two"))
-    (frames-until c |(= "call" (stream-type $)))
+    (frames-until c |(= "toolcall_end" (stream-type $)))
     (def compacted (ev/chan 1))
     (ev/go (fn [] (ev/give compacted (call "session.compact" {:id sid}))))
     (call "subscribe" {:topic (string "agent/" sid "/tasks") :since {:after 0}})

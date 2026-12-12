@@ -57,7 +57,7 @@
       (def {:id sid} (call "session.create" {:cwd work :model "faux" :script [{:code hold} {:text "continued"}]}))
       (call "subscribe" {:topic (string "agent/" sid "/stream")})
       (def t (call "publish" {:topic (string "agent/" sid "/input") :data {:text "run the cell"}}))
-      (frames-until c |(= "call" (stream-type $)))
+      (frames-until c |(= "toolcall_end" (stream-type $)))
       (call "daemon.shutdown" {})
       (wait-for |(d :stopped) "the daemon to stop")
       ((c :close))

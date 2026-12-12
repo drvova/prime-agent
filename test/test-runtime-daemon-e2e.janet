@@ -23,7 +23,7 @@
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def input (string "agent/" sid "/input"))
     (def t1 (call "publish" {:topic input :data {:text "run"}}))
-    (frames-until c |(= "call" (stream-type $)))
+    (frames-until c |(= "toolcall_end" (stream-type $)))
     # Behind the running turn: two follow-ups and a steer.
     (is= "queued" ((call "publish" {:topic input :data {:text "f1" :kind "follow-up"}}) :admission))
     (def f2 (call "publish" {:topic input :data {:text "f2" :kind "follow-up"}}))
@@ -47,7 +47,7 @@
     # An abort parks the lane with what was queued kept; a resume runs it.
     (os/rm (string work "/go"))
     (call "publish" {:topic input :data {:text "hold again"}})
-    (frames-until c |(= "call" (stream-type $)))
+    (frames-until c |(= "toolcall_end" (stream-type $)))
     (def f3 (call "publish" {:topic input :data {:text "f3" :kind "follow-up"}}))
     (call "session.abort" {:id sid})
     (is= {:steering [] :followUp ["f3"] :running false :parked true} (call "session.queue" {:id sid}))
@@ -104,7 +104,7 @@
     (call "subscribe" {:topic (string "agent/" sid "/stream")})
     (def input (string "agent/" sid "/input"))
     (def t1 (call "publish" {:topic input :data {:text "run"}}))
-    (frames-until c |(= "call" (stream-type $)))
+    (frames-until c |(= "toolcall_end" (stream-type $)))
     (def f1 (call "publish" {:topic input :data {:text "f1" :kind "follow-up"}}))
     (def f2 (call "publish" {:topic input :data {:text "f2" :kind "follow-up"}}))
     (spit (string work "/go") "")

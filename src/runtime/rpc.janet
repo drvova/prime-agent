@@ -203,22 +203,28 @@
              (while (def ev (ev/take (sub :chan)))
                (def d (ev :data))
                (case (d :type)
-                 "text" (send {:method "session/update"
-                               :params {:sessionId sid
-                                        :update {:sessionUpdate "agent_message_chunk"
-                                                 :content {:type "text" :text (d :delta)}}}})
-                 "call" (send {:method "session/update"
-                               :params {:sessionId sid
-                                        :update {:sessionUpdate "tool_call" :toolCallId (d :id)
-                                                 :title "eval" :kind "execute" :status "in_progress"
-                                                 :rawInput {:code (d :code)}}}})
-                 "result" (send {:method "session/update"
-                                 :params {:sessionId sid
-                                          :update {:sessionUpdate "tool_call_update" :toolCallId (d :id)
-                                                   :status (if (= (d :status) "ok") "completed" "failed")
-                                                   :content [{:type "content"
-                                                              :content {:type "text"
-                                                                        :text (or (d :value) (d :error) "")}}]}}})
+                 # The session events (engine/wire): a reply's text deltas, its
+                 # calls as their blocks end, each cell's result as it settles.
+                 "message_update"
+                 (case (get-in d [:assistantMessageEvent :type])
+                   "text_delta" (send {:method "session/update"
+                                       :params {:sessionId sid
+                                                :update {:sessionUpdate "agent_message_chunk"
+                                                         :content {:type "text" :text (get-in d [:assistantMessageEvent :delta])}}}})
+                   "toolcall_end" (when-let [call (last (filter |(= ($ :type) "toolCall") (get-in d [:message :content] [])))]
+                                    (send {:method "session/update"
+                                           :params {:sessionId sid
+                                                    :update {:sessionUpdate "tool_call" :toolCallId (call :id)
+                                                             :title "eval" :kind "execute" :status "in_progress"
+                                                             :rawInput {:code (get-in call [:arguments :code])}}}}))
+                   nil)
+                 "tool_execution_end" (send {:method "session/update"
+                                             :params {:sessionId sid
+                                                      :update {:sessionUpdate "tool_call_update" :toolCallId (d :toolCallId)
+                                                               :status (if (d :isError) "failed" "completed")
+                                                               :content [{:type "content"
+                                                                          :content {:type "text"
+                                                                                    :text (get-in d [:result :content 0 :text] "")}}]}}})
                  nil)))
            nil (ev/chan 1)))
   (defn handle [req]

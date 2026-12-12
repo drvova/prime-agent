@@ -4,52 +4,140 @@
 # engine event and publishes what it returns; it never builds a payload of
 # its own.
 #
-# The live context-usage estimate is not an event of its own on the wire: it
-# rides the next streamed text, as each flushed message update carries the
-# estimate in the Rust engine.
+# A turn's model output goes out in the Rust daemon's `session_event`
+# shape (engine/agent_events' events, as pa-core's wire_events sends them):
+# agent_start, per model step turn_start, message_start/_end of the rows the
+# step adds, the reply's message_start (its `assistantMessageEvent` is
+# {type: "start"}), message_update frames carrying the reply's snapshot and
+# one stream event ({type, delta}: text_*, thinking_*, toolcall_*) and its
+# message_end; each cell's tool_execution_start behind that message_end and
+# tool_execution_end as it settles (its
+# result's own fields in `result.details`: status, result, stdout, error); turn_end {message toolResults};
+# agent_end {messages} at the run's end, with the run's :stop (and :error
+# when it failed). The live context-usage estimate rides each message_update
+# (the last reading grown by the reply streamed so far, `estimated`) and the
+# reply's message_end (its settled reading) as `contextUsage`. A snapshot's text blocks are the stream's buffers until
+# `settled` turns them into strings as the frame is sent, so a delta costs
+# nothing in proportion to the reply.
 #
-# Streamed text travels through a session's coalescer (pa-core wire_events
-# `UpdateCoalescer`): a single slot throttled on both edges. A text frame
-# that arrives when nothing went out within the interval goes out at once
-# (the first token, the first after a pause); the frames behind it merge
-# their deltas (the newest frame's other fields win) and wait for the
-# trailing edge, one interval after the last send. Every other frame sends
-# the parked text first, so the wire's order is unchanged. The interval is
+# Streamed updates travel through a session's coalescer (pa-core wire_events
+# `UpdateCoalescer`): a single slot throttled on both edges. A delta (or a
+# block's start) that arrives when nothing went out within the interval
+# goes out at once (the first token, the first after a pause); the updates
+# of its kind behind it merge their deltas (the newest frame's snapshot and
+# estimate win) and wait for the trailing edge, one interval after the last
+# send. Every other frame, a block's end included, sends the parked update
+# first, so the wire's order is unchanged. The interval is
 # paced (`FlushPacer`): it shortens while the stream's subscribers keep up
 # and backs off when one lags or drops frames, between 16 and 100 ms.
 
 (import ../ai/control :as control)
+(import ./agent_events :as agent-events)
 
-(defn- context-usage-wire [u]
-  {:tokens (u :tokens) :contextWindow (u :context-window) :percent (u :percent)})
+(defn- result-wire
+  # A cell's result as a tool execution's result, as the Rust daemon sends
+  # it: its text (what it printed, then its value or error), and its own
+  # fields in the details (status, result, stdout, error, the images
+  # attach-image loaded).
+  [r]
+  {:content [{:type "text" :text (string/join (filter |(and $ (not= $ "")) [(r :output) (or (r :error) (r :value))]) "\n")}]
+   :details {:status (string (r :status)) :result (r :value) :stdout (r :output) :error (r :error)
+             :images (when-let [xs (r :images)] (map |{:mimeType ($ :mime) :data ($ :data)} xs))}})
 
 (defn make-builder
-  ```A session's builder: a function from an engine event to its wire
-  payload, or nil for an event that only updates the builder's state.```
-  []
+  ```A session's builder over `messages` (fn: the session's conversation)
+  and `model` (fn: its catalog entry, or nil): @{:begin (fn []) :event (fn
+  [engine-event]) :finish (fn [run-end])}, each returning the wire payloads
+  it makes, in order. `begin` opens a run, `finish` ends it (`run-end`'s
+  :stop and :error ride its agent_end); an event outside a run opens the
+  stream it needs without an agent_start.```
+  [messages model]
   (var usage nil)
-  (fn [e]
-    (case (e :type)
-      :text (if usage
-              {:type "text" :delta (e :delta) :contextUsage (context-usage-wire usage)}
-              {:type "text" :delta (e :delta)})
-      :call {:type "call" :id (e :id) :code (e :code)}
-      :result {:type "result" :id (e :id) :status (string (get-in e [:result :status]))
-               :value (get-in e [:result :value]) :error (get-in e [:result :error])
-               :output (get-in e [:result :output])
-               # What attach-image loaded rides the result, for the TUI to draw.
-               :images (when-let [xs (get-in e [:result :images])]
-                         (map |{:mimeType ($ :mime) :data ($ :data)} xs))}
-      :notify {:type "notify" :text (e :text) :ping (e :ping)}
-      :compaction {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)}
-      :retry {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)}
-      :retry-end {:type "retry_end" :success (e :success) :attempt (e :attempt) :error (e :error)}
-      :todo-update {:type "todo_update" :items (e :items)}
-      :context-edit {:type "context_edit" :edit (e :edit)}
-      :context-usage (do (set usage e) nil)
-      # A settled request's usage is the run's metrics, not a wire event.
-      :model-request nil
-      {:type (string (e :type))})))
+  # The characters of the streaming reply so far (its text, thinking, and
+  # calls' names and arguments), which its updates' estimate grows by.
+  (var streamed 0)
+  (var stream nil)
+  (def out @[])
+  # The executions the reply's calls start, sent behind its message_end.
+  (def starts @[])
+  (defn started [] (array/concat out starts) (array/clear starts))
+  (defn emit [f]
+    (case (f :type)
+      # The daemon sends a cell's execution as it starts and settles (the :call and :result events).
+      "tool_execution_start" nil
+      "tool_execution_end" nil
+      "message_start" (array/push out (if (= (get-in f [:message :role]) "assistant")
+                                        (do (set streamed 0) (merge f {:assistantMessageEvent {:type "start"}}))
+                                        f))
+      "message_end" (if (= (get-in f [:message :role]) "assistant")
+                      (do (array/push out (if usage (merge f {:contextUsage {:tokens (usage :tokens) :contextWindow (usage :context-window) :percent (usage :percent)}}) f))
+                        (started))
+                      (array/push out f))
+      "message_update" (let [ae (f :assistantMessageEvent)]
+                         # A call's name counts once its block starts; a delta by its UTF-8 characters.
+                         (when (= (ae :type) "toolcall_start") (+= streamed (length "eval")))
+                         (when-let [d (ae :delta)] (+= streamed (count |(not= 0x80 (band $ 0xC0)) d)))
+                         # The live estimate (wire_events `streaming_context_usage`): the
+                         # last reading plus the reply so far by the chars/4 heuristic
+                         # (pa-types `estimate_tokens`), counted as each delta arrives.
+                         (def estimate (when usage (+ (usage :tokens) (math/ceil (/ streamed 4)))))
+                         (array/push out (merge f {:assistantMessageEvent (if (ae :delta) {:type (ae :type) :delta (ae :delta)} {:type (ae :type)})}
+                                                (if usage {:contextUsage {:tokens estimate :contextWindow (usage :context-window)
+                                                                          :percent (* 100 (/ estimate (usage :context-window)))
+                                                                          :estimated true}} {}))))
+      (array/push out f)))
+  (defn open []
+    (set stream (agent-events/make-stream |(or (messages) @[]) (model) emit))
+    stream)
+  (defn taken [] (def frames (array/slice out)) (array/clear out) frames)
+  @{:begin (fn [] (open) ((stream :begin)) (taken))
+    :finish (fn [run-end]
+              (when stream
+                ((stream :finish))
+                (set stream nil)
+                (when-let [i (find-index |(= ($ :type) "agent_end") out)]
+                  (put out i (merge (out i) {:stop (run-end :stop) :error (run-end :error)}))))
+              (taken))
+    :event
+    (fn [e]
+      (case (e :type)
+        :text (((or stream (open)) :event) e)
+        :thinking (((or stream (open)) :event) e)
+        # A cell's execution starts behind the reply's message_end (or
+        # its own result, whichever the engine sends first).
+        :call (do (((or stream (open)) :event) e)
+                (array/push starts {:type "tool_execution_start" :toolCallId (e :id) :toolName "eval"
+                                    :args {:code (e :code)}}))
+        :context-usage (do (set usage e) (when stream ((stream :event) e)))
+        :result (let [r (e :result)]
+                  (started)
+                  (array/push out {:type "tool_execution_end" :toolCallId (e :id) :toolName "eval"
+                                   :result (result-wire r) :isError (= (r :status) :error)}))
+        :notify (array/push out {:type "notify" :text (e :text) :ping (e :ping)})
+        :compaction (array/push out {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)})
+        :retry (array/push out {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)})
+        :retry-end (array/push out {:type "retry_end" :success (e :success) :attempt (e :attempt) :error (e :error)})
+        :todo-update (array/push out {:type "todo_update" :items (e :items)})
+        :context-edit (array/push out {:type "context_edit" :edit (e :edit)})
+        # A settled request's usage is the run's metrics, not a wire event.
+        :model-request nil
+        (array/push out {:type (string (e :type))}))
+      (taken))})
+
+(defn settled
+  ```Frame `f` as it is sent: a snapshot's buffers (the stream's growing
+  text blocks) become strings.```
+  [f]
+  (if-let [content (get-in f [:message :content])]
+    (if (indexed? content)
+      (merge f {:message (merge (f :message)
+                                {:content (map |(if (dictionary? $)
+                                                  (table/to-struct (tabseq [[k v] :pairs $] k (if (buffer? v) (string v) v)))
+                                                  $)
+                                               content)})})
+      f)
+    f))
+
 
 # ------------------------------------------------------------------
 # The coalescer and its pacing
@@ -110,17 +198,25 @@
   (or (nil? (c :last-flush)) (>= (- ((c :clock)) (c :last-flush)) (pacer-interval (c :pacer)))))
 
 (defn coalesce
-  ```Send `frame` through coalescer `c`: a text frame parks (its delta
-  joining the parked text) and goes out at once when nothing went out
-  within the interval; any other frame sends the parked text first, then
-  itself. Returns the milliseconds until the parked text is due (the
-  trailing edge, for the caller's flush), or nil when nothing is parked.```
+  ```Send `frame` through coalescer `c`: a message_update of a delta or a
+  block's start parks (its delta joining the parked update of its kind; one
+  of another kind sends the parked one first) and goes out at once when
+  nothing went out within the interval; any other frame sends the parked
+  update first, then itself. Returns the milliseconds until the parked
+  update is due (the trailing edge, for the caller's flush), or nil when
+  nothing is parked.```
   [c frame]
-  (if (= (get frame :type) "text")
+  (def kind (when (= (get frame :type) "message_update") (get-in frame [:assistantMessageEvent :type])))
+  (if (and kind (not (index-of kind ["text_end" "thinking_end" "toolcall_end"])))
     (do
-      (put c :pending (if-let [p (c :pending)]
-                        (table/to-struct (merge frame {:delta (string (p :delta) (frame :delta))}))
-                        frame))
+      (def p (c :pending))
+      (if (and p (= kind (get-in p [:assistantMessageEvent :type])))
+        (put c :pending (merge frame {:assistantMessageEvent
+                                      (merge (frame :assistantMessageEvent)
+                                             (if-let [d (get-in frame [:assistantMessageEvent :delta])]
+                                               {:delta (string (get-in p [:assistantMessageEvent :delta] "") d)}
+                                               {}))}))
+        (do (flush-pending c) (put c :pending frame)))
       (when (due? c) (flush-pending c)))
     (do (flush-pending c) ((c :send) frame)))
   (when (c :pending)

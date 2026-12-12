@@ -3,6 +3,7 @@
 # with its palette, the terminal's cell size, and the chat painting a
 # decoded image's cells.
 (use ./harness)
+(import ./wire_frames :as frames)
 (import ../src/std/inflate :as inflate)
 (import ../src/std/png :as png)
 (import ../src/tui/raster :as raster)
@@ -105,8 +106,8 @@
 (deftest a-decoded-image-paints-its-half-blocks-and-a-broken-one-its-name
   (def a (app/make {:cwd "/" :model "faux" :env {"TMUX" "x"}}))
   (app/attach a "s1" {:model "faux" :messages []})
-  (app/event a {:type "call" :id "c1" :code "(attach-image \"x.png\")"})
-  (app/event a {:type "result" :id "c1" :status "ok" :value "nil" :images [{:mimeType "image/png" :data dot}]})
+  (app/event a (frames/call "c1" "(attach-image \"x.png\")"))
+  (app/event a (frames/result "c1" {:status "ok" :value "nil" :images [{:mimeType "image/png" :data dot}]}))
   (layout/frame a 60 30)
   # The frame wants the decode; the run loop's answer paints its cells.
   (def [[img cols rows]] (a :image-wanted))

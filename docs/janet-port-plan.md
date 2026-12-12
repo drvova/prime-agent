@@ -356,8 +356,38 @@ that closes it. Sizes are the Rust non-test lines it covers.
   either; Bedrock HTTP/2 is not ported (HTTP/1.1, as Rust under
   `AWS_BEDROCK_FORCE_HTTP1` or a proxy). The websocket counters have no
   `/debug` view: Rust's debug stats are read only by its tests. Codex does
-  not count its `auto` choices in Rust either. Not ported: pa-ai's
-  background endpoint discovery (`discovery.rs`).
+  not count its `auto` choices in Rust either.
+- Done (`port/r11-engine`):
+  - Background endpoint discovery (pa-ai `discovery.rs`,
+    `src/ai/endpoint-discovery.janet`): the route probe (`POST
+    {base}/responses {}`: a 400/422 JSON error is supported, 404/405 not,
+    anything else inconclusive) and the websocket probe (`response.create`
+    with `generate: false`), each bounded, spaced and off every request's
+    path; verdicts are learned into `responses-transport.json` (the Rust
+    file, now with `responsesHttp`); a plain built-in Chat Completions model
+    on a base that learned the Responses route moves to `openai-responses`
+    once per session (not xAI, a compat model or a registered provider),
+    and a 404/405 on a real Responses request demotes the base. The counts
+    go out at session end as `agent endpoint discovery`. Rust defines the
+    sweep but starts it nowhere; the daemon starts it at boot (never a
+    print run, never offline, loopback bases skipped)
+    (`test-endpoint-discovery`, including a hanging probe that never delays
+    a request).
+  - The Responses request's session affinity headers (`session_id`,
+    `x-client-request-id`, unless the compat or `cacheRetention: none` says
+    no) and the OpenCode headers on the Responses provider; a connection
+    that answered an error event at a response boundary
+    (`previous_response_not_found`, a provider error) is kept for the
+    request resent whole (`test-codex-websocket`).
+  - Checked, no change needed: the Responses transport counts are already
+    collected per session as it ends (children and print runs are runtime
+    sessions that end through `stop-session`) and cleared after.
+- Remains: the OpenCode headers on the Chat Completions, Google and
+  Anthropic providers (Rust applies them in each).
+- Review (`port/r11-engine-review`): the daemon's sweep targets are
+  `runtime/discovery-targets`, with pa-core's
+  `discovery_targets_skip_declared_chat_completions_and_loopback_endpoints`
+  ported (`test-endpoint-discovery`).
 - Review (`port/r9-ai-review`): the claimed but untested behaviours got
   tests: a prime-inference sign-in forces the catalog refresh the hour
   would skip (`test-prime-inference`), and Bedrock's credentials come from
@@ -493,12 +523,36 @@ that closes it. Sizes are the Rust non-test lines it covers.
   against the Rust and found faithful: the Responses transport plan and its
   counts, the websocket attempt's fallback rules, the FlushPacer tuning,
   the credential_process cache, the catalog's cache candidates.
-- Remains: the Rust wire's `message_start`/`message_update` event shape
-  (the Janet wire keeps its own event names; the coalescing above is done). Not taken in
-  `port/r9-ai`: it needs the engine to stream the assistant message's
-  snapshot with each delta and moves every client of the wire (the TUI,
-  RPC, ACP and their goldens) at once, so it belongs in one change with
-  those clients.
+- Done (`port/r11-engine`): the Rust wire's event shape. A session's
+  stream carries pa-core's `session_event` payloads (`engine/wire`
+  `make-builder` over `engine/agent_events`): agent_start, turn_start,
+  message_start/_end (the reply's start with `assistantMessageEvent
+  {type: "start"}`), message_update with the reply's snapshot, one stream
+  event `{type, delta}` and the live `contextUsage` (also on the reply's
+  message_end), tool_execution_start/_end with the cell's fields in
+  `result.details` (`status`, `result`, `stdout`, `error`, `images`),
+  turn_end, and agent_end carrying the run's stop and error. The
+  coalescer parks updates by stream-event kind; a block's end goes out at
+  once. The TUI, the ACP mode and every daemon test read the new frames,
+  and the TUI goldens replay the recorded Rust events as they are (their
+  frames now show the context gauge the recorded estimates carry).
+- Done (`port/r11-engine`): the goal continuation's backoff. A user's
+  prompt, steer or follow-up queued during the no-progress window cancels
+  the continuation, in the turn and owed alike, and `continuations-used`
+  counts only a continuation that was sent
+  (`goals/continuation-due?`, `goals/mint`;
+  `a-users-prompt-cancels-a-goal-continuations-backoff-window`,
+  `continuations-are-counted-as-sent-and-carry-the-gap-once`).
+- Review (`port/r11-engine-review`): a reply's message_update carried the
+  last settled reading unchanged while it streamed; it now carries the
+  live estimate (that reading plus the reply so far by chars/4, counted as
+  each delta arrives, `estimated: true`), and the TUI marks only an
+  estimated reading with `~`, as pa-tui's `ContextUsage::from_wire` does
+  (goldens re-blessed: a run's settled reading shows unmarked). The ACP
+  mode's session/update mapping from the session events is tested
+  (`stdio-rpc-and-acp`). Remains: the settled reading itself is the
+  Janet estimate over the conversation, not anchored on the provider's
+  reported usage as pa-core's `session_context_usage` is.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -959,6 +1013,7 @@ Status (branch `port/w6-mcp`):
   per service (`mcp-connections.json`), and multi-account services
   (`acme-2`). Both need the catalog's services to be dispatchable
   connections first; a Janet session dispatches only its declared servers.
+  Not taken in `port/r11-engine` (its time went to the wire shape above).
   Found in review, closed in `port/r10-engine`: the snapshot is read from
   the primary path, then the historical locations beside the agent files
   and under `catalog/` (`historical-locations-read-after-the-primary`); a

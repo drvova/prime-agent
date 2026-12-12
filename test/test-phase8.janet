@@ -35,7 +35,7 @@
     (def k (get-in e [:session :kernel]))
     (def t2 (runtime/prompt rt "c1" "two"))
     (ev/with-deadline 10
-      (while (not= "(agent-receive :timeout 30)" (get-in (ev/take (sub :chan)) [:data :code]))))
+      (while (not= "(agent-receive :timeout 30)" (get-in (ev/take (sub :chan)) [:data :args :code]))))
     (try (worker/kernel-test-crash k) ([_] nil))
     (def r2 (runtime/wait-task rt (t2 :id) 10))
     (is= "failed" (r2 :status))

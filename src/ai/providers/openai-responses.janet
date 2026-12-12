@@ -20,6 +20,7 @@
 (import ../../std/short_hash :as short-hash)
 (import ../../std/http :as http)
 (import ../responses-websocket :as ws)
+(import ../endpoint-discovery :as endpoint-discovery)
 
 (defn- split-id [id]
   (if-let [i (string/find "|" id)]
@@ -261,11 +262,14 @@
   :terminals (the events that end a request) :map-event (each decoded
   event, as the parser reads it) :chain-reset? (a raw event rejecting the
   continuation)
-  :connect-timeout :max-age}. `attempt` (a table) gets :started once an
-  event the user can see arrived; an event `chain-reset?` accepts before
-  that raises :chain-reset while (attempt :allow-reset). The request's
-  continuation rides the connection unless its :transport is :websocket.
-  Returns the turn's result; a transport failure raises {:transport text}.```
+  :connect-timeout :max-age :kept-after? (fn [error attempt]: whether a
+  request that failed at a terminal event leaves its connection open for the
+  next)}. `attempt` (a table) gets :started once an event the user can see
+  arrived; an event `chain-reset?` accepts before that raises :chain-reset
+  while (attempt :allow-reset), the event kept as (attempt :reset-event).
+  The request's continuation rides the connection unless its :transport is
+  :websocket. Returns the turn's result; a transport failure raises
+  {:transport text}.```
   [target request body attempt on-event profile]
   (def model (target :model))
   (def session (request :session-id))
@@ -274,26 +278,36 @@
   (def cached-context (and (conn :cached) (index-of (or (request :transport) :auto) [:auto :websocket-cached])))
   (def sent (ws/cached-body (when cached-context (ws/take-continuation session (conn :id))) body (conn :id)))
   (var response-id nil)
-  (var settled false)
-  (defer (unless settled (ws/release conn false nil))
-    (ws/send-request conn sent session)
-    (def r (turn/screened-parse
-             target request (turn/stall-watch request) (ws/event-reader conn (profile :terminals)) on-event
-             |(parse-stream
-                $0 model $1
-                (fn [event]
-                  (when (and (attempt :allow-reset) (not (attempt :started)) ((profile :chain-reset?) event))
-                    (error :chain-reset))
-                  (when (ws/visible-event? event) (put attempt :started true))
-                  (when-let [id (turn/present (get-in event [:response :id]))] (set response-id id))
-                  ((profile :map-event) event)))))
-    (set settled true)
-    # The reply's own items, as the next request's input will hold them.
-    (def items (filter |(not= ($ :type) "function_call_output")
-                       (convert-messages nil [(r :message)] model false)))
-    (ws/release conn true (when (and cached-context response-id)
-                            {:body body :response-id response-id :items items :connection-id (conn :id)}))
-    r))
+  # Whether the connection stands between two requests' messages: a failure
+  # raised at a terminal event leaves nothing of the request unread.
+  (var at-boundary false)
+  (try
+    (do
+      (ws/send-request conn sent session)
+      (def r (turn/screened-parse
+               target request (turn/stall-watch request) (ws/event-reader conn (profile :terminals)) on-event
+               |(parse-stream
+                  $0 model $1
+                  (fn [event]
+                    (set at-boundary (truthy? (index-of (event :type) (profile :terminals))))
+                    (when (and (attempt :allow-reset) (not (attempt :started)) ((profile :chain-reset?) event))
+                      (put attempt :reset-event event)
+                      (error :chain-reset))
+                    (when (ws/visible-event? event) (put attempt :started true))
+                    (when-let [id (turn/present (get-in event [:response :id]))] (set response-id id))
+                    ((profile :map-event) event)))))
+      # The reply's own items, as the next request's input will hold them.
+      (def items (filter |(not= ($ :type) "function_call_output")
+                         (convert-messages nil [(r :message)] model false)))
+      (ws/release conn true (when (and cached-context response-id)
+                              {:body body :response-id response-id :items items :connection-id (conn :id)}))
+      r)
+    # A failed request's connection is closed unless it failed at a
+    # terminal event and the profile keeps it: its continuation goes either
+    # way.
+    ([err fib]
+      (ws/release conn (truthy? (when-let [kept? (and at-boundary (profile :kept-after?))] (kept? err attempt))) nil)
+      (propagate err fib))))
 
 (defn- cache-retention-field
   # `prompt_cache_retention: "24h"` for a long retention (the request's,
@@ -322,8 +336,19 @@
   [target request on-event]
   (def model (target :model))
   (def session (request :session-id))
-  (def headers (merge {"Authorization" (string "Bearer " (target :key))}
-                      (get model :headers {}) (get request :headers {})))
+  # The session's affinity headers ride every request unless its cache
+  # retention is none (`session_id` unless the compat's
+  # `sendSessionIdHeader` is false); OpenCode's routing identity is the
+  # session's whatever its caching (pa-ai openai_responses `build_headers`).
+  (def cache-session (unless (= (request :cache-retention) :none) session))
+  (def given (turn/merge-headers {"Authorization" (string "Bearer " (target :key))} (get model :headers {})
+                                 (when cache-session
+                                   {"session_id" (unless (= false (get-in model [:compat :sendSessionIdHeader])) cache-session)
+                                    "x-client-request-id" cache-session})
+                                 (get request :headers {})))
+  (def headers (if (index-of (model :provider) [:opencode :opencode-go])
+                 (turn/merge-headers {"User-Agent" "prime-agent" "x-opencode-session" session} given)
+                 given))
   (def params (table/to-struct (merge (build-params model request)
                                       (cache-retention-field model request (get target :env {})))))
   (def base (string/trimr (target :base) "/"))
@@ -331,15 +356,20 @@
                      :demoted (ws/demoted? session) :capability (ws/capability base)))
   (def over-websocket
     (when (plan :websocket)
-      (def url (let [u (string base "/responses")]
-                 (cond (string/has-prefix? "https://" u) (string "wss://" (string/slice u 8))
-                       (string/has-prefix? "http://" u) (string "ws://" (string/slice u 7))
-                       u)))
-      (def profile {:url url :headers headers :max-age max-connection-age-s
+      (def profile {:url (ws/websocket-url base) :headers headers :max-age max-connection-age-s
                     :connect-timeout (when (plan :probe) probe-connect-timeout-s)
                     :terminals ["response.completed" "response.incomplete" "response.failed" "error"]
                     :chain-reset? |(and (= ($ :type) "error")
                                         (index-of (or (turn/present ($ :code)) (turn/present (get-in $ [:error :code]))) chain-reset-codes))
+                    # An error event leaves the connection usable, and so does a
+                    # dropped continuation (resent whole on it); a socket
+                    # failure, a lifetime limit or a cancel ends it.
+                    :kept-after? (fn [err attempt]
+                                   (if (= err :chain-reset)
+                                     (= "previous_response_not_found"
+                                        (or (turn/present (get-in attempt [:reset-event :code]))
+                                            (turn/present (get-in attempt [:reset-event :error :code]))))
+                                     (and (string? err) (string/has-prefix? "provider:" err))))
                     # A websocket error event nests its code and message, as SSE's does not.
                     :map-event |(if (and (= ($ :type) "error") (dictionary? ($ :error)))
                                   (merge {:code (get-in $ [:error :code]) :message (get-in $ [:error :message])} $)
@@ -352,7 +382,7 @@
         (def [ok v] (protect (websocket-attempt target request body attempt on-event profile)))
         (cond
           ok (do (ws/note-success session)
-               (when (plan :probe) (ws/record-capability base true))
+               (when (plan :probe) (ws/record-learned base {:websocket true}))
                (set outcome v))
           (= v :chain-reset)
           (do (put attempt :allow-reset false) (ws/count! session :stale-continuation-retries))
@@ -363,13 +393,19 @@
           # own error): the endpoint does not serve the mode.
           (and (plan :probe) (not (attempt :started))
                (or (dictionary? v) (and (string? v) (string/has-prefix? "provider:" v))))
-          (do (ws/record-capability base false) (ws/count! session :probe-failures) (set outcome :fallback))
+          (do (ws/record-learned base {:websocket false}) (ws/count! session :probe-failures) (set outcome :fallback))
           (and (dictionary? v) (v :transport))
           (do (ws/demote session (why v)) (ws/count! session :sse-fallbacks) (set outcome :fallback))
           (error v)))
       (unless (= outcome :fallback) outcome)))
   (or over-websocket
-      (turn/stream target "/responses" headers params request on-event |(parse-stream $0 model $1))))
+      # A Responses route learned (or upgraded to) that answers 404/405 is
+      # missing after all: demoted for the sessions that follow.
+      (turn/stream target "/responses" headers params
+                   (merge request {:on-response (fn [r]
+                                                  (when (index-of (r :status) [404 405]) (endpoint-discovery/demote-route base))
+                                                  (when-let [hook (request :on-response)] (hook r)))})
+                   on-event |(parse-stream $0 model $1))))
 
 (defn- compact-usage [u]
   (def cached (or (turn/present (get-in u [:input_tokens_details :cached_tokens])) 0))

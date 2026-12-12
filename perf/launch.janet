@@ -113,7 +113,7 @@
   (call "session.prompt" {:id id :text "go"})
   (def r (deadline/within 30 (fn []
                                (var e (ev/take (c :events)))
-                               (while (not= "result" (get-in e [:data :type])) (set e (ev/take (c :events))))
+                               (while (not= "tool_execution_end" (get-in e [:data :type])) (set e (ev/take (c :events))))
                                (- (now) t0))))
   (when (= r :timed-out) (error "no eval result within 30 s"))
   r)

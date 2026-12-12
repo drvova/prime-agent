@@ -94,13 +94,13 @@
 
 (def learned-ttl-ms "How long a probe's verdict holds before the endpoint is probed again." (* 7 24 3600 1000))
 
-(def- learned "endpoint key -> {:websocket bool :checked-at ms}" @{})
+(def- learned "endpoint key -> {:websocket bool :responses-http bool :checked-at ms}" @{})
 (def- learned-file @{:path nil :loaded false})
 
 (defn- now-ms [] (math/floor (* 1000 (os/time))))
 
 (defn set-capability-path
-  ```Keep the probes' verdicts in `path` (the agent dir's
+  ```Keep the learned verdicts in `path` (the agent dir's
   responses-transport.json, the Rust release's file): a later process
   does not probe a host again within the week.```
   [path]
@@ -114,6 +114,8 @@
   (def u (try (http/parse-url (string/trimr base "/")) ([_] nil)))
   (when (and u (u :host)) (string (u :host) ":" (u :port))))
 
+(def- stored-fields [[:websocket "websocket"] [:responses-http "responsesHttp"]])
+
 (defn- learned-verdict [key]
   (unless (learned-file :loaded)
     (put learned-file :loaded true)
@@ -122,37 +124,58 @@
       (when (dictionary? stored)
         (eachp [k v] stored
           (when (and (dictionary? v) (number? (v "checkedAt")) (nil? (learned k)))
-            (put learned k (table/to-struct (merge {:checked-at (v "checkedAt")}
-                                                   (if (boolean? (v "websocket")) {:websocket (v "websocket")} {})))))))))
+            (put learned k (table/to-struct
+                             (merge {:checked-at (v "checkedAt")}
+                                    (tabseq [[field name] :in stored-fields :when (boolean? (v name))]
+                                      field (v name))))))))))
   (def v (learned key))
   (if (and v (>= (- (now-ms) (v :checked-at)) learned-ttl-ms))
     (do (put learned key nil) nil)
     v))
+
+(defn learned-endpoint
+  ```The unexpired learned record of a base URL's endpoint host
+  ({:websocket :responses-http :checked-at}, a field missing when unknown),
+  or nil.```
+  [base]
+  (when-let [key (endpoint-key (or base ""))] (learned-verdict key)))
+
+(defn verified?
+  "Whether the provider's own documentation verifies a base URL's websocket mode (and so its Responses route)."
+  [base]
+  (truthy? (index-of (string/trimr (or base "") "/") verified-bases)))
 
 (defn capability
   ```What is known about a base URL's websocket mode: true for a verified
   base or a probe that found it, false for one that found it missing, nil
   when unknown (`auto` probes it).```
   [base]
-  (def trimmed (string/trimr (or base "") "/"))
-  (if (index-of trimmed verified-bases)
-    true
-    (when-let [key (endpoint-key trimmed)]
-      (get (learned-verdict key) :websocket))))
+  (if (verified? base) true (get (learned-endpoint base) :websocket)))
 
-(defn record-capability
-  ```Record a probe's verdict on a base URL's websocket mode, kept in the
-  capability file off the request's path (losing it costs a re-probe).```
-  [base websocket]
+(defn record-learned
+  ```Record what a probe or a request found about a base URL's endpoint:
+  `found` holds :websocket and/or :responses-http (a finding replaces the
+  field it covers, the others keep their values), stamped checked now and
+  kept in the capability file off the caller's path (losing it costs a
+  re-probe).```
+  [base found]
   (when-let [key (endpoint-key base)]
-    (learned-verdict key)
-    (put learned key {:websocket websocket :checked-at (now-ms)})
+    (def now (now-ms))
+    (put learned key (table/to-struct (merge (or (learned-verdict key) {}) found {:checked-at now})))
     (when-let [path (learned-file :path)]
-      (def now (now-ms))
       (def snapshot (tabseq [[k v] :pairs learned :when (< (- now (v :checked-at)) learned-ttl-ms)]
                       k (table/to-struct (merge {"checkedAt" (v :checked-at)}
-                                                (if (boolean? (v :websocket)) {"websocket" (v :websocket)} {})))))
+                                                (tabseq [[field name] :in stored-fields :when (boolean? (v field))]
+                                                  name (v field))))))
       (ev/go (fn [] (protect (spit path (json/encode-string snapshot)))) nil (ev/chan 1)))))
+
+(defn websocket-url
+  "The ws:// or wss:// URL of a base URL's Responses route."
+  [base]
+  (def u (string (string/trimr base "/") "/responses"))
+  (cond (string/has-prefix? "https://" u) (string "wss://" (string/slice u 8))
+        (string/has-prefix? "http://" u) (string "ws://" (string/slice u 7))
+        u))
 
 (defn plan
   ```A request's transport (pa-ai responses_websocket plan.rs): {:websocket
