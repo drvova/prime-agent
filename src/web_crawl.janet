@@ -248,7 +248,10 @@
               (keep-page u (r :url) (r :status) body depth nil)))
           (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil))))))
   (match (automate/bounded timeout
-                           |(if (= mode :render)
+                           |(cond
+                              # robots.txt keeps the browser off a start page it disallows.
+                              (not (permitted? url)) nil
+                              (= mode :render)
                               (let [[_ cookies] (browser/with-page scope {:url url :identity id :jar (opts :jar)
                                                                           :timeout (+ timeout 5) :journal (opts :journal)
                                                                           :doing "crawling"}

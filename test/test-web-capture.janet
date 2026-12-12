@@ -284,6 +284,24 @@
   (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
   (array/clear facts))
 
+# A rendered crawl whose start page robots.txt disallows starts no browser
+# (a regression: the browser loaded the start page before robots.txt was
+# asked about it).
+(deftest a-rendered-crawl-never-loads-a-start-page-robots-disallows
+  (def heard @[])
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (if (= (req :target) "/robots.txt")
+                         {:status 200 :headers {"Content-Type" "text/plain"} :body "User-agent: *\nDisallow: /\n"}
+                         {:status 200 :headers {"Content-Type" "text/html"} :body "<title>Home</title>"}))))
+  (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+  (def crawl (dsl/bind-tool web/web-crawl with-browser))
+  (def result (defer (:close s) (crawl (string base "/") :render true)))
+  (is= [[] [(string "read no page of " base "/: the site refused or robots.txt disallows it")] @["/robots.txt"] nil]
+       [(result :pages) (result :notes) heard (os/stat log-file)])
+  (array/clear facts))
+
 # A page the site answers with an error is in :failed and one that is
 # neither HTML nor text is a note; neither is read as a page (a regression:
 # both were taken for an HTML page and ended the crawl with an error).
