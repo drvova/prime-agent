@@ -348,8 +348,9 @@
                                                           (= call "user.ask") (interaction/ask rt id payload)
                                                           # The kernel's usage reads (session-info "usage").
                                                           (= call "usage.session") (usage-report/session-spend store id)
+                                                          # The quotas of the sign-ins the calling session sees (its scope's environment).
                                                           (= call "usage.quotas")
-                                                          (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                          (usage-report/quota-report (rt :dir) (get-in rt [:sessions id :session :scope])
                                                                                      (math/floor (* 1000 (os/clock :realtime)))
                                                                                      :refresh (payload :refresh))
                                                           (rt :host-calls) ((rt :host-calls) id call payload)
