@@ -58,10 +58,10 @@
       (def t (launch "new" [{:text "first"}]))
       (defer ((t :stop))
         ((t :wait-for) "> ")
-        (type-in t "/new --name fresh" "Enter")
-        (is (string/find "started session" ((t :wait-for) "started session")))
         (type-in t "C-v")
-        (is (string/find "Clipboard has no image" ((t :wait-for) "Clipboard has no image")))))))
+        (is (string/find "Clipboard has no image" ((t :wait-for) "Clipboard has no image")))
+        (type-in t "/new --name fresh" "Enter")
+        (is (string/find "started session" ((t :wait-for) "started session")))))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
