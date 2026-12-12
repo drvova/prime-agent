@@ -105,7 +105,8 @@
   (ev/go (fn [] (ev/give results [:first (up)])))
   (ev/take requested)
   (ev/go (fn [] (ev/give results [:waiter (up)])))
-  (def busy (up :no-wait true))
+  # Without the lease this upload would send, and wait on `release` itself.
+  (def busy (ev/with-deadline 10 (up :no-wait true)))
   (ev/give release true)
   (def got (ev/with-deadline 10 (from-pairs [(ev/take results) (ev/take results)])))
   (is= [{:status :busy} :uploaded {:status :unchanged} 1]
@@ -300,6 +301,38 @@
            (string "Saved API key for Prime Agent Traces. Credentials saved to " dir "/auth.json")]
          told)
     (is= "good" (get-in (json/decode (slurp (string dir "/auth.json")) :string) ["prime-agent-traces" "key"]))))
+
+(deftest a-pasted-key-ends-a-waiting-browser-login-without-its-failure
+  # traces_login.rs: the pasted key wins the race; the browser login it
+  # stops tells the user nothing more (it neither failed nor finished).
+  (def [dir _] (agent-dir false))
+  (def rt (runtime/make-runtime dir))
+  # The challenge stays pending: the login waits in its poll's interval.
+  (put rt :traces-poll-ms 600000)
+  (def [server base] (prime-fixture dir))
+  (defn call [method params]
+    (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (defer (do (:close server) (runtime/shutdown rt))
+    (def sid ((call "session.create" {:cwd dir :model "faux" :script []
+                                      :env {"PRIME_AGENT_TRACES_BASE_URL" base "HOME" dir}}) :id))
+    (def stream (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (defn traces [text]
+      (def action (commands/parse (string "/traces " text)))
+      (commands/render-answer "traces" (call (action :method) (merge (action :params) {:id sid}))))
+    (defn notices []
+      (def out @[])
+      (while (pos? (ev/count (stream :chan)))
+        (def e ((ev/take (stream :chan)) :data))
+        (when (= (e :type) "notify") (array/push out (e :text))))
+      out)
+    (is= "Starting Prime Agent Traces login..." (traces "login"))
+    (ev/with-deadline 20
+      (while (not (string/has-prefix? "Open " (or (last (notices)) ""))) (ev/sleep 0.005)))
+    (is= (string "Saved API key for Prime Agent Traces. Credentials saved to " dir "/auth.json") (traces "login good"))
+    (ev/with-deadline 20 (while (rt :traces-login) (ev/sleep 0.005)))
+    (is= @[] (notices))))
 
 (os/execute ["rm" "-rf" root] :p)
 (report)

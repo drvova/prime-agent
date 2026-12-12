@@ -101,8 +101,10 @@
               (if (rt :traces-login)
                 "A Prime Agent Traces login is already waiting: finish it in the browser, or paste a key with /traces login <key>."
                 (let [topic (string "agent/" id "/stream")
-                      notify |(bus/publish (rt :bus) topic {:type "notify" :text $})
-                      login @{}]
+                      login @{}
+                      # Once a pasted key ended it, the login tells nothing more
+                      # (its cancellation reaches the browser flow as a failure).
+                      notify |(unless (login :pasted) (bus/publish (rt :bus) topic {:type "notify" :text $}))]
                   (put rt :traces-login login)
                   (put login :fiber
                        (ev/go (fn []
@@ -110,8 +112,7 @@
                                   (def [ok outcome] (protect (traces-login/browser scope (rt :dir) notify
                                                                                    :poll-ms (rt :traces-poll-ms))))
                                   # A pasted key ended it: the paste's answer is the outcome.
-                                  (unless (login :pasted)
-                                    (notify (if ok outcome (string "Failed to login to " traces-login/provider-name ": " outcome))))))
+                                  (notify (if ok outcome (string "Failed to login to " traces-login/provider-name ": " outcome)))))
                               nil (ev/chan 1)))
                   "Starting Prime Agent Traces login...")))
     usage))
