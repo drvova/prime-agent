@@ -108,6 +108,31 @@
                 (compare-pre (a :pre) (b :pre))))))
     (not= (string/trim candidate) (string/trim current))))
 
+(defn update-candidate?
+  ```Whether the channel's `candidate` should replace `current` (pa-core
+  update/version.rs `is_release_update_candidate`): newer, and never only
+  through an opaque build tag at the same base version (`0.10.0-rust-64f66e3d`
+  over `0.10.0-rust-4a8bcb15`: a git sha is not build recency), which needs
+  the deciding prerelease identifiers both numeric.```
+  [candidate current]
+  (def a (parse-version candidate))
+  (def b (parse-version current))
+  (def opaque
+    (when (and a b (= (a :nums) (b :nums)) (a :pre) (b :pre))
+      (def as (string/split "." (a :pre)))
+      (def bs (string/split "." (b :pre)))
+      (var verdict false)
+      (for i 0 (max (length as) (length bs))
+        (def x (get as i))
+        (def y (get bs i))
+        (cond
+          (= x y) nil
+          # A prefix extension is not a recency claim either.
+          (or (nil? x) (nil? y)) (do (set verdict true) (break))
+          (do (set verdict (not (and (peg/match digits x) (peg/match digits y)))) (break))))
+      verdict))
+  (and (not opaque) (newer? candidate current)))
+
 # ------------------------------------------------------------------
 # The channel
 
@@ -376,9 +401,15 @@
       "--rollback" (put o :rollback true)
       "--archive" (do (put o :archive (or (get args (inc i)) (error "--archive needs the path of a release archive")))
                       (++ i))
+      # The install source a managed root's release records (an http(s) URL).
+      "--source" (do (put o :source (or (get args (inc i)) (error "Missing value for --source.")))
+                     (++ i))
       (errorf "Unknown option for update: %s" a))
     (++ i))
   (when (and (o :rollback) (o :archive)) (error "--rollback and --archive are exclusive"))
+  (when (and (o :source) (not (o :archive))) (error "--source is only valid with --archive."))
+  (when (and (o :source) (not (peg/match '(* (+ "https://" "http://") 1) (o :source))))
+    (error "--source must be an http(s) URL."))
   (when (and (o :check) (or (o :rollback) (o :archive) (o :force))) (error "--check takes no other option"))
   o)
 
@@ -390,7 +421,7 @@
   (print "Running:  " registry/version)
   (print "Latest:   " (latest :version) " (" base "/latest.json)")
   (print (cond
-           (not (newer? (latest :version) registry/version)) "Up to date."
+           (not (update-candidate? (latest :version) registry/version)) "Up to date."
            (not (find |(= plat ($ "platform")) (latest :rows)))
            (string (latest :version) " is the latest release, but no build of it is published for " plat ".")
            "An update is available — run `prime-agent update` to install it."))
@@ -439,6 +470,19 @@
         (opts :check) (check env)
         (nil? inst) (report/fail not-owned)
         (nil? (platform)) (report/fail (string "no release is published for " (os/which) " " (os/arch)))
+        # The installer's own flags: a managed root takes --source, an
+        # installer install keeps its channel.
+        (and (= :installer (inst :kind)) (opts :source))
+        (report/fail "--source only applies to managed installs."
+                     "An installer install keeps updating from its release channel.")
+        (and (= :managed (inst :kind)) (opts :archive) (not (opts :source)))
+        (report/fail "--archive needs --source <https-url>."
+                     "The install source is recorded in the release and future updates resolve from it.")
+        # The installer's own forced daemon stop is a different flag the
+        # update never forwards: refused rather than dropped.
+        (and (= :installer (inst :kind)) (or (opts :archive) (opts :rollback)) (opts :force))
+        (report/fail "--force does not apply to --rollback or --archive."
+                     "To stop busy daemons first, run \"prime-agent shutdown --force\" and re-run.")
         (opts :rollback)
         (let [[version replaced] (if (= :installer (inst :kind)) (rollback-installer inst) (rollback-managed inst))]
           (print "Rolled back to " version " — restart prime-agent to run it")
@@ -449,10 +493,15 @@
               name (base-name path)
               m (peg/match ~(* "prime-agent-" (<- (to ,(string "-" (platform) ".tar.gz"))) ,(string "-" (platform) ".tar.gz") -1) name)]
           (unless m (errorf "%s is not a %s release archive (prime-agent-<version>-%s.tar.gz)" name (platform) (platform)))
-          (unless (= :installer (inst :kind))
-            (error "--archive installs into the installer's layout only; this binary was activated by a managed updater"))
           (def version (string/triml (m 0) "v"))
-          (def replaced (publish-installer inst (stage-archive (real path) (string (inst :prefix) "/share") version) version))
+          (def replaced
+            (if (= :installer (inst :kind))
+              (publish-installer inst (stage-archive (real path) (string (inst :prefix) "/share") version) version)
+              # A managed root: the release named by the archive's own digest,
+              # recording --source as where future updates resolve from.
+              (let [sha (string/join (map |(string/format "%02x" $) ((native-fn "tls" "sha256") (slurp path))))]
+                (publish-managed inst (stage-archive (real path) (string (inst :root) "/releases") version)
+                                 version (platform) sha (opts :source)))))
           (print "Installed " version " — restart prime-agent to run it")
           (switch-daemon replaced)
           0)
@@ -460,7 +509,7 @@
               latest (latest-release base env)
               row (find |(= (platform) ($ "platform")) (latest :rows))]
           (cond
-            (and (not (opts :force)) (not (newer? (latest :version) registry/version)))
+            (and (not (opts :force)) (not (update-candidate? (latest :version) registry/version)))
             (do (print "Already up to date (" registry/version ").")
               (if (= "1" (get env interactive-env)) 75 0))
             (nil? row)

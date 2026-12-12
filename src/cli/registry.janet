@@ -85,7 +85,8 @@
          :options ["--check  Print the latest release vs the running version, without installing"
                    "--force     Reinstall the latest release"
                    "--rollback  Restore the previous version the last update kept"
-                   "--archive <path>  Install a local release archive"])
+                   "--archive <path>  Install a local release archive"
+                   "--source <url>     The https:// origin recorded as the release's install source (managed installs; required there with --archive)"])
    (spec ["model"] "model list [search]" "Inspect available models")
    (spec ["model" "list"] "model list [search]" "List available models")
    (spec ["session"] "session export <file> [output]" "Manage saved sessions")

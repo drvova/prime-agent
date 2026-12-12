@@ -163,6 +163,53 @@
           :kept (string (slurp (string old-dir "/.install-source")))})
     (is= "0.0.1" (version-of (string root "/bin/prime-agent")))))
 
+(deftest a-managed-root-installs-a-local-archive-recording-its-source
+  (def home (rf/tmpdir "update-managed-archive"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
+  (def root (string home "/managed"))
+  (def old-name (string "0.0.1-" rf/plat "-" (rf/sha256-hex (releases "0.0.1"))))
+  (def old-dir (string root "/releases/" old-name))
+  (each d [root (string root "/bin") (string root "/releases") old-dir] (os/mkdir d))
+  (spit (string root "/.managed") "prime-agent-native-v1\n")
+  (assert (zero? ((rf/run ["tar" "-xzf" (releases "0.0.1") "-C" old-dir]) :code)))
+  (os/symlink (string "../releases/" old-name "/prime-agent") (string root "/bin/prime-agent"))
+  (def c (rf/channel "0.0.1" releases))
+  (defer (:close (c :server))
+    (def exe (string old-dir "/prime-agent"))
+    # A managed root needs the source; an http(s) one.
+    (is= [1 1] [((update exe c "--archive" (releases "99.0.0")) :code)
+                ((update exe c "--archive" (releases "99.0.0") "--source" "ftp://x") :code)])
+    (def r (update exe c "--archive" (releases "99.0.0") "--source" "https://example.test/agent"))
+    (is= 0 (r :code))
+    (def new-name (string "99.0.0-" rf/plat "-" (rf/sha256-hex (releases "99.0.0"))))
+    (is= {:launcher (string "../releases/" new-name "/prime-agent")
+          :source "https://example.test/agent\n"
+          :version "99.0.0"}
+         {:launcher (os/readlink (string root "/bin/prime-agent"))
+          :source (string (slurp (string root "/releases/" new-name "/.install-source")))
+          :version (version-of (string root "/bin/prime-agent"))})))
+
+(deftest an-installer-install-refuses-source-and-forced-local-modes
+  (def home (rf/tmpdir "update-installer-flags"))
+  (def releases @{"0.0.1" (rf/fake-archive home "0.0.1")})
+  (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
+  (def c (rf/channel "0.0.1" releases))
+  (defer (:close (c :server))
+    (is= ["Error: --source only applies to managed installs.\nAn installer install keeps updating from its release channel.\n"
+          "Error: --force does not apply to --rollback or --archive.\nTo stop busy daemons first, run \"prime-agent shutdown --force\" and re-run.\n"
+          "Error: --source is only valid with --archive.\nRun \"prime-agent help update\" for usage.\n"]
+         [((update exe c "--archive" (releases "0.0.1") "--source" "https://x.test") :err)
+          ((update exe c "--rollback" "--force") :err)
+          ((update exe c "--source" "https://x.test") :err)])))
+
+(deftest an-opaque-build-tag-at-the-same-base-is-never-an-update
+  (is= [false false true false true]
+       [(self-update/update-candidate? "0.10.0-rust-64f66e3d" "0.10.0-rust-4a8bcb15")
+        (self-update/update-candidate? "0.9.5-beta.1986.1.6f413ac" "0.9.5-beta.1986.1.9d2ecd0b")
+        (self-update/update-candidate? "0.9.5-beta.1987.1.9d2ecd0b" "0.9.5-beta.1986.1.6f413ac")
+        (self-update/update-candidate? "0.9.5-beta.1986.1" "0.9.5-beta.1986")
+        (self-update/update-candidate? "0.10.1" "0.10.0-rust-64f66e3d")]))
+
 (deftest a-binary-no-installer-owns-is-not-replaced
   (def home (rf/tmpdir "update-unowned"))
   (def c (rf/channel "99.0.0" @{"99.0.0" (rf/fake-archive home "99.0.0")}))
