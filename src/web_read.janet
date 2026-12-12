@@ -355,3 +355,55 @@
               (when (fence? line) (set in-fence (not in-fence)))))))
       (when in-fence (array/push kept "```"))
       [(string/join kept "\n") true])))
+
+(def- head-tags "Elements HTML puts in the head while the body has not begun."
+  ["base" "basefont" "bgsound" "link" "meta" "noscript" "script" "style" "template" "title"])
+
+(defn html5-document
+  ```The page `root` as html5ever's tree construction builds its document:
+  [before html], the comments before the document's element and one `html`
+  element holding a `head` and a `body` (head elements before the body
+  begins in the head, whitespace between them in `html`, the rest in the
+  body).```
+  [root]
+  (def html-el (find |(and (table? $) (= ($ :tag) "html")) (root :children)))
+  (def head @{:tag "head" :attrs @{} :children @[]})
+  (def body @{:tag "body" :attrs @{} :children @[]})
+  (def html @{:tag "html" :attrs (if html-el (html-el :attrs) @{}) :attr-order (get html-el :attr-order)
+              :children @[]})
+  (def before @[])
+  (var mode :before-head)
+  (defn blank? [n] (and (string? n) (= "" (string/trim n " \t\r\n\f"))))
+  (defn into-body [n] (set mode :in-body) (array/push (body :children) n))
+  (defn take-attrs [from to]
+    (eachp [k v] (from :attrs) (unless (get-in to [:attrs k]) (put (to :attrs) k v)))
+    (put to :attr-order (distinct [;(or (to :attr-order) []) ;(or (from :attr-order) [])])))
+  (defn place [n]
+    (def tag (when (table? n) (n :tag)))
+    (cond
+      (= tag "html") (each c (n :children) (place c))
+      (= tag "head")
+      (if (= mode :before-head)
+        (do (set mode :in-head) (take-attrs n head)
+          (each c (n :children) (place c))
+          (when (= mode :in-head) (set mode :after-head)))
+        (each c (n :children) (place c)))
+      (= tag "body") (do (set mode :in-body) (take-attrs n body) (each c (n :children) (place c)))
+      (= mode :in-body) (array/push (body :children) n)
+      (blank? n) (case mode
+                   :in-head (array/push (head :children) n)
+                   :after-head (array/push (html :children) n))
+      (= tag "#comment") (array/push (if (= mode :in-head) (head :children) (html :children)) n)
+      (index-of tag head-tags) (do (when (= mode :before-head) (set mode :in-head)) (array/push (head :children) n))
+      (into-body n)))
+  # Before the document's element starts, a comment stays beside it and
+  # whitespace is dropped, as html5ever's "before html" mode does.
+  (var started false)
+  (each c (root :children)
+    (cond
+      (and (not started) (blank? c)) nil
+      (and (not started) (table? c) (= (c :tag) "#comment")) (array/push before c)
+      (do (set started true) (place c))))
+  (array/insert (html :children) 0 head)
+  (array/push (html :children) body)
+  [before html])

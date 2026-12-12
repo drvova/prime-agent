@@ -52,6 +52,30 @@
         "Shaped\nThe article Its first paragraph."]
        [(shaped nil {:root "article" :exclude ".ad"}) ((shaped "text" {:readability true}) :text)]))
 
+# Readability is llm_readability's: the sidebar goes by its class, the
+# story's paragraphs outscore it, the share list of links is dropped, the
+# targets are resolved, and the page is spider's reader page around it.
+(deftest readability-scores-the-article-as-mozillas-readability
+  (def page (string "<html lang=\"en\"><head><title>Post</title></head><body>"
+                    "<div class=\"sidebar\"><p>Sidebar text that is long, longer, and longer still, with commas, many commas, and more.</p></div>"
+                    "<div id=\"story\"><p>First, the story begins here. It goes on, and on.</p>"
+                    "<p>Then it ends, with <a href=\"/more\">a link</a> and <img src=\"pic.png\" alt=\"pic\">.</p>"
+                    "<ul class=\"share\"><li><a href=\"https://x.test/\">Share</a></li></ul></div></body></html>"))
+  (is= (string "<html class=\"paper\" lang=\"en\"><head>\n"
+               "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
+               "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
+               "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
+               "<base href=\"https://example.org/post\">\n"
+               "<title>Post</title>\n"
+               "<script>window.isReaderPage = true;</script>\n"
+               "</head><body>\n"
+               "<p>First, the story begins here. It goes on, and on.</p>"
+               "<p>Then it ends, with <a href=\"https://example.org/more\">a link</a> and <img src=\"https://example.org/pic.png\" alt=\"pic\">.</p>"
+               "</body></html>")
+       ((shape/shape page |(web/resolve-url "https://example.org/post" $) (shape/parse "web.read" "html" {"readability" true})
+                     :url "https://example.org/post")
+         :text)))
+
 # spider's parsers recurse with the nesting, so a deeper page is refused,
 # for shaping and for extraction alike.
 (deftest a-page-nested-past-the-bound-is-refused

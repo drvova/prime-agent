@@ -344,7 +344,7 @@
     (def p (read-html html final-url))
     (def shape-notes @[])
     (def shaped (if-let [shaping (opts :shaping)]
-                  (match (protect (shape/shape html |((opts :resolve) final-url $) shaping))
+                  (match (protect (shape/shape html |((opts :resolve) final-url $) shaping :url final-url))
                     [true s] (s :text)
                     [false err] (do (array/push shape-notes (string "not shaped: " err)) (p :markdown)))
                   (p :markdown)))
