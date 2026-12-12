@@ -247,6 +247,29 @@
     (is= [[false "refused for a read-only worker: (web-crawl \"http://127.0.0.1:1/\" :actions {\"/\" [{:Screenshot {:output \"/elsewhere/x.png\"}}]})"]
           @[["web-crawl" :net] ["web-crawl screenshot" :write]]]
          [(protect (crawl "http://127.0.0.1:1/" :render true :actions {"/" [{:Screenshot {:output "/elsewhere/x.png"}}]}))
-          asked])))
+          asked]))
+  # The pause between pages (untested before): the fixed polite 250 ms,
+  # and with :throttle :auto spider's auto_throttle, the start host's
+  # average latency over its target concurrency of 2 (a regression: the
+  # pause was the last page's whole latency). Each page answers after 2 s,
+  # so a page is asked for 2.25 s after the one before it, or 3 s with
+  # :throttle :auto (4 s with the regression).
+  (deftest the-pause-between-pages-is-the-polite-one-or-spiders-auto-throttle
+    (def arrivals @[])
+    (def s (http/serve "127.0.0.1" 0
+                       (fn [req]
+                         (if (= (req :target) "/robots.txt")
+                           {:status 404 :body "no"}
+                           (do (array/push arrivals (os/clock :monotonic))
+                             (ev/sleep 2)
+                             (html "Slow" "/next"))))))
+    (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+    (def crawl (crawler {}))
+    (defn gap [& options]
+      (array/clear arrivals)
+      (crawl (string base "/") :max-pages 2 ;options)
+      (- (arrivals 1) (arrivals 0)))
+    (defn seen [g] (cond (<= 2.2 g 2.75) :fixed (<= 2.95 g 3.5) :auto g))
+    (is= [:fixed :auto] (defer (:close s) [(seen (gap)) (seen (gap :throttle :auto))]))))
 
 (report)
