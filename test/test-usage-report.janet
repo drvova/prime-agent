@@ -251,6 +251,23 @@
     (is (string/find "Spending limit reached: $3.00 of $1.00 per day (costLimits.perDay)" (string (t :error)))
         (string/format "%j" t))))
 
+(deftest a-sessions-spend-adds-its-subagents-attributed-spend
+  (def dir (fresh-dir "subagents"))
+  (def store (log/open (string dir "/agent.wal")))
+  (defer (log/close store)
+    (def id ((session/create store :cwd dir) :id))
+    (def child {:input 4 :output 2 :cacheRead 0 :cacheWrite 1 :totalTokens 7 :cost {:total 0.25}})
+    (each row [(assistant "a1" 1000 "claude-opus" 10 1 1)
+               {:type "child_usage_attributed" :id "c1" :targetId "a1" :childUsage child
+                :aggregateUsage {:input 14 :output 3 :cost {:total 1.25}}}
+               # The same row appended again counts once.
+               {:type "child_usage_attributed" :id "c1" :targetId "a1" :childUsage child
+                :aggregateUsage {:input 14 :output 3 :cost {:total 1.25}}}]
+      (session/append-line store id (transcript/line row)))
+    (def spend (usage-report/session-spend store id))
+    (is= [1 1 {:inputTokens 4 :outputTokens 2 :cacheReadTokens 0 :cacheWriteTokens 1 :cost 0.25} 1.25]
+         [(spend :requests) (spend :cost) (spend :subagents) (spend :totalCost)])))
+
 (deftest a-cell-reads-its-sessions-spend-and-the-quota-cards
   (def dir (fresh-dir "kernel"))
   (spit (string dir "/auth.json") (json/encode {"synthetic" {"type" "api_key" "key" "syn-key"}}))

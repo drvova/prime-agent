@@ -277,7 +277,8 @@
   those the running cell took; `(session-info "step-budget" n)` sets it for
   the running cell and this session's later cells (0 for none). Raising or
   removing it is refused in a turn the user did not start. "usage" is
-  {:session :quotas}: this session's tokens and cost in USD so far, and the
+  {:session :quotas}: this session's tokens and cost in USD so far (its
+  sub-agents' spend under :subagents, both in :totalCost), and the
   quota windows of each signed-in subscription provider (cards cached for a
   few minutes; `(session-info "usage" true)` reads them again). Check it
   before expensive work and back off before a quota runs out. Neither holds
