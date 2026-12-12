@@ -190,6 +190,50 @@
                 :delta-requests 1 :probes 1 :auto-websocket 2}]
          [(ws/capability (string base "/v1")) (ws/take-counts session)])))
 
+(deftest an-openai-dropped-continuation-is-resent-whole-on-the-same-connection
+  # The Responses API keeps a connection open after an error event.
+  (def bodies @[])
+  (var connections 0)
+  (def server (wss/serve (fn [peer _]
+                           (++ connections)
+                           (each events [(response-events "resp_1" "msg_1" "Hello") [stale-error]
+                                         (response-events "resp_2" "msg_2" "Done")]
+                             (array/push bodies (json/decode (((peer :recv)) :data)))
+                             (each e events ((peer :send) (json/encode-string e))))
+                           ((peer :recv)))))
+  (defer (:close server)
+    (def target (openai-target (string "http://127.0.0.1:" (wss/port-of server)) "gpt-ws-stale"))
+    (def session "openai-session-stale")
+    (def first-turn (providers/stream-turn target {:session-id session :messages [{:role :user :text "Say hello"}]}))
+    (def second-turn (providers/stream-turn target {:session-id session
+                                                    :messages [{:role :user :text "Say hello"} (first-turn :message)
+                                                               {:role :user :text "Now finish"}]}))
+    (ws/close-session session)
+    (is= ["Done" @[nil "resp_1" nil] 1 {:connections-created 1 :connections-reused 2 :stale-continuation-retries 1}]
+         [(get-in second-turn [:message :text]) (map |($ :previous_response_id) bodies) connections
+          (table/to-struct (tabseq [k :in [:connections-created :connections-reused :stale-continuation-retries]]
+                             k ((ws/counts session) k)))])
+    (ws/take-counts session)))
+
+(deftest an-openai-request-carries-the-sessions-affinity-headers
+  # pa-ai openai_responses `build_headers`: the handshake (and SSE) carry
+  # `session_id` and `x-client-request-id` unless the cache retention is none.
+  (def seen @[])
+  (def server (wss/serve (fn [peer head]
+                           (array/push seen head)
+                           ((peer :recv))
+                           (each e (response-events "resp_1" "msg_1" "Hi") ((peer :send) (json/encode-string e)))
+                           ((peer :recv)))))
+  (defer (:close server)
+    (def target (openai-target (string "http://127.0.0.1:" (wss/port-of server)) "gpt-ws-headers"))
+    (each [session retention] [["openai-session-headers" nil] ["openai-session-uncached" :none]]
+      (providers/stream-turn target {:session-id session :cache-retention retention :transport :websocket
+                                     :messages [{:role :user :text "x"}]})
+      (ws/close-session session)
+      (ws/take-counts session))
+    (is= @[["openai-session-headers" "openai-session-headers"] [nil nil]]
+         (map |[($ "session_id") ($ "x-client-request-id")] seen))))
+
 (deftest a-probe-of-an-endpoint-without-the-mode-rides-sse-and-learns-it
   (def [server seen base] (fx/sse-server (fx/data-lines (map json/encode-string (response-events "resp_1" "msg_1" "hello")))))
   (defer (:close server)
