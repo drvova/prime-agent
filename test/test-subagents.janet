@@ -108,7 +108,7 @@
   # Its own open session, lane and transcript, recorded as p1's sub-agent
   # under session-artifacts and left out of the root listing.
   # Its header carries its depth in the family, as the Rust build writes it.
-  (is= ["p1" (string dir "/session-artifacts/p1/" cid "/" cid ".jsonl") @["arm a heartbeat"] @["p1"] [0 1]]
+  (is= ["p1" (string dir "/session-artifacts/p1/" cid "/" cid ".jsonl") @["arm a heartbeat"] @["p1"] @[0 1]]
        [(get-in rt [:sessions cid :parent]) ((session/record (rt :store) cid) :locator) (user-texts rt cid)
         (map |($ :id) (session/list-sessions (rt :store)))
         (map |(get (json/decode (first (session/lines (rt :store) $))) :rlmDepth) ["p1" cid])])
