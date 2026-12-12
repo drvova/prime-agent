@@ -7,8 +7,7 @@
 (import ../src/continual :as continual)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-reuse-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "reuse"))
 (var n 0)
 (defn fresh [] (log/open (string tmp "/s" (++ n) ".wal")))
 

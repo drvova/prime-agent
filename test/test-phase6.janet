@@ -12,8 +12,7 @@
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-p6-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "p6"))
 (defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
 
 # ------------------------------------------------------------------

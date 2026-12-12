@@ -31,7 +31,7 @@
   (string share "/prime-agent"))
 
 (deftest update-swaps-in-the-new-release-keeps-the-old-and-rolls-back-both-ways
-  (def home (rf/tmpdir "update-installer"))
+  (def home (temp-dir "update-installer"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
   (def c (rf/channel "99.0.0" releases))
@@ -68,7 +68,7 @@
     (is= "99.0.0" (version-of exe))))
 
 (deftest an-update-restarts-the-agent-dirs-daemon-as-an-update-onto-the-new-build
-  (def home (rf/tmpdir "update-daemon"))
+  (def home (temp-dir "update-daemon"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
   (def agent (string home "/agent"))
@@ -95,7 +95,7 @@
   (is= nil (os/stat (string home "/shutdowns"))))
 
 (deftest a-download-the-channel-does-not-vouch-for-is-refused-and-the-install-kept
-  (def home (rf/tmpdir "update-refused"))
+  (def home (temp-dir "update-refused"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
   (def c (rf/channel "99.0.0" releases))
@@ -112,7 +112,7 @@
   (is= @[] (filter |(string/has-prefix? "prime-agent.old." $) (os/dir (string home "/.local/share")))))
 
 (deftest a-managed-root-is-repointed-and-rolled-back
-  (def home (rf/tmpdir "update-managed"))
+  (def home (temp-dir "update-managed"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def root (string home "/managed"))
   (def old-sha (rf/sha256-hex (releases "0.0.1")))
@@ -142,7 +142,7 @@
   # The release directory a forced reinstall of the active version would
   # take is the running one: it gets a suffix of its own instead, and the
   # running release stays whole as the rollback target.
-  (def home (rf/tmpdir "update-managed-force"))
+  (def home (temp-dir "update-managed-force"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1")})
   (def root (string home "/managed"))
   (def old-name (string "0.0.1-" rf/plat "-" (rf/sha256-hex (releases "0.0.1"))))
@@ -164,7 +164,7 @@
     (is= "0.0.1" (version-of (string root "/bin/prime-agent")))))
 
 (deftest a-managed-root-installs-a-local-archive-recording-its-source
-  (def home (rf/tmpdir "update-managed-archive"))
+  (def home (temp-dir "update-managed-archive"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def root (string home "/managed"))
   (def old-name (string "0.0.1-" rf/plat "-" (rf/sha256-hex (releases "0.0.1"))))
@@ -190,7 +190,7 @@
           :version (version-of (string root "/bin/prime-agent"))})))
 
 (deftest an-installer-install-refuses-source-and-forced-local-modes
-  (def home (rf/tmpdir "update-installer-flags"))
+  (def home (temp-dir "update-installer-flags"))
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1")})
   (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
   (def c (rf/channel "0.0.1" releases))
@@ -211,7 +211,7 @@
         (self-update/update-candidate? "0.10.1" "0.10.0-rust-64f66e3d")]))
 
 (deftest a-binary-no-installer-owns-is-not-replaced
-  (def home (rf/tmpdir "update-unowned"))
+  (def home (temp-dir "update-unowned"))
   (def c (rf/channel "99.0.0" @{"99.0.0" (rf/fake-archive home "99.0.0")}))
   (defer (:close (c :server))
     (def loose (string home "/prime-agent"))

@@ -1,5 +1,5 @@
 # Fixtures for the release tests (test-install, test-self-update, test-dist):
-# temporary directories, stand-in release archives, a release channel served
+# stand-in release archives, a release channel served
 # on a loopback port of the test's own, and running programs with captured
 # output. Nothing here reaches the network or the real home directory.
 
@@ -14,14 +14,6 @@
     (string/slice abs 0 (- (length abs) (length "/test/release_fixtures.janet")))))
 
 (def plat "This machine's release platform." (self-update/platform))
-
-(defn tmpdir
-  "A new empty directory under the test temp root."
-  [name]
-  (def d (string (os/getenv "TMPDIR" "/tmp") "/pa-" name "-" (os/time) "-"
-                 (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
-  (os/mkdir d)
-  d)
 
 (defn run
   "Run `argv` with `env` added to the environment: {:code :out :err}."

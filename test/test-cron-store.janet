@@ -11,8 +11,7 @@
 (import ../src/cron/heartbeat_commands :as commands)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cron-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "cron"))
 (var n 0)
 (defn fresh [] (store/make-store (log/open (string tmp "/s" (++ n) ".wal"))))
 

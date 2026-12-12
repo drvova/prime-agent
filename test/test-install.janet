@@ -22,7 +22,7 @@
   (sort (filter |(string/has-prefix? "prime-agent.old." $) (os/dir (string home "/.local/share")))))
 
 (deftest a-fresh-install-publishes-the-payload-and-the-launcher-and-names-the-path
-  (def home (rf/tmpdir "install-fresh"))
+  (def home (temp-dir "install-fresh"))
   (def c (rf/channel "1.0.0" {"1.0.0" (rf/fake-archive home "1.0.0")}))
   (defer (:close (c :server))
     (def r (install home c))
@@ -37,7 +37,7 @@
     (is= @["prime-agent"] (sort (filter |(not (string/has-prefix? "." $)) (os/dir (string home "/.local/share")))))))
 
 (deftest an-upgrade-keeps-one-generation-stops-the-old-service-and-rolls-back-both-ways
-  (def home (rf/tmpdir "install-upgrade"))
+  (def home (temp-dir "install-upgrade"))
   (def releases @{"1.0.0" (rf/fake-archive home "1.0.0")
                   "1.1.0" (rf/fake-archive home "1.1.0")
                   "1.2.0" (rf/fake-archive home "1.2.0")})
@@ -64,12 +64,12 @@
     (is= kept (generations home))))
 
 (deftest a-download-that-does-not-match-its-checksums-is-refused-and-nothing-changes
-  (def home (rf/tmpdir "install-checksum"))
+  (def home (temp-dir "install-checksum"))
   (def good (rf/fake-archive home "1.0.0"))
   (def c (rf/channel "1.0.0" {"1.0.0" good}))
   (defer (:close (c :server))
     (is= 0 ((install home c) :code)))
-  (def next-dir (rf/tmpdir "install-checksum-next"))
+  (def next-dir (temp-dir "install-checksum-next"))
   (def tampered (rf/fake-archive next-dir "1.1.0"))
   # The manifest names one digest, SHA256SUMS another.
   (def c2 (rf/channel "1.1.0" {"1.1.0" tampered}
@@ -90,7 +90,7 @@
   (is= @[] (generations home)))
 
 (deftest an-archive-whose-binary-reports-another-version-is-not-installed
-  (def home (rf/tmpdir "install-pin"))
+  (def home (temp-dir "install-pin"))
   (def c (rf/channel "1.0.0" {"1.0.0" (rf/fake-archive home "1.0.0" "0.9.0")}))
   (defer (:close (c :server))
     (def r (install home c))
@@ -99,7 +99,7 @@
     (is (nil? (os/stat (string home "/.local/share/prime-agent"))))))
 
 (deftest the-pre-flight-knobs-answer-without-publishing
-  (def home (rf/tmpdir "install-preflight"))
+  (def home (temp-dir "install-preflight"))
   (def releases @{"1.0.0" (rf/fake-archive home "1.0.0") "1.1.0" (rf/fake-archive home "1.1.0")
                   "2.0.0" (rf/fake-archive home "2.0.0" "1.9.0")})
   (each v ["1.0.0" "1.1.0"]
@@ -118,13 +118,13 @@
     (is= @[] (filter |(string/has-prefix? ".prime-agent-stage" $) (os/dir (string home "/.local/share"))))))
 
 (deftest a-local-archive-installs-and-an-unowned-payload-directory-is-refused
-  (def home (rf/tmpdir "install-archive"))
+  (def home (temp-dir "install-archive"))
   (def archive (rf/fake-archive home "2.0.0"))
   (def c (rf/channel "2.0.0" {"2.0.0" archive}))
   (defer (:close (c :server))
     (is= 0 ((install home c "--archive" archive) :code))
     (is= "2.0.0" (installed-version home))
-    (def other (rf/tmpdir "install-unowned"))
+    (def other (temp-dir "install-unowned"))
     (os/mkdir (string other "/.local"))
     (os/mkdir (string other "/.local/share"))
     (os/mkdir (string other "/.local/share/prime-agent"))

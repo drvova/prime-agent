@@ -5,8 +5,7 @@
 (import ../src/cron/store :as store)
 (import ../src/cron/scheduler :as scheduler)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-sched-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "sched"))
 (var n 0)
 (defn fresh [] (store/make-store (log/open (string tmp "/s" (++ n) ".wal"))))
 

@@ -4,8 +4,7 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-context-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "context"))
 
 (def conversation
   [{:role :user :text "go"}

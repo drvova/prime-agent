@@ -15,8 +15,7 @@
 (import ../src/runtime/rpc :as rpc)
 (import ../src/runtime/bus :as bus)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-mcp-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "mcp"))
 (def fixture (string (os/cwd) "/test/mcp-fixture-server.janet"))
 (def janet (dyn *executable*))
 (var dirs 0)

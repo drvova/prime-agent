@@ -6,8 +6,7 @@
 (import ../src/std/http :as http)
 (import ../src/settings :as settings)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cost-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "cost"))
 
 (deftest a-session-past-its-cap-is-refused-and-warned-once
   (def warnings @[])

@@ -6,8 +6,7 @@
 (import ../src/engine/retry :as retry)
 (import ../src/engine/stalled-reply :as stalled-reply)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-stalled-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "stalled"))
 
 (defn reply [stop text &opt calls]
   {:stop stop :message {:role :assistant :text text :calls (or calls [])}})

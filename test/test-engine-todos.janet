@@ -4,8 +4,7 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-todos-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "todos"))
 
 (defn list-of [& statuses]
   (map (fn [[i s]] (table/to-struct @{:id (string (inc i)) :text (string "step " (inc i)) :status s

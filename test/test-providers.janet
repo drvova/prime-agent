@@ -11,8 +11,7 @@
 (import ../src/std/sse :as sse)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-providers-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "providers"))
 
 (defn sse-events
   "The events of recorded SSE text, in order, as a next-event function (the parsers' fixture input)."

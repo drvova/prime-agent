@@ -9,10 +9,10 @@
 (import ../src/tui/keybindings :as kb)
 (import ../src/cli/config_command :as config-command)
 
-(def root (string (os/getenv "TMPDIR" "/tmp") "/pa-cli-config-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
+(def root (temp-dir "cli-config"))
 (def agent (string root "/agent"))
 (def proj (string root "/proj"))
-(each d [root agent (string agent "/skills") (string agent "/skills/alpha") (string agent "/prompts")
+(each d [agent (string agent "/skills") (string agent "/skills/alpha") (string agent "/prompts")
          proj (string proj "/.prime") (string proj "/.prime/agent") (string proj "/.prime/agent/skills")
          (string proj "/.prime/agent/skills/beta")]
   (os/mkdir d))

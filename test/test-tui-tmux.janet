@@ -7,8 +7,7 @@
 (import ../src/std/json :as json)
 (import ../src/std/http :as http)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tmux-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "tmux"))
 (def null (file/open "/dev/null" :w))
 (def janet-bin (or (dyn *executable*) "janet"))
 # The TUI's runs clear the harness's PI_OFFLINE (it would force telemetry
