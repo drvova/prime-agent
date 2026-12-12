@@ -288,17 +288,20 @@
 
 # pa-core's XPath extraction: an expression gives the string value of what
 # it selects first (an attribute, a text node, a function's value), nothing
-# when it selects nothing; one that does not parse is refused naming it.
+# when it selects nothing; one that does not parse is refused naming it. A
+# name's CSS matches come before its XPath values, and every value is
+# trimmed with an empty one dropped (a regression: an empty string value
+# was kept, and a list's values came in its order).
 (deftest an-xpath-selector-gives-the-string-of-what-it-selects-first
   (def html (string "<html><head><title>T</title><meta name=d content=desc></head><body><h1>Head <b>x</b></h1>"
-                    "<ul><li>a</li><li class=k>b</li><li>c</li></ul><a href=\"/one\">1</a><a href=\"/two\">2</a></body></html>"))
+                    "<ul><li>a</li><li class=k>b</li><li>c</li></ul><a href=\"/one\">1</a><a href=\"/two\">2</a><p> </p><i> pad </i></body></html>"))
   (is= [{"href" ["/one"] "h1" ["Head x"] "n" ["3"] "second" ["b"] "k" ["b"] "last" ["/two"] "none" []
-         "sum" ["4"] "desc" ["desc"] "par" ["Head "] "both" ["Head x" "T"]}
+         "sum" ["4"] "desc" ["desc"] "par" ["Head"] "both" ["Head x" "T"] "blank" [] "pad" ["pad"]}
         [false "extract bad: \"//a[@\" is not an XPath expression this reads"]]
        [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
                               "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
                               "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
-                              "both" ["h1" "//title"]})
+                              "both" ["//title" "h1"] "blank" ["string(//p)" "p"] "pad" "//i"})
         (protect (select/extract html {"bad" "//a[@"}))]))
 
 # A space before a comma or at a selector's end is no descendant

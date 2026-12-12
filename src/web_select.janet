@@ -112,8 +112,10 @@
 
 (defn extract
   ```The values `spec` ({name selector-or-list-of-them}) finds in `html`:
-  {name [values]}, each selector's in turn. Raises naming a selector that
-  is neither CSS nor XPath, and a spec past `max-names`.```
+  {name [values]}: its CSS selectors' matches in turn, then its XPath
+  expressions' values, each trimmed and an empty one dropped (pa-core's
+  web_crawl/extract.rs over spider_utils). Raises naming a selector that is
+  neither CSS nor XPath, and a spec past `max-names`.```
   [html spec]
   (when (> (length spec) max-names) (errorf "extract takes at most %d names" max-names))
   (def parsed
@@ -124,12 +126,14 @@
                (match (protect (xpath/parse s))
                  [true tree] [:xpath tree]
                  [false err] (errorf "extract %s: %s" name err))
-               (or (parse s) (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))))))
+               [:css (or (parse s) (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))]))))
   (def root (wr/parse-html html))
-  (defn cut [v] (string/slice v 0 (min (length v) max-value-chars)))
   (table/to-struct
     (tabseq [[name sels] :pairs parsed]
-      name (tuple/slice (take max-values (mapcat |(if (= :xpath (get $ 0))
-                                                     (if-let [v (xpath/select ($ 1) root)] [(cut v)] [])
-                                                     (select root $))
-                                                  sels))))))
+      name (tuple/slice
+             (take max-values
+                   (seq [v :in [;(mapcat |(select root ($ 1)) (filter |(= :css ($ 0)) sels))
+                                ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
+                         :let [t (string/trim v)]
+                         :unless (empty? t)]
+                     (string/slice t 0 (min (length t) max-value-chars))))))))
