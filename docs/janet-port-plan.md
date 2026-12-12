@@ -110,15 +110,30 @@ that closes it. Sizes are the Rust non-test lines it covers.
     `PA_KERNEL_FUZZ_CASES`). Writing them found and fixed a bug: a fiber
     made in an earlier cell escaped the step budget of the cell that resumed
     it.
-- Remaining:
-  - `edit_checks`: the learned cheapest check after an edit, such as ruff,
-    `cargo check -p`, tsc or `go vet`.
-  - `hypotheses`.
-  - The daemon's persistent-shell methods (`persistent_shells`, `.tail`,
-    `.kill`), which belong with W9.
-  - Telemetry events for step-budget changes and `api-help` lookups, which
-    belong with W12.
-  - A per-cell memory bound. The Rust kernel has none either.
+- Done (branch `port/r10-runtime`):
+  - `edit_checks` (`src/kernel/edit_checks.janet`): after `fs-write` or
+    `fs-edit` the cheapest check for the file's project runs (ruff or
+    `py_compile`, `cargo check -p <package>`, tsc, `go vet`), its learned
+    cost and finds kept per project under `<agent dir>/edit-checks/`
+    (decay 0.7, a reprobe every 8 skips), within a budget learned from its
+    cost; a check that outlasts it goes on, and its diagnostics arrive as a
+    `[bash-done]` notice at the start of the next cell. The outcomes are
+    the capability event's `edit_check.fact` (`test-edit-checks`).
+  - `hypotheses` (`src/kernel/hypotheses.janet`): `rlm-spawn :approaches`
+    runs 2 to 6 children, each in a worktree of its own, ranks them by a
+    `:check` (a shell command run in each worktree, or a function), keeps
+    the winner's worktree and removes the others; `:timeout-ms` cancels
+    stragglers, `:better` adds the brief, and the run is the
+    `hypotheses.record` fact (`test-hypotheses`).
+  - The daemon's persistent-shell methods were already W9's
+    (`src/runtime/kernel_activity.janet`: `persistent_shells`, `.tail`,
+    `.kill`).
+  - The step budget's changes and exhaustion (`step_budget.fact`) and
+    `api-help` lookups (`api_help.fact`) reach their capability events
+    (`test-commands`).
+  - A per-cell memory bound: none, as in Rust (Chez counts allocation per
+    process, so the Rust kernel has no per-cell budget either; AGENTS.md
+    "Not bounded").
 
 ### W2 — Providers, auth, models (pa-ai 54k, pa-models 4k, core auth 9k)
 - Sources: `pa-ai/src/providers/*` (Anthropic incl. caching and thinking,
@@ -727,9 +742,20 @@ Status (branch `port/w5-state`):
   `deletedDescendantUsage` (a deleted child's spend with its own deleted
   descendants', kept as `rlm-deleted/<id>`) and `persistentShells` (the
   session's running persistent shells).
-- Remains: a session's own harness store (Rust's per-directory
-  `harness/harness_state.json`; the Janet harness is the agent dir's, so
-  the importer keeps it) and Scheme skills (no Janet form).
+- Done (branch `port/r10-runtime`): a session's own harness store. The
+  harness functions write and read this session's entries
+  (`harness-local/<id>/`) unless `:global true` selects the cross-session
+  ones; a session kept nowhere has none ("pass :global true"); its own
+  entries reach only its prompt, digest and kernel and are not counted by
+  the reuse ledger. The importer brings a Rust session's
+  `session-artifacts/<id>/harness/harness_state.json` in as that session's,
+  and `export-jsonl` writes it back there (`test-store`,
+  `test-agent-state`).
+- Not ported, by design: Scheme skills (a Rust harness entry or skill
+  source in Scheme runs on Chez; a Janet skill is Janet source, and the
+  importer reports a Scheme one as kept, "not Janet").
+- Remains: a `refine` pass edits the cross-session entries; Rust's edits
+  the session's own unless `global: #t` (the refinement is W8's).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1268,15 +1294,30 @@ Done (branch `port/r9-runtime`):
   other tool modules leave it to build its own. `perf/kernel.janet`'s
   `kernel-warm-first-eval` measures it (about 0.004 s against 0.3 s cold).
 
-Remains (port/r9-runtime): a daemon's stop stops its sessions one after
-another; a child's spend is not written into its parent's transcript (the
-saved list sums it). (`test-runtime-daemon-goldens` counted the
+Remains (port/r9-runtime, all closed on `port/r10-runtime`, below): a
+daemon's stop stops its sessions one after another; a child's spend is not
+written into its parent's transcript (the saved list sums it). (`test-runtime-daemon-goldens` counted the
 checkout's path in its context estimate, through the built-in skills'
 paths in the prompt, and failed under a long checkout path: the recordings
 now run with `enableBuiltinSkills` false and are reblessed; review.)
 The children of a reopened parent are seeded settled in its family but
 their sessions open only when opened on their own (Rust reopens them with
 the parent); a child's run polls its task's record every 20 ms.
+
+Done (branch `port/r10-runtime`):
+- A daemon's stop stops its root sessions together (and a session its
+  children), so stuck cells cost one grace, not one each
+  (`test-runtime-daemon-reliability`).
+- A child's spend is attributed in its parent's transcript: after each of
+  its tasks a `child_usage_attributed` row (`targetId` the parent's last
+  assistant entry, `childUsage` the delta, `aggregateUsage`, `origin`
+  `spawn_task` or `direct_user`), which the usage fold reads
+  (`test-subagents`).
+- A reopened parent opens its live children's sessions with it, off its
+  open's path; a child whose parent stopped meanwhile is not left open
+  (`test-subagents`).
+- A child's run waits on its task (`lanes/await-task`), not polling; a
+  wait on a stopped lane's task ends at once (`test-runtime`).
 
 Done (branch `port/r8-runtime`):
 - Stuck cells: an abort sends the kernel its interrupt without waiting
@@ -1310,7 +1351,8 @@ Done (branch `port/r8-runtime`):
   after the grace is reported (crash kind `stuck`) and the kernel let go,
   so the stop never waits on a blocked thread (it hung before), and
   nothing is rebuilt for a stopping session. Remains: a daemon's stop
-  stops its sessions one after another, so each stuck one adds its grace.
+  stops its sessions one after another, so each stuck one adds its grace
+  (closed on `port/r10-runtime`).
 - `session.import_jsonl {inputPath cwdOverride}`: the open session goes on
   from a transcript file under its own id (its transcript before kept as a
   saved session, `:archive`), refused with Rust's texts and errorInfo (a
