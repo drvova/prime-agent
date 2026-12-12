@@ -1,0 +1,186 @@
+# Regenerates test/fixtures/rust_agent_dir/ from the Rust release binary
+# (`make rust-agent-dir-fixture`): a real agent dir the Rust build made in a
+# temporary HOME with its faux provider (PRIME_AGENT_FAUX_SCRIPT), and the
+# Rust print and json runs of one faux conversation. test/test-rust-agent-dir.janet
+# opens it with the Janet build.
+#
+#   janet scripts/rust-agent-dir-fixture.janet <rust prime-agent> <fixture dir>
+#
+# What the Rust build is driven to make:
+#   alpha    a print session (named in its first cell) with two prompts, an
+#            eval cell that defines a value and writes a global and a local
+#            harness entry; woken by `send` in the daemon, its cell defines a
+#            scheduled job and a heartbeat; `schedule add` adds another job;
+#            woken again, its turn holds a cell while the daemon is killed,
+#            so the next daemon revives it and records a daemon_restart crash
+#   delegate a print session whose cell spawns a subagent `kid`
+#   settings.json and auth.json (a fake key), written before the runs
+# The agent dir's absolute paths are written as @HOME@ (the temporary HOME),
+# and agent.db as its sqlite3 dump (agent.sql), so the fixture is text and
+# the test puts it under a HOME of its own.
+#
+# Signals reach the daemon only through src/kernel/processes.janet; run it
+# in a private process namespace (the Makefile target does).
+
+(import ../src/std/json :as json)
+(import ../src/kernel/processes :as processes)
+
+(def [rust out] (slice (dyn :args) 1))
+(unless (and rust out) (error "usage: janet scripts/rust-agent-dir-fixture.janet <rust prime-agent> <fixture dir>"))
+(def rust (if (string/has-prefix? "/" rust) rust (string (os/cwd) "/" rust)))
+
+(def home (string (os/getenv "TMPDIR" "/tmp") "/pa-rust-fixture-" (os/getpid)))
+(def agent (string home "/.prime/agent"))
+(def socket (string home "/d/daemon.sock"))
+(os/execute ["rm" "-rf" home] :p)
+(os/execute ["mkdir" "-p" agent (string home "/d") (string home "/work")] :p)
+(def work (string home "/work"))
+
+(def base-env
+  {"HOME" home "TMPDIR" home "PATH" (os/getenv "PATH") "DO_NOT_TRACK" "1" "LANG" "C.UTF-8"})
+
+(defn wait-until
+  "Poll `pred` every 0.1 s until it answers truthy; raises naming `what` after 120 s."
+  [pred what]
+  (def deadline (+ (os/clock :monotonic) 120))
+  (var v (pred))
+  (while (and (not v) (< (os/clock :monotonic) deadline))
+    (ev/sleep 0.1)
+    (set v (pred)))
+  (or v (errorf "timed out waiting for %s" what)))
+
+(defn run
+  "Run the Rust binary with `args` under `script`; returns [code stdout stderr]."
+  [args script &opt extra]
+  (def o (string home "/out.txt"))
+  (def e (string home "/err.txt"))
+  (def code
+    (with [fo (file/open o :w)]
+      (with [fe (file/open e :w)]
+        (os/execute [rust ;args] :pe
+                    (merge base-env (or extra {})
+                           (if script {"PRIME_AGENT_FAUX_SCRIPT" (json/encode script)} {})
+                           {:out fo :err fe :cd work})))))
+  [code (string (slurp o)) (string (slurp e))])
+
+(defn must
+  "Run, and fail on a non-zero exit."
+  [args script &opt extra]
+  (def [code stdout stderr] (run args script extra))
+  (unless (zero? code) (errorf "%j exited %d:\n%s\n%s" args code stdout stderr))
+  stdout)
+
+(defn eval-step [code] {"content" [{"type" "toolCall" "name" "eval" "arguments" {"code" code}}]})
+
+# Settings and auth as a user leaves them.
+(spit (string agent "/settings.json")
+      (json/encode {"theme" "light" "defaultThinkingLevel" "high" "hideThinkingBlock" true
+                    "compactionThreshold" 0.7}))
+(spit (string agent "/auth.json")
+      (json/encode {"anthropic" {"type" "api_key" "key" "sk-ant-fixture-not-a-key"}}))
+(os/chmod (string agent "/auth.json") 8r600)
+
+# alpha: two print prompts, its first cell names it and writes harness entries.
+(must ["-p" "set things up"]
+      {"responses" [(eval-step (string "(session-info \"name\" \"alpha\")\n"
+                                       "(define greeting \"hello from the cell\")\n"
+                                       "(harness-put \"memory\" \"fixture-note\" \"The fixture's global memory.\" global: #t)\n"
+                                       "(harness-put \"memory\" \"local-note\" \"The fixture's local memory.\")\n"
+                                       "(display greeting)"))
+                    "first answer"]})
+(must ["--continue" "-p" "and again"] {"responses" ["second answer"]})
+
+# delegate: a cell that spawns a subagent, which answers.
+(must ["-p" "delegate the work"]
+      {"responses" [(eval-step "(session-info \"name\" \"delegate\")\n(rlm-spawn \"run the kid task\" name: \"kid\")")
+                    "WAITING" "KID DONE"]
+       "repeatLastResponse" true
+       "children" {"kid" {"responses" ["kid finished"]}}})
+
+# The Rust print and json runs of one faux conversation (a cell whose code
+# reads the same in Scheme and Janet), for the Janet build to match.
+(def conversation {"responses" [(eval-step "(+ 1 2)") "the sum is 3"]})
+(def print-out (must ["--no-session" "-p" "add one and two"] conversation))
+(def json-out (must ["--no-session" "--mode" "json" "-p" "add one and two"] conversation))
+
+# The daemon: a process of its own, started on the fixed socket.
+(defn start-daemon [script]
+  (def p (os/spawn [rust "--mode" "daemon" "--daemon-socket" socket] :pe
+                   (merge base-env {"PRIME_AGENT_FAUX_SCRIPT" (json/encode script) :cd work
+                                    :out (file/open "/dev/null" :w) :err (file/open "/dev/null" :w)})))
+  (wait-until |(os/stat (string home "/d/daemon2.sock")) "the daemon's socket")
+  # Answering: list succeeds.
+  (wait-until |(zero? (first (run ["--daemon-socket" socket "list"] nil))) "the daemon to answer")
+  p)
+
+(defn cli [& args] (must ["--daemon-socket" socket ;args] nil))
+
+(defn stop-daemon [p]
+  (cli "shutdown")
+  (os/proc-wait p))
+
+(defn idle? [name]
+  (def listing (cli "list"))
+  (some |(and (string/has-prefix? name $) (string/find " idle " $)) (string/split "\n" listing)))
+
+# Daemon 1: alpha, woken, defines a scheduled job and a heartbeat; the CLI adds a job.
+(def d1 (start-daemon
+          {"responses" [(eval-step (string "(event-define \"nightly\" #f kind: \"schedule\" prompt: \"run the nightly check\" timer: '((cron . \"0 3 * * *\")))\n"
+                                           "(event-define \"pulse\" #f kind: \"heartbeat\" prompt: \"check in on the work\" timer: '((every . \"30m\")))"))
+                        "jobs set"]}))
+(cli "send" "alpha" "set up the jobs")
+(wait-until |(string/find "run the nightly check" (cli "schedule" "list")) "the scheduled job")
+(wait-until |(idle? "alpha") "alpha's turn to end")
+(cli "schedule" "add" "alpha" "every 5 minutes" "--" "do the thing")
+(stop-daemon d1)
+
+# Daemon 2: alpha's turn holds in a cell; the daemon dies under it.
+(def started (string work "/started"))
+(def go (string work "/go"))
+(def d2 (start-daemon {"responses" [(eval-step "(bash \"touch started; until [ -f go ]; do sleep 0.05; done; echo released\")")
+                                    "released"]}))
+(cli "send" "alpha" "hold on")
+(wait-until |(os/stat started) "the held cell")
+(processes/signal-child d2 :kill)
+(os/proc-wait d2)
+(spit go "")
+
+# Daemon 3: revives alpha (a daemon_restart crash) and settles its turn.
+(def d3 (start-daemon {"responses" ["recovered after the restart"] "repeatLastResponse" true}))
+(wait-until |(idle? "alpha") "alpha's revival")
+(stop-daemon d3)
+
+# The fixture: the agent dir's files, agent.db as its dump, paths as @HOME@.
+(os/execute ["rm" "-rf" out] :p)
+(os/execute ["mkdir" "-p" out] :p)
+(defn templated [text] (string/replace-all home "@HOME@" text))
+(def dump (let [p (os/spawn ["sqlite3" "-readonly" (string agent "/agent.db") ".dump"] :p {:out :pipe})
+                text (ev/read (p :out) :all)]
+            (unless (zero? (os/proc-wait p)) (error "sqlite3 .dump failed"))
+            text))
+(def version (let [p (os/spawn ["sqlite3" "-readonly" (string agent "/agent.db") "PRAGMA user_version;"] :p {:out :pipe})
+                   text (string/trim (ev/read (p :out) :all))]
+               (os/proc-wait p)
+               text))
+(spit (string out "/agent.sql") (string (templated dump) "PRAGMA user_version=" version ";\n"))
+(def skipped-names ["agent.db" "agent.db-wal" "agent.db-shm" "logs" "runtime-daemon.lock"])
+(defn copy-tree [from to]
+  (each name (sort (os/dir from))
+    (def src (string from "/" name))
+    (def dst (string to "/" name))
+    (case (os/lstat src :mode)
+      :directory (do (os/mkdir dst) (copy-tree src dst))
+      :file (spit dst (templated (slurp src)))
+      nil)))
+(os/mkdir (string out "/agent"))
+(each name (sort (os/dir agent))
+  (unless (index-of name skipped-names)
+    (def src (string agent "/" name))
+    (case (os/lstat src :mode)
+      :directory (do (os/mkdir (string out "/agent/" name)) (copy-tree src (string out "/agent/" name)))
+      :file (spit (string out "/agent/" name) (templated (slurp src)))
+      nil)))
+(spit (string out "/print.txt") (templated print-out))
+(spit (string out "/json.jsonl") (templated json-out))
+(os/execute ["rm" "-rf" home] :p)
+(print "wrote " out)

@@ -301,6 +301,18 @@ else
 	sh -c 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec $(JANET) test/run.janet'
 endif
 
+# The cutover verifier's fixture (test/fixtures/rust_agent_dir/, read by
+# test/test-rust-agent-dir.janet): a real agent dir the Rust release build
+# makes with its faux provider, and its print and json runs of one faux
+# conversation. Rebuild it after a change to what the Rust build writes:
+# `make rust-agent-dir-fixture` (cargo builds the release binary into
+# RUST_TARGET_DIR first; CARGO_BUILD_JOBS bounds it).
+RUST_TARGET_DIR ?= target
+.PHONY: rust-agent-dir-fixture
+rust-agent-dir-fixture:
+	CARGO_TARGET_DIR=$(RUST_TARGET_DIR) cargo build --release -p pa-cli
+	unshare --pid --fork --mount-proc sh -c '$(JANET) scripts/rust-agent-dir-fixture.janet $(RUST_TARGET_DIR)/release/prime-agent test/fixtures/rust_agent_dir; exit $$?'
+
 # The launch benchmarks (perf/launch.janet) and the kernel benchmarks
 # (perf/kernel.janet): five runs of each scenario, medians against
 # perf/budgets.jdn and perf/kernel_budgets.jdn, non-zero when one is over.
