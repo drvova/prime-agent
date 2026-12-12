@@ -11,6 +11,11 @@
 # (`:extract`, ./web_select), be handed to the user's web.crawl.ai model
 # first (`:automate`, rendered crawls only: ./web_automate's engine, three
 # rounds a page), and every response is appended to a WARC file (`:warc`).
+# A followed link must match an `:include` regex and none of the
+# `:exclude` ones; `:budget` caps the pages under path prefixes;
+# `:external-domains` names other hosts of the site; `:sitemap` reads the
+# site's /sitemap.xml once its links are done. Past the result's
+# 400,000-char budget a page is paged out under a handle (`:keep`).
 #
 # A stopped cell stops the crawl: every wait runs where a cancellation of
 # the call goes on up (./web_automate `bounded`), so it never reads as one
@@ -21,6 +26,7 @@
 (import ./web_read :as wr)
 (import ./web_select :as select)
 (import ./std/http :as http)
+(import ./shell/regex :as regex)
 
 (def default-pages "Pages unless asked otherwise." 20)
 (def max-pages "The most pages a crawl may ask for." 200)
@@ -32,6 +38,38 @@
 (def automate-rounds "Model rounds `:automate` runs on each page." 3)
 (def formats "The renderings `:format` takes." ["markdown" "text" "html"])
 (def- page-timeout "Seconds one page's read may take." 30)
+(def total-chars "Characters of markdown one crawl's result holds; a page past them is paged out." 400000)
+(def max-budget "The most pages one `:budget` entry may allow." 200)
+(def- max-sitemaps "The most sitemap files one crawl reads (an index and the sitemaps it lists)." 10)
+
+(defn patterns
+  ```The `:include` or `:exclude` (`name`): one regex or a list of them, compiled
+  (Perl's syntax, as the regex crate spider uses); an invalid one raises
+  naming it.```
+  [name value]
+  (def all (cond (nil? value) [] (string? value) [value] (indexed? value) value
+                 (errorf "web-crawl: %s is a URL regex or a list of them" name)))
+  (seq [p :in all]
+    (unless (string? p) (errorf "web-crawl: %s takes regexes as strings" name))
+    (match (protect (regex/compile p :perl true))
+      [true re] re
+      [false err] (errorf "web.crawl: invalid pattern %j: %s" p err))))
+
+(defn budget
+  ```The `:budget` ({path-prefix pages}, "*" for every path) as [[prefix pages]
+  ...], longest prefix first; an entry out of range raises.```
+  [value]
+  (unless (dictionary? value) (error "web.crawl budget must map paths to page counts"))
+  (sort-by |(- (length ($ 0)))
+           (seq [[path pages] :pairs value]
+             (unless (and (int? pages) (<= 1 pages max-budget))
+               (errorf "web.crawl budget for %j must be 1 to %d pages" (string path) max-budget))
+             [(string path) pages])))
+
+(defn sitemap-locations
+  "The <loc> URLs of sitemap XML `text`, in order."
+  [text]
+  (or (peg/match ~(any (+ (* "<loc>" (any (set " \t\r\n")) (<- (to (* (any (set " \t\r\n")) "</loc>")))) 1)) text) @[]))
 
 (defn- bare [host] (let [h (string/ascii-lower (or host ""))] (if (string/has-prefix? "www." h) (string/slice h 4) h)))
 
@@ -116,7 +154,9 @@
 (defn crawl
   ```Crawl `url` for `scope`. `opts`: :max-pages :max-depth :subdomains
   :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
-  (an absolute path) :automate (a goal) with :model, :identity, :jar,
+  (an absolute path) :include and :exclude (`patterns`), :budget
+  (`budget`), :external-domains, :sitemap, :keep (fn [text] -> a handle
+  or nil), :automate (a goal) with :model, :identity, :jar,
   :journal, and the reader's :fetch (fn [url site] -> {:url :status
   :reason :headers :body}) and :read (fn [html url] -> {:title :markdown
   :text :links}, links absolute). Returns [result outcome]: result {:url
@@ -130,6 +170,13 @@
   (def max-chars (opts :max-chars))
   (def timeout (opts :timeout))
   (def goal (opts :automate))
+  (def includes (or (opts :include) []))
+  (def excludes (or (opts :exclude) []))
+  (def budgets (or (opts :budget) []))
+  (def all-pages (if-let [[_ n] (find |(= "*" ($ 0)) budgets)] (min n limit) limit))
+  (def taken @{})
+  (var chars 0)
+  (var sitemap-read (not (opts :sitemap)))
   (def model (opts :model))
   (def start (http/parse-url url))
   (def site {:host (start :host) :headers (id :site-headers)})
@@ -149,7 +196,8 @@
   (defn on-site? [u]
     (def h (bare ((http/parse-url u) :host)))
     (def s (bare (start :host)))
-    (or (= h s) (and (opts :subdomains) (string/has-suffix? (string "." s) h))))
+    (or (= h s) (and (opts :subdomains) (string/has-suffix? (string "." s) h))
+        (truthy? (index-of h (map bare (or (opts :external-domains) []))))))
   # robots.txt, read without the user's headers, cookies and credentials.
   (def rules
     (if (id :robots)
@@ -160,9 +208,14 @@
   (defn permitted? [u] (allowed? rules (or ((http/parse-url u) :target) "/")))
   (def seen @{})
   (def queue @[])
+  # A followed link (not the start page) must match an include and no exclude.
+  (defn wanted? [u depth]
+    (or (zero? depth)
+        (and (or (empty? includes) (some |(regex/find $ u) includes))
+             (not (some |(regex/find $ u) excludes)))))
   (defn enqueue [u depth]
     (def u (first (string/split "#" u)))
-    (when (and (not (seen u)) (on-site? u))
+    (when (and (not (seen u)) (on-site? u) (wanted? u depth))
       (put seen u true)
       (array/push queue [u depth])))
   (enqueue url 0)
@@ -178,6 +231,18 @@
       (match (protect (select/extract html spec))
         [true v] (put entry :extract v)
         [false err] (array/push (entry :notes) (string "nothing extracted: " err))))
+    # Past the result's budget the page is paged out (the extraction stays).
+    (if (<= (+ chars (length shown)) total-chars)
+      (+= chars (length shown))
+      (let [handle (when-let [keep (opts :keep)] (keep shaped))
+            note (if handle
+                   (string/format "past the crawl's %d-char output budget: the page is paged out as %s (%d chars); read it with output-read"
+                                  total-chars handle (length shaped))
+                   (string/format "past the crawl's %d-char output budget and this session keeps no paged-out output: read it with web-read"
+                                  total-chars))]
+        (when handle (put entry :handle handle))
+        (array/push (entry :notes) note)
+        (merge-into entry {:markdown "" :truncated true :text note})))
     (array/push pages entry)
     (when (< depth depth-limit) (each l (p :links) (enqueue l (inc depth)))))
   # A page over HTTP: [response body] when it is HTML for the caller to
@@ -226,12 +291,37 @@
                 html (browser/evaluate page "document.documentElement.outerHTML")]
             (archive "resource" final-url "text/html" html)
             (keep-page u final-url status html depth automation))))))
+  # The budget entry `u`'s path falls under (the longest prefix but "*"),
+  # or nil; a full one skips the page.
+  (defn budget-of [u]
+    (def path (or ((http/parse-url u) :target) "/"))
+    (find |(and (not= "*" ($ 0)) (string/has-prefix? ($ 0) path)) budgets))
+  # The sitemap's pages join the frontier once the links are done; an
+  # index's sitemaps are read in turn.
+  (defn read-sitemap []
+    (set sitemap-read true)
+    (def files @[(string origin "/sitemap.xml")])
+    (var read-files 0)
+    (while (and (not (empty? files)) (< read-files max-sitemaps))
+      (def f (first files))
+      (array/remove files 0)
+      (++ read-files)
+      (match (automate/bounded page-timeout |(fetch f nil))
+        [:value r] (when (= 200 (r :status))
+                     (def text (string (r :body)))
+                     (each loc (sitemap-locations text)
+                       (if (string/find "<sitemapindex" text) (array/push files loc) (enqueue loc depth-limit))))
+        [:timeout] (array/push notes (string f ": timed out after " page-timeout "s"))
+        [:error err] (array/push notes (string f ": " err)))))
   (defn bfs [page]
     (var first-load (not (nil? page)))
-    (while (and (not (empty? queue)) (< (+ (length pages) (length failed)) limit))
-      (def [u depth] (first queue))
-      (array/remove queue 0)
-      (when (permitted? u)
+    (while (and (or (not (empty? queue)) (not sitemap-read)) (< (+ (length pages) (length failed)) all-pages))
+      (when (empty? queue) (read-sitemap))
+      (def [u depth] (if (empty? queue) [nil nil] (first queue)))
+      (unless (empty? queue) (array/remove queue 0))
+      (def entry (when u (budget-of u)))
+      (when (and u (permitted? u) (or (nil? entry) (< (get taken (entry 0) 0) (entry 1))))
+        (when entry (put taken (entry 0) (inc (get taken (entry 0) 0))))
         (cond
           page (do (read-rendered page u depth first-load) (set first-load false))
           (= mode :smart)
@@ -272,7 +362,8 @@
   (def lines @[(string "Crawled " (length pages) " page" (if (= 1 (length pages)) "" "s") " from " url
                        " (" (case mode :render "rendered" :smart "smart" "http") ")" (if truncated ", truncated" ""))])
   (eachp [i p] pages
-    (array/push lines (string (inc i) ". " (or (p :title) "(untitled)") " - " (p :final-url) " (" (p :total-chars) " chars)")))
+    (array/push lines (string (inc i) ". " (or (p :title) "(untitled)") " - " (p :final-url) " (" (p :total-chars) " chars"
+                              (if-let [h (p :handle)] (string ", paged out as " h) "") ")")))
   (each f failed (array/push lines (string "Failed: " (f :url) " (HTTP " (f :status) ")")))
   (when automation
     (array/push lines (string "automate:: " (automation :llm-calls) " model request" (if (= 1 (automation :llm-calls)) "" "s")

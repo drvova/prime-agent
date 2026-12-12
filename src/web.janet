@@ -87,8 +87,9 @@
   ```The `method` request of `url`, following redirects, with `headers`
   over the default ones on every hop and `site`'s (`{:host :headers}`)
   only on a hop to its host (a leading www. aside), so a redirect off the
-  site never carries them (pa-core's RequestIdentity).```
-  [scope method url &named headers body site]
+  site never carries them (pa-core's RequestIdentity). Through `proxy`
+  when one is named, else the scope's environment's.```
+  [scope method url &named headers body site proxy]
   (var url url)
   (var res nil)
   (var hops 0)
@@ -99,7 +100,7 @@
     (def r (http/request method url {:headers (merge {"User-Agent" "prime-agent" "Accept" "*/*"} (or headers {})
                                                      (if on-site (site :headers) {}))
                                      :body body :timeout 30
-                                     :proxy (http/proxy-for (scope :env) u)}))
+                                     :proxy (or proxy (http/proxy-for (scope :env) u))}))
     (if (and (index-of (r :status) [301 302 303 307 308]) (get-in r [:headers "location"]) (< hops 5))
       (do (++ hops) (set url (resolve-url url (get-in r [:headers "location"]))))
       (set res (merge r {:url url}))))
@@ -376,11 +377,19 @@
   {:llm-calls :total-tokens}: off unless the user turned it on, and billed
   to their account. :cookies as for `web-read` (rendered pages). The
   requests carry the user's `web.crawl` identity (user agent; headers,
-  cookies and Basic credentials to the site's hosts only).```
+  cookies and Basic credentials to the site's hosts only) and go through
+  the user's `web.crawl.proxies` in turn. Reach: :include and :exclude are
+  URL regexes (one or a list) a followed link must match / must not match;
+  :budget {path-prefix pages} caps the pages under a path ("*" every
+  path); :external-domains names other hosts crawled as part of the site;
+  :sitemap true also reads the site's /sitemap.xml. A page past the
+  result's 400,000-char budget carries :handle (read it with
+  `output-read`) and an empty :markdown.```
   {:effect :net}
   [url :string &named max-pages [:maybe :integer] max-depth [:maybe :integer] subdomains [:maybe :boolean]
    max-chars [:maybe :integer] timeout [:maybe :number] render [:maybe :boolean] mode :any
-   format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any]
+   format [:maybe :string] extract :any warc [:maybe :string] automate [:maybe :string] cookies :any
+   include :any exclude :any budget :any external-domains :any sitemap [:maybe :boolean]]
   (unless (or (string/has-prefix? "http://" url) (string/has-prefix? "https://" url))
     (errorf "web-crawl: only http(s) URLs are crawled, got %s" url))
   (def mode (cond (nil? mode) (if render :render :http)
@@ -401,6 +410,14 @@
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))
     (when (or (empty? (string/trim automate)) (> (length automate) automate/max-prompt-chars))
       (errorf "web-crawl: :automate is the goal, 1 to %d chars" automate/max-prompt-chars)))
+  (def includes (crawler/patterns ":include" include))
+  (def excludes (crawler/patterns ":exclude" exclude))
+  (def budgets (when budget (crawler/budget budget)))
+  (def others (cond (nil? external-domains) [] (string? external-domains) [external-domains]
+                    (and (indexed? external-domains) (all string? external-domains)) external-domains
+                    (error "web.crawl externalDomains must be a host or a list of them")))
+  (when-let [any (find |(string/find "*" $) others)]
+    (errorf "web.crawl externalDomains names hosts; %j is a pattern" any))
   (def scope (ctx :scope))
   (def started (os/clock :monotonic))
   (def fact (or (ctx :fact) (fn [_ _])))
@@ -426,6 +443,7 @@
   (defn note [o]
     (fact "web.crawl" (merge {:identity (id :changed) :mode mode :ms (math/round (* 1000 (- (os/clock :monotonic) started)))}
                              o)))
+  (var proxy-turn -1)
   (def [result outcome]
     (try
       (crawler/crawl scope url
@@ -433,8 +451,15 @@
                       :subdomains subdomains :max-chars (or max-chars crawler/default-chars)
                       :timeout (min (or timeout crawler/default-timeout) crawler/max-timeout)
                       :mode mode :format format :extract extract :warc warc-path :automate automate
+                      :include includes :exclude excludes :budget budgets :external-domains others
+                      :sitemap sitemap
+                      :keep (when (and (ctx :output-store) (ctx :host-call)) |((ctx :host-call) "output.keep" {:text $}))
                       :model (settings :model) :identity id :jar jar :journal (ctx :orphan-journal)
-                      :fetch (fn [u site] (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site))
+                      # The user's proxies, taken in turn.
+                      :fetch (fn [u site]
+                               (def ps (id :proxies))
+                               (fetch scope "GET" u :headers {"User-Agent" (id :user-agent)} :site site
+                                      :proxy (unless (empty? ps) (ps (% (++ proxy-turn) (length ps))))))
                       :read (fn [html base]
                               (def md (wr/html->markdown html |(resolve-url base $)))
                               (def pg (html->page html))

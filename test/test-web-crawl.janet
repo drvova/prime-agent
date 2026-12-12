@@ -1,0 +1,152 @@
+# `web-crawl`'s reach and result budget and the user's proxies (pa-core's
+# web_crawl/mod.rs and options.rs over spider): a followed link must match
+# an include and no exclude, a budget caps the pages under a path, other
+# hosts named as the site's are crawled, the sitemap's pages join the
+# frontier, a page past the result's 400,000-char budget is paged out under
+# a handle, and a crawl's requests go through the user's `web.crawl.proxies`
+# in turn (an HTTP proxy and a SOCKS5 one). Loopback servers only.
+
+(use ./harness)
+(import ../src/web :as web)
+(import ../src/web_identity :as web-identity)
+(import ../src/dsl :as dsl)
+(import ../src/types :as types)
+(import ../src/std/json :as json)
+(import ../src/std/http :as http)
+
+(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-crawl-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
+(os/mkdir tmp)
+
+(defn- remove-tree [p]
+  (when (= :directory (os/lstat p :mode))
+    (each n (os/dir p) (remove-tree (string p "/" n))))
+  (os/rm p))
+
+(def kept @[])
+(defn- crawler
+  ```The `web-crawl` bound for a session whose agent dir's global settings are
+  `settings`; its paged-out output is kept in `kept`.```
+  [settings]
+  (def agent-dir (string tmp "/agent-" (length (os/dir tmp))))
+  (os/mkdir agent-dir)
+  (spit (string agent-dir "/settings.json") (json/encode settings))
+  (def scope (types/make-scope :cwd tmp :env {}))
+  (dsl/bind-tool web/web-crawl
+                 {:scope scope :kernel @{} :output-store true
+                  :host-call (fn [call payload]
+                               (case call
+                                 "web.crawl" (web-identity/serve agent-dir scope payload)
+                                 "output.keep" (do (array/push kept (payload :text)) (string "out:" (length kept)))))}))
+
+(defn- html [title & links]
+  {:status 200 :headers {"Content-Type" "text/html"}
+   :body (string "<title>" title "</title><h1>" title "</h1>"
+                 ;(map |(string "<a href=\"" $ "\">" $ "</a> ") links))})
+
+(defn- site
+  ```A loopback site serving `pages` (target -> response); every target it
+  is asked for is pushed on `heard`. [server base].```
+  [pages heard]
+  (def s (http/serve "127.0.0.1" 0
+                     (fn [req]
+                       (array/push heard (req :target))
+                       (or (pages (req :target)) {:status 404 :body "no"}))))
+  [s (string "http://127.0.0.1:" (in (net/localname s) 1))])
+
+(defer (remove-tree tmp)
+
+  (deftest a-crawls-reach-follows-include-exclude-budget-other-hosts-and-the-sitemap
+    (def other-heard @[])
+    (def [other other-base] (site {"/" (html "Other")} other-heard))
+    (def other-url (string "http://localhost:" (in (net/localname other) 1) "/"))
+    (def heard @[])
+    (def [s base] (site {"/" (html "Home" "/blog/1" "/blog/2" "/blog/3" "/docs/a" other-url)
+                         "/blog/1" (html "B1") "/blog/2" (html "B2") "/blog/3" (html "B3") "/docs/a" (html "Docs")
+}
+                        heard))
+    (def pages-of |(map (fn [p] (p :title)) ($ :pages)))
+    (def crawl (crawler {}))
+    (def results
+      (defer (do (:close s) (:close other))
+        [(pages-of (crawl (string base "/") :include "/blog/" :exclude "3$"))
+         (pages-of (crawl (string base "/") :budget {"/blog" 1}))
+         (pages-of (crawl (string base "/") :budget {"*" 2}))
+         (pages-of (crawl (string base "/") :include "/docs/" :external-domains "localhost"))]))
+    (is= [@["Home" "B1" "B2"] @["Home" "B1" "Docs"] @["Home" "B1"] @["Home" "Docs"]] results)
+    (is= [false "web.crawl: invalid pattern \"(\": regex: unmatched (" ]
+         (protect (crawl "http://127.0.0.1:1/" :include "(")))
+    (is= [false "web.crawl budget for \"/a\" must be 1 to 200 pages"]
+         (protect (crawl "http://127.0.0.1:1/" :budget {"/a" 0}))))
+
+  (deftest a-sitemap-adds-its-pages-once-the-links-are-done
+    (def heard @[])
+    (def pages @{"/" (html "Home" "/a") "/a" (html "A") "/hidden" (html "Hidden")})
+    (def [s base] (site pages heard))
+    (put pages "/sitemap.xml" {:status 200 :headers {"Content-Type" "application/xml"}
+                               :body (string "<urlset><url><loc>" base "/hidden</loc></url>"
+                                             "<url><loc>" base "/a</loc></url></urlset>")})
+    (def crawl (crawler {}))
+    (def results (defer (:close s)
+                   [(map |($ :title) ((crawl (string base "/") :sitemap true) :pages))
+                    (map |($ :title) ((crawl (string base "/")) :pages))]))
+    (is= [@["Home" "A" "Hidden"] @["Home" "A"]] results))
+
+  (deftest a-page-past-the-results-budget-is-paged-out-under-a-handle
+    (def big (string/repeat "word " 30000))
+    (def [s base] (site {"/" (html "Home" "/1" "/2" "/3") "/1" (html (string "One " big))
+                         "/2" (html (string "Two " big)) "/3" (html (string "Three " big))}
+                        @[]))
+    (array/clear kept)
+    (def result (defer (:close s) ((crawler {}) (string base "/") :max-chars 200000)))
+    (def last-page (last (result :pages)))
+    (def note "past the crawl's 400000-char output budget: the page is paged out as out:1 (150007 chars); read it with output-read")
+    (is= [@[false false false true] "out:1" "" [note] 1 150007]
+         [(map |(truthy? ($ :handle)) (result :pages)) (last-page :handle) (last-page :markdown)
+          (last-page :notes) (length kept) (length (first kept))])
+    (is (string/find "4. Three" (result :text)))
+    (is (string/find "chars, paged out as out:1)" (result :text))))
+
+  (deftest a-crawl-goes-through-the-users-proxies-in-turn
+    (def heard @[])
+    (def [s base] (site {"/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")} heard))
+    # An HTTP proxy answers each absolute-form request itself.
+    (def via-http @[])
+    (def http-proxy (http/serve "127.0.0.1" 0
+                                (fn [req]
+                                  (array/push via-http [(req :target) (get-in req [:headers "proxy-authorization"])])
+                                  (def path (string/slice (req :target) (length base)))
+                                  (case path "/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")
+                                    {:status 404 :body "no"}))))
+    # A SOCKS5 proxy relays to the host and port it is asked for.
+    (def via-socks @[])
+    (def socks (net/listen "127.0.0.1" "0"))
+    (ev/go (fn []
+             (try
+               (net/accept-loop socks
+                 (fn [c]
+                   (defn take-n [n] (def b @"") (while (< (length b) n) (ev/read c (- n (length b)) b)) b)
+                   (take-n 3)
+                   (ev/write c (string/from-bytes 5 0))
+                   (def head (take-n 5))
+                   (def host (string (take-n (head 4))))
+                   (def pb (take-n 2))
+                   (def port (+ (* 256 (pb 0)) (pb 1)))
+                   (array/push via-socks [host port])
+                   (def up (net/connect host (string port) :stream))
+                   (ev/write c (string/from-bytes 5 0 0 1 127 0 0 1 0 0))
+                   (ev/go (fn [] (try (while (def b (ev/read c 4096)) (ev/write up b)) ([_] nil)) (try (ev/close up) ([_] nil))))
+                   (try (while (def b (ev/read up 4096)) (ev/write c b)) ([_] nil))
+                   (ev/close c)))
+               ([_] nil))))
+    (def port-of |(in (net/localname $) 1))
+    (def crawl (crawler {:web {:crawl {:proxies [(string "http://user:pw@127.0.0.1:" (port-of http-proxy))
+                                                 (string "socks5h://127.0.0.1:" (port-of socks))]}}}))
+    (def site-port (port-of s))
+    (def result (defer (do (:close s) (:close http-proxy) (:close socks)) (crawl (string base "/"))))
+    (is= [@["Home" "A" "B"]
+          @[[(string base "/robots.txt") "Basic dXNlcjpwdw=="] [(string base "/a") "Basic dXNlcjpwdw=="]]
+          @[["127.0.0.1" site-port] ["127.0.0.1" site-port]]
+          @["/" "/b"]]
+         [(map |($ :title) (result :pages)) via-http via-socks heard])))
+
+(report)
