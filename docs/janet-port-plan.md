@@ -1990,8 +1990,10 @@ Done (branch `port/r11-ui-release`): the screens and keys listed above.
 - Image paste (`src/tui/image_paste.janet`): Ctrl+V reads the clipboard's
   image (wl-paste, else xclip) on a thread, a pasted image file path
   attaches the file; each is an `[image #N]` marker whose image rides the
-  prompt while the marker stays (20 MB each); `tui image paste`,
-  `tui_image_paste_count`.
+  prompt while the marker stays (20 MB each; past 64 MiB held, the oldest
+  images no marker in the editor or its history names are dropped, as
+  pa-tui's `remember_pasted_image`); `tui image paste`, and
+  `tui_image_paste_count` for an attached one only.
 - The queued messages (`src/tui/queue_browse.janet`): Alt+Up/Down browse
   them in the strip, Ctrl+Alt+Up/Down reorder, Enter replaces the browsed
   one (empty deletes it, Alt+Enter re-queues it as a follow-up), through
@@ -2292,7 +2294,8 @@ attach loads every row).
     the credential's token and the scope's origin (a scope with another
     key or origin fetched another's card before); `agent run completed`
     carries `run_index`, `error_category`, `tool_duration_ms`,
-    `retry_wait_ms`, `compaction_duration_ms`, `max_stream_gap_ms`,
+    `retry_wait_ms`, `compaction_duration_ms`, `max_stream_gap_ms` (across
+    the run's requests, as pa-core's),
     `model_latency_p50_ms` and `run_to_first_text_ms`. Still open: the
     per-tool `tool_<name>_*`/`mcp_tool_*` aggregates (the Janet kernel has
     one tool, `eval`), `first_reasoning_ms`, the loop-guard, stub, idle and
