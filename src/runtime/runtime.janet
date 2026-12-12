@@ -86,6 +86,29 @@
     (fn [] (bus/publish (rt :bus) "runtime/models" {}))
     :force force))
 
+(defn discovery-targets
+  ```The endpoints background discovery checks (pa-core registry
+  `discovery_targets`), as ai/endpoint-discovery takes them: each
+  credentialed Responses model's endpoint (its websocket mode) and each
+  plain built-in Chat Completions model's (its Responses route; a
+  registered one keeps its declared API, so its route is never probed),
+  one per provider and base URL. Loopback endpoints are never checked in
+  the background: a request's own `auto` attempt learns them. Resolving a
+  credential may refresh a token, so this runs on discovery's own fiber.```
+  [scope auth-path]
+  (def seen @{})
+  (seq [m :in models/catalog
+        :when (or (= (m :api) "openai-responses")
+                  (and (= (m :api) "openai-completions") (nil? (m :compat)) (models/built-in? m)))
+        :unless (seen [(m :provider) (m :base-url)])
+        :before (put seen [(m :provider) (m :base-url)] true)
+        :let [[ok t] (protect (auth/target scope auth-path (string (m :provider) "/" (m :id))))
+              host (when (and ok (t :key) (t :base)) (get (http/parse-url (t :base)) :host))]
+        :when (and host (not= host "localhost") (not= host "::1") (not (string/has-prefix? "127." host)))]
+    {:base-url (t :base) :model-id (m :id)
+     :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
+     :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
+
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
@@ -125,27 +148,10 @@
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
   (def catalog-scope (types/make-scope :cwd (os/realpath dir) :env env))
-  # A daemon checks the credentialed endpoints whose wire could change
-  # (ai/endpoint-discovery: a Responses endpoint's websocket mode, a plain
-  # built-in Chat Completions endpoint's Responses route) on a fiber of its
-  # own: one per provider and base URL, loopback endpoints never (a
-  # request's own `auto` attempt learns them).
+  # A daemon checks the credentialed endpoints whose wire could change on a
+  # fiber of its own (ai/endpoint-discovery).
   (unless (= execution-mode "print")
-    (endpoint-discovery/discover-endpoints
-      (fn []
-        (def seen @{})
-        (seq [m :in models/catalog
-              :when (or (= (m :api) "openai-responses")
-                        (and (= (m :api) "openai-completions") (nil? (m :compat)) (models/built-in? m)))
-              :unless (seen [(m :provider) (m :base-url)])
-              :before (put seen [(m :provider) (m :base-url)] true)
-              :let [[ok t] (protect (auth/target catalog-scope (string dir "/auth.json") (string (m :provider) "/" (m :id))))
-                    host (when (and ok (t :key) (t :base)) (get (http/parse-url (t :base)) :host))]
-              :when (and host (not= host "localhost") (not= host "::1") (not (string/has-prefix? "127." host)))]
-          {:base-url (t :base) :model-id (m :id)
-           :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
-           :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
-      env))
+    (endpoint-discovery/discover-endpoints |(discovery-targets catalog-scope (string dir "/auth.json")) env))
   (arm-catalog rt catalog-scope (string dir "/auth.json") :force true)
   # And again each hour, as the Rust daemon's loop (pa-core
   # `spawn_hourly_refresh`), with the agent dir's credentials as they are then.

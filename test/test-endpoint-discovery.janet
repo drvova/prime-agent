@@ -11,6 +11,7 @@
 (import ../src/ai/endpoint-discovery :as discovery)
 (import ../src/ai/models :as models)
 (import ../src/std/json :as json)
+(import ../src/runtime/runtime :as runtime)
 
 (def online {"PI_OFFLINE" "0"})
 
@@ -69,6 +70,21 @@
 
 (def openai-model {:id "gpt-route" :provider :openai :api "openai-responses" :context 400000 :max-output 128000
                    :input-price 1 :output-price 10 :input ["text"]})
+
+(deftest discovery-targets-skip-declared-chat-completions-and-loopback-endpoints
+  # pa-core registry tests: a registered Chat Completions model keeps its
+  # API, so its route is never probed, and a loopback endpoint is never
+  # probed in the background.
+  (def bases ["https://chat.example/v1" "http://127.0.0.1:9/v1" "http://[::1]:9/v1" "https://responses.example/v1"])
+  (models/register (merge openai-model {:id "remote-chat" :api "openai-completions" :base-url (bases 0)}))
+  (models/register (merge openai-model {:id "local-responses" :base-url (bases 1)}))
+  (models/register (merge openai-model {:id "local6-responses" :base-url (bases 2)}))
+  (models/register (merge openai-model {:id "remote-responses" :base-url (bases 3)}))
+  (is= @[{:base-url "https://responses.example/v1" :model-id "remote-responses" :wire :responses
+          :headers @{"Authorization" "Bearer sk-test"}}]
+       (filter |(index-of ($ :base-url) bases)
+               (runtime/discovery-targets (types/make-scope :cwd "/tmp" :env {"OPENAI_API_KEY" "sk-test"})
+                                          "/nonexistent/auth.json"))))
 
 (deftest a-missing-learned-route-is-demoted-by-a-real-request
   (def [server _ base] (fx/sse-server `{"error":{"message":"Not Found"}}` 404 {"Content-Type" "application/json"}))
