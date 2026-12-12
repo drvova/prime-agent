@@ -88,22 +88,6 @@
                r))
   (unless (empty? rules) {:rules rules :up up :down down}))
 
-(defn- ancestor-sets
-  ```The ignore sets of the directories above `cwd` up to its repository's
-  root (the one holding `.git`), outermost first; none outside a repository.```
-  [cwd]
-  (def sets @[])
-  (var dir (try (os/realpath cwd) ([_] cwd)))
-  (var up "")
-  (var root (os/stat (string dir "/.git")))
-  (while (and (not root) (not= dir "/") (not (empty? dir)))
-    (def cut (last (string/find-all "/" dir)))
-    (set up (string (string/slice dir (inc cut)) "/" up))
-    (set dir (if (zero? cut) "/" (string/slice dir 0 cut)))
-    (when-let [found (ignore-set dir up "")] (array/insert sets 0 found))
-    (set root (os/stat (string dir "/.git"))))
-  (if root sets @[]))
-
 (defn file-index
   ```The files and directories under `cwd`, relative, directories ending in
   "/", sorted; hidden ones included, `.git` and `node_modules` pruned, what
@@ -112,7 +96,19 @@
   followed, at most `index-cap`.```
   [cwd]
   (def out @[])
-  (def queue @[["" (ancestor-sets cwd)]])
+  # The ignore sets of the directories above `cwd` up to its repository's
+  # root (the one holding `.git`), outermost first; none outside a repository.
+  (def above @[])
+  (var dir (try (os/realpath cwd) ([_] cwd)))
+  (var up "")
+  (var root (os/stat (string dir "/.git")))
+  (while (and (not root) (not= dir "/") (not (empty? dir)))
+    (def cut (last (string/find-all "/" dir)))
+    (set up (string (string/slice dir (inc cut)) "/" up))
+    (set dir (if (zero? cut) "/" (string/slice dir 0 cut)))
+    (when-let [found (ignore-set dir up "")] (array/insert above 0 found))
+    (set root (os/stat (string dir "/.git"))))
+  (def queue @[["" (if root above @[])]])
   (while (and (not (empty? queue)) (< (length out) index-cap))
     (def [rel inherited] (array/pop queue))
     (def dir (if (empty? rel) cwd (string cwd "/" rel)))

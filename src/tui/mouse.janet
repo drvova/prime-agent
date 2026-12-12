@@ -110,7 +110,12 @@
         (let [t (selected-text app)]
           (unless (empty? t)
             (clipboard/copy app t)
-            (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))))
+            (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))
+            # The chat's selection is a drag (pa-tui's word and line gestures
+            # are not ported), reported the first time in the run.
+            (unless (get-in app [:selection-kinds-reported "drag"])
+              (put-in app [:selection-kinds-reported "drag"] true)
+              (array/push (app :effects) [:track "tui mouse selection" {:kind "drag"}]))))
         (and p (= (p 1) y))
         (do
           (update-in app [:counters :tui_click_count] |(inc (or $ 0)))
@@ -128,6 +133,9 @@
             (do (screens/open app "model") (update-in app [:toolbar-counts :model_picker_open_count] |(inc (or $ 0))))
             (and (app :connected) (= y (get reg :tray-row)) (some |(in-span? x $) (get reg :tray-effort [])))
             (do (screens/open app "effort") (update-in app [:toolbar-counts :effort_picker_open_count] |(inc (or $ 0))))
+            # The gauge and the context label open the context view.
+            (and (app :connected) (= y (get reg :tray-row)) (in-span? x (get reg :tray-context)))
+            (screens/open app "context" {:source "click"})
             (and owner (= (owner :kind) :call) (>= chat-row 0))
             (do (chat/toggle-open owner) (update app :card-toggles |(inc (or $ 0))))
             (and (app :connected) (>= ed-row 0) (< ed-row (get reg :editor-rows 0)))

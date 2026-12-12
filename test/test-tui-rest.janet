@@ -241,6 +241,26 @@
   (press a "alt+shift+left" "shift+enter")
   (is= "alpha \n" (editor/text ed)))
 
+(deftest alt-page-keys-jump-between-the-prompts
+  (def a (attached))
+  (each [q n] [["q1" 20] ["q2" 20] ["q3" 2]]
+    (chat/add (a :chat) @{:kind :user :text q})
+    (chat/add (a :chat) @{:kind :notice :role :text :text (string/join (map |(string q " line " $) (range n)) "\n")}))
+  (defn top-line [] (frame-text a 40 12) ((string/split "\n" (frame-text a 40 12)) 1))
+  (frame-text a 40 12)
+  # q3 shows at the end: the previous prompt is q2, then q1; the next is q2
+  # again, and q3 cannot reach the top, so the window follows the end.
+  (def seen @[])
+  (each k ["alt+pageup" "alt+pageup" "alt+pagedown" "alt+pagedown"]
+    (app/key a k)
+    (array/push seen [(top-line) (get-in a [:chat :scroll])]))
+  (is= @["› q2" "› q1" "› q2" "q2 line 17"] (map first seen))
+  (is= 0 (get-in seen [3 1]))
+  # Each jump is reported once per run.
+  (is= @[[:track "tui transcript navigation" {:action "previous_prompt"}]
+         [:track "tui transcript navigation" {:action "next_prompt"}]]
+       (filter |(= :track ($ 0)) (app/take-effects a))))
+
 (deftest a-drag-in-the-chat-selects-its-text-and-the-release-copies-it
   (def a (attached))
   (chat/add (a :chat) @{:kind :notice :text "alpha beta" :role :text})
@@ -254,11 +274,20 @@
   (layout/frame a 40 12)
   (is= "beta\n\ngamma" (mouse/selected-text a))
   (app/key a {:mouse :release :x 4 :y r2 :button 0})
-  (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of (app/take-effects a)))
+  (def effects (app/take-effects a))
+  (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of effects))
+  (is= @[[:track "tui mouse selection" {:kind "drag"}]] (filter |(= :track ($ 0)) effects))
   # The highlight stays until the next press.
   (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
   (app/key a {:mouse :press :x 0 :y 0 :button 0})
-  (is= nil (a :mouse-selection)))
+  (is= nil (a :mouse-selection))
+  # A second drag copies again; its kind was reported already this run.
+  (app/key a {:mouse :press :x 6 :y r1 :button 0})
+  (app/key a {:mouse :drag :x 4 :y r2 :button 32})
+  (layout/frame a 40 12)
+  (app/key a {:mouse :release :x 4 :y r2 :button 0})
+  (def again (app/take-effects a))
+  (is= [1 @[]] [(length (osc52-of again)) (filter |(= :track ($ 0)) again)]))
 
 (deftest a-drag-past-the-chats-top-scrolls-it-and-the-selection-follows
   (def a (attached))

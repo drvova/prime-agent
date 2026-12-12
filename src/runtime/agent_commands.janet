@@ -82,9 +82,14 @@
 (def methods
   "The agent commands' methods: name -> (fn [rt conn params] result)."
   @{"sessions.search_text"
-    # The agents view's `?` search: {:hits [{:id :count}]} over `ids` (every saved session when none).
+    # The agents view's `?` search: {:hits [{:id :count}]} over `ids` (every
+    # saved session when none); an open session's new messages (a running
+    # turn's prompt) are saved first, so they are searched too.
     (fn [rt conn p]
-      {:hits (content-hits (rt :store) (or (p :ids) (map |($ :id) (session/list-sessions (rt :store)))) (need p :text))})
+      (def ids (or (p :ids) (map |($ :id) (session/list-sessions (rt :store)))))
+      (each id ids
+        (when-let [e (get-in rt [:sessions id])] (session/save-new-messages (rt :store) (e :session))))
+      {:hits (content-hits (rt :store) ids (need p :text))})
     "sessions.summaries"
     (fn [rt conn p]
       (def rows (map |(summary rt $) (session/list-sessions (rt :store))))

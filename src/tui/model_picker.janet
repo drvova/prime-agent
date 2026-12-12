@@ -41,6 +41,7 @@
 (kb/define "app.model.actions" ["tab"] "Model selector: open the highlighted model's actions")
 (kb/define "app.model.cycleForward" ["alt+m"] "Cycle to the next scoped model")
 (kb/define "app.model.cycleBackward" ["shift+alt+m"] "Cycle to the previous scoped model")
+(kb/define "app.model.cycleRecent" ["f2"] "Switch to the next recently used model")
 
 (def sorts "The sort keys, in the order the sort key cycles them." [:recent :name :price :context])
 (def billing-chips "The billing chip's values, as it cycles (a model's catalog :billing)." ["any" "plan" "pay_as_you_go" "free"])
@@ -315,6 +316,8 @@
     (kb/bound? km "tui.select.down" k) (move 1)
     (kb/bound? km "tui.select.pageUp" k) (do (put p :navigated true) (put p :selected (max 0 (- (p :selected) 8))) nil)
     (kb/bound? km "tui.select.pageDown" k) (do (put p :navigated true) (put p :selected (max 0 (min (dec n) (+ (p :selected) 8)))) nil)
+    (kb/bound? km "tui.select.top" k) (do (put p :navigated true) (put p :selected 0) nil)
+    (kb/bound? km "tui.select.bottom" k) (do (put p :navigated true) (put p :selected (max 0 (dec n))) nil)
     (kb/bound? km "tui.select.confirm" k)
     (when-let [m (selected-model p)]
       [:switch m (when (get-in p [:edited (key-of m)]) (effort-of p m))])
@@ -400,6 +403,34 @@
   (merge (p :stats) {:outcome outcome :sort (string (p :sort))
                      :filters_active (and (= (p :scope) :all) (not (empty? (p :scoped))))}))
 
+(defn recent-advance
+  ```The model (provider/id) the next recent-cycle press switches to, or nil
+  when no other usable recent model exists (pa-tui `RecentCycle::advance`).
+  `run` is the app's cycle state ({:order :position}, emptied when there is
+  none), carried across presses: while the session's model is the one the
+  run last switched to, the run keeps its order (the current model, then the
+  usable recent models newest first), so each press goes one model further
+  back; otherwise a new run starts from `recent`. `usable` says whether a
+  recent entry can serve now.```
+  [run recent current usable]
+  (unless (and current (run :order) (= current (get (run :order) (run :position))))
+    (def order (if current @[current] @[]))
+    (each key recent
+      (when (and (not (index-of key order)) (usable key)) (array/push order key)))
+    (if (<= (length order) (if current 1 0))
+      (table/clear run)
+      (merge-into run {:order order :position (if current 0 (dec (length order)))})))
+  (when (run :order)
+    (put run :position (% (inc (run :position)) (length (run :order))))
+    (get (run :order) (run :position))))
+
+(defn- recent-used
+  "Send `tui model recent used` for `action` the first time it happens in the run."
+  [app action]
+  (unless (get-in app [:recent-model-reported action])
+    (put-in app [:recent-model-reported action] true)
+    (screens/effect app :track "tui model recent used" {:action action})))
+
 (screens/register "model"
   (fn [app query]
     (def s @{:picker nil :error nil :switched false})
@@ -421,6 +452,12 @@
                   [:switch m effort]
                   (do
                     (put self :switched true)
+                    # A pick from the grouped view's Recent group.
+                    (var group nil)
+                    (each r (rows p)
+                      (if (r :header) (set group (r :header)) (when (= (r :model) m) (break))))
+                    (when (and (= group "Recent") (= (p :sort) :recent) (empty? (p :query)) (= (p :scope) :all))
+                      (recent-used app "recent_pick"))
                     (screens/call app "session.set_model" {:model (m :ref)}
                                   (fn [app ok r]
                                     (if ok
@@ -467,6 +504,32 @@
                       (do (put-in app [:status :model] (get-in r [:model :id]))
                         (put-in app [:status :effort] (r :thinkingLevel)))))))
   true)
+
+(put screens/actions "app.model.cycleRecent"
+     (fn [app]
+       (when (app :connected)
+         (screens/call app "session.model_catalog" {}
+                       (fn [app ok catalog]
+                         (if (not ok)
+                           (screens/notice app (string "error: " catalog) :error)
+                           (let [by-key (tabseq [m :in (catalog :models)] (key-of m) m)
+                                 configured (get catalog :configuredProviders [])
+                                 run (or (app :recent-cycle) (let [t @{}] (put app :recent-cycle t) t))
+                                 next (recent-advance run (get catalog :recentModels [])
+                                                      (key-of (catalog :current))
+                                                      |(when-let [m (by-key $)] (index-of (m :provider) configured)))]
+                             (if (nil? next)
+                               (do (recent-used app "cycle_none")
+                                 (screens/notice app "No other recent model to switch to"))
+                               (screens/call app "session.set_model" {:model ((by-key next) :ref)}
+                                             (fn [app ok r]
+                                               (if ok
+                                                 (do (put-in app [:status :model] r)
+                                                   (recent-used app "cycle")
+                                                   (screens/notice app (string "Model: " r)))
+                                                 (do (table/clear run)
+                                                   (screens/notice app (string "error: " r) :error))))))))))
+         true)))
 
 (put screens/actions "app.model.select" (fn [app] (when (app :connected) (screens/open app "model" "") true)))
 (put screens/actions "app.model.cycleForward" |(cycle $ "forward"))

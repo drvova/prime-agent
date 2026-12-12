@@ -148,6 +148,15 @@
         widths (map |(width/str-width ($ 0)) tray)]
     (var col (sum widths))
     (put (app :regions) :tray-row tray-row)
+    # The context gauge and its label: from the first drawn cell past the
+    # hint to the model's separator.
+    (put (app :regions) :tray-context
+         (when (get-in app [:status :context])
+           (def skip (if hint 1 0))
+           (def drawn (find-index |(not (empty? (string/trim ($ 0)))) (slice tray skip)))
+           (def sep (find-index |(= ($ 0) " · ") tray))
+           (when drawn
+             [(sum (take (+ skip drawn) widths)) (if sep (sum (take sep widths)) col)])))
     (loop [i :down-to [(dec (length tray)) 0] :let [[text] (tray i)]]
       (-= col (widths i))
       (when (and model (or (= text model) (= text (string model ":" effort))))

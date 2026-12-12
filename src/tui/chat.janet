@@ -202,6 +202,7 @@
     (for j seen n (+= delta (inc (length (lines-of (entries j) w expanded)))))
     (update chat :scroll + delta))
   (put chat :seen-w w)
+  (put chat :seen-h h)
   (put chat :seen-expanded expanded)
   (put chat :seen-n n)
   (put chat :seen-last (if (pos? n) (length (lines-of (last entries) w expanded)) 0))
@@ -228,3 +229,31 @@
   (put chat :scroll (max 0 (+ (chat :scroll) n)))
   (when (zero? (chat :scroll)) (put chat :unseen 0))
   chat)
+
+(defn jump-prompt
+  ```Move the window as pa-tui's prompt jump (view/navigation.rs) does, at
+  the width and height it was last viewed at: `direction` :previous puts the
+  last prompt starting above the window's first row at its top, :next the
+  first one starting below it; a prompt the window at the end already shows
+  cannot reach the top, so :next goes back to following the end instead.
+  Returns true when the window moved.```
+  [chat direction]
+  (def w (chat :seen-w))
+  (when w
+    (def h (chat :seen-h))
+    (def expanded (chat :expanded))
+    (def starts @[])
+    (var total 0)
+    (each e (chat :entries)
+      (unless (zero? total) (++ total))
+      (when (= (e :kind) :user) (array/push starts total))
+      (+= total (length (lines-of e w expanded))))
+    (def max-top (max 0 (- total h)))
+    (def top (max 0 (- max-top (chat :scroll))))
+    (def target (case direction
+                  :previous (last (filter |(< $ top) starts))
+                  :next (find |(> $ top) starts)))
+    (cond
+      (and target (< target max-top)) (do (put chat :scroll (- max-top target)) true)
+      (and (= direction :next) (pos? (chat :scroll))) (do (scroll chat (- (chat :scroll))) true)
+      false)))

@@ -390,8 +390,9 @@
                                                           (= call "user.ask") (interaction/ask rt id payload)
                                                           # The kernel's usage reads (session-info "usage").
                                                           (= call "usage.session") (usage-report/session-spend store id)
+                                                          # The quotas of the sign-ins the calling session sees (its scope's environment).
                                                           (= call "usage.quotas")
-                                                          (usage-report/quota-report (rt :dir) (types/make-scope :cwd (rt :dir) :env (rt :launch-env))
+                                                          (usage-report/quota-report (rt :dir) (get-in rt [:sessions id :session :scope])
                                                                                      (math/floor (* 1000 (os/clock :realtime)))
                                                                                      :refresh (payload :refresh))
                                                           (rt :host-calls) ((rt :host-calls) id call payload)
@@ -665,6 +666,12 @@
   (settings/assert-model-allowed (settings/load (rt :dir) ((s :scope) :cwd)) model-id)
   (put s :model-id model-id)
   (log/put-key (rt :store) (string "session/" id) (merge (session/record (rt :store) id) {:model model-id}))
+  # The next session starts on it, and it heads the recent models
+  # (pa-runtime handlers/model.rs); an id outside the catalog (a custom
+  # model) has no provider to record.
+  (when-let [model (try (models/find-model model-id) ([_] nil))]
+    (settings/set-default-model-and-provider (settings/open (rt :dir) :cwd ((s :scope) :cwd))
+                                             (string (model :provider)) (model :id)))
   model-id)
 
 (defn set-mcp-servers

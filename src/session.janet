@@ -630,7 +630,9 @@
   # the files with the conversation. A workspace that cannot be recorded
   # still runs its turn.
   (def dir (s :checkpoints))
-  (def at (length (s :messages)))
+  # The entries the conversation held before the turn: its prompt is the
+  # first one past them, wherever a compaction inside the turn moved it.
+  (def known (tabseq [m :in (s :messages) :when (m :entry-id)] (m :entry-id) true))
   (def from-leaf (s :leaf))
   (def label (string/slice text 0 (min 60 (length text))))
   (defn guarded [f]
@@ -651,10 +653,9 @@
   # holds what it left) is noted in the checkpoint index.
   (when (and before (not= from-leaf (s :leaf)))
     (guarded (fn []
-               # The turn's prompt, unless a compaction inside the turn moved it.
-               (def first-message (get-in s [:messages at]))
-               (when (and first-message (= (first-message :text) text) (first-message :entry-id))
-                 (checkpoints/note-entry dir (s :scope) (s :id) (first-message :entry-id) before))
+               (when-let [opening (find |(and ($ :entry-id) (not (known ($ :entry-id))) (= ($ :role) :user) (= ($ :text) text))
+                                        (s :messages))]
+                 (checkpoints/note-entry dir (s :scope) (s :id) (opening :entry-id) before))
                (checkpoints/note-entry dir (s :scope) (s :id) (s :leaf)
                                        (checkpoints/record dir (s :scope) (string "after: " label))))))
   result)

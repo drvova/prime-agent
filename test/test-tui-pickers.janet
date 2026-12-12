@@ -40,6 +40,10 @@
          ["anthropic"] ["anthropic/claude-sonnet"]]
        (map |(if ($ :header) [($ :header)] [(model-picker/key-of ($ :model))]) (model-picker/rows p)))
   (is= "faux" ((model-picker/selected-model p) :id))
+  # End and Home go to the last and the first model.
+  (is= ["claude-sonnet" "claude-haiku"]
+       [(do (press model-picker/apply-key p "end") ((model-picker/selected-model p) :id))
+        (do (press model-picker/apply-key p "home") ((model-picker/selected-model p) :id))])
   # A query keeps the models every word matches, an id prefix first.
   (press model-picker/apply-key p "c" "l" "a")
   (is= @["claude-sonnet" "claude-haiku"] (map |(get-in $ [:model :id]) (model-picker/rows p)))
@@ -204,6 +208,20 @@
   (click (dec ((last (reg :tray-effort)) 1)) (reg :tray-row))
   (is= "effort" ((screens/top a) :name))
   (is= @{:model_picker_open_count 1 :effort_picker_open_count 1} (a :toolbar-counts))
+  # The context gauge and its label open the context view.
+  (screens/close a)
+  (put-in a [:status :context] {:tokens 2300 :window 200000})
+  (layout/frame a 80 24)
+  (def reg (a :regions))
+  (each x [((reg :tray-context) 0) (dec ((reg :tray-context) 1))]
+    (click x (reg :tray-row))
+    (is= "context" ((screens/top a) :name))
+    (screens/close a))
+  (is= @[[:track "tui context window closed" {:source "click" :breakdown "loading" :category_count 0 :subagent_count 0}]
+         [:track "tui context window closed" {:source "click" :breakdown "loading" :category_count 0 :subagent_count 0}]]
+       (filter |(= :track ($ 0)) (app/take-effects a)))
+  # Left of the gauge (the tray's hint lane) is not it.
+  (is (pos? ((reg :tray-context) 0)))
   # A click on a picker's row picks it.
   (def picked @[])
   (screens/close a)
@@ -449,6 +467,51 @@
   (is= "model" ((screens/top a) :name))
   (app/key a "escape")
   (is= 1 (get-in a [:counters :feature_model_canceled_count])))
+
+(deftest the-recent-cycle-walks-the-recent-list-and-starts-over-after-a-switch-elsewhere
+  # pa-tui recent_models.rs: each press goes one model further back and
+  # wraps; an entry that cannot serve is skipped.
+  (def run @{})
+  (var current "p/a")
+  (def picks @[])
+  (repeat 4
+    (set current (model-picker/recent-advance run ["p/a" "p/b" "q/gone" "p/c"] current |(not= $ "q/gone")))
+    (array/push picks current))
+  (is= @["p/b" "p/c" "p/a" "p/b"] picks)
+  # A switch made elsewhere ends the run: the fresh list's newest other entry.
+  (def run @{})
+  (is= "p/b" (model-picker/recent-advance run ["p/a" "p/b" "p/c"] "p/a" (fn [_] true)))
+  (is= "p/b" (model-picker/recent-advance run ["p/c" "p/b" "p/a"] "p/c" (fn [_] true)))
+  # With no other usable recent model there is nothing to switch to.
+  (def run @{:order @["x"] :position 0})
+  (is= nil (model-picker/recent-advance run ["p/a" "q/x"] "p/a" |(= $ "p/a")))
+  (is= @{} run))
+
+(deftest f2-switches-to-the-next-recent-model-and-a-recent-pick-is-reported
+  (def a (attached))
+  (app/key a "f2")
+  (def [[_ m1 _ tag1]] (app/take-effects a))
+  (is= "session.model_catalog" m1)
+  (app/reply a tag1 true catalog)
+  (def [[_ m2 p2 tag2]] (app/take-effects a))
+  (is= ["session.set_model" {:model "gpt-x"}] [m2 p2])
+  (app/reply a tag2 true "gpt-x")
+  (is= [[[:track "tui model recent used" {:action "cycle"}]] "gpt-x" "Model: gpt-x"]
+       [(tuple/slice (app/take-effects a)) (get-in a [:status :model]) ((last (get-in a [:chat :entries])) :text)])
+  # Nothing else usable: it says so, reported once per action.
+  (app/key a "f2")
+  (def [[_ _ _ tag3]] (app/take-effects a))
+  (app/reply a tag3 true (merge catalog {:recentModels ["anthropic/claude-haiku"]}))
+  (is= [[[:track "tui model recent used" {:action "cycle_none"}]] "No other recent model to switch to"]
+       [(tuple/slice (app/take-effects a)) ((last (get-in a [:chat :entries])) :text)])
+  # A pick from the picker's Recent group.
+  (app/key a "ctrl+l")
+  (def [[_ _ _ tag4]] (app/take-effects a))
+  (app/reply a tag4 true catalog)
+  (app/key a "up")
+  (is= "gpt-x" ((model-picker/selected-model ((screens/top a) :picker)) :id))
+  (app/key a "enter")
+  (is= [:track "tui model recent used" {:action "recent_pick"}] (first (app/take-effects a))))
 
 (deftest a-tree-move-reads-the-session-again-and-refills-the-editor
   (def a (attached))

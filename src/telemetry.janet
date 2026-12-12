@@ -271,9 +271,15 @@
   session's directory for project settings.```
   [dir env execution-mode &named sinks cwd]
   (def endpoint (switch/endpoint env))
+  # PRIME_AGENT_TELEMETRY_TIMEOUT (seconds) stretches the analytics request
+  # and the worker's bound on it together, beside the endpoint override: the
+  # launch guards make a hanging delivery last far longer than any noise.
+  (def timeout (let [t (scan-number (string/trim (get env "PRIME_AGENT_TELEMETRY_TIMEOUT" "")))]
+                  (when (and t (> t 0)) t)))
   (client
+    :sink-timeout (when timeout (+ timeout 1))
     :sinks (or sinks
-               [;(if endpoint [(sinks/analytics-sink endpoint :env env)] [])
+               [;(if endpoint [(sinks/analytics-sink endpoint :env env :timeout timeout)] [])
                 (sinks/file-sink (string dir "/" sinks/mirror-file))])
     # The settings are read again at most once a second.
     :enabled (let [seen @{:at -1}]

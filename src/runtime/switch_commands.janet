@@ -160,8 +160,6 @@
     (def model (next :model))
     (runtime/set-model rt id (model-ref model))
     (def level (set-level s model (or (next :thinking-level) (level-of s))))
-    (def m (settings/open (rt :dir) :cwd ((s :scope) :cwd)))
-    (settings/set-default-model-and-provider m (string (model :provider)) (model :id))
     (announce rt id s)
     (def tier (models/clamp-service-tier model (s :service-tier)))
     (tier-moved rt id (models/clamp-service-tier running (s :service-tier)) tier)

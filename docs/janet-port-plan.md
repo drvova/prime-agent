@@ -1945,6 +1945,34 @@ single-use private helpers `autocomplete` `ancestor-sets` and
 `usage_view` `detail-spend-rows`; `tui inline images rendered` counts a
 half-block image once per width it was decoded at.
 
+Done (branch `port/r10-ui-release`): the two single-use helpers folded into
+their callers; an image decoded at two widths counts once on `tui inline
+images rendered` (tmux regression in `test-tui-chrome-tmux`, 2 without
+it); F2 (`app.model.cycleRecent`) walks the recent models as pa-tui's
+`RecentCycle` (`tui model recent used`: cycle, empty cycle, recent pick);
+Alt+PageUp/PageDown jump between the transcript's prompts (`tui transcript
+navigation`, `follow_new_output`); Home/End (`tui.select.top/bottom`) in
+the pickers; a click on the tray's context gauge opens the context view;
+`tui context window closed`, `tui first frames` (`prepainted` always
+false: the Janet TUI paints no frame before its attach) and `tui mouse
+selection` are sent; the conversation search saves an open session's new
+messages first (regression in `test-picker-commands`); the /mcp page, the
+/login list, /autonomous and /traces run in a real terminal
+(`test-tui-views-tmux`). pa-tui's five inbound goldens were already all
+translated; Rust has no others.
+Remains: the screens not ported, and their keybinding ids and events:
+the transcript search (`app.transcript.search*`, `tui transcript
+search`), the session changes view (`app.changes.*`, `tui session
+changes`), image paste (`app.clipboard.pasteImage`, `tui image paste`),
+the agents view's expand/program/traffic keys, message reordering
+(`app.message.*`), `app.modal.back/open`, `app.session.new`,
+`app.interrupt`, `app.clipboard.copyLoginUrl`, `tui.input.copy`, the
+editor's paragraph and page motions; the mouse's word and line gestures;
+`tui ipython bash rendered`.
+Review (branch `port/r10-ui-release-review`): `tui mouse selection` was
+sent on every copied drag; it is now sent once per kind in a run, as
+pa-tui's `selection_kinds_reported` (regression in `test-tui-rest`).
+
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
   send, schedule, mcp, package, config, login flows, export/import, prompt,
@@ -2064,6 +2092,13 @@ half-block image once per width it was decoded at.
   provider where Rust's print run passes `--provider` alone; a
   `--no-session` TUI session still takes a lease in the agent dir.
 
+- Done (branch `port/r10-ui-release`): each command's help against the
+  Rust release's: `test/fixtures/rust_command_help.json` holds all 41
+  command paths of `command_registry.rs` and `test-cli-commands` matches
+  them (only `export-jsonl`, `import-sessions` and `update` are worded by
+  the Janet build, as their behaviour differs); `prime-agent telemetry`
+  reads `telemetry/switch` (its status text, source and endpoint).
+
 ### W12 — Telemetry and performance (pa-telemetry 7k, pa-perf 6k, usage 1k)
 - The versioned event schema with every adoption event, sinks and delivery
   worker; launch benchmarks (cold/warm ready, first paint, first eval).
@@ -2181,6 +2216,21 @@ half-block image once per width it was decoded at.
     spend; the launch guards now count only the delivery their own launch
     sent (each had been satisfied by an earlier test's batch).
 
+  - Done (branch `port/r10-ui-release`): the benchmark budgets are checked
+    in CI (janet.yml's bench job runs `make janet-bench`; `perf/launch` and
+    `perf/kernel` exit 1 over budget); the spare kernels exist
+    (`src/kernel/spares.janet`, `kernel-warm-first-eval`), so that remain
+    is closed; the launch guards' bounds leave a loaded machine 6 s and a
+    hanging delivery lasts 30 s (`PRIME_AGENT_TELEMETRY_TIMEOUT`), red-first
+    checked on every launch path (daemon boot, TUI ready, print run, exit);
+    the release binary sends to the analytics endpoint and reports the
+    release channel (`telemetry/platform`); `session.set_model` records the
+    next session's model and the recent models; `usage.quotas` reads the
+    calling session's scope (regression in `test-usage-report`); the TUI
+    events listed under W10. Still open: `usage.session`'s subagent spend,
+    the `agent run completed` aggregates above, the quota cache keyed
+    without scope, and W1's table-fill observation.
+
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust
   crates retired only once every verifier above passes and a release
@@ -2295,7 +2345,7 @@ Remains:
   `install-rust.sh` for it); `--source`; `--archive` for a managed root; the
   opaque build-tag version rule; the `PRIME_AGENT_ARCHIVE_CHECK`/
   `ROLLBACK_CHECK` knobs.
-- The telemetry launch guards' 1 s bounds fail under CPU load.
+- The telemetry launch guards' 1 s bounds fail under CPU load (closed in port/r10-ui-release).
 
 Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
 were read on a thread was sent after a prompt typed behind it (the session
@@ -2359,6 +2409,16 @@ by the Janet build.
   database's size and time would let it skip the spawns.
 - Review (branch `port/r10-cutover-review`): a subagent's header depth
   (`rlmDepth` 1) now has its own check in test-subagents.
+
+Done (branch `port/r10-ui-release`): the telemetry launch guards no
+longer fail under load (see W12); a turn's checkpoint is noted by the
+entry its prompt was saved as, so a turn that compacts still rewinds
+(regression in `test-picker-commands`).
+Remains: the musl and release builds unverified here; the TS daemon
+handoff, `install.sh`'s npm/TS takeover, `--source`, `--archive` for a
+managed root, the build-tag version rule and the
+`PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK` knobs (the served
+`install-rust.sh` keeps them).
 
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.

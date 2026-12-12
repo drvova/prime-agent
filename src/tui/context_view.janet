@@ -56,8 +56,8 @@
 (commands/define "context" {:usage "/context [all]" :doc "what fills the model's context, and compaction"
                             :to (fn [args _]
                                   (case (first args)
-                                    nil {:screen "context"}
-                                    "all" {:screen "context" :arg :every-agent}
+                                    nil {:screen "context" :arg {:source "command"}}
+                                    "all" {:screen "context" :arg {:source "command" :every-agent true}}
                                     {:error "Usage: /context [all]"}))})
 
 (defn render
@@ -144,9 +144,20 @@
   out)
 
 (screens/register "context"
-  (fn [app scope]
+  # `opened` is {:source "command"|"shortcut"|"click" :every-agent bool}; the
+  # shortcut opens it with none.
+  (fn [app opened]
     (screens/call app "session.context_breakdown" {} {:screen "context"})
-    @{:breakdown nil :every-agent (= scope :every-agent)
+    @{:breakdown nil :every-agent (get opened :every-agent false)
+      # The run's adoption event (pa-tui `ContextViewSummary`): counts and enums only.
+      :on-close (fn context-close [self app]
+                  (def b (self :breakdown))
+                  (screens/effect app :track "tui context window closed"
+                                  {:source (get opened :source "shortcut")
+                                   :breakdown (cond (get b :categories) "loaded" b "unavailable"
+                                                    (self :error) "failed" "loading")
+                                   :category_count (if (get b :categories) 4 0)
+                                   :subagent_count (length (get b :agents []))}))
       :render (fn context-render [self app w h]
                 (def out (if-let [e (self :error)]
                            @[@[["Context" :accent-bold]] @[[(string "✖ " e) :error]] @[["r refresh · Esc close" :dim]]]

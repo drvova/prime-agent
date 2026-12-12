@@ -400,6 +400,13 @@
       (chat/notice c (commands/render-answer name r) :text)))
   app)
 
+(defn- navigated
+  "Send `tui transcript navigation` for `action` the first time it happens in the run."
+  [app action]
+  (unless (get-in app [:navigation-reported action])
+    (put-in app [:navigation-reported action] true)
+    (effect app :track "tui transcript navigation" {:action action})))
+
 (defn- scroll-by [app n]
   (chat/scroll (app :chat) n)
   (count-use app :tui_scroll_count))
@@ -501,7 +508,11 @@
             "tui.viewport.pageUp" (do (scroll-by app page) true)
             "tui.viewport.pageDown" (do (scroll-by app (- page)) true)
             "tui.viewport.top" (do (scroll-by app 1000000) true)
-            "tui.viewport.follow" (do (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
+            "tui.viewport.follow" (do (when (and (pos? (get-in app [:chat :scroll])) (pos? (get-in app [:chat :unseen] 0)))
+                                        (navigated app "follow_new_output"))
+                                    (chat/scroll (app :chat) (- (get-in app [:chat :scroll]))) true)
+            "tui.viewport.previousPrompt" (do (chat/jump-prompt (app :chat) :previous) (navigated app "previous_prompt") true)
+            "tui.viewport.nextPrompt" (do (chat/jump-prompt (app :chat) :next) (navigated app "next_prompt") true)
             (if-let [f (screens/actions id)]
               (f app)
               (if (or (string/has-prefix? "tui.editor." id) (= id "tui.input.newLine"))

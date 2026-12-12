@@ -256,15 +256,18 @@
   (spit (string dir "/auth.json") (json/encode {"synthetic" {"type" "api_key" "key" "syn-key"}}))
   (def [server base seen] (quota-server))
   (defer (:close server)
-    (def rt (runtime/make-runtime dir :launch-env {"PRIME_AGENT_QUOTA_BASE_URL" base "DO_NOT_TRACK" "1"}))
+    (def rt (runtime/make-runtime dir :launch-env {"DO_NOT_TRACK" "1"}))
     (defer (runtime/shutdown rt)
       (def script @[{:text "hi" :usage {:input 5 :output 1}} {:code `(def u (session-info "usage")) [(get-in u [:session :requests]) (get-in u [:quotas :providers 0 :provider])]`}
                     {:text "done"}])
-      (runtime/open-session rt "k1" {:create true :cwd dir :model "faux" :script script})
+      # The quotas are read under the session's own launch environment, not the daemon's.
+      (runtime/open-session rt "k1" {:create true :cwd dir :model "faux" :script script
+                                     :env {"PRIME_AGENT_QUOTA_BASE_URL" base "DO_NOT_TRACK" "1"}})
       (runtime/wait-task rt ((runtime/prompt rt "k1" "first") :id) 10)
       (runtime/wait-task rt ((runtime/prompt rt "k1" "second") :id) 10)
       (def row (find |(= ($ :role) :tool) (reverse (get-in rt [:sessions "k1" :session :messages]))))
-      (is= `(1 "synthetic")` (row :text)))))
+      (is= `(1 "synthetic")` (row :text))
+      (is= @["/v2/quotas"] seen))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

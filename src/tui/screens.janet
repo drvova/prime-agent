@@ -196,6 +196,8 @@
                (kb/bound? km "tui.select.down" k) (move 1)
                (kb/bound? km "tui.select.pageUp" k) (move (- page))
                (kb/bound? km "tui.select.pageDown" k) (move page)
+               (kb/bound? km "tui.select.top" k) (move (- n))
+               (kb/bound? km "tui.select.bottom" k) (move n)
                (= k "backspace") (do (put self :query (string/slice (self :query) 0 (max 0 (dec (length (self :query))))))
                                    (put self :selected 0))
                (and (string? k) (= 1 (length (width/graphemes k))))
