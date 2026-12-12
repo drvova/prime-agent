@@ -50,6 +50,13 @@
                                   "check_passed" "check_failed"])
        (errorf "better fact %v is not counted" (p :fact)))
      [[(string "better_" (p :fact) "_count") 1]])
+   # A command on the built-in shell (pa-core's note_shell_run).
+   "shell.fact"
+   (fn [p] [["builtin_shell_command_count" 1]
+            ["builtin_shell_in_process_count" (p :in-process)]
+            ["builtin_shell_spawned_count" (p :spawned)]
+            ["builtin_shell_handed_over_count" (p :handed-over)]
+            ["builtin_shell_unavailable_count" (p :unavailable)]])
    "rlm.depth_scaled_brief" (fn [_] [["rlm_depth_scaled_brief_count" 1]])
    # The web tools' (pa-core's note_web_crawl, note_web_capture and
    # note_web_automate).

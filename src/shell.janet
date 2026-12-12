@@ -88,12 +88,15 @@
 
 (defn run-builtin
   ```Run `command` on the built-in shell for `scope`: options and result as
-  `run`. The script's programs are journaled in :journal while they run and
-  killed when it ends, times out or is cancelled.```
+  `run`, with :counts, where what the script named ran ({:in-process
+  :spawned :handed-over :unavailable}). `PRIME_AGENT_SHELL` is `builtin` in
+  its environment. The script's programs are journaled in :journal while
+  they run and killed when it ends, times out or is cancelled.```
   [scope command &named timeout stdin env journal]
   (def out (streams/buffer-output max-output))
   (def err (streams/buffer-output max-output))
-  (def sh (interp/new-shell (scope :cwd) (merge (scope :env) (or env {}))
+  # How a script, or a program it starts, can tell which shell runs it.
+  (def sh (interp/new-shell (scope :cwd) (merge (scope :env) (or env {}) {"PRIME_AGENT_SHELL" "builtin"})
                             :journal journal :log |(types/scope-log scope :warn $0 $1)))
   (types/scope-log scope :debug "builtin shell run" {:command command})
   # The script runs on a fiber of its own. A deadline, or a cancel of the
@@ -123,4 +126,5 @@
       (unless timed-out (set ended true))
       (if (= kind :error) (propagate v f) v)))
   {:exit status :stdout (string (out :buf)) :stderr (string (err :buf))
-   :timed-out timed-out :truncated (+ (out :dropped) (err :dropped))})
+   :timed-out timed-out :truncated (+ (out :dropped) (err :dropped))
+   :counts (table/to-struct (get-in sh [:shared :counts]))})
