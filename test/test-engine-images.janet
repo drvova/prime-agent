@@ -54,3 +54,5 @@
     (is= [@[] [{:data "aW1hZ2Ug1" :mime "image/png"}] 2]
          [(get-in last-request [:seen 0 :images]) (get-in last-request [:seen 1 :images])
           (length (filter |(not (empty? (get $ :images []))) (s :messages)))])))
+
+(report)

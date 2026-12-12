@@ -84,23 +84,6 @@
                  [u p] (user-project (string/slice path 1))]
         {:domain domain :user u :project p :committish committish}))))
 
-(defn- generic-git [url]
-  (def [repo r] (split-ref url))
-  (def parts
-    (cond
-      (string/has-prefix? "git@" repo)
-      (when-let [c (string/find ":" repo)] [(string/slice repo 4 c) (string/slice repo (inc c)) repo])
-      (protocol-url? repo)
-      (when-let [[prefix path] (split-protocol repo)] [(authority-host prefix) (string/triml path "/") repo])
-      (when-let [i (string/find "/" repo)]
-        (def host (string/slice repo 0 i))
-        (when (or (string/find "." host) (= host "localhost"))
-          [host (string/slice repo (inc i)) (string "https://" repo)]))))
-  (when-let [[host path clone] parts]
-    (def path (string/triml (if (string/has-suffix? ".git" path) (string/slice path 0 -5) path) "/"))
-    (unless (or (empty? host) (empty? path) (< (length (string/split "/" path)) 2))
-      {:type :git :repo clone :host host :path path :ref r :pinned (truthy? r)})))
-
 (defn parse-git-url
   "A git source {:type :git :repo :host :path :ref :pinned} for `source`, or nil."
   [source]
@@ -120,10 +103,21 @@
                    :host (info :domain) :path (string (info :user) "/" (info :project))
                    :ref ref :pinned (truthy? ref)})))
             (filter identity [(when split-r (string split-repo "#" split-r)) url]))
-      (generic-git url))))
-
-(defn- local-path? [value]
-  (not (some |(string/has-prefix? $ (string/trim value)) ["npm:" "git:" "github:" "http:" "https:" "ssh:"])))
+      # Any other git host: `git@host:path`, a protocol URL or `host/path`.
+      (let [[repo r] (split-ref url)
+            parts (cond
+                    (string/has-prefix? "git@" repo)
+                    (when-let [c (string/find ":" repo)] [(string/slice repo 4 c) (string/slice repo (inc c)) repo])
+                    (protocol-url? repo)
+                    (when-let [[prefix path] (split-protocol repo)] [(authority-host prefix) (string/triml path "/") repo])
+                    (when-let [i (string/find "/" repo)]
+                      (def host (string/slice repo 0 i))
+                      (when (or (string/find "." host) (= host "localhost"))
+                        [host (string/slice repo (inc i)) (string "https://" repo)])))]
+        (when-let [[host path clone] parts]
+          (def path (string/triml (if (string/has-suffix? ".git" path) (string/slice path 0 -5) path) "/"))
+          (unless (or (empty? host) (empty? path) (< (length (string/split "/" path)) 2))
+            {:type :git :repo clone :host host :path path :ref r :pinned (truthy? r)}))))))
 
 (defn parse-npm-spec
   "[name version-or-nil] of an npm spec (`@scope/name@1.2`)."
@@ -138,7 +132,8 @@
     (string/has-prefix? "npm:" source)
     (let [spec (string/trim (string/slice source 4)) [name version] (parse-npm-spec spec)]
       {:type :npm :spec spec :name name :pinned (truthy? version)})
-    (local-path? source) {:type :local :path source}
+    (not (some |(string/has-prefix? $ (string/trim source)) ["npm:" "git:" "github:" "http:" "https:" "ssh:"]))
+    {:type :local :path source}
     (or (parse-git-url source) {:type :local :path source})))
 
 # ------------------------------------------------------------------
@@ -369,18 +364,6 @@
         (= (meta :origin) :package) 4
         (+ (if (= (meta :scope) :project) 0 2) (if (= (meta :source) :local) 0 1))))
 
-(defn- manifest-files [entries root type]
-  (def resolved (mapcat |(if (glob? $)
-                           (let [m (glob/compile (if (string/has-prefix? "./" $) (string/slice $ 2) $) :literal-separator true)]
-                             (seq [f :in (array/concat @[] (collect-files root "md") (collect-files root "json")
-                                                       (collect-skill-entries root false))
-                                   :let [rel (relative root f) dir (relative root (string/join (slice (string/split "/" f) 0 -2) "/"))]
-                                   :when (or (m rel) (m dir))]
-                               (if (m rel) f (string/join (slice (string/split "/" f) 0 -2) "/"))))
-                           [(lexical-resolve root $)])
-                        (filter |(not (override? $)) entries)))
-  (files-from-paths (distinct resolved) type))
-
 (defn- package-resources
   "Add a package root's resources to `acc` (via `add`)."
   [root filter-spec meta add]
@@ -389,7 +372,16 @@
     (def entries (and manifest (manifest type)))
     (def from-manifest
       (when entries
-        (let [files (manifest-files entries root type)
+        (let [resolved (mapcat |(if (glob? $)
+                                  (let [m (glob/compile (if (string/has-prefix? "./" $) (string/slice $ 2) $) :literal-separator true)]
+                                    (seq [f :in (array/concat @[] (collect-files root "md") (collect-files root "json")
+                                                              (collect-skill-entries root false))
+                                          :let [rel (relative root f) dir (relative root (string/join (slice (string/split "/" f) 0 -2) "/"))]
+                                          :when (or (m rel) (m dir))]
+                                      (if (m rel) f (string/join (slice (string/split "/" f) 0 -2) "/"))))
+                                  [(lexical-resolve root $)])
+                               (filter |(not (override? $)) entries))
+              files (files-from-paths (distinct resolved) type)
               pats (filter override? entries)]
           (if (empty? pats) files (apply-patterns files pats root)))))
     (def convention (string root "/" type))
@@ -400,24 +392,6 @@
       (empty? user-patterns) (each f all (add type f meta false))
       (let [on (apply-patterns all user-patterns root)]
         (each f all (add type f meta (truthy? (index-of f on))))))))
-
-(defn- git-root [start]
-  (var dir start)
-  (var found nil)
-  (while (and (nil? found) (not (empty? dir)))
-    (if (os/stat (string dir "/.git")) (set found dir)
-      (set dir (string/join (slice (string/split "/" dir) 0 -2) "/"))))
-  found)
-
-(defn- ancestor-agents-skill-dirs [start]
-  (def root (git-root start))
-  (def out @[])
-  (var dir (string/trimr start "/"))
-  (forever
-    (array/push out (string dir "/.agents/skills"))
-    (when (or (= dir root) (empty? dir)) (break))
-    (set dir (string/join (slice (string/split "/" dir) 0 -2) "/")))
-  out)
 
 (defn resolve
   ```The resources a session in `cwd` loads, from the settings manager `m`
@@ -475,12 +449,25 @@
         (def files (files-from-paths (map |(resolve-from $ base home) plain) type))
         (def on (apply-patterns files (filter pattern? entries) base))
         (each f files (add type f {:source :local :scope scope :origin :top-level} (truthy? (index-of f on)))))))
-  # Auto-discovery: the project's directories, then the user's.
+  # Auto-discovery: the project's directories, then the user's. The project's
+  # skills include the `.agents/skills` directories from the cwd up to its
+  # git root (else the filesystem root).
+  (var git-root nil)
+  (var up cwd)
+  (while (and (nil? git-root) (not (empty? up)))
+    (if (os/stat (string up "/.git")) (set git-root up)
+      (set up (string/join (slice (string/split "/" up) 0 -2) "/"))))
+  (def ancestor-agents-skills @[])
+  (var dir (string/trimr cwd "/"))
+  (forever
+    (array/push ancestor-agents-skills (string dir "/.agents/skills"))
+    (when (or (= dir git-root) (empty? dir)) (break))
+    (set dir (string/join (slice (string/split "/" dir) 0 -2) "/")))
   (each [scope base extra-skills]
         [[:project (base-dir :project cwd agent-dir)
           (let [user-agents (string home "/.agents/skills")]
             (mapcat |(collect-skill-entries $ false)
-                    (filter |(not= $ user-agents) (ancestor-agents-skill-dirs cwd))))]
+                    (filter |(not= $ user-agents) ancestor-agents-skills)))]
          [:user agent-dir (collect-skill-entries (string home "/.agents/skills") false)]]
     (def doc (if (= scope :project) (m :project) (m :global)))
     (def meta {:source :auto :scope scope :origin :top-level :base-dir base})

@@ -483,6 +483,30 @@ data: {"type":"message_stop"}`
     (is= "/responses" ((first seen) :target))
     (is= "Bearer k" (get-in (first seen) [:headers "authorization"]))))
 
+(deftest a-replayed-message-id-past-64-characters-is-its-short-hash
+  # pa-ai openai_responses_shared: `msg_` + short_hash of the item id.
+  (def id (string "msg_" (string/repeat "x" 70)))
+  (def input (responses/convert-messages nil [{:role :assistant :text "ok" :calls [] :text-id id :model "gpt-5" :api "openai-responses"}]
+                                         gpt5 false))
+  (is= "msg_1f43gnm1wcb1pr" ((first input) :id)))
+
+(deftest a-long-cache-retention-asks-the-responses-api-for-a-day
+  # pa-ai openai_responses get_prompt_cache_retention: long (the request's,
+  # else PI_CACHE_RETENTION) on a model whose compat allows it.
+  (def stream (data-lines [`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":1}}}`]))
+  (def [server seen base] (sse-server stream))
+  (defer (:close server)
+    (def m (merge gpt5 {:base-url base}))
+    (defn sent [model request env]
+      (providers/stream-turn {:model model :base base :key "k" :env env}
+                             (merge {:system "s" :messages [{:role :user :text "x"}]} request))
+      ((json/decode ((last seen) :body)) :prompt_cache_retention))
+    (is= ["24h" "24h" nil nil]
+         [(sent m {:cache-retention :long} {})
+          (sent m {} {"PI_CACHE_RETENTION" "long"})
+          (sent m {} {})
+          (sent (merge m {:compat {:supportsLongCacheRetention false}}) {:cache-retention :long} {})])))
+
 # ------------------------------------------------------------------
 # The fallback catalog (models_generated.rs)
 

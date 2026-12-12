@@ -16,7 +16,7 @@
 # the kernel's `(mcp-reload "server" :login true)` shows it too.
 
 (import ../mcp_client :as mcp)
-(import ./bus :as bus)
+(import ./session_stream :as session-stream)
 
 (defn- client-of [rt p]
   (def id (or (p :id) (error "missing parameter id")))
@@ -32,7 +32,7 @@
   `notify` event on its stream, with how to finish from another machine.```
   [rt id]
   (fn [server url]
-    (bus/publish (rt :bus) (string "agent/" id "/stream")
+    (session-stream/publish rt id
                  {:type "notify"
                   :text (string "Log in to " server ": open " url
                                 "\nIf the browser is on another machine, paste the address it ends on with /mcp paste "
@@ -44,10 +44,9 @@
     (fn [rt conn p]
       (def m (client-of rt p))
       (def server (server-of p))
-      (def topic (string "agent/" (p :id) "/stream"))
       (ev/go (fn []
                (def r (mcp/login m server))
-               (bus/publish (rt :bus) topic
+               (session-stream/publish rt (p :id)
                             {:type "notify" :text (string "MCP " server ": " (r :status) " (" (r :message) ")")}))
              nil (ev/chan 1))
       {:started true})

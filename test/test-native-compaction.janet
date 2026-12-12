@@ -10,6 +10,8 @@
 (import ../src/ai/models :as models)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/log :as log)
+(import ../src/session :as session)
 
 (def compacted-output
   [{:type "message" :role "user" :content [{:type "input_text" :text "Plan the recipe app."}]}
@@ -104,5 +106,37 @@
       (is= [true "openai-responses-compact" compacted-output]
            [(truthy? (string/find "OUR-SUMMARY" (head :text))) (get-in head [:native :format]) (get-in head [:native :payload])])
       (is= @["/responses" "/responses/compact"] (sort (array ;seen))))))
+
+(deftest a-reopened-session-replays-the-providers-own-compaction
+  # pa-types CompactionEntry::native: the payload is kept on the compaction
+  # row, so the session's next lifetime still replays it to that model.
+  (def summary-stream (fx/data-lines (map json/encode-string
+                                          [{:type "response.output_text.delta" :delta "OUR-SUMMARY"}
+                                           {:type "response.completed" :response {:status "completed"}}])))
+  (def server (http/serve "127.0.0.1" 0
+                          (fn [req]
+                            (if (= (req :target) "/responses/compact")
+                              {:status 200 :headers {"Content-Type" "application/json"} :body (json/encode-string compact-reply)}
+                              {:status 200 :headers {"Content-Type" "text/event-stream"} :body summary-stream}))))
+  (def tmp (string "/tmp/pa-native-reopen-" (os/time) "-" (math/floor (* 1e6 (math/random)))))
+  (os/mkdir tmp)
+  (os/mkdir (string tmp "/agent"))
+  (defer (do (:close server) (os/execute ["rm" "-rf" tmp] :p))
+    (def dir (string tmp "/agent"))
+    (def st (log/open (string dir "/agent.wal")))
+    (def base (string "http://127.0.0.1:" (in (net/localname server) 1)))
+    (models/register (model "gpt-5.5-native-reopen" :openai base))
+    (def opts {:dir dir :cwd tmp :env {"OPENAI_API_KEY" "sk-test" "HOME" tmp} :compact-keep-tokens 1})
+    (def s (session/open st "n1" (merge opts {:create true :model "gpt-5.5-native-reopen"})))
+    (array/concat (s :messages) [{:role :user :text "Plan the recipe app."} {:role :assistant :text "ok" :calls []}
+                                 {:role :user :text "next"}])
+    (engine-turn/compact s)
+    (session/save-new-messages st s)
+    (def before (get-in s [:messages 0 :native]))
+    (session/close s)
+    (def s2 (session/open st "n1" opts))
+    (defer (session/close s2)
+      (is= before (get-in s2 [:messages 0 :native]))
+      (is= compacted-output (get-in s2 [:messages 0 :native :payload])))))
 
 (report)

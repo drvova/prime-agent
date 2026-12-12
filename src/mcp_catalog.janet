@@ -220,15 +220,26 @@
 
 (defn read-snapshot
   ```The remote catalog's entries from agent dir `dir`'s snapshot, when it is a
-  snapshot of `url` (default the published catalog) that validates; else nil.```
+  snapshot of `url` (default the published catalog) that validates; else nil.
+  The primary path wins; when it is missing or unusable, the historical
+  locations beside the agent files and under their `catalog/` directory serve
+  (remote_source.rs cache_candidates).```
   [dir &opt url]
-  (def [ok entries]
-    (protect
-      (let [stored (json/decode (slurp (snapshot-path dir)) :string)]
-        (when (and (= (stored "url") (or url catalog-url)) (= (stored "scope") public-scope)
-                   (number? (stored "fetchedAt")))
-          ((parse (json/encode (stored "payload"))) :entries)))))
-  (when ok entries))
+  (def parent (let [d (string/trimr dir "/") cut (last (string/find-all "/" d))]
+                (when cut (string/slice d 0 (if (zero? cut) 1 cut)))))
+  (def candidates (if parent
+                    [(snapshot-path dir) (snapshot-path parent)
+                     (snapshot-path (string parent "/catalog"))]
+                    [(snapshot-path dir)]))
+  (some (fn [path]
+          (def [ok entries]
+            (protect
+              (let [stored (json/decode (slurp path) :string)]
+                (when (and (= (stored "url") (or url catalog-url)) (= (stored "scope") public-scope)
+                           (number? (stored "fetchedAt")))
+                  ((parse (json/encode (stored "payload"))) :entries)))))
+          (when ok entries))
+        candidates))
 
 (defn read-bundled
   ```The bundled snapshot's entries (remote_source.rs bundled_plugins_snapshot):

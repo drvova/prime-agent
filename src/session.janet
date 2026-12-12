@@ -449,7 +449,7 @@
                    :compact-background-percent (settings/compaction-background-percent {:merged conf})
                    :context-thinning (conf :contextThinning)
                    :cache-warming (conf :cacheWarming) :cache-retention (conf :cacheRetention)
-                   :transport (conf :transport)
+                   :transport (conf :transport) :gemini-explicit-cache (conf :geminiExplicitCache)
                    # The project's learned noise, read under a short budget at the start.
                    :preview-noise (when (opts :dir) (preview-noise/load (preview-noise/for-project (opts :dir) (rec :cwd))))
                    :images-max-in-context (get-in conf [:images :maxInContext])
@@ -544,7 +544,7 @@
   (put s :mcp-settle (ev/go (fn [] (protect (mcp/settle servers))) nil (ev/chan 1)))
   (put s :checkpoints (when (and (conf :checkpoints) (not (opts :kept-nowhere))) (opts :dir)))
   (put s :on-compact
-       (fn [cut summary carried]
+       (fn [cut summary carried native]
          (save-new-messages store s)
          (def msgs (s :messages))
          (def id-of (transcript/new-entry-id (s :entry-ids)))
@@ -553,7 +553,13 @@
                                   :timestamp (transcript/iso-time (transcript/now-ms)) :summary summary
                                   :firstKeptEntryId ((msgs cut) :entry-id)
                                   :tokensBefore (compaction/estimate-tokens msgs (s :system))
-                                  :details {:carried carried}}))
+                                  :details {:carried carried}
+                                  # The provider's own compaction (pa-types
+                                  # `CompactionEntry::native`), replayed after a reopen too.
+                                  :native (when native
+                                            (merge {:format (native :format) :provider (native :provider)
+                                                    :api (native :api) :model (native :model) :payload (native :payload)}
+                                                   (if (empty? (get native :companion "")) {} {:companion (native :companion)})))}))
          (put (s :entry-ids) id-of true)
          (put s :leaf id-of)
          # The compacted conversation is cut + 1 shorter, and all of it is saved.
@@ -561,7 +567,6 @@
   (put s :skill-loads (array/concat (continual/load-skills store (s :kernel) (continual/local-prefix id))
                                     # Each Janet-source skill on disk, evaluated in the kernel.
                                     (skill-reload/load-sources s (res :skills))))
-  (put s :resource-diagnostics (res :diagnostics))
   (put s :prompt-templates (res :prompts))
   (put s :disk-skills (res :skills))
   (put s :note-reuse note-reuse)

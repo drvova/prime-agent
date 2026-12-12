@@ -7,49 +7,31 @@
 
 (defn- fail [line msg] (errorf "yaml: line %d: %s" line msg))
 
-(defn- strip-comment
-  "The line with a trailing ` # comment` removed, outside quotes."
-  [text]
-  (var quote nil)
-  (var cut nil)
-  (var i 0)
-  (while (and (< i (length text)) (nil? cut))
-    (def c (text i))
-    (cond
-      quote (when (= c quote) (set quote nil))
-      (or (= c (chr `"`)) (= c (chr "'"))) (set quote c)
-      (and (= c (chr "#")) (or (= i 0) (index-of (text (dec i)) [(chr " ") (chr "\t")]))) (set cut i))
-    (++ i))
-  (string/trimr (if cut (string/slice text 0 cut) text)))
-
-(defn- unescape [s line]
-  (def out @"")
-  (var i 0)
-  (while (< i (length s))
-    (def c (s i))
-    (if (= c (chr `\`))
-      (let [n (get s (inc i))]
-        (case n
-          (chr "n") (buffer/push out "\n")
-          (chr "t") (buffer/push out "\t")
-          (chr "r") (buffer/push out "\r")
-          (chr "0") (buffer/push out "\0")
-          (chr `"`) (buffer/push out `"`)
-          (chr `\`) (buffer/push out `\`)
-          (chr "/") (buffer/push out "/")
-          (chr " ") (buffer/push out " ")
-          (fail line (string/format "unknown escape \\%s" (string/from-bytes (or n 32)))))
-        (+= i 2))
-      (do (buffer/push-byte out c) (++ i))))
-  (string out))
-
 (defn- scalar
   "A one-line scalar's value."
   [text line]
   (def t (string/trim text))
   (cond
     (and (string/has-prefix? `"` t) (string/has-suffix? `"` t) (> (length t) 1))
-    (unescape (string/slice t 1 -2) line)
+    (let [s (string/slice t 1 -2) out @""]
+      (var i 0)
+      (while (< i (length s))
+        (def c (s i))
+        (if (= c (chr `\`))
+          (let [n (get s (inc i))]
+            (case n
+              (chr "n") (buffer/push out "\n")
+              (chr "t") (buffer/push out "\t")
+              (chr "r") (buffer/push out "\r")
+              (chr "0") (buffer/push out "\0")
+              (chr `"`) (buffer/push out `"`)
+              (chr `\`) (buffer/push out `\`)
+              (chr "/") (buffer/push out "/")
+              (chr " ") (buffer/push out " ")
+              (fail line (string/format "unknown escape \\%s" (string/from-bytes (or n 32)))))
+            (+= i 2))
+          (do (buffer/push-byte out c) (++ i))))
+      (string out))
     (and (string/has-prefix? "'" t) (string/has-suffix? "'" t) (> (length t) 1))
     (string/replace-all "''" "'" (string/slice t 1 -2))
     (or (string/has-prefix? `"` t) (string/has-prefix? "'" t)) (fail line "unterminated quoted scalar")
@@ -65,14 +47,6 @@
                    (? (* (set "eE") (? (set "+-")) (some (range "09")))) -1) t)
     (scan-number (string/replace "+" "" t))
     t))
-
-(defn- lines-of [text]
-  (def out @[])
-  (eachp [i raw] (string/split "\n" text)
-    (array/push out {:n (inc i) :raw raw
-                     :indent (length (or (first (peg/match ~(<- (any " ")) raw)) ""))
-                     :text (strip-comment raw)}))
-  out)
 
 (defn- blank? [l] (empty? (string/trim (l :text))))
 
@@ -169,7 +143,23 @@
   ```The value of YAML `text` (see the module's subset); nil for an empty
   document. Raises "yaml: line N: ..." on anything else.```
   [text]
-  (def ls (filter |(not (string/has-prefix? "%" ($ :raw))) (lines-of text)))
+  (def ls @[])
+  (eachp [i raw] (string/split "\n" text)
+    (unless (string/has-prefix? "%" raw)
+      # A trailing ` # comment` is cut, outside quotes.
+      (var quote nil)
+      (var cut nil)
+      (var k 0)
+      (while (and (< k (length raw)) (nil? cut))
+        (def c (raw k))
+        (cond
+          quote (when (= c quote) (set quote nil))
+          (or (= c (chr `"`)) (= c (chr "'"))) (set quote c)
+          (and (= c (chr "#")) (or (= k 0) (index-of (raw (dec k)) [(chr " ") (chr "\t")]))) (set cut k))
+        (++ k))
+      (array/push ls {:n (inc i) :raw raw
+                      :indent (length (or (first (peg/match ~(<- (any " ")) raw)) ""))
+                      :text (string/trimr (if cut (string/slice raw 0 cut) raw))})))
   (var start 0)
   (while (and (< start (length ls)) (blank? (ls start))) (++ start))
   (if (= start (length ls))

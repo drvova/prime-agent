@@ -35,9 +35,12 @@
 (defn session-target
   "How the session reaches its model: with its agent dir's stored credentials when it has them, a key its launch gave (:key-overrides, provider -> key) first."
   [s]
-  (if-let [path (s :auth-file)]
-    (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
-    (models/target (s :scope) (s :model-id))))
+  (def t (if-let [path (s :auth-file)]
+           (auth/target (s :scope) path (s :model-id) :overrides (s :key-overrides) :pin (s :credential-pin))
+           (models/target (s :scope) (s :model-id))))
+  # `geminiExplicitCache: false` reaches every request of the session: the
+  # provider then makes no explicit cache entry (pa-core engine.rs).
+  (if (= false (s :gemini-explicit-cache)) (table/to-struct (merge t {:explicit-cache false})) t))
 
 (def inline-prompt-bytes "Prompts up to this size are also sent inline." 8000)
 
@@ -300,12 +303,13 @@
     (def carried (compaction-carry/carry (s :carried) (slice msgs 0 cut) (s :goal) (s :todos) (model :context)))
     (def text (string (r :text) (compaction-carry/render carried)))
     (put s :carried carried)
-    ((s :on-compact) cut text carried)
+    (def native-row (when native-result
+                      (table/to-struct (merge (native-result :native)
+                                              {:companion (compaction-carry/render carried)}))))
+    ((s :on-compact) cut text carried native-row)
     (put s :messages (compaction/compacted msgs cut text))
-    (when native-result
-      (put (s :messages) 0 (struct ;(kvs ((s :messages) 0))
-                                   :native (table/to-struct (merge (native-result :native)
-                                                                   {:companion (compaction-carry/render carried)})))))
+    (when native-row
+      (put (s :messages) 0 (struct ;(kvs ((s :messages) 0)) :native native-row)))
     (when-let [files (compaction-files/row-text (compaction-files/recent-paths (slice msgs 0 cut) (slice msgs cut))
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
@@ -524,7 +528,8 @@
   autonomous run's (decided now from the last settled reply, its gates
   included; dropped while a goal is active, whose own continuation owns the
   wake-up). Returns its text, the next turn's prompt, or nil. Nothing is
-  taken while a sub-agent still runs.```
+  taken while a sub-agent still runs. A goal's continuation is returned
+  after its backoff window.```
   [s]
   (def g (s :goal))
   (def run (s :autonomous))
@@ -532,8 +537,14 @@
     (family/unsettled? (s :family)) nil
     (g :owed-for-rlm-work)
     (do (put g :owed-for-rlm-work nil)
-      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))]
-        (goals/continuation g msg (s :goal-backoff-base))))
+      (when-let [msg (find |(= ($ :role) :assistant) (reverse (s :messages)))
+                 text (goals/continuation g msg (s :goal-backoff-base))]
+        # A reply without output armed the backoff window: the continuation
+        # waits it out, as the in-turn one does, and goes only to a goal
+        # still active then (goal_driver mints nothing inside the window).
+        (when-let [until (g :backoff-until)]
+          (ev/sleep (max 0 (- until (os/clock :monotonic)))))
+        (when (= (g :status) "active") text)))
     (= true (get run :awaits-rlm-work))
     # Taken while its gates run (they may yield): a second settle takes
     # nothing, and a headless run (main) still sees it owed until the

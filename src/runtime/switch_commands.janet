@@ -64,7 +64,7 @@
 (import ../ai/models :as models)
 (import ../usage_report :as usage-report)
 (import ./runtime :as runtime)
-(import ./bus :as bus)
+(import ./session_stream :as session-stream)
 
 (defn supported-levels
   ```The thinking levels `model` takes: none for a model that does not
@@ -94,7 +94,7 @@
 (defn- level-of [s] (if-let [l (s :thinking-level)] (string l) "off"))
 
 (defn- announce [rt id s]
-  (bus/publish (rt :bus) (string "agent/" id "/stream")
+  (session-stream/publish rt id
                {:type "model_changed" :model (s :model-id) :thinkingLevel (level-of s)}))
 
 (defn- set-level [s model level]
@@ -125,7 +125,7 @@
   "The old `service_tier_changed` event when the active tier moved from `before` to `after`."
   [rt id before after]
   (unless (= before after)
-    (bus/publish (rt :bus) (string "agent/" id "/stream") {:type "service_tier_changed" :serviceTier (or after "auto")})))
+    (session-stream/publish rt id {:type "service_tier_changed" :serviceTier (or after "auto")})))
 
 (defn set-service-tier
   ```session.set_service_tier: `tier` becomes the session's preference, and

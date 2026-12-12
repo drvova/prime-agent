@@ -184,9 +184,11 @@
   ```The prime-inference list over the agent dir `dir` (the cache file's
   home; nil keeps none). Options: :url (the `/models` endpoint, default
   the API's), :fetcher (in place of live-catalog's `fetch`), :templates
-  (default the compiled prime-inference entries).```
-  [dir &named url fetcher templates]
+  (default the compiled prime-inference entries), :interval-ms (how long
+  a checked scope is not fetched again unforced, default the hour).```
+  [dir &named url fetcher templates interval-ms]
   @{:url (or url (string base-url "/models")) :path (when dir (string dir "/" cache-file))
+    :interval-ms (or interval-ms live-catalog/refresh-interval-ms)
     :fetch (or fetcher live-catalog/fetch)
     :templates (or templates (filter |(= ($ :provider) :prime-inference) models/compiled))
     :snapshot nil :loaded false :pending nil :attempts @{}})
@@ -248,7 +250,7 @@
   ```Refresh the list for `creds` (see `credentials`; nil serves the compiled
   rows) and serve it (models/set-prime-inference); returns the models
   served, or nil for the compiled rows. Offline, the cache serves. Unless
-  `force`, a scope checked within the hour is not fetched again. A refresh
+  `force`, a scope checked within the hour (:interval-ms) is not fetched again. A refresh
   that starts while one runs waits for that one's answer.```
   [pi creds env &named force]
   (def scope (when creds (scope-key (creds :api-key) (creds :team-id))))
@@ -260,7 +262,7 @@
       (pi :pending) (let [ch (ev/chan 1)] (array/push (pi :pending) ch) (ev/take ch))
       (and (not force)
            (when-let [at (or (get-in pi [:attempts scope]) (when cached (get-in pi [:snapshot :fetched-at])))]
-             (<= 0 (- (now-ms) at) (dec live-catalog/refresh-interval-ms))))
+             (<= 0 (- (now-ms) at) (dec (pi :interval-ms)))))
       cached
       (do
         (put-in pi [:attempts scope] (now-ms))

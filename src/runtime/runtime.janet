@@ -32,8 +32,10 @@
 (import ../ai/live-catalog :as live-catalog)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
+(import ../ai/responses-websocket :as responses-websocket)
 (import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
+(import ./session_stream :as session-stream)
 (import ../mcp_client :as mcp)
 (import ../mcp_catalog :as mcp-catalog)
 (import ./mcp_commands :as mcp-commands)
@@ -85,12 +87,15 @@
   product's, see telemetry/build-client); :store-path (the store's file in
   place of <dir>/agent.wal: a run that keeps no session writes a scratch
   one); :kept-nowhere (a --no-session run's runtime: its sessions record no
-  workspace checkpoints). A launch environment with PI_OFFLINE set starts
-  no catalog refresh.```
-  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere]
+  workspace checkpoints); :catalog-interval-ms (the model catalog's
+  refresh period, default the hour). A launch environment with PI_OFFLINE
+  set starts no catalog refresh.```
+  [dir &named telemetry-sinks launch-env execution-mode store-path kept-nowhere catalog-interval-ms]
   (locked-file/make-dirs dir)
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
+  # The Responses websocket probes' verdicts outlive the process.
+  (responses-websocket/set-capability-path (string dir "/responses-transport.json"))
   # The live catalog loads and refreshes in the background (`catalogUrl`
   # names another catalog); nothing waits on it.
   (def catalog-stop (ev/chan 1))
@@ -103,7 +108,8 @@
   (def rt @{:dir dir :store store :bus (bus/make-bus store) :sessions @{} :crash-backoff crash-backoff
             :launch-env env :kept-nowhere kept-nowhere :catalog-stop catalog-stop
             # The model catalog's refreshes (see arm-catalog).
-            :catalog live :prime-inference (prime-inference/make dir) :catalog-gate @{} :catalog-scope :unseen
+            :catalog live :prime-inference (prime-inference/make dir :interval-ms catalog-interval-ms)
+            :catalog-gate @{} :catalog-scope :unseen
             # The stdio MCP servers its sessions share (mcp_client's pool).
             :mcp-pool @{}
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
@@ -113,10 +119,17 @@
                                         (fn [sid text mode trust source] (deliver-event rt sid text mode trust source))
                                         :dir (unless (= execution-mode "print") dir)))
   (events/start-all (rt :events))
-  (arm-catalog rt (types/make-scope :cwd (os/realpath dir) :env env) (string dir "/auth.json") :force true)
+  (def catalog-scope (types/make-scope :cwd (os/realpath dir) :env env))
+  (arm-catalog rt catalog-scope (string dir "/auth.json") :force true)
+  # And again each hour, as the Rust daemon's loop (pa-core
+  # `spawn_hourly_refresh`), with the agent dir's credentials as they are then.
+  (ev/go (fn []
+           (while (not (first (protect (ev/with-deadline (/ (or catalog-interval-ms live-catalog/refresh-interval-ms) 1000)
+                                         (ev/take catalog-stop)))))
+             (arm-catalog rt catalog-scope (string dir "/auth.json"))))
+         nil (ev/chan 1))
   rt)
 
-(defn- stream-topic [id] (string "agent/" id "/stream"))
 
 (defn untrusted-prompt
   "An untrusted task's prompt as the model reads it."
@@ -124,11 +137,9 @@
   (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
 
 (defn publish-stream
-  ```Publish `data` on a session's live stream; the bus numbers it by the
-  session's own event sequence (an attach drops what its snapshot already
-  holds).```
+  "Publish `data` on a session's live stream (runtime/session_stream)."
   [rt id data]
-  (bus/publish (rt :bus) (stream-topic id) data))
+  (session-stream/publish rt id data))
 
 (defn- note
   ```A line in the daemon's diagnostic log (src/agent_log.janet), when the
@@ -231,6 +242,27 @@
                  :provider_key_cooldown_wait_count (admitted :cooldown-wait-count)
                  :provider_key_rotation_count (admitted :key-rotation-count)
                  :provider_bad_key_count (admitted :bad-key-count)}))
+    # Its requests' Responses transport choices, when any request made one
+    # (counts only; pa-core telemetry `agent responses transport`).
+    (def transport (responses-websocket/take-counts id))
+    (unless (empty? transport)
+      (tm/track (rt :telemetry) "agent responses transport"
+                (table/to-struct
+                  (merge {:session_id sid}
+                       (tabseq [[k name] :in [[:websocket-requests "responses_websocket_request_count"]
+                                              [:delta-requests "responses_delta_request_count"]
+                                              [:full-context-requests "responses_full_context_request_count"]
+                                              [:sse-fallbacks "responses_sse_fallback_count"]
+                                              [:stale-continuation-retries "responses_stale_continuation_retry_count"]
+                                              [:auto-websocket "responses_auto_websocket_count"]
+                                              [:auto-sse-one-shot "responses_auto_sse_one_shot_count"]
+                                              [:auto-sse-no-websocket-wire "responses_auto_sse_no_websocket_wire_count"]
+                                              [:auto-sse-unsupported "responses_auto_sse_unsupported_count"]
+                                              [:auto-sse-demoted "responses_auto_sse_demoted_count"]
+                                              [:probes "responses_probe_count"]
+                                              [:probe-failures "responses_probe_failed_count"]
+                                              [:websocket-without-wire "responses_websocket_without_wire_count"]]]
+                         name (get transport k 0))))))
     # A given-up session was closed when it was given up on.
     (unless (e :failed) (session/close (e :session)))
     # Its fold is kept for the next process (the catalog's info sidecar).
@@ -383,6 +415,8 @@
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
+                 # Its streamed text, paced and merged (engine/wire).
+                 :coalescer (session-stream/coalescer rt id)
                  :parent parent
                  :run-totals (run-metrics/totals)
                  # The --models scope the session's launch resolved (session.cycle_model's list).

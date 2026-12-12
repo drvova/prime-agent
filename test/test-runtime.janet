@@ -245,6 +245,10 @@
         "readonly_cache_fs_read_hit_count" 0 "readonly_cache_fs_read_miss_count" 0}
        (table/to-struct (filter-props (seen "agent readonly cache"))))
   (is (number? (get-in seen ["agent session ended" "duration_ms"])))
+  # Its requests' transport choices ride their own event (the faux model has no websocket mode).
+  (is= {"session_id" sid "responses_auto_sse_no_websocket_wire_count" 2 "responses_websocket_request_count" 0}
+       (table/to-struct (tabseq [k :in ["session_id" "responses_auto_sse_no_websocket_wire_count" "responses_websocket_request_count"]]
+                          k (get-in seen ["agent responses transport" k]))))
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

@@ -5,7 +5,8 @@
 # Auth: a bearer token (the credential, else AWS_BEARER_TOKEN_BEDROCK)
 # unless AWS_BEDROCK_SKIP_AUTH=1; else SigV4 with AWS_ACCESS_KEY_ID and
 # AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN), else the AWS_PROFILE (or
-# default) section of the shared credentials file; AWS_BEDROCK_SKIP_AUTH=1
+# default) section of the shared credentials file, else that profile's
+# `credential_process` in the AWS config file; AWS_BEDROCK_SKIP_AUTH=1
 # signs with dummy keys, for a local gateway. The region is AWS_REGION,
 # AWS_DEFAULT_REGION, the model's standard endpoint's, or us-east-1; a
 # model whose base URL is not a standard regional endpoint (a gateway,
@@ -15,8 +16,9 @@
 # the last user turn) and their thinking: adaptive with an effort for the
 # models that take it, else a budget.
 #
-# Not ported: the profile's `credential_process`, the container credential
-# endpoints, and HTTP/2 (the request rides HTTP/1.1).
+# Not ported: HTTP/2 (the request rides HTTP/1.1, as the Rust release's
+# does under AWS_BEDROCK_FORCE_HTTP1=1 or a proxy). The Rust release reads
+# no container, instance or SSO credentials either.
 
 (import ../turn :as turn)
 (import ../oauth :as oauth)
@@ -24,6 +26,8 @@
 (import ../../std/http :as http)
 (import ../../std/sha256 :as sha256)
 (import ../../types :as types)
+(import ../../shell :as shell)
+(import ../quota :as quota)
 
 # ------------------------------------------------------------------
 # The event-stream framing (vnd.amazon.eventstream)
@@ -181,11 +185,47 @@
 
 (defn- read-file [path] (when path (try (slurp path) ([_] nil))))
 
+(def- process-cache
+  # A credential_process's credentials by profile and command (an edited
+  # command never serves the old one's), with when they lapse (nil: never).
+  @{})
+
+(def refresh-margin-s "Process credentials this close to expiring are fetched again." 300)
+
+(defn- process-credentials
+  # The profile's `credential_process` in the AWS config file
+  # (AWS_CONFIG_FILE or ~/.aws/config), run in the scope's environment: the
+  # AWS version 1 JSON it prints, served from the cache while it stays valid
+  # past the refresh margin (pa-ai bedrock/credential_process.rs). A failed
+  # or malformed run gives no credentials; a cancelled request stops it.
+  [env profile]
+  (def home (env-of env "HOME"))
+  (when-let [text (read-file (or (env-of env "AWS_CONFIG_FILE") (when home (string home "/.aws/config"))))
+             command (get (ini-section text [(string "profile " profile) profile]) "credential_process")
+             _ (not (empty? command))]
+    (def key (string profile "\0" command))
+    (def now (os/time))
+    (def cached (process-cache key))
+    (if (and cached (or (nil? (cached :expires)) (> (cached :expires) (+ now refresh-margin-s))))
+      (cached :credentials)
+      (let [r (shell/run (types/make-scope :cwd (or home "/") :env env) command :timeout 300)
+            doc (when (zero? (r :exit)) (try (json/decode (r :stdout) :string) ([_] nil)))
+            field |(let [v (get doc $)] (when (and (string? v) (not (empty? v))) v))]
+        (when (and (dictionary? doc) (field "AccessKeyId") (field "SecretAccessKey"))
+          (def credentials {:access-key-id (field "AccessKeyId") :secret-access-key (field "SecretAccessKey")
+                            :session-token (field "SessionToken")})
+          (def expires (when-let [t (field "Expiration")]
+                         # An expiry that does not read is used once, never cached.
+                         (if-let [ms (quota/parse-iso-ms t)] (math/floor (/ ms 1000)) now)))
+          (put process-cache key {:credentials credentials :expires expires})
+          credentials)))))
+
 (defn credentials
   ```The AWS credentials a scope environment names: dummy keys under
   AWS_BEDROCK_SKIP_AUTH=1, the key variables, else the profile's section
   of the shared credentials file (AWS_SHARED_CREDENTIALS_FILE or
-  ~/.aws/credentials); nil without any.```
+  ~/.aws/credentials), else the profile's `credential_process`; nil
+  without any.```
   [env]
   (def profile (or (env-of env "AWS_PROFILE") "default"))
   (cond
@@ -197,9 +237,10 @@
     (let [text (read-file (or (env-of env "AWS_SHARED_CREDENTIALS_FILE")
                               (when-let [home (env-of env "HOME")] (string home "/.aws/credentials"))))
           section (when text (ini-section text [profile]))]
-      (when (and section (section "aws_access_key_id") (section "aws_secret_access_key"))
+      (if (and section (section "aws_access_key_id") (section "aws_secret_access_key"))
         {:access-key-id (section "aws_access_key_id") :secret-access-key (section "aws_secret_access_key")
-         :session-token (section "aws_session_token")}))))
+         :session-token (section "aws_session_token")}
+        (process-credentials env profile)))))
 
 (defn standard-endpoint-region
   "The region of a standard Bedrock runtime endpoint URL, or nil."

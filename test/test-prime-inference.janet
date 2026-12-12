@@ -190,5 +190,21 @@
     # Signed in, again within the hour, signed out, signed in again.
     (is= [1 1 1 2] [(cycle signed-in) (cycle signed-in) (cycle {}) (cycle signed-in)])))
 
+(deftest the-daemon-refreshes-the-list-each-hour
+  # pa-core spawn_hourly_refresh: the runtime re-arms the catalog on its
+  # period (here 0.1 s for the test) with the agent dir's credentials.
+  (def [server seen url] (models-server (fn [_ _] {:status 200 :body (json/encode (payload live-ids 9))})))
+  (def public (http/serve "127.0.0.1" 0 (fn [_] {:status 404 :body "no"})))
+  (def dir (fresh-dir))
+  (spit (string dir "/settings.json")
+        (json/encode {:catalogUrl (string "http://127.0.0.1:" (in (net/localname public) 1) "/c")}))
+  (def rt (runtime/make-runtime dir :launch-env online :catalog-interval-ms 100))
+  (put rt :prime-inference (pi/make dir :url url :interval-ms 100))
+  # Signed in once the list reaches only the loopback server.
+  (spit (string dir "/auth.json") (json/encode {"prime-inference" {"type" "api_key" "key" "k1"}}))
+  (defer (do (runtime/shutdown rt) (:close server) (:close public) (models/set-prime-inference nil))
+    (while (< (length seen) 2) (ev/sleep 0.01))
+    (is= ["Bearer k1" "Bearer k1"] [(get-in seen [0 :headers "authorization"]) (get-in seen [1 :headers "authorization"])])))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -1,5 +1,7 @@
-# The Codex websocket transport and its connection-anchored continuation
-# (pa-ai openai_codex_responses websocket and mod tests, responses_websocket).
+# The Responses websocket transport and its connection-anchored
+# continuation, on Codex and on the OpenAI Responses provider (pa-ai
+# openai_codex_responses websocket and mod tests, responses_websocket's
+# plan and capability, openai_responses_transport).
 (use ./harness)
 (import ./provider_fixtures :as fx)
 (import ./ws_server :as wss)
@@ -138,5 +140,92 @@
     (ws/close-session session)
     (is= [false true @[{:type :text :delta "Hel"}] true]
          [ok (string/has-prefix? "provider: the Codex websocket failed:" (string err)) seen (ws/demoted? session)])))
+
+# ------------------------------------------------------------------
+# The OpenAI Responses provider's websocket mode
+
+(deftest the-transport-plan-follows-the-setting-the-session-and-the-endpoint
+  # pa-ai responses_websocket plan.rs plan_transport.
+  (defn plan [transport &named wire has-session demoted capability]
+    (ws/plan nil transport :wire (if (nil? wire) true wire) :has-session has-session :demoted demoted :capability capability))
+  (is= [{:sse :no-websocket-wire} {:sse :requested} {:sse :demoted} {:websocket true :probe true}
+        {:websocket true :probe false} {:sse :one-shot} {:sse :unsupported} {:websocket true :probe false}
+        {:websocket true :probe true}]
+       [(plan :auto :wire false :has-session true)
+        (plan :sse :has-session true :capability true)
+        (plan :websocket :has-session true :demoted true)
+        (plan :websocket)
+        (plan :websocket-cached :capability true)
+        (plan :auto :capability true)
+        (plan :auto :has-session true :capability false)
+        (plan :auto :has-session true :capability true)
+        (plan :auto :has-session true)])
+  (is= @[true true nil] (map ws/capability ["https://api.openai.com/v1/" "https://api.x.ai/v1" "https://gateway.example/v1"])))
+
+(def openai-model {:id "gpt-5.5" :provider :openai :api "openai-responses" :context 400000 :max-output 128000
+                   :input-price 1 :output-price 10 :reasoning true :input ["text"]})
+
+(defn openai-target [base id]
+  (models/register (merge openai-model {:id id :base-url (string base "/v1")}))
+  (models/target (types/make-scope :cwd "/tmp" :env {"OPENAI_API_KEY" "sk-test"}) id))
+
+(deftest an-openai-follow-up-probes-the-endpoint-then-rides-its-connection-as-a-delta
+  (def [server bodies base] (scripted-server [[(response-events "resp_1" "msg_1" "Hello")
+                                                (response-events "resp_2" "msg_2" "Done")]]))
+  (defer (:close server)
+    (def target (openai-target base "gpt-ws-delta"))
+    (def session "openai-session-delta")
+    (def first-turn (providers/stream-turn target {:session-id session :messages [{:role :user :text "Say hello"}]}))
+    (def second-turn (providers/stream-turn target {:session-id session
+                                                    :messages [{:role :user :text "Say hello"} (first-turn :message)
+                                                               {:role :user :text "Now finish"}]}))
+    (ws/close-session session)
+    (is= ["Hello" "Done"] [(get-in first-turn [:message :text]) (get-in second-turn [:message :text])])
+    # The body is the HTTP one without `stream`; the follow-up sends only its new input.
+    (is= [nil nil "resp_1" [{:role "user" :content [{:type "input_text" :text "Now finish"}]}]]
+         [(get-in bodies [0 :stream]) (get-in bodies [0 :previous_response_id])
+          (get-in bodies [1 :previous_response_id]) (get-in bodies [1 :input])])
+    # The first request probed the unknown endpoint and learned it serves the mode.
+    (is= [true {:websocket-requests 2 :connections-created 1 :connections-reused 1 :full-context-requests 1
+                :delta-requests 1 :probes 1 :auto-websocket 2}]
+         [(ws/capability (string base "/v1")) (ws/take-counts session)])))
+
+(deftest a-probe-of-an-endpoint-without-the-mode-rides-sse-and-learns-it
+  (def [server seen base] (fx/sse-server (fx/data-lines (map json/encode-string (response-events "resp_1" "msg_1" "hello")))))
+  (defer (:close server)
+    (def target (openai-target base "gpt-ws-probe"))
+    (def session "openai-session-probe")
+    (def turns (seq [_ :range [0 2]] (get-in (providers/stream-turn target {:session-id session :messages [{:role :user :text "x"}]})
+                                             [:message :text])))
+    (is= @["hello" "hello"] turns)
+    # The probe's handshake once, then SSE; the session is not pinned, the endpoint is learned.
+    (is= @["GET" "POST" "POST"] (map |($ :method) seen))
+    (is= [false false {:probes 1 :probe-failures 1 :auto-websocket 1 :auto-sse-unsupported 1}]
+         [(ws/demoted? session) (ws/capability (string base "/v1")) (ws/take-counts session)])
+    # The verdict is kept in the capability file (written off the request's path).
+    (def file (string (os/getenv "TMPDIR" "/tmp") "/pa-responses-transport-" (os/time) "-" (math/floor (* 1e6 (math/random))) ".json"))
+    (ws/set-capability-path file)
+    (defer (do (ws/set-capability-path nil) (when (os/stat file) (os/rm file)))
+      (ws/record-capability (string base "/v1") false)
+      (while (not (os/stat file)) (ev/sleep 0.01))
+      (def key (ws/endpoint-key base))
+      (var stored nil)
+      (while (nil? (get stored key)) (ev/sleep 0.01) (set stored (try (json/decode (slurp file) :string) ([_] nil))))
+      (is= false (get-in stored [key "websocket"])))))
+
+(deftest an-openai-failure-after-output-is-the-turns-error-and-two-in-a-row-pin-the-session
+  (def server (wss/serve (fn [peer _]
+                           ((peer :recv))
+                           (each e (slice (response-events "resp_1" "msg_1" "Hel") 0 3)
+                             ((peer :send) (json/encode-string e))))))
+  (defer (:close server)
+    (def target (openai-target (string "http://127.0.0.1:" (wss/port-of server)) "gpt-ws-midstream"))
+    (def session "openai-session-midstream")
+    (defn attempt []
+      (def [ok err] (protect (providers/stream-turn target {:session-id session :transport :websocket
+                                                           :messages [{:role :user :text "x"}]})))
+      [ok (string/has-prefix? "provider: the OpenAI websocket failed:" (string err)) (ws/demoted? session)])
+    (is= [[false true false] [false true true]] [(attempt) (attempt)])
+    (ws/take-counts session)))
 
 (report)

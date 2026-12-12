@@ -185,3 +185,5 @@
         ["aux-unpriced" :pinned] ["aux-big" :session]]
        [(routed nil "aux-big") (routed "session" "aux-big") (routed nil "aux-small")
         (routed "faux/aux-unpriced" "aux-big") (routed "faux/nowhere" "aux-big")]))
+
+(report)

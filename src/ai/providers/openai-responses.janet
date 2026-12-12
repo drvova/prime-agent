@@ -17,8 +17,9 @@
 
 (import ../turn :as turn)
 (import ../../std/json :as json)
-(import ../../std/sha256 :as sha256)
+(import ../../std/short_hash :as short-hash)
 (import ../../std/http :as http)
+(import ../responses-websocket :as ws)
 
 (defn- split-id [id]
   (if-let [i (string/find "|" id)]
@@ -90,7 +91,7 @@
           (array/push out {:type "message" :role "assistant" :status "completed"
                            :id (if-let [id (and (turn/same-model? m model) (m :text-id))]
                                  (if (> (length id) 64)
-                                   (string "msg_" (string/slice (sha256/digest id) 0 16))
+                                   (string "msg_" (short-hash/short-hash id))
                                    id)
                                  (string "msg_" msg-index))
                            :content [{:type "output_text" :text (m :text) :annotations []}]}))
@@ -252,15 +253,123 @@
                                     (if text-id {:text-id text-id} {})))
    :usage u :stop (or stop :stop) :cost (turn/cost model u)})
 
+# ------------------------------------------------------------------
+# The websocket mode (src/ai/responses-websocket.janet), shared with Codex
+
+(defn websocket-attempt
+  ```One turn over the session's websocket per `profile`: {:url :headers
+  :terminals (the events that end a request) :map-event (each decoded
+  event, as the parser reads it) :chain-reset? (a raw event rejecting the
+  continuation)
+  :connect-timeout :max-age}. `attempt` (a table) gets :started once an
+  event the user can see arrived; an event `chain-reset?` accepts before
+  that raises :chain-reset while (attempt :allow-reset). The request's
+  continuation rides the connection unless its :transport is :websocket.
+  Returns the turn's result; a transport failure raises {:transport text}.```
+  [target request body attempt on-event profile]
+  (def model (target :model))
+  (def session (request :session-id))
+  (def conn (ws/acquire (profile :url) (profile :headers) session (target :env)
+                        :connect-timeout (profile :connect-timeout) :max-age (profile :max-age)))
+  (def cached-context (and (conn :cached) (index-of (or (request :transport) :auto) [:auto :websocket-cached])))
+  (def sent (ws/cached-body (when cached-context (ws/take-continuation session (conn :id))) body (conn :id)))
+  (var response-id nil)
+  (var settled false)
+  (defer (unless settled (ws/release conn false nil))
+    (ws/send-request conn sent session)
+    (def r (turn/screened-parse
+             target request (turn/stall-watch request) (ws/event-reader conn (profile :terminals)) on-event
+             |(parse-stream
+                $0 model $1
+                (fn [event]
+                  (when (and (attempt :allow-reset) (not (attempt :started)) ((profile :chain-reset?) event))
+                    (error :chain-reset))
+                  (when (ws/visible-event? event) (put attempt :started true))
+                  (when-let [id (turn/present (get-in event [:response :id]))] (set response-id id))
+                  ((profile :map-event) event)))))
+    (set settled true)
+    # The reply's own items, as the next request's input will hold them.
+    (def items (filter |(not= ($ :type) "function_call_output")
+                       (convert-messages nil [(r :message)] model false)))
+    (ws/release conn true (when (and cached-context response-id)
+                            {:body body :response-id response-id :items items :connection-id (conn :id)}))
+    r))
+
+(defn- cache-retention-field
+  # `prompt_cache_retention: "24h"` for a long retention (the request's,
+  # else PI_CACHE_RETENTION=long) on a model whose compat does not refuse it
+  # (pa-ai openai_responses `get_prompt_cache_retention`).
+  [model request env]
+  (def retention (or (request :cache-retention) (if (= "long" (get env "PI_CACHE_RETENTION")) :long :short)))
+  (if (and (= retention :long) (not= false (get-in model [:compat :supportsLongCacheRetention])))
+    {:prompt_cache_retention "24h"}
+    {}))
+
+(def max-connection-age-s "A cached connection is replaced before the server's 60-minute limit." (* 55 60))
+(def probe-connect-timeout-s "A probe's handshake gets this long before the request rides SSE." 3)
+(def mid-stream-failure-limit "Failures after output in a row that pin a session to SSE." 2)
+(def- chain-reset-codes ["previous_response_not_found" "websocket_connection_limit_reached"])
+
 (defn stream-turn
-  "Run one turn against a Responses endpoint."
+  ```Run one turn against a Responses endpoint: over its websocket mode when
+  the transport plan picks it (responses-websocket/plan: the `transport`
+  setting, the session, the endpoint's known or probed capability), else
+  over SSE. On the websocket (pa-ai openai_responses_transport): a dropped
+  continuation is resent whole once; a probe that fails before output
+  learns the endpoint lacks the mode and rides SSE silently; another
+  transport failure before output pins the session to SSE and rides SSE;
+  one after output is the turn's error, two in a row pin the session.```
   [target request on-event]
   (def model (target :model))
-  (turn/stream target "/responses"
-               (merge {"Authorization" (string "Bearer " (target :key))}
-                      (get model :headers {}) (get request :headers {}))
-               (build-params model request) request on-event
-               |(parse-stream $0 model $1)))
+  (def session (request :session-id))
+  (def headers (merge {"Authorization" (string "Bearer " (target :key))}
+                      (get model :headers {}) (get request :headers {})))
+  (def params (table/to-struct (merge (build-params model request)
+                                      (cache-retention-field model request (get target :env {})))))
+  (def base (string/trimr (target :base) "/"))
+  (def plan (ws/plan session (or (request :transport) :auto) :wire true :has-session (truthy? session)
+                     :demoted (ws/demoted? session) :capability (ws/capability base)))
+  (def over-websocket
+    (when (plan :websocket)
+      (def url (let [u (string base "/responses")]
+                 (cond (string/has-prefix? "https://" u) (string "wss://" (string/slice u 8))
+                       (string/has-prefix? "http://" u) (string "ws://" (string/slice u 7))
+                       u)))
+      (def profile {:url url :headers headers :max-age max-connection-age-s
+                    :connect-timeout (when (plan :probe) probe-connect-timeout-s)
+                    :terminals ["response.completed" "response.incomplete" "response.failed" "error"]
+                    :chain-reset? |(and (= ($ :type) "error")
+                                        (index-of (or (turn/present ($ :code)) (turn/present (get-in $ [:error :code]))) chain-reset-codes))
+                    # A websocket error event nests its code and message, as SSE's does not.
+                    :map-event |(if (and (= ($ :type) "error") (dictionary? ($ :error)))
+                                  (merge {:code (get-in $ [:error :code]) :message (get-in $ [:error :message])} $)
+                                  $)})
+      (def body (table/to-struct (-> (merge params) (put :stream nil) (put :background nil))))
+      (def attempt @{:started false :allow-reset true})
+      (def why |(string (if (dictionary? $) ($ :transport) $)))
+      (var outcome nil)
+      (while (nil? outcome)
+        (def [ok v] (protect (websocket-attempt target request body attempt on-event profile)))
+        (cond
+          ok (do (ws/note-success session)
+               (when (plan :probe) (ws/record-capability base true))
+               (set outcome v))
+          (= v :chain-reset)
+          (do (put attempt :allow-reset false) (ws/count! session :stale-continuation-retries))
+          (and (dictionary? v) (v :transport) (attempt :started))
+          (do (ws/note-mid-stream-failure session (why v) mid-stream-failure-limit)
+            (errorf "provider: the OpenAI websocket failed: %s" (why v)))
+          # A probe that failed before output (the socket, or the stream's
+          # own error): the endpoint does not serve the mode.
+          (and (plan :probe) (not (attempt :started))
+               (or (dictionary? v) (and (string? v) (string/has-prefix? "provider:" v))))
+          (do (ws/record-capability base false) (ws/count! session :probe-failures) (set outcome :fallback))
+          (and (dictionary? v) (v :transport))
+          (do (ws/demote session (why v)) (ws/count! session :sse-fallbacks) (set outcome :fallback))
+          (error v)))
+      (unless (= outcome :fallback) outcome)))
+  (or over-websocket
+      (turn/stream target "/responses" headers params request on-event |(parse-stream $0 model $1))))
 
 (defn- compact-usage [u]
   (def cached (or (turn/present (get-in u [:input_tokens_details :cached_tokens])) 0))
@@ -282,7 +391,8 @@
               (merge @{:model (model :id) :input (convert-messages nil messages model false)}
                      (if system {:instructions system} {})
                      (if-let [id (and (not= (request :cache-retention) :none) (request :session-id))]
-                       {:prompt_cache_key id} {}))))
+                       {:prompt_cache_key id} {})
+                     (cache-retention-field model request (get target :env {})))))
   (def res (http/request "POST" url {:headers (turn/merge-headers {"Content-Type" "application/json"}
                                                                   (get model :headers {}) (get request :headers {})
                                                                   {"Authorization" (string "Bearer " (target :key))})
