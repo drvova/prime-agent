@@ -219,45 +219,6 @@
 
 (def- mode-names {"pay_as_you_go" "billed" "plan" "plan, not billed" "flat_rate" "flat rate" "free" "free" "unknown" "unpriced"})
 
-(defn- detail-spend-rows
-  # The details view's spend: per model (the last 30 days, with its all-time
-  # cost and its latest call's billing), then per day, newest first.
-  [history w]
-  (def out @[@[[chrome-indent nil] ["Spend by model · last 30 days" :accent-bold]]])
-  (each row (width/wrap-line [[(string "Estimates: cached-token pricing varies; long-context and service tiers are not "
-                                       "modelled; plan percentages lag up to 5 minutes.") :dim]]
-                             (max 1 (- w (length row-indent))))
-    (array/push out @[[row-indent nil] ;row]))
-  (array/concat out (spend-table w (seq [m :in (get history :models [])]
-                                     [(string (m :provider) "/" (m :model)) (m :last30Days)
-                                      (string/join (filter identity [(string "all time " (money (get-in m [:allTime :cost])))
-                                                                     (mode-names (m :mode))])
-                                                   separator)])))
-  (array/push out @[] @[[chrome-indent nil] ["Daily spend · last 30 days" :accent-bold]])
-  (array/concat out (spend-table w (seq [d :in (reverse (get history :daily []))] [(d :date) (d :totals) ""])))
-  out)
-
-(defn- spend-rows [history w]
-  (def out @[@[[chrome-indent nil] ["Spend · local sessions" :accent-bold]]])
-  (if (zero? (get-in history [:allTime :requests] 0))
-    (array/push out (note w :dim "No billed model calls in local sessions yet."))
-    (let [spans [["Today" :today] ["7 days" :last7Days] ["30 days" :last30Days] ["All time" :allTime]]
-          total |(+ ($ :inputTokens) ($ :outputTokens) ($ :cacheReadTokens) ($ :cacheWriteTokens))
-          calls |(string $ " call" (if (= $ 1) "" "s"))
-          cost-width (max ;(map |(length (money (get-in history [($ 1) :cost]))) spans))
-          token-width (max ;(map |(length (tokens (total (history ($ 1))))) spans))]
-      (each [label k] spans
-        (def t (history k))
-        (def quiet (zero? (t :requests)))
-        (array/push out (width/truncate-line
-                          @[[row-indent nil] [(pad label 8) :dim] ["  " nil]
-                            [(string (string/repeat " " (- cost-width (length (money (t :cost))))) (money (t :cost)))
-                             (if quiet :dim :text)]
-                            [(string "  " (string/repeat " " (- token-width (length (tokens (total t))))) (tokens (total t)) " tokens") :dim]
-                            [(string "  " (calls (t :requests))) :dim]]
-                          w)))))
-  out)
-
 (screens/register "usage"
   (fn [app _]
     (def fetch (fn [refresh] (screens/call app "usage" (if refresh {:refresh true} {}) {:screen "usage"})))
@@ -292,8 +253,42 @@
         (def body
           (if-let [d (self :data)]
             (if (self :details)
-              @[;(quota-rows (d :quotas) w now true) @[] ;(detail-spend-rows (d :spend) w)]
-              @[;(quota-rows (d :quotas) w now false) @[] ;(spend-rows (d :spend) w)])
+              # The spend per model (the last 30 days, with its all-time
+              # cost and its latest call's billing), then per day, newest first.
+              (let [history (d :spend)
+                    out @[;(quota-rows (d :quotas) w now true) @[]
+                          @[[chrome-indent nil] ["Spend by model · last 30 days" :accent-bold]]]]
+                (each row (width/wrap-line [[(string "Estimates: cached-token pricing varies; long-context and service tiers are not "
+                                                     "modelled; plan percentages lag up to 5 minutes.") :dim]]
+                                           (max 1 (- w (length row-indent))))
+                  (array/push out @[[row-indent nil] ;row]))
+                (array/concat out (spend-table w (seq [m :in (get history :models [])]
+                                                   [(string (m :provider) "/" (m :model)) (m :last30Days)
+                                                    (string/join (filter identity [(string "all time " (money (get-in m [:allTime :cost])))
+                                                                                   (mode-names (m :mode))])
+                                                                 separator)])))
+                (array/push out @[] @[[chrome-indent nil] ["Daily spend · last 30 days" :accent-bold]])
+                (array/concat out (spend-table w (seq [dd :in (reverse (get history :daily []))] [(dd :date) (dd :totals) ""]))))
+              (let [history (d :spend)]
+                (def out @[@[[chrome-indent nil] ["Spend · local sessions" :accent-bold]]])
+                (if (zero? (get-in history [:allTime :requests] 0))
+                  (array/push out (note w :dim "No billed model calls in local sessions yet."))
+                  (let [spans [["Today" :today] ["7 days" :last7Days] ["30 days" :last30Days] ["All time" :allTime]]
+                        total |(+ ($ :inputTokens) ($ :outputTokens) ($ :cacheReadTokens) ($ :cacheWriteTokens))
+                        calls |(string $ " call" (if (= $ 1) "" "s"))
+                        cost-width (max ;(map |(length (money (get-in history [($ 1) :cost]))) spans))
+                        token-width (max ;(map |(length (tokens (total (history ($ 1))))) spans))]
+                    (each [label k] spans
+                      (def t (history k))
+                      (def quiet (zero? (t :requests)))
+                      (array/push out (width/truncate-line
+                                        @[[row-indent nil] [(pad label 8) :dim] ["  " nil]
+                                          [(string (string/repeat " " (- cost-width (length (money (t :cost))))) (money (t :cost)))
+                                           (if quiet :dim :text)]
+                                          [(string "  " (string/repeat " " (- token-width (length (tokens (total t))))) (tokens (total t)) " tokens") :dim]
+                                          [(string "  " (calls (t :requests))) :dim]]
+                                        w)))))
+                @[;(quota-rows (d :quotas) w now false) @[] ;out]))
             @[(note w (if (self :error) :error :dim)
                     (if (self :error) (string "Usage unavailable (" (self :error) ").") "Loading provider quotas…"))]))
         (def room (max 1 (- h 3)))
