@@ -7,6 +7,7 @@
 (import ../src/ai/models :as models)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/kernel/processes :as processes)
 
 (defn- be32 [n] (string/from-bytes ;(map |(% (math/floor (/ n $)) 256) [16777216 65536 256 1])))
 
@@ -95,6 +96,61 @@
           (bedrock/credentials (merge files {"AWS_PROFILE" "work" "AWS_ACCESS_KEY_ID" "AKE" "AWS_SECRET_ACCESS_KEY" "SE"}))
           (bedrock/credentials {"HOME" dir})
           (bedrock/endpoint {:base-url "https://bedrock-runtime.us-east-1.amazonaws.com"} (merge files {"AWS_PROFILE" "work"}))])))
+
+(defn- stub-script
+  # An executable script in `dir` that runs `body`.
+  [dir name body]
+  (def path (string dir "/" name))
+  (spit path (string "#!/bin/sh\n" body "\n"))
+  (os/chmod path 8r755)
+  path)
+
+(defn- line-count [path] (length (filter |(not (empty? $)) (string/split "\n" (or (try (slurp path) ([_] nil)) "")))))
+
+(deftest a-credential-process-runs-once-until-its-credentials-near-expiry
+  # pa-ai credential_process.rs: cached per profile and command, fetched
+  # again inside the refresh margin, a changed command never served the old
+  # one's, a failing or malformed run gives none.
+  (def dir (string (os/getenv "TMPDIR" "/tmp") "/pa-bedrock-cp-" (os/time) "-" (math/floor (* 1e6 (math/random)))))
+  (os/mkdir dir)
+  (defer (os/execute ["rm" "-rf" dir] :p)
+    (defn printer [name key expiry]
+      (stub-script dir name (string "echo run >> '" dir "/" name ".runs'\nprintf '%s' '{\"Version\":1,\"AccessKeyId\":\"" key
+                                    "\",\"SecretAccessKey\":\"s\",\"SessionToken\":\"t\"" expiry "}'")))
+    (def cached (printer "cached" "AKIDSTUB" ",\"Expiration\":\"2999-01-01T00:00:00Z\""))
+    (def soon (printer "soon" "AKIDSOON" ",\"Expiration\":\"2000-01-01T00:00:00Z\""))
+    (def other (printer "other" "AKIDNEW" ""))
+    (def failing (stub-script dir "failing" "exit 1"))
+    (spit (string dir "/config")
+          (string "[profile cp-cached]\ncredential_process = " cached "\n[profile cp-soon]\ncredential_process = " soon
+                  "\n[profile cp-failing]\ncredential_process = " failing
+                  "\n[profile cp-malformed]\ncredential_process = echo '{\"AccessKeyId\":\"x\"}'\n"))
+    (def env {"AWS_CONFIG_FILE" (string dir "/config") "AWS_SHARED_CREDENTIALS_FILE" (string dir "/none") "HOME" dir})
+    (defn creds [profile] (bedrock/credentials (merge env {"AWS_PROFILE" profile})))
+    (def expected {:access-key-id "AKIDSTUB" :secret-access-key "s" :session-token "t"})
+    (is= [expected expected] [(creds "cp-cached") (creds "cp-cached")])
+    (creds "cp-soon")
+    (creds "cp-soon")
+    (is= [1 2] [(line-count (string dir "/cached.runs")) (line-count (string dir "/soon.runs"))])
+    (is= [nil nil] [(creds "cp-failing") (creds "cp-malformed")])
+    # The profile's command edited: the new command runs.
+    (spit (string dir "/config") (string "[profile cp-cached]\ncredential_process = " other "\n"))
+    (is= "AKIDNEW" ((creds "cp-cached") :access-key-id))))
+
+(deftest a-cancelled-resolution-stops-its-credential-process
+  (def dir (string (os/getenv "TMPDIR" "/tmp") "/pa-bedrock-cp-stall-" (os/time) "-" (math/floor (* 1e6 (math/random)))))
+  (os/mkdir dir)
+  (defer (os/execute ["rm" "-rf" dir] :p)
+    (def pid-file (string dir "/pid"))
+    (spit (string dir "/config") (string "[default]\ncredential_process = echo $$ > '" pid-file "'; exec sleep 600\n"))
+    (def resolving (ev/go (fn [] (bedrock/credentials {"AWS_CONFIG_FILE" (string dir "/config") "HOME" dir})) nil (ev/chan 1)))
+    (var pid nil)
+    (while (nil? pid)
+      (ev/sleep 0.01)
+      (set pid (scan-number (string/trim (or (try (slurp pid-file) ([_] nil)) "")))))
+    (ev/cancel resolving "request cancelled")
+    (while (processes/running? pid) (ev/sleep 0.01))
+    (is (not (processes/running? pid)))))
 
 (def claude {:id "anthropic.claude-sonnet-4-20250514-v1:0" :name "Claude Sonnet 4" :api "bedrock-converse-stream"
              :provider :amazon-bedrock :reasoning true :input ["text" "image"] :context 200000 :max-output 8192})
