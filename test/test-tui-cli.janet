@@ -5,10 +5,14 @@
 (os/mkdir tmp)
 (def bin (string (os/cwd) "/bin/prime-agent"))
 
-(defn run-cli [args env &opt stdin]
-  (def p (os/spawn [(or (dyn *executable*) "janet") bin ;args] :pe (merge (os/environ) env {:out :pipe :err :pipe}
-                                                                (if stdin {:in :pipe} {}))))
-  (when stdin (:write (p :in) stdin) (:close (p :in)))
+(defn run-cli
+  ```Run the build with `args`; its stdin is `stdin` (none by default), then
+  closed: never the runner's own, which a pipe left open would make the
+  print run wait out its idle window and say so on stderr.```
+  [args env &opt stdin]
+  (def p (os/spawn [(or (dyn *executable*) "janet") bin ;args] :pe (merge (os/environ) env {:out :pipe :err :pipe :in :pipe})))
+  (when stdin (:write (p :in) stdin))
+  (:close (p :in))
   (def out (ev/read (p :out) :all))
   (def err (ev/read (p :err) :all))
   {:code (os/proc-wait p) :out (string out) :err (string err)})
