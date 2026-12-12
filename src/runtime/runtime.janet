@@ -34,6 +34,7 @@
 (import ../ai/responses-websocket :as responses-websocket)
 (import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
+(import ./session_stream :as session-stream)
 (import ../mcp_client :as mcp)
 (import ../mcp_catalog :as mcp-catalog)
 (import ./mcp_commands :as mcp-commands)
@@ -128,7 +129,6 @@
          nil (ev/chan 1))
   rt)
 
-(defn- stream-topic [id] (string "agent/" id "/stream"))
 
 (defn untrusted-prompt
   "An untrusted task's prompt as the model reads it."
@@ -136,11 +136,9 @@
   (string "<untrusted-event source=\"" (or source "unknown") "\">" text "</untrusted-event>"))
 
 (defn publish-stream
-  ```Publish `data` on a session's live stream; the bus numbers it by the
-  session's own event sequence (an attach drops what its snapshot already
-  holds).```
+  "Publish `data` on a session's live stream (runtime/session_stream)."
   [rt id data]
-  (bus/publish (rt :bus) (stream-topic id) data))
+  (session-stream/publish rt id data))
 
 (defn- note
   ```A line in the daemon's diagnostic log (src/agent_log.janet), when the
@@ -407,6 +405,8 @@
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
+                 # Its streamed text, paced and merged (engine/wire).
+                 :coalescer (session-stream/coalescer rt id)
                  :parent parent
                  :run-totals (run-metrics/totals)
                  # The --models scope the session's launch resolved (session.cycle_model's list).

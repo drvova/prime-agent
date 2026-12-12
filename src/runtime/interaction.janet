@@ -22,7 +22,7 @@
 # ("no_user"). The hub never awaits a client: it publishes and answers from
 # the state it holds.
 
-(import ./bus :as bus)
+(import ./session_stream :as session-stream)
 (import ../question_form :as form)
 
 (defn- hub-of [rt id]
@@ -39,7 +39,7 @@
 (defn- settle [rt id hub status values]
   (when-let [q (hub :question)]
     (put hub :question nil)
-    (bus/publish (rt :bus) (string "agent/" id "/stream")
+    (session-stream/publish rt id
                  {:type "question_closed" :questionId (q :id) :status status})
     (ev/give (q :reply) (merge {:answers [] :notes []} values {:status status}))))
 
@@ -68,7 +68,7 @@
                      :expiresAt (when-let [t (p :timeout)] (deadline t))})
         (def q @{:id qid :reply (ev/chan 1) :form p :event event :draft nil :wake (ev/chan 1)})
         (put hub :question q)
-        (bus/publish (rt :bus) (string "agent/" id "/stream") (table/to-struct event))
+        (session-stream/publish rt id (table/to-struct event))
         (if-let [t (p :timeout)]
           # Each draft starts the countdown over: wait again until a whole
           # timeout passes without one.
@@ -147,7 +147,7 @@
           # client follows the new deadline.
           (when-let [t (get-in q [:form :timeout])]
             (put (q :event) :expiresAt (deadline t))
-            (bus/publish (rt :bus) (string "agent/" id "/stream") (table/to-struct (q :event)))
+            (session-stream/publish rt id (table/to-struct (q :event)))
             (when (zero? (ev/count (q :wake))) (ev/give (q :wake) true))))
         (p :interrupted)
         (do (form/check-values (q :form) (values :answers) (values :notes) true)
