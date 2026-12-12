@@ -108,7 +108,7 @@
                                  :script @[{:code `(bash "sleep 2")`} {:text "saw it"}]})
   (def sub (bus/subscribe (rt :bus) "agent/s1/stream"))
   (def task (runtime/prompt rt "s1" "wait"))
-  (next-of sub "call")
+  (next-of sub "tool_execution_start")
   (call rt "session.bash" {:id "s1" :command "echo steered"})
   (next-of sub "bash_end")
   (runtime/wait-task rt (task :id) 20)
