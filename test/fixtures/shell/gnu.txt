@@ -634,6 +634,17 @@ jq: parse error: Invalid numeric literal at EOF at line 1, column 5
 1
 2
 
+### jq's input files are one stream: a value or a raw line runs on into the next file
+printf '[1,' > a.json; printf '\n2]\n3' > b.json; jq -c '[., input_filename, input_line_number]' a.json b.json; printf 'a' > x; printf 'b\nc' > y; jq -R . x y; printf '[1]\n[2' > c.json; printf '{}' > d.json; jq -c . c.json d.json; echo "rc=$?"
+--- 0
+[[1,2],"b.json",2]
+[3,"b.json",2]
+"ab"
+"c"
+jq: parse error: Expected separator between values at line 2, column 3
+[1]
+rc=5
+
 ### $LINENO in multi-line commands, eval bodies and $(...) bodies, as bash counts it
 echo "a $LINENO"
 eval 'echo "e1 $LINENO"

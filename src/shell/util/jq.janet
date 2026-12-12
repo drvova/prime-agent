@@ -207,12 +207,34 @@
               (when-let [in (inv/open-input u f (fn [why] (inv/err u "jq: error: Could not open " f ": " why "\n") (set unopened true)))]
                 (array/push sources [f in]))))
           # The newlines read of the current input, for input_line_number.
-          (var lines @{:count 0})
+          (def lines @{:count 0})
           (def ctx @{:filename :null :stderr |(inv/err u $) :tz ((u :env) "TZ")
                      :line-number (fn [] (lines :count))
                      :locate locate})
           (var at 0)
-          (var current nil)
+          # The inputs are one stream, read as jq reads them: a value or a
+          # raw line may run on from one file into the next, the parser's
+          # line and column go on across them, and input_filename and
+          # input_line_number name the file being read.
+          (var open-in nil)
+          (def joined @{:pending @"" :pos 0
+                        :read (fn []
+                                (var chunk nil)
+                                (while (and (nil? chunk) (or open-in (< at (length sources))))
+                                  (unless open-in
+                                    (def [name in] (sources at))
+                                    (++ at)
+                                    (put ctx :filename name)
+                                    (put lines :count 0)
+                                    (set open-in in))
+                                  (set chunk (io/read-chunk open-in))
+                                  (unless chunk (set open-in nil)))
+                                chunk)})
+          (def current (if (o :raw-input)
+                         (fn [] (when-let [[line] (io/read-line-raw joined)] line))
+                         (v/reader |(io/read-chunk joined) :lines lines :seq (o :seq)
+                                   :warn |(inv/err u "jq: ignoring parse error: " $ "\n"))))
+          (var current-done false)
           (var broken false)
           # With --stream, the events of the value read last, not yet given.
           (def events @[])
@@ -220,22 +242,13 @@
           (def to-stream (when (o :stream) (parse/parse "tostream")))
           (defn next-value []
             (var out nil)
-            (while (and (nil? out) (not broken) (or (< events-at (length events)) current (< at (length sources))))
+            (while (and (nil? out) (not broken) (or (< events-at (length events)) (not current-done)))
               (if (< events-at (length events))
                 (do (set out (events events-at)) (++ events-at))
                 (do
-                  (unless current
-                    (def [name in] (sources at))
-                    (++ at)
-                    (put ctx :filename name)
-                    (set lines @{:count 0})
-                    (set current (if (o :raw-input)
-                                   (fn [] (when-let [[line] (io/read-line-raw in)] line))
-                                   (v/reader |(io/read-chunk in) :lines lines :seq (o :seq)
-                                             :warn |(inv/err u "jq: ignoring parse error: " $ "\n")))))
                   (def got (try (current) ([e f] (set broken true) (propagate e f))))
                   (cond
-                    (nil? got) (set current nil)
+                    (nil? got) (set current-done true)
                     to-stream (do (array/clear events) (set events-at 0)
                                 (jq-eval/run-filter to-stream got @{} @{:stderr |(inv/err u $)} |(array/push events $)))
                     (set out got)))))
