@@ -52,6 +52,22 @@
   (is= ["x" "y"] (tuple/slice (map |($ :id) (lanes/pending st "s9"))))
   (lanes/stop lane))
 
+(deftest a-task-is-awaited-until-it-settles-or-its-lane-stops
+  # A sub-agent's run waits on its task this way, never polling the store.
+  (def st (log/open (string tmp "/await.wal")))
+  (def gate (ev/chan))
+  (def lane (lanes/make-lane st "s1" (fn [t] (when (= (t :text) "held") (ev/take gate)) (t :text))))
+  (lanes/start lane)
+  (def first-task (lanes/submit lane "prompt" "quick"))
+  (is= ["done" "quick"] (let [r (lanes/await-task lane (first-task :id))] [(r :status) (r :result)]))
+  (def held (lanes/submit lane "prompt" "held"))
+  (def waited (ev/chan 1))
+  (ev/go (fn [] (ev/give waited [:settled (lanes/await-task lane (held :id))])))
+  (lanes/stop lane)
+  (is= [:settled nil] (ev/take waited))
+  # Settled before the wait: its record at once.
+  (is= "done" ((lanes/await-task lane (first-task :id)) :status)))
+
 (deftest a-continuation-goes-ahead-of-the-steers
   # A revived session's continuation (Rust queues it at the front) runs
   # before the steers its lane holds; a later steer queues behind it.

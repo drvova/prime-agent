@@ -93,6 +93,50 @@
   (is= "failed" ((log/get-key (rt :store) "rlm-ledger/agent_b") :status))
   (runtime/shutdown rt))
 
+(deftest a-reopened-parent-opens-its-live-children-with-it
+  # family.rs: a parent opened again reopens the children its ledger
+  # records, each on its own transcript, as settled children.
+  (def dir (string tmp "/reopen")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "child done"} {:text "child again"}])}
+                                 :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  (runtime/stop-session rt "p1")
+  (is= nil (get-in rt [:sessions cid]))
+  (runtime/open-session rt "p1" {})
+  (until "the child's session" |(get-in rt [:sessions cid]))
+  (is= ["p1" :done]
+       [(get-in rt [:sessions cid :parent]) (get-in rt [:sessions "p1" :session :family :children cid :status])])
+  (is= "child again" (get-in (runtime/wait-task rt ((runtime/prompt rt cid "once more") :id) 10) [:result :text]))
+  # It ends with its parent again.
+  (runtime/stop-session rt "p1")
+  (is= nil (get-in rt [:sessions cid]))
+  (runtime/shutdown rt))
+
+(deftest a-childs-spend-is-attributed-in-its-parents-transcript
+  # pa-core's rlm_usage: each child turn's spend is a child_usage_attributed
+  # row on the parent's assistant row that spawned it.
+  (def dir (string tmp "/spend")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
+                                       (json/encode-string [{:text "child done" :usage {:input 100 :output 10}}
+                                                            {:text "child again" :usage {:input 5 :output 1}}])}
+                                 :script @[{:code `(rlm-spawn "help" :name "helper")` :usage {:input 7 :output 2}}
+                                           {:text "ok"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt cid "once more") :id) 10) :status))
+  (def rows (session/transcript-rows (rt :store) "p1"))
+  (def spawner (find |(get-in $ [:message :usage :input]) (filter |(= "assistant" (get-in $ [:message :role])) rows)))
+  (is= @[[(spawner :id) "spawn_task" [100 10] [107 12]] [(spawner :id) "direct_user" [5 1] [112 13]]]
+       (map |[($ :targetId) ($ :origin) [(get-in $ [:childUsage :input]) (get-in $ [:childUsage :output])]
+              [(get-in $ [:aggregateUsage :input]) (get-in $ [:aggregateUsage :output])]]
+            (filter |(= "child_usage_attributed" ($ :type)) rows)))
+  (runtime/shutdown rt))
+
 (deftest a-child-is-a-runtime-session-of-its-own-with-its-own-heartbeat-ended-with-its-parent
   (def dir (string tmp "/c")) (os/mkdir dir)
   (def clock @[(jobs/now-ms)])

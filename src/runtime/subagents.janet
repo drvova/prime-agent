@@ -20,6 +20,12 @@
 # child the restart cut off reading "running". A deleted child's row goes
 # and its file reads "deleted", which is never written over.
 #
+# A child's spend is written into its parent's transcript (pa-core's
+# rlm_usage): at its spawn the parent's last assistant row is its target
+# (rlm-usage/<child id>), and after each of its turns what it spent since
+# the last is a `child_usage_attributed` row there, its aggregate the
+# target's usage with the child's added (the parent's context size kept).
+#
 # The feeds are live only and display only: never stored, never in a model's
 # context. `runtime/roster` carries a root's rows (its own and its
 # descendants') each time one changes, and `runtime.roster {root?}` reads
@@ -37,6 +43,7 @@
 (import ./lanes :as lanes)
 (import ./bus :as bus)
 (import ../std/json :as json)
+(import ../usage_scan :as usage-scan)
 
 (def traffic-ring "Traffic entries kept per root." 200)
 
@@ -144,6 +151,10 @@
                           :depth (data :depth) :model (data :model)
                           :created (os/clock :realtime) :updated (os/clock :realtime)}]
                  (log/put-key store (row-key (data :id)) row)
+                 # No assistant row leaves the child without a target: its spend is not attributed.
+                 (when-let [target (find |(and (= ($ :role) :assistant) ($ :entry-id))
+                                         (reverse (get-in rt [:sessions (data :parent) :session :messages] [])))]
+                   (log/put-key store (string "rlm-usage/" (data :id)) {:target (target :entry-id)}))
                  (write-display (rt :dir) (data :parent) (data :id)
                                 {:type "rlm_subagent" :childId (data :id) :sessionName (data :name)
                                  :sessionDir (string (rt :dir) "/session-artifacts/" (data :parent) "/" (data :id))
@@ -192,9 +203,46 @@
                  (bus/publish (rt :bus) "runtime/traffic" entry)))
     (unless (= kind :traffic) (publish-roster rt root))))
 
+(defn attribute-child-usage
+  ```Write what sub-agent `cid` spent since its last attribution into its
+  open parent's transcript, as a `child_usage_attributed` row with
+  `origin` ("spawn_task" for its spawn's run, else "direct_user"). A child
+  without a target, or whose parent is not open, owes it to a later turn.```
+  [rt cid origin]
+  (def store (rt :store))
+  (def key (string "rlm-usage/" cid))
+  (def kept (log/get-key store key))
+  (def parent (get-in rt [:sessions cid :parent]))
+  (def ps (get-in rt [:sessions parent :session]))
+  (when (and kept ps)
+    (def child-scan (usage-scan/scanner))
+    (each r (session/transcript-rows store cid) (usage-scan/fold-row child-scan r))
+    (def spent ((usage-scan/totals child-scan) :total))
+    (def before (get kept :attributed {:cost {}}))
+    (def fields [:input :output :cacheRead :cacheWrite :totalTokens])
+    (def cost-fields [:input :output :cacheRead :cacheWrite :total])
+    (def delta (struct ;(mapcat |[$ (- (spent $) (get before $ 0))] fields)
+                       :cost (struct ;(mapcat |[$ (- (get-in spent [:cost $]) (get-in before [:cost $] 0))] cost-fields))))
+    (def target-scan (usage-scan/scanner))
+    (each r (session/transcript-rows store parent) (usage-scan/fold-row target-scan r))
+    (def target (get-in target-scan [:by-id (kept :target)]))
+    (when (and target (or (some |(pos? (delta $)) fields) (pos? (get-in delta [:cost :total]))))
+      # Child work adds to the billable totals, never to the parent's context size.
+      (def context (if (pos? (target :totalTokens)) (target :totalTokens)
+                     (+ (target :input) (target :output) (target :cacheRead) (target :cacheWrite))))
+      (def aggregate (struct ;(mapcat |[$ (+ (target $) (delta $))] fields)
+                             :totalTokens context
+                             :cost (struct ;(mapcat |[$ (+ (get-in target [:cost $]) (get-in delta [:cost $]))] cost-fields))))
+      (array/push (ps :custom-entries)
+                  {:row {:type "child_usage_attributed" :targetId (kept :target) :childUsage delta
+                         :aggregateUsage aggregate :origin origin}})
+      (session/save-new-messages store ps)
+      (log/put-key store key (merge kept {:attributed spent})))))
+
 (defn reopen-children
   ```Seed open session `id`'s family with the children its ledger records;
-  a child a dead or stopped daemon left running is listed as "failed".```
+  a child a dead or stopped daemon left running is listed as "failed".
+  Returns the ids of those that have a session of their own to reopen.```
   [rt id]
   (def store (rt :store))
   (def rows (seq [r :in (ledger-rows store id)]
@@ -206,7 +254,8 @@
   (family/seed-children (get-in rt [:sessions id :session :family])
                         (map |{:id ($ :id) :name ($ :name) :status ($ :status) :result ($ :result)
                                :error ($ :error) :worktree ($ :worktree)}
-                             rows)))
+                             rows))
+  (seq [r :in rows :when (session/record store (r :id))] (r :id)))
 
 (defn session-changed
   "A root session opened or stopped: its roster row changed."

@@ -312,14 +312,10 @@
        :run (fn [s text]
               (def cid ((s :scope) :session-id))
               (def lane (get-in rt [:sessions cid :lane]))
-              (def t (lanes/submit lane "prompt" text))
-              (var r nil)
-              (while (not (index-of (get r :status) ["done" "failed" "aborted"]))
-                # A stopped lane leaves its running task as it was, for a
-                # revival: the child's own stop ends the wait.
-                (unless (= lane (get-in rt [:sessions cid :lane])) (error "the child's session stopped"))
-                (ev/sleep 0.02)
-                (set r (log/get-key (rt :store) (string "task/" (t :id)))))
+              # A stopped lane leaves its running task as it was, for a
+              # revival: the child's own stop ends the wait.
+              (def r (or (lanes/await-task lane ((lanes/submit lane "prompt" text :source "rlm-spawn") :id))
+                         (error "the child's session stopped")))
               (if (= (r :status) "done") (r :result) (error (or (r :error) (string "the child's turn was " (r :status))))))
        :close (fn [s] nil)
        :cancel (fn [c]
@@ -409,6 +405,8 @@
         (each text (slice texts 0 -2) (array/push (s :messages) {:role :user :text text}))
         (def [ok r] (protect (session/turn store s (last texts) :trust (when untrusted :untrusted) :images (task :images))))
         (when script (log/put-key store (string "faux/" id) script))
+        # A sub-agent's spend since its last turn lands in its parent's transcript.
+        (when parent (subagents/attribute-child-usage rt id (if (= (task :source) "rlm-spawn") "spawn_task" "direct_user")))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
                                            :final-text (get result :text) :error (unless ok r)))
@@ -451,7 +449,19 @@
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
-    (subagents/reopen-children rt id)
+    # The live children its ledger records open again with it, each on its
+    # own transcript, as settled children (family.rs), off the parent's open:
+    # one the parent's stop overtook is not opened, or stopped once open.
+    (def children (subagents/reopen-children rt id))
+    (unless (empty? children)
+      (ev/go (fn []
+               (each cid children
+                 (when (and (= entry (get-in rt [:sessions id])) (not (entry :stopping)))
+                   (try
+                     (do (open-session rt cid {})
+                       (when (or (entry :stopping) (not= entry (get-in rt [:sessions id]))) (stop-session rt cid)))
+                     ([err] (note rt "warn" (string "Session " cid " was not reopened with its parent " id ": " err)))))))
+             nil (ev/chan 1)))
     # A sub-agent's roster row is its ledger row's (subagents/on-family).
     (unless parent (subagents/session-changed rt id))
     (unless (or revived parent) (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))

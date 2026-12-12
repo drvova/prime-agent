@@ -42,12 +42,33 @@
   view after every change of what waits.```
   [store sid runner &opt on-change on-queue]
   @{:store store :sid sid :runner runner :queue @[] :running nil :parked false
-    :on-change (or on-change (fn [_] nil)) :on-queue (or on-queue (fn [_] nil)) :wake (ev/chan 1)})
+    :on-change (or on-change (fn [_] nil)) :on-queue (or on-queue (fn [_] nil)) :wake (ev/chan 1)
+    # Who waits for which task to settle (await-task).
+    :waiters @{}})
+
+(def- settled-statuses ["done" "failed" "aborted"])
 
 (defn- save [lane task]
   (log/put-key (lane :store) (string "task/" (task :id)) task)
   ((lane :on-change) task)
+  (when (index-of (task :status) settled-statuses)
+    (when-let [waiting (get-in lane [:waiters (task :id)])]
+      (put (lane :waiters) (task :id) nil)
+      (each ch waiting (ev/give ch task))))
   task)
+
+(defn await-task
+  ```Wait until task `id` of `lane` settles and return its record, or nil
+  when the lane stops first (a stopped lane leaves its running task as it
+  was, for a revival).```
+  [lane id]
+  (def kept (log/get-key (lane :store) (string "task/" id)))
+  (if (and kept (index-of (kept :status) settled-statuses))
+    kept
+    (let [ch (ev/chan 1)]
+      (unless (get-in lane [:waiters id]) (put (lane :waiters) id @[]))
+      (array/push (get-in lane [:waiters id]) ch)
+      (ev/take ch))))
 
 (defn- set-status [lane task status &opt extra]
   (save lane (merge task {:status status :at (os/time)} (or extra {}))))
@@ -246,4 +267,6 @@
   "Abort the running task and end the lane's fiber."
   [lane]
   (abort lane)
-  (when-let [f (lane :fiber)] (when (fiber/can-resume? f) (ev/cancel f "lane stopped"))))
+  (when-let [f (lane :fiber)] (when (fiber/can-resume? f) (ev/cancel f "lane stopped")))
+  (eachp [_ waiting] (lane :waiters) (each ch waiting (ev/give ch nil)))
+  (table/clear (lane :waiters)))
