@@ -4,6 +4,9 @@
 # a session's runs reach the sinks with them.
 (use ./harness)
 (import ../src/telemetry/run_metrics :as run-metrics)
+(import ../src/engine/cache-prefix :as cache-prefix)
+(import ../src/agent :as agent)
+(import ../src/types :as types)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/telemetry :as tm)
 (import ../src/runtime/rpc :as rpc)
@@ -43,8 +46,91 @@
         # requests, as pa-core's: the first request's call to the answer's
         # first text), the median request, its place.
         :tool_duration_ms 700 :retry_wait_ms 1500 :compaction_duration_ms 50 :max_stream_gap_ms 1400
-        :model_latency_p50_ms 500 :run_index 2}
+        :model_latency_p50_ms 500 :run_index 2
+        # The eval tool's aggregates, and the counts of what this run did not meet.
+        :tool_scheme_call_count 1 :tool_scheme_error_count 0 :tool_scheme_duration_ms 700
+        :tool_scheme_max_duration_ms 700
+        :native_compaction_count 0 :loop_guard_trip_count 0 :loop_guard_retry_count 0
+        :loop_guard_tool_repeat_nudge_count 0 :output_limit_continuation_count 0
+        :stalled_reply_recovery_count 0 :stream_drop_continuation_count 0
+        :cache_prefix_break_count 0 :cache_prefix_break_bytes 0}
        (run-metrics/finish m :outcome "success" :stop :answered :final-text "done" :run-index 2)))
+
+(deftest the-meter-counts-reasoning-guards-continuations-cache-breaks-and-compaction-fill
+  # pa-core's run half: the first reasoning, the stream loop guard's cut and
+  # its retry, the repeated-cell nudge, the guided continuations, a request
+  # that changed the previous prefix, the provider's cache read falling
+  # behind the previous prompt (the session's baseline, kept across runs), and
+  # a native compaction at half the window, which resets that baseline.
+  (def baseline @{})
+  (def earlier (run-metrics/start 0 baseline))
+  (run-metrics/note earlier {:type :model-request :provider "anthropic" :model "m" :window 100000
+                             :usage {:input 10 :output 10 :cache-read 0 :cache-write 5000} :seconds 0} 1)
+  (def m (run-metrics/start 10 baseline))
+  (run-metrics/note m {:type :thinking :delta "hm"} 10.25)
+  (run-metrics/note m {:type :retry :attempt 1 :delay 0 :error "stream stopped (repetition_loop)"} 10.3)
+  (run-metrics/note m {:type :model-request :provider "anthropic" :model "m" :window 100000
+                       :usage {:input 2000 :output 10 :cache-read 3000 :cache-write 0} :seconds 0} 10.4)
+  (run-metrics/note m {:type :tool-repeat-nudge} 10.5)
+  (run-metrics/note m {:type :continuation :kind :continue-after-output-limit} 10.6)
+  (run-metrics/note m {:type :continuation :kind :continue-after-stalled-reply} 10.6)
+  (run-metrics/note m {:type :continuation :kind :continue-after-stream-drop} 10.6)
+  (run-metrics/note m {:type :cache-prefix-break :bytes 120} 10.7)
+  (run-metrics/note m {:type :model-request :provider "anthropic" :model "m" :window 100000
+                       :usage {:input 40000 :output 10000 :cache-read 0 :cache-write 0} :seconds 0} 10.8)
+  (run-metrics/note m {:type :compaction :phase :start} 10.9)
+  (run-metrics/note m {:type :compaction :phase :end :replaced 4 :native true} 11)
+  (run-metrics/note m {:type :model-request :provider "anthropic" :model "m" :window 100000
+                       :usage {:input 100 :output 10 :cache-read 0 :cache-write 0} :seconds 0} 11.1)
+  (def r (run-metrics/finish m :outcome "success" :stop :answered :final-text "ok"))
+  (is= {:first_reasoning_ms 250 :loop_guard_trip_count 1 :loop_guard_retry_count 1
+        :loop_guard_tool_repeat_nudge_count 1 :output_limit_continuation_count 1
+        :stalled_reply_recovery_count 1 :stream_drop_continuation_count 1
+        :cache_prefix_break_count 1 :cache_prefix_break_bytes 120
+        # Two compared requests (the third came after the compaction), two
+        # breaks: 3000 read under 5010 sent, then none of 5000 read.
+        :cache_read_break_count 2 :native_compaction_count 1
+        :compaction_context_percent_min 50 :compaction_context_percent_max 50}
+       (table/to-struct (tabseq [k :in [:first_reasoning_ms :loop_guard_trip_count :loop_guard_retry_count
+                                        :loop_guard_tool_repeat_nudge_count :output_limit_continuation_count
+                                        :stalled_reply_recovery_count :stream_drop_continuation_count
+                                        :cache_prefix_break_count :cache_prefix_break_bytes
+                                        :cache_read_break_count :native_compaction_count
+                                        :compaction_context_percent_min :compaction_context_percent_max]]
+                          k (r k)))))
+
+(deftest a-sessions-turn-sends-the-guard-and-prefix-events-the-meter-counts
+  # The engine's seams (engine/turn): a stream the loop guard cut, retried
+  # with the nudge on the prompt's row (which changes the prefix the cut
+  # request sent, and the request after it changes it back), then a cell
+  # repeated three rounds in a row.
+  (def m (run-metrics/start (os/clock :monotonic)))
+  (def looped "provider: Model output started repeating itself (repetition_loop): \"again\" x40; cut after 4096 streamed bytes")
+  (def s (agent/open-session {:scope (types/make-scope :cwd tmp) :retry-base 0.001
+                              :on-event |(run-metrics/note m $ (os/clock :monotonic))
+                              :script @[@{:error looped} {:code "(+ 1 1)"} {:code "(+ 1 1)"} {:code "(+ 1 1)"}
+                                        {:text "ok"}]}))
+  (defer (agent/close-session s)
+    (agent/run-turn s "poll"))
+  (def r (run-metrics/finish m :outcome "success" :stop :answered :final-text "ok"))
+  (is= {:loop_guard_trip_count 1 :loop_guard_retry_count 1 :loop_guard_tool_repeat_nudge_count 1
+        :cache_prefix_break_count 2 :tool_scheme_call_count 3}
+       (table/to-struct (tabseq [k :in [:loop_guard_trip_count :loop_guard_retry_count
+                                        :loop_guard_tool_repeat_nudge_count :cache_prefix_break_count
+                                        :tool_scheme_call_count]]
+                          k (r k)))))
+
+(deftest only-a-changed-unit-breaks-the-previous-prefix
+  # pa-core cache_prefix's test: appending, repeating or sending a prefix of
+  # the previous request breaks nothing; a changed unit breaks the previous
+  # request from it to its end.
+  (defn request [system texts] (cache-prefix/units system (map |{:role :user :text $} texts)))
+  (def previous (request "system" ["a" "b" "c"]))
+  (def message ((request "" ["a"]) 1))
+  (is= @[nil nil nil (* 2 (message 1)) (+ (length "system") (* 3 (message 1)))]
+       (map |(cache-prefix/broken-bytes previous (request ;$))
+            [["system" ["a" "b" "c" "d"]] ["system" ["a" "b" "c"]] ["system" ["a" "b"]]
+             ["system" ["a" "B" "c" "d"]] ["system 2" ["a" "b" "c"]]])))
 
 (deftest a-failed-runs-last-request-counts-with-its-category-and-subtype
   (def m (run-metrics/start 0))

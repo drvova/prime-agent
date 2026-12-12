@@ -27,6 +27,7 @@
 (import ./loop-guard :as loop-guard)
 (import ./stalled-reply :as stalled-reply)
 (import ./cache-warming :as cache-warming)
+(import ./cache-prefix :as cache-prefix)
 (import ../autonomous :as autonomous)
 (import ./family :as family)
 (import ./auto_refine :as auto-refine)
@@ -130,6 +131,9 @@
   (def r (retry/run-with-retry
            policy
            (fn [kind previous]
+             # A guided continuation, for the run's metrics (telemetry/run_metrics).
+             (when (index-of kind [:continue-after-output-limit :continue-after-stalled-reply :continue-after-stream-drop])
+               ((s :on-event) {:type :continuation :kind kind}))
              (case kind
                :continue-after-output-limit
                (do (array/push (s :messages) (get-in previous [:message]))
@@ -156,6 +160,12 @@
                      [;(slice edited 0 -2) (merge tail {:text (string (get tail :text "") "\n\n" retry/repetition-nudge)})]
                      [;edited {:role :user :text retry/repetition-nudge}]))
                  edited))
+             # A request that changed the previous one's prefix (engine/cache-prefix).
+             (def units (cache-prefix/units (request :system) view))
+             (when-let [previous (s :request-prefix)
+                        bytes (cache-prefix/broken-bytes previous units)]
+               ((s :on-event) {:type :cache-prefix-break :bytes bytes}))
+             (put s :request-prefix units)
              # What the attempt streamed, kept for a dropped stream's continuation.
              (def partial @"")
              (var partial-calls 0)
@@ -181,7 +191,9 @@
                     (cost/record (s :meter) spent)
                     # The settled request, for the run's metrics (telemetry/run_metrics).
                     ((s :on-event) {:type :model-request :usage (r :usage) :cost spent
-                                    :seconds (- (os/clock :monotonic) requested)})
+                                    :seconds (- (os/clock :monotonic) requested)
+                                    :provider (get-in target [:model :provider]) :model (s :model-id)
+                                    :window (get-in target [:model :context])})
                     r)
                (retry/failure-of (string r))
                (let [failure (retry/failure-of (string r))]
@@ -343,7 +355,7 @@
     # A digest the summary took away is delivered again at the new head.
     (deliver-digest s nil)
     (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
-    ((s :on-event) {:type :compaction :phase :end :replaced cut})
+    ((s :on-event) {:type :compaction :phase :end :replaced cut :native (truthy? native-row)})
     {:replaced cut :kept (- (length msgs) cut) :summary text})))
 
 (defn- compaction-due? [s]
@@ -372,6 +384,7 @@
     (def text (spill/cut (s :spill-dir) (result-text r) (s :transcript-cap)))
     (def guarded (loop-guard/after-cell (s :messages) call text))
     (when (get guarded :stop) (set guard-stop true))
+    (when (get guarded :nudged) ((s :on-event) {:type :tool-repeat-nudge}))
     (array/push (s :messages) {:role :tool :id (call :id)
                                :text (if guarded (guarded :text) text)
                                # A failed cell is marked, for what a compaction carries.
