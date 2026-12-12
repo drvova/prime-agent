@@ -110,12 +110,14 @@
 (defn pasted
   ```A paste's result (`from-bytes`'s, or {:source :outcome "unreadable"}):
   an attached image goes into the editor as its marker; otherwise the chat
-  says why. Either way `tui image paste` reports it.```
+  says why. Either way `tui image paste` reports it; an attached one also
+  counts in tui_image_paste_count.```
   [app r]
-  (screens/count-use app :tui_image_paste_count)
   (screens/effect app :track "tui image paste" {:source (r :source) :outcome (r :outcome) :format (get r :format "none")})
   (if (= (r :outcome) "attached")
     (let [n (inc (get app :image-paste-count 0))]
+      # Only an attached image counts (pa-cli's image_paste).
+      (screens/count-use app :tui_image_paste_count)
       (put app :image-paste-count n)
       (put-in app [:pasted-images n] (r :image))
       # Over the budget the oldest images whose markers the editor's text

@@ -51,7 +51,9 @@
 (deftest a-clipboard-without-an-image-or-one-too-large-says-so
   (def a (attached))
   (image-paste/pasted a {:source "clipboard" :outcome "no_image"})
-  (is= ["Clipboard has no image (PNG, JPEG, GIF, or WebP)." ""] [(last-notice a) (editor/text (a :editor))])
+  # A refused paste is reported but not counted.
+  (is= ["Clipboard has no image (PNG, JPEG, GIF, or WebP)." "" nil]
+       [(last-notice a) (editor/text (a :editor)) (get-in a [:counters :tui_image_paste_count])])
   (def big (image-paste/from-bytes (string png (buffer/new-filled image-paste/max-image-bytes)) "clipboard"))
   (image-paste/pasted a big)
   (is= "Image too large: 20.0 MB (limit 20.0 MB)." (last-notice a))
