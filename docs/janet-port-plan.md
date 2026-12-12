@@ -511,7 +511,14 @@ Status (branch `port/w4-tools4`):
   in `:failed` and `:notes` now. The marks overlay (decode, draw, encode:
   seconds on a long page) held the kernel's thread, past the stuck-cell
   grace on a long page; it runs on a thread of its own now, so a cancel
-  ends the capture at once. Fixed in review
+  ends the capture at once. A `$(...)` in a here-document, a `${...:-...}`
+  default or `$((...))` raised (the body parser needed line state the
+  word parser's state lacked); jq read each input file as a stream of its
+  own, where jq reads them as one (a value or a raw line runs on into the
+  next file, the parser's line and column go on); a CSS selector's space
+  before a comma or at its end read as a descendant combinator (`h1 , p`
+  gave h1's children); a rendered crawl loaded a start page robots.txt
+  disallows. Each has a regression test. Fixed in review
   (`port/r8-shell-web-review`): `web-crawl` sent the user's headers,
   cookies and Basic credentials to every host it reached (a link with
   `:same-host false`, a redirect off the site); they now go to the crawled
