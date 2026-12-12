@@ -83,6 +83,7 @@
 (import ./lease :as lease)
 (import ./tui/autocomplete :as autocomplete)
 (import ./tui/mention_images :as mention-images)
+(import ./tui/image_paste :as image-paste)
 (import ./tui/login_view :as login-view)
 (import ./provider_sign_in :as provider-sign-in)
 (import ./settings :as settings)
@@ -324,7 +325,29 @@
   (defn perform [e]
     (match e
       [:call method params tag] (when client (call-async method params tag))
-      [:prompt text & kind] (ev/give prompts [client (a :sid) text (first kind) (or (take-images) []) (info :cwd)])
+      # The images its `[image #N]` markers name ride a prompt after the @file ones.
+      [:prompt text & rest] (ev/give prompts [client (a :sid) text (first rest) [;(or (take-images) []) ;(get rest 1 [])] (info :cwd)])
+      # A clipboard image, or the image file a paste named (one past the
+      # limit is not read), read on a thread of its own.
+      [:paste-image & path]
+      (let [env (or (info :env) {})
+            p (first path)]
+        (ev/go (fn []
+                 (def ch (ev/thread-chan 1))
+                 (ev/thread (fn [[ch env p]]
+                              (ev/give ch (protect
+                                            (cond
+                                              (and p (> (os/stat p :size) image-paste/max-image-bytes))
+                                              {:source "path" :outcome "too_large" :bytes (os/stat p :size)}
+                                              p (image-paste/from-bytes (slurp p) "path")
+                                              (if-let [b (image-paste/read-clipboard env)]
+                                                (image-paste/from-bytes b "clipboard")
+                                                {:source "clipboard" :outcome "no_image"})))))
+                            [ch env p])
+                 (def [ok r] (ev/take ch))
+                 (def result (if ok r {:source (if p "path" "clipboard") :outcome "unreadable"}))
+                 (ev/give inbox [:later |(image-paste/pasted $ result)]))
+               nil tasks))
       [:abort] (when client
                  (def c client)
                  (def sid (a :sid))

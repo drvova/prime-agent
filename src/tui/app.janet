@@ -63,6 +63,7 @@
 (import ./new_session)
 (import ./transcript_search)
 (import ./changes_view)
+(import ./image_paste :as image-paste)
 (import ./queue_browse :as queue-browse)
 (import ./autonomous_command)
 (import ./traces_command)
@@ -179,7 +180,9 @@
                (put app :running true)
                # A prompt carrying an `@` mention (its images ride it: src/tui/mention_images.janet).
                (unless (empty? (mention-images/paths text)) (screens/count-use app :tui_mention_pill_count))
-               (effect app :prompt text ;(if kind [kind] [])))
+               # The pasted images its `[image #N]` markers name ride it.
+               (def images (image-paste/marked app text))
+               (effect app :prompt text ;(cond (not (empty? images)) [kind images] kind [kind] [])))
     (c :error) (chat/notice (app :chat) (c :error) :error)
     (= (c :local) :quit) (effect app :quit "session_request")
     (c :screen) (screens/open app (c :screen) (c :arg))
@@ -440,7 +443,11 @@
       (put app :cell-pixels (k :cell-pixels))
       (put app :image-protocol :sixel)
       (put app :image-renders @{}))
-    (and (dictionary? k) (k :paste)) (do (editor/paste (app :editor) (k :paste)) (complete-live app))
+    # A pasted (dragged-in) image file's path attaches the image (src/tui/image_paste.janet).
+    (and (dictionary? k) (k :paste))
+    (if-let [p (image-paste/path-of (k :paste) (get-in app [:info :env "HOME"]))]
+      (effect app :paste-image p)
+      (do (editor/paste (app :editor) (k :paste)) (complete-live app)))
     (and (dictionary? k) (k :mouse))
     (case (k :mouse) :wheel-up (scroll-by app 3) :wheel-down (scroll-by app -3) (mouse/click app k))
     (and (dictionary? k) (has-key? k :focus)) (put app :focused (k :focus))
