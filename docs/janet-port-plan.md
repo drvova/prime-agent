@@ -2204,7 +2204,13 @@ by the Janet build.
   and ACP modes do not run the import; an imported session whose Rust model
   the Janet catalog lacks falls back to the default model; Rust checkpoints
   (the shadow git repositories) are left in place, not carried; the fixture
-  covers one Rust release's `agent.db` (migration 4).
+  covers one Rust release's `agent.db` (migration 4); a print run on an
+  agent dir that keeps a Rust `agent.db` re-reads its names and partitions
+  through sqlite3 on every run (about 20-35 ms on the fixture, measured in
+  review) though everything is marked imported, where a marker of the
+  database's size and time would let it skip the spawns.
+- Review (branch `port/r10-cutover-review`): a subagent's header depth
+  (`rlmDepth` 1) now has its own check in test-subagents.
 
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
