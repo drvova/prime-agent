@@ -159,6 +159,18 @@
        # it; mark 2's label inside its box, at (10, 20): the top row of "2".
        [(at 11 7) (at 12 8) (at 14 8) (at 40 49) (at 40 55) (at 11 21) (at 12 22) (at 16 22)]))
 
+# Drawing the marks decodes and re-encodes the whole screenshot, seconds
+# of work on a large page: it runs off the kernel's thread, so a stopped
+# cell's cancel ends the capture at once (a regression: it held the thread
+# until the drawing was done, past the stuck-cell grace on a long page).
+(deftest drawing-the-marks-leaves-the-thread-free-for-a-cancel
+  (def shot (png/encode 640 360 (buffer/new-filled (* 640 360 4) 255)))
+  (def done (ev/chan 1))
+  (def drawing (ev/go (fn [] (capture/overlay shot [{:left 10 :top 20 :width 30 :height 15}])) nil done))
+  (ev/sleep 0)
+  (ev/cancel drawing "stopped")
+  (is= [:error "stopped"] [(first (ev/take done)) (let [v (fiber/last-value drawing)] (if (string? v) v (type v)))]))
+
 (deftest the-options-a-capture-cannot-take-are-refused-before-it-starts
   (def read (dsl/bind-tool web/web-read with-browser))
   (def url "https://example.test/")

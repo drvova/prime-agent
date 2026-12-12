@@ -115,50 +115,57 @@
   drawn on it as an outlined box and a label holding its number (its index
   plus one): the label above its box's top-left corner, else at the first
   of a few other corners where it covers no earlier label. Re-encoded as a
-  PNG.```
+  PNG. The work (seconds on a long page) runs on a thread of its own, so
+  the caller's thread stays free and a cancel of the caller ends the wait.```
   [png marks]
-  (def {:width width :height height :pixels pixels} (png/decode png))
-  (defn fill [[left top right bottom] [r g b]]
-    (for y (max 0 top) (min height bottom)
-      (for x (max 0 left) (min width right)
-        (def o (* 4 (+ x (* y width))))
-        (put pixels o r) (put pixels (+ o 1) g) (put pixels (+ o 2) b) (put pixels (+ o 3) 255))))
-  (def boxes
-    (seq [m :in marks]
-      (def left (math/round (m :left)))
-      (def top (math/round (m :top)))
-      [left top (+ left (max 1 (math/round (m :width)))) (+ top (max 1 (math/round (m :height))))]))
-  (eachp [i [left top right bottom]] boxes
-    (def colour (colours (% i 5)))
-    (fill [left top right (min bottom (+ top edge))] colour)
-    (fill [left (max top (- bottom edge)) right bottom] colour)
-    (fill [left top (min right (+ left edge)) bottom] colour)
-    (fill [(max left (- right edge)) top right bottom] colour))
-  (def placed @[])
-  (eachp [i [left top right bottom]] boxes
-    (def number (map |(- $ 48) (string (inc i))))
-    (def label-width (+ (- (* (length number) 4 scale) scale) (* 2 edge)))
-    (def label-height (+ (* 5 scale) (* 2 edge)))
-    (def corners
-      (seq [[x y] :in [[left (- top label-height)] [left top] [left bottom] [(- right label-width) top]]]
-        (def x (max 0 (min x (- width label-width))))
-        (def y (max 0 (min y (- height label-height))))
-        [x y (+ x label-width) (+ y label-height)]))
-    (def spot (or (find (fn [[x0 y0 x1 y1]]
-                           (not (some (fn [[px0 py0 px1 py1]] (and (< x0 px1) (< px0 x1) (< y0 py1) (< py0 y1))) placed)))
-                         corners)
-                   (corners 0)))
-    (array/push placed spot)
-    (fill spot (colours (% i 5)))
-    (def [x0 y0] [(+ (spot 0) edge) (+ (spot 1) edge)])
-    (eachp [position digit] number
-      (eachp [row bits] (digits digit)
-        (for column 0 3
-          (unless (zero? (band bits (brshift 2r100 column)))
-            (def x (+ x0 (* scale (+ column (* position 4)))))
-            (def y (+ y0 (* row scale)))
-            (fill [x y (+ x scale) (+ y scale)] ink))))))
-  (png/encode width height pixels))
+  (def done (ev/thread-chan 1))
+  (ev/thread
+   (fn []
+     (ev/give done (protect (do
+      (def {:width width :height height :pixels pixels} (png/decode png))
+      (defn fill [[left top right bottom] [r g b]]
+        (for y (max 0 top) (min height bottom)
+          (for x (max 0 left) (min width right)
+            (def o (* 4 (+ x (* y width))))
+            (put pixels o r) (put pixels (+ o 1) g) (put pixels (+ o 2) b) (put pixels (+ o 3) 255))))
+      (def boxes
+        (seq [m :in marks]
+          (def left (math/round (m :left)))
+          (def top (math/round (m :top)))
+          [left top (+ left (max 1 (math/round (m :width)))) (+ top (max 1 (math/round (m :height))))]))
+      (eachp [i [left top right bottom]] boxes
+        (def colour (colours (% i 5)))
+        (fill [left top right (min bottom (+ top edge))] colour)
+        (fill [left (max top (- bottom edge)) right bottom] colour)
+        (fill [left top (min right (+ left edge)) bottom] colour)
+        (fill [(max left (- right edge)) top right bottom] colour))
+      (def placed @[])
+      (eachp [i [left top right bottom]] boxes
+        (def number (map |(- $ 48) (string (inc i))))
+        (def label-width (+ (- (* (length number) 4 scale) scale) (* 2 edge)))
+        (def label-height (+ (* 5 scale) (* 2 edge)))
+        (def corners
+          (seq [[x y] :in [[left (- top label-height)] [left top] [left bottom] [(- right label-width) top]]]
+            (def x (max 0 (min x (- width label-width))))
+            (def y (max 0 (min y (- height label-height))))
+            [x y (+ x label-width) (+ y label-height)]))
+        (def spot (or (find (fn [[x0 y0 x1 y1]]
+                               (not (some (fn [[px0 py0 px1 py1]] (and (< x0 px1) (< px0 x1) (< y0 py1) (< py0 y1))) placed)))
+                             corners)
+                       (corners 0)))
+        (array/push placed spot)
+        (fill spot (colours (% i 5)))
+        (def [x0 y0] [(+ (spot 0) edge) (+ (spot 1) edge)])
+        (eachp [position digit] number
+          (eachp [row bits] (digits digit)
+            (for column 0 3
+              (unless (zero? (band bits (brshift 2r100 column)))
+                (def x (+ x0 (* scale (+ column (* position 4)))))
+                (def y (+ y0 (* row scale)))
+                (fill [x y (+ x scale) (+ y scale)] ink))))))
+      (png/encode width height pixels))))))
+  (def [ok drawn] (ev/take done))
+  (if ok drawn (error drawn)))
 
 (defn- nullable [v] (if (= v :null) nil v))
 
