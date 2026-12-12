@@ -130,3 +130,5 @@
     (is= [thinned whole]
          [(string/slice ((sent 0) :text) 0 (length thinned))
           (spill/read-handle (string tmp "/spill") (string spill/handle-prefix (spill/id-of whole)))])))
+
+(report)

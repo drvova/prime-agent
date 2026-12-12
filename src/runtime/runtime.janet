@@ -31,6 +31,7 @@
 (import ../ai/live-catalog :as live-catalog)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
+(import ../ai/responses-websocket :as responses-websocket)
 (import ../engine/cache-warming :as cache-warming)
 (import ../engine/wire :as wire)
 (import ../mcp_client :as mcp)
@@ -91,6 +92,8 @@
   (unless (os/stat dir) (os/mkdir dir))
   (def store (log/open (or store-path (string dir "/agent.wal"))))
   (def env (or launch-env {}))
+  # The Responses websocket probes' verdicts outlive the process.
+  (responses-websocket/set-capability-path (string dir "/responses-transport.json"))
   # The live catalog loads and refreshes in the background (`catalogUrl`
   # names another catalog); nothing waits on it.
   (def catalog-stop (ev/chan 1))
@@ -230,6 +233,27 @@
                  :provider_key_cooldown_wait_count (admitted :cooldown-wait-count)
                  :provider_key_rotation_count (admitted :key-rotation-count)
                  :provider_bad_key_count (admitted :bad-key-count)}))
+    # Its requests' Responses transport choices, when any request made one
+    # (counts only; pa-core telemetry `agent responses transport`).
+    (def transport (responses-websocket/take-counts id))
+    (unless (empty? transport)
+      (tm/track (rt :telemetry) "agent responses transport"
+                (table/to-struct
+                  (merge {:session_id sid}
+                       (tabseq [[k name] :in [[:websocket-requests "responses_websocket_request_count"]
+                                              [:delta-requests "responses_delta_request_count"]
+                                              [:full-context-requests "responses_full_context_request_count"]
+                                              [:sse-fallbacks "responses_sse_fallback_count"]
+                                              [:stale-continuation-retries "responses_stale_continuation_retry_count"]
+                                              [:auto-websocket "responses_auto_websocket_count"]
+                                              [:auto-sse-one-shot "responses_auto_sse_one_shot_count"]
+                                              [:auto-sse-no-websocket-wire "responses_auto_sse_no_websocket_wire_count"]
+                                              [:auto-sse-unsupported "responses_auto_sse_unsupported_count"]
+                                              [:auto-sse-demoted "responses_auto_sse_demoted_count"]
+                                              [:probes "responses_probe_count"]
+                                              [:probe-failures "responses_probe_failed_count"]
+                                              [:websocket-without-wire "responses_websocket_without_wire_count"]]]
+                         name (get transport k 0))))))
     # A given-up session was closed when it was given up on.
     (unless (e :failed) (session/close (e :session)))
     # Its fold is kept for the next process (the catalog's info sidecar).

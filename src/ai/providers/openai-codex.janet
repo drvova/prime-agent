@@ -175,59 +175,31 @@
                                           (when (dictionary? (event :error)) (turn/present (get-in event [:error :code])))
                                           ""))))))
 
-(defn- websocket-attempt
-  # One turn over the session's websocket: [result response-tier]. Marks
-  # (attempt :started) once an event the user can see arrived.
-  [target request body attempt on-event]
+(defn- over-websocket
+  # The turn over the websocket mode, or nil when it falls back to SSE;
+  # `on-tier` hears the service tier the response reports.
+  [target request body account on-event on-tier]
   (def model (target :model))
   (def session (request :session-id))
   (def request-id (or session (string "codex_" (math/floor (* 1000 (os/clock :realtime))) "_"
                                       (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))))
-  (def conn (ws/acquire (websocket-url (target :base))
-                        (websocket-headers model request (attempt :account) (target :key) request-id)
-                        session (target :env)))
-  (def cached-context (and (conn :cached) (index-of (or (request :transport) :auto) [:auto :websocket-cached])))
-  (def sent (ws/cached-body (when cached-context (ws/take-continuation session (conn :id))) body (conn :id)))
-  (var response-id nil)
-  (var response-tier nil)
-  (var settled false)
-  (defer (unless settled (ws/release conn false nil))
-    (ws/send-request conn sent session)
-    (def r (turn/screened-parse
-             target request (turn/stall-watch request) (ws/event-reader conn terminal-events) on-event
-             |(responses/parse-stream
-                $0 model $1
-                (fn [event]
-                  (when (and (not (attempt :started)) (stale-continuation? event))
-                    (error :stale-continuation))
-                  (when (ws/visible-event? event) (put attempt :started true))
-                  (when-let [id (turn/present (get-in event [:response :id]))] (set response-id id))
-                  (def mapped (map-event event))
-                  (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
-                    (set response-tier t))
-                  mapped))))
-    (set settled true)
-    # The reply's own items, as the next request's input will hold them.
-    (def items (filter |(not= ($ :type) "function_call_output")
-                       (responses/convert-messages nil [(r :message)] model false)))
-    (ws/release conn true (when (and cached-context response-id)
-                            {:body body :response-id response-id :items items :connection-id (conn :id)}))
-    [r response-tier]))
-
-(defn- over-websocket
-  # The turn over the websocket mode, or nil when it falls back to SSE.
-  [target request body account on-event]
-  (def session (request :session-id))
-  (def attempt @{:account account :started false})
+  (def profile {:url (websocket-url (target :base))
+                :headers (websocket-headers model request account (target :key) request-id)
+                :terminals terminal-events :chain-reset? stale-continuation?
+                :map-event (fn [event]
+                             (def mapped (map-event event))
+                             (when-let [t (turn/present (get-in mapped [:response :service_tier]))] (on-tier t))
+                             mapped)})
+  (def attempt @{:started false :allow-reset true})
   (var outcome nil)
   (var retried false)
   (while (nil? outcome)
-    (def [ok v] (protect (websocket-attempt target request body attempt on-event)))
+    (def [ok v] (protect (responses/websocket-attempt target request body attempt on-event profile)))
     (cond
       ok (set outcome v)
-      (and (= v :stale-continuation) (not retried))
+      (and (= v :chain-reset) (not retried))
       (do (set retried true) (ws/count! session :stale-continuation-retries))
-      (= v :stale-continuation) (error "provider: Codex error: previous_response_not_found")
+      (= v :chain-reset) (error "provider: Codex error: previous_response_not_found")
       # Any transport failure pins the session to SSE (pa-ai record_failure);
       # one after output is still the turn's error.
       (and (dictionary? v) (v :transport))
@@ -251,22 +223,20 @@
   (def session (request :session-id))
   (def websocket (and (not= (request :transport) :sse) (not (ws/demoted? session))))
   (when (and (not= (request :transport) :sse) (not websocket)) (ws/count! session :sse-fallbacks))
-  (def [r response-tier]
+  (var response-tier nil)
+  (def r
     (or (when websocket
           (when-let [hook (request :on-payload)] (hook body))
-          (over-websocket target request body account on-event))
-        (do
-          (var tier nil)
-          [(turn/stream (merge target {:base (resolve-url (target :base))}) ""
-                        (headers model request account token) body request on-event
-                        |(responses/parse-stream $0 model $1
-                                                 (fn [event]
-                                                   (def mapped (map-event event))
-                                                   (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
-                                                     (set tier t))
-                                                   mapped))
-                        :error-text error-text)
-           tier])))
+          (over-websocket target request body account on-event |(set response-tier $)))
+        (turn/stream (merge target {:base (resolve-url (target :base))}) ""
+                     (headers model request account token) body request on-event
+                     |(responses/parse-stream $0 model $1
+                                              (fn [event]
+                                                (def mapped (map-event event))
+                                                (when-let [t (turn/present (get-in mapped [:response :service_tier]))]
+                                                  (set response-tier t))
+                                                mapped))
+                     :error-text error-text)))
   (def m (tier-multiplier (model :id) (resolve-tier response-tier (when-let [t (request :service-tier)] (string t)))))
   (if (= m 1)
     r

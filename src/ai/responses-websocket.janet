@@ -30,13 +30,16 @@
 (def- sessions "session id -> its cached connection" @{})
 (def- demoted "session ids pinned to SSE after a websocket failure" @{})
 (def- counters "session id -> its request counts" @{})
+(def- streaks "session id -> its mid-stream failures in a row" @{})
 (var- next-id 0)
 
 (defn count!
   ```Add one to a session's transport count `what` (:websocket-requests,
   :delta-requests, :full-context-requests, :connections-created,
   :connections-reused, :sse-fallbacks, :websocket-failures,
-  :stale-continuation-retries).```
+  :stale-continuation-retries, :probes, :probe-failures, and the `auto`
+  choices :auto-websocket, :auto-sse-one-shot, :auto-sse-no-websocket-wire,
+  :auto-sse-unsupported, :auto-sse-demoted, :websocket-without-wire).```
   [session what]
   (when session
     (def c (or (counters session) (let [fresh @{}] (put counters session fresh) fresh)))
@@ -46,6 +49,15 @@
   "A session's transport counts (a struct; {} before any request)."
   [session]
   (table/to-struct (get counters session @{})))
+
+(defn take-counts
+  "Take a session's transport counts (its end): a struct, {} without any."
+  [session]
+  (def c (get counters session @{}))
+  (put counters session nil)
+  (put streaks session nil)
+  (put demoted session nil)
+  (table/to-struct c))
 
 (defn demoted?
   "Whether a session rides SSE after a websocket failure."
@@ -58,6 +70,115 @@
   (when session
     (put demoted session why)
     (count! session :websocket-failures)))
+
+(defn note-mid-stream-failure
+  ```Count a transport failure after output; the session is pinned to SSE
+  once `limit` arrive in a row. Returns whether it is now pinned.```
+  [session why limit]
+  (when session
+    (def n (inc (get streaks session 0)))
+    (put streaks session n)
+    (when (>= n limit) (demote session why) true)))
+
+(defn note-success
+  "A request that completed over the websocket ends its session's failure streak."
+  [session]
+  (when session (put streaks session nil)))
+
+# ------------------------------------------------------------------
+# Where the mode is known to answer (pa-ai responses_websocket capability.rs)
+
+(def verified-bases
+  "Base URLs whose websocket mode the provider's own documentation verifies: never probed."
+  ["https://api.openai.com/v1" "https://api.x.ai/v1"])
+
+(def learned-ttl-ms "How long a probe's verdict holds before the endpoint is probed again." (* 7 24 3600 1000))
+
+(def- learned "endpoint key -> {:websocket bool :checked-at ms}" @{})
+(def- learned-file @{:path nil :loaded false})
+
+(defn- now-ms [] (math/floor (* 1000 (os/time))))
+
+(defn set-capability-path
+  ```Keep the probes' verdicts in `path` (the agent dir's
+  responses-transport.json, the Rust release's file): a later process
+  does not probe a host again within the week.```
+  [path]
+  (unless (= path (learned-file :path))
+    (put learned-file :path path)
+    (put learned-file :loaded false)))
+
+(defn endpoint-key
+  "The verdict key of a base URL: its host and port (never a path or a credential)."
+  [base]
+  (def u (try (http/parse-url (string/trimr base "/")) ([_] nil)))
+  (when (and u (u :host)) (string (u :host) ":" (u :port))))
+
+(defn- learned-verdict [key]
+  (unless (learned-file :loaded)
+    (put learned-file :loaded true)
+    (when-let [path (learned-file :path)
+               stored (try (json/decode (slurp path) :string) ([_] nil))]
+      (when (dictionary? stored)
+        (eachp [k v] stored
+          (when (and (dictionary? v) (number? (v "checkedAt")) (nil? (learned k)))
+            (put learned k (table/to-struct (merge {:checked-at (v "checkedAt")}
+                                                   (if (boolean? (v "websocket")) {:websocket (v "websocket")} {})))))))))
+  (def v (learned key))
+  (if (and v (>= (- (now-ms) (v :checked-at)) learned-ttl-ms))
+    (do (put learned key nil) nil)
+    v))
+
+(defn capability
+  ```What is known about a base URL's websocket mode: true for a verified
+  base or a probe that found it, false for one that found it missing, nil
+  when unknown (`auto` probes it).```
+  [base]
+  (def trimmed (string/trimr (or base "") "/"))
+  (if (index-of trimmed verified-bases)
+    true
+    (when-let [key (endpoint-key trimmed)]
+      (get (learned-verdict key) :websocket))))
+
+(defn record-capability
+  ```Record a probe's verdict on a base URL's websocket mode, kept in the
+  capability file off the request's path (losing it costs a re-probe).```
+  [base websocket]
+  (when-let [key (endpoint-key base)]
+    (learned-verdict key)
+    (put learned key {:websocket websocket :checked-at (now-ms)})
+    (when-let [path (learned-file :path)]
+      (def now (now-ms))
+      (def snapshot (tabseq [[k v] :pairs learned :when (< (- now (v :checked-at)) learned-ttl-ms)]
+                      k (table/to-struct (merge {"checkedAt" (v :checked-at)}
+                                                (if (boolean? (v :websocket)) {"websocket" (v :websocket)} {})))))
+      (ev/go (fn [] (protect (spit path (json/encode-string snapshot)))) nil (ev/chan 1)))))
+
+(defn plan
+  ```A request's transport (pa-ai responses_websocket plan.rs): {:websocket
+  true :probe bool} or {:sse reason}. `wire` is whether the provider has
+  the websocket mode; `capability` as `capability`. An explicit `sse` or
+  `websocket` setting decides alone (a demoted session stays on SSE);
+  `auto` rides SSE without a session (nothing can continue the request),
+  else the websocket where the endpoint is known to serve it, probing an
+  unknown one. The choice is counted for `session`.```
+  [session transport &named wire has-session demoted capability]
+  (def chosen
+    (cond
+      (not wire) {:sse :no-websocket-wire}
+      (= transport :sse) {:sse :requested}
+      demoted {:sse :demoted}
+      (index-of transport [:websocket :websocket-cached]) {:websocket true :probe (nil? capability)}
+      (not has-session) {:sse :one-shot}
+      (= capability false) {:sse :unsupported}
+      {:websocket true :probe (nil? capability)}))
+  (when (chosen :probe) (count! session :probes))
+  (def auto (= transport :auto))
+  (cond
+    (and auto (chosen :websocket)) (count! session :auto-websocket)
+    (and auto (not= (chosen :sse) :requested)) (count! session (keyword "auto-sse-" (chosen :sse)))
+    (and (not wire) (index-of transport [:websocket :websocket-cached])) (count! session :websocket-without-wire))
+  chosen)
 
 (defn transport-setting
   ```The transport a `transport` setting names: :sse, :websocket,
@@ -102,9 +223,10 @@
     (table/to-struct (merge body {:previous_response_id (continuation :response-id) :input delta}))
     body))
 
-(defn- open-connection [url headers env]
-  (def ws (try (websocket/connect url :headers headers
-                                  :proxy (http/proxy-for env (http/parse-url (string "http" (string/slice url 2)))))
+(defn- open-connection [url headers env connect-timeout]
+  (def ws (try (ev/with-deadline (or connect-timeout math/inf)
+                 (websocket/connect url :headers headers
+                                    :proxy (http/proxy-for env (http/parse-url (string "http" (string/slice url 2))))))
             ([err] (error {:transport (string err)}))))
   (++ next-id)
   @{:ws ws :id next-id :opened (os/clock :monotonic)})
@@ -121,17 +243,19 @@
   the session's idle cached connection when it has one younger than
   `idle-ttl` since its last use, else a new one (cached for the session).
   Returns @{:ws :id :cached :reused}; raises {:transport text} when the
-  connection cannot open.```
-  [url headers session env]
+  connection cannot open (within `connect-timeout` seconds, when given). A
+  connection older than `max-age` seconds is replaced rather than reused.```
+  [url headers session env &named connect-timeout max-age]
   (if (nil? session)
-    (merge (open-connection url headers env) {:cached false :reused false})
+    (merge (open-connection url headers env connect-timeout) {:cached false :reused false})
     (let [entry (sessions session)]
       (if (and entry (not (entry :busy)) (not (get-in entry [:ws :closed])) (= url (entry :url))
-               (< (- (os/clock :monotonic) (entry :used)) idle-ttl))
+               (< (- (os/clock :monotonic) (entry :used)) idle-ttl)
+               (or (nil? max-age) (< (- (os/clock :monotonic) (entry :opened)) max-age)))
         (do (put entry :busy true) (count! session :connections-reused)
           (merge entry {:reused true}))
         (do (when (and entry (not (entry :busy))) (close-session session))
-          (def fresh (merge (open-connection url headers env) {:url url :busy true :cached true :reused false}))
+          (def fresh (merge (open-connection url headers env connect-timeout) {:url url :busy true :cached true :reused false}))
           # A busy connection (a concurrent request) keeps its place; the new one is not cached.
           (unless (and entry (entry :busy)) (put sessions session fresh))
           (count! session :connections-created)

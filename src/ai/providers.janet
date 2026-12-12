@@ -12,6 +12,7 @@
 (import ./providers/bedrock :as bedrock)
 (import ./providers/faux :as faux)
 (import ./admission :as admission)
+(import ./responses-websocket :as responses-websocket)
 
 (def- by-api
   {"anthropic-messages" anthropic/stream-turn
@@ -31,12 +32,16 @@
   :script for the faux model; :priority, the request's admission class);
   `on-event` receives stream events. Every network provider's request
   waits for its admission permit (ai/admission); the scripted faux model
-  is not paced.```
+  is not paced. A provider without the Responses websocket mode counts
+  its request's transport choice here (the others count their own).```
   [target request &opt on-event]
   (default on-event (fn [_] nil))
   (def api (get-in target [:model :api]))
   (def run (or (by-api api) (errorf "provider: no provider speaks the %v API (model %s)"
                                      api (get-in target [:model :id]))))
+  (unless (index-of api ["openai-responses" "openai-codex-responses"])
+    (responses-websocket/plan (request :session-id) (or (request :transport) :auto)
+                              :has-session (truthy? (request :session-id))))
   (if (= api "faux")
     (run target request on-event)
     (admission/admitted target request on-event run)))
