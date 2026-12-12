@@ -14,6 +14,7 @@
 (import ./log :as log)
 (import ./session :as session)
 (import ./transcript :as transcript)
+(import ./ai/models :as models)
 (import ./agent_db :as agent-db)
 (import ./agent_state :as agent-state)
 
@@ -40,7 +41,8 @@
           rows (transcript/rows lines)
           header (or (transcript/header rows) (errorf "%s does not start with a session header" locator))
           id (header :id)
-          # The transcript's last model, as "<provider>/<id>": one this
+          # The transcript's last model: its id when the catalog's entry of
+          # that id is the provider's, else "<provider>/<id>". One this
           # build's catalog lacks is kept all the same, and the session runs
           # on its provider's template (session/open), as Rust rebuilds an
           # unlisted id.
@@ -50,7 +52,12 @@
                                                                [(get-in $ [:message :provider]) (get-in $ [:message :model])]
                                                                [])
                                                    [])]
-                               (when (string? id) (if (string? provider) (string provider "/" id) id)))
+                               (cond
+                                 (not (string? id)) nil
+                                 (or (not (string? provider))
+                                     (= provider (string (get (try (models/find-model id) ([_] nil)) :provider))))
+                                 id
+                                 (string provider "/" id)))
                             rows))]
       (if (session/record store id)
         :skipped
