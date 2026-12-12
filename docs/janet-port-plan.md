@@ -384,6 +384,10 @@ that closes it. Sizes are the Rust non-test lines it covers.
     sessions that end through `stop-session`) and cleared after.
 - Remains: the OpenCode headers on the Chat Completions, Google and
   Anthropic providers (Rust applies them in each).
+- Review (`port/r11-engine-review`): the daemon's sweep targets are
+  `runtime/discovery-targets`, with pa-core's
+  `discovery_targets_skip_declared_chat_completions_and_loopback_endpoints`
+  ported (`test-endpoint-discovery`).
 - Review (`port/r9-ai-review`): the claimed but untested behaviours got
   tests: a prime-inference sign-in forces the catalog refresh the hour
   would skip (`test-prime-inference`), and Bedrock's credentials come from
@@ -539,6 +543,16 @@ that closes it. Sizes are the Rust non-test lines it covers.
   (`goals/continuation-due?`, `goals/mint`;
   `a-users-prompt-cancels-a-goal-continuations-backoff-window`,
   `continuations-are-counted-as-sent-and-carry-the-gap-once`).
+- Review (`port/r11-engine-review`): a reply's message_update carried the
+  last settled reading unchanged while it streamed; it now carries the
+  live estimate (that reading plus the reply so far by chars/4, counted as
+  each delta arrives, `estimated: true`), and the TUI marks only an
+  estimated reading with `~`, as pa-tui's `ContextUsage::from_wire` does
+  (goldens re-blessed: a run's settled reading shows unmarked). The ACP
+  mode's session/update mapping from the session events is tested
+  (`stdio-rpc-and-acp`). Remains: the settled reading itself is the
+  Janet estimate over the conversation, not anchored on the provider's
+  reported usage as pa-core's `session_context_usage` is.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
