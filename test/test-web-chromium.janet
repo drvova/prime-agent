@@ -17,8 +17,7 @@
 (def chromium "/opt/pw-browsers/chromium")
 (def key "sk-mock-0123456789abcdef")
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-chromium-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "web-chromium"))
 (def journal (string tmp "/orphans.jsonl"))
 
 (def page
