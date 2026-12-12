@@ -84,10 +84,12 @@
   (def a (app/make {:cwd "/x/proj" :model "faux" :env {}}))
   (app/attach a "s1" {:model "faux" :messages []})
   (app/take-effects a)
-  (app/event a {:type "call" :id "c1" :code "(bash \"ls -la\")\n(bash `make\n  test`)\n(+ 1 2)"})
-  (app/event a {:type "result" :id "c1" :status "ok" :value "3"})
-  (app/event a {:type "call" :id "c2" :code "(def x 1)\n(def y 2)\n(def z 3)\n(bash \"ls\")"})
-  (app/event a {:type "result" :id "c2" :status "ok" :value "3"})
+  (app/event a {:type "message_update" :assistantMessageEvent {:type "toolcall_end"}
+                :message {:role "assistant" :content [{:type "toolCall" :id "c1" :name "eval" :arguments {:code "(bash \"ls -la\")\n(bash `make\n  test`)\n(+ 1 2)"}}]}})
+  (app/event a {:type "tool_execution_end" :toolCallId "c1" :result {:details {:status "ok" :result "3"}}})
+  (app/event a {:type "message_update" :assistantMessageEvent {:type "toolcall_end"}
+                :message {:role "assistant" :content [{:type "toolCall" :id "c2" :name "eval" :arguments {:code "(def x 1)\n(def y 2)\n(def z 3)\n(bash \"ls\")"}}]}})
+  (app/event a {:type "tool_execution_end" :toolCallId "c2" :result {:details {:status "ok" :result "3"}}})
   (def titles (filter |(string/has-prefix? "▸" $) (texts ((chat/view (a :chat) 40 30) :lines))))
   (is= @["▸ bash  ls -la  +1 more" "▸ eval"] titles)
   (is= @[[:track "tui ipython bash rendered" {:bash_lines 3 :cell_lines 4 :count 2}]]
