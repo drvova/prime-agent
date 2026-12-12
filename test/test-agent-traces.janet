@@ -95,9 +95,11 @@
   (def release (ev/chan 1))
   (var sent 0)
   (defn put-fn [url headers body timeout]
-    (++ sent)
-    (ev/give requested true)
-    (ev/take release)
+    # Only the first request waits on `release`: without the lease a second
+    # one is sent at once, and the test fails on the count instead of hanging.
+    (when (= 1 (++ sent))
+      (ev/give requested true)
+      (ev/take release))
     {:status 200 :headers {} :body "{}"})
   (defn up [& opts]
     (traces/upload st "s1" :scope (scope-in dir) :auth-path (auth/auth-path dir) :agent-dir dir :http-put put-fn ;opts))
@@ -105,8 +107,7 @@
   (ev/go (fn [] (ev/give results [:first (up)])))
   (ev/take requested)
   (ev/go (fn [] (ev/give results [:waiter (up)])))
-  # Without the lease this upload would send, and wait on `release` itself.
-  (def busy (ev/with-deadline 10 (up :no-wait true)))
+  (def busy (up :no-wait true))
   (ev/give release true)
   (def got (ev/with-deadline 10 (from-pairs [(ev/take results) (ev/take results)])))
   (is= [{:status :busy} :uploaded {:status :unchanged} 1]
