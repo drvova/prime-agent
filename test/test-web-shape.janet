@@ -108,4 +108,10 @@
         [false "the selectors found more than 400000 chars on the page; narrow them (at \"p\")"]]
        [((select/extract long {"p" "p"}) "p") (protect (select/extract many {"p" "p"}))]))
 
+# The cut never splits a character (a regression: a two-byte character
+# across the bound left half of it before the ellipsis).
+(deftest a-cut-value-ends-on-a-whole-character
+  (is= [(string "a" (string/repeat "é" (/ (- select/max-value-chars 2) 2)) "…")]
+       ((select/extract (string "<p>a" (string/repeat "é" select/max-value-chars) "</p>") {"p" "p"}) "p")))
+
 (report)

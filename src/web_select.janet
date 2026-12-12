@@ -175,7 +175,12 @@
                                            ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
                                     :let [t (string/trim v)]
                                     :unless (empty? t)]
-                                (if (> (length t) max-value-chars) (string (string/slice t 0 max-value-chars) "…") t))))]
+                                (if (> (length t) max-value-chars)
+                                  # Cut before a character, never inside one.
+                                  (do (var cut max-value-chars)
+                                    (while (= 0x80 (band (t cut) 0xC0)) (-- cut))
+                                    (string (string/slice t 0 cut) "…"))
+                                  t))))]
              (+= chars (sum (map length kept)))
              (when (> chars total-chars)
                (errorf "the selectors found more than %d chars on the page; narrow them (at %j)" total-chars (string name)))
