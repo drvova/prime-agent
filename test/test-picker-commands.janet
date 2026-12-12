@@ -270,7 +270,10 @@
     (def b ((call "session.create" {:cwd work :model "faux" :script [{:text "done"}]}) :id))
     (prompt call rt b "rename a file")
     (is= {:hits @[{:id a :count 3}]} (call "sessions.search_text" {:text "parser"}))
-    (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
+    (is= {:hits @[]} (call "sessions.search_text" {:text "parser" :ids [b]}))
+    # A running turn's prompt, not saved yet, is searched too.
+    (array/push (get-in rt [:sessions b :session :messages]) {:role :user :text "and the parser"})
+    (is= {:hits @[{:id b :count 1}]} (call "sessions.search_text" {:text "parser" :ids [b]}))))
 
 (deftest a-session-created-under-a-parent-names-its-transcript
   (def dir (fresh-dir "parent"))
