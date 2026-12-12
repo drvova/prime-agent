@@ -574,19 +574,55 @@ Status (branch `port/w4-tools4`):
   user's `respectRobotsTxt`), WARC 1.1 output asked of the call policy, its
   counters, and a stopped cell's cancel ends the crawl instead of being a
   page's error.
-- Remains. `$LINENO` inside a command substitution whose body bash
-  re-prints (a compound command) is counted from the original text. The
-  automation speaks only the OpenAI chat-completions shape (no Anthropic
-  endpoint shape, tool calling, a second text model, memory or skills).
-  `web-crawl` takes no `budget`, include/exclude patterns, sitemap,
-  `actions:` or proxy rotation, its `:format` has markdown, text and html
-  (not commonmark, html2text or xml), `:extract` refuses XPath, smart mode
-  starts one browser per page that needs JavaScript, a rendered page is read
-  at its load event rather than at network idle, and a crawl's output is
-  not spilled to a file past a budget. The rotating user agent picks from a
-  short fixed list; stealth and fingerprint settings are not applied; a
-  plain `web-crawl` does not go through the `web.crawl.proxies` (pa-core
-  takes them in turn). Fixed in review (`port/r9-shell-web-review`): a
+- Done (branch `port/r10-shell-web`). The shell reference checked against
+  the shell: `test/test-shell-reference.janet` runs every utility and
+  feature `api-help "shell"`'s "What `bash` is" names (the utility list
+  must equal the built-in table; each utility with no program; bash's
+  language; an option a utility lacks handed over or refused; programs by
+  name and path; `$$`/`$!` with `wait` and `kill`; the traps; `umask`,
+  `ulimit`, `suspend` refused and `exec`; byte order, `find`'s order,
+  sed's branches, `-z` and `-i`, back-references; the expansion bounds;
+  jq's options and features), whole-output equality with the counts of
+  where each command ran. The Janet copy of the reference was wrong where
+  the shell had moved on and is corrected: `sed -z`, back-references and
+  jq's inline regex flags work, `find` lists in the directory's order,
+  jq's parse depth is 256 (jq 1.7's), and `$PRIME_AGENT_SHELL` is
+  `builtin` (now set, as pa-core's bash_engine does). Each command on the
+  built-in shell reports `shell.fact` (utilities run in process, programs
+  spawned, handed over, unavailable), folded into `agent builtin shell`
+  (pa-core's shell_runs.rs and note_shell_run; `test-commands.janet`).
+  `web-crawl`: `:include`/`:exclude` URL regexes on followed links,
+  `:budget` per path prefix (`"*"` all), `:external-domains`, `:sitemap`
+  (read once the links are done, an index's sitemaps followed), the
+  result's 400,000-char budget past which a page is paged out under an
+  `out:` handle, the user's `web.crawl.proxies` taken in turn for plain
+  requests (HTTP proxies with their credentials, and SOCKS5 in
+  `src/std/http.janet`), smart mode on one browser started by the first
+  page that needs it, `:wait-delay`/`:wait-selector`/`:wait-idle` before a
+  rendered page is read, `:actions` (spider's steps through
+  `web_automate/run-step`), `:format` `commonmark` and `xml`
+  (`web_read/to-xml`, pa-core's `to_xml`), and XPath in `:extract`
+  (`src/web_xpath.janet`, XPath 1.0's paths, axes, predicates, operators
+  and core functions). Tests: `test/test-web-crawl.janet` (loopback site,
+  HTTP proxy and SOCKS5 relay), `test/test-web-capture.janet`.
+- Recorded, Rust behaves the same. `$LINENO` inside a command
+  substitution whose body bash re-prints counts from the original text;
+  pa-shell's brush runs a substitution's text as a source of its own
+  (`run_substitution_command`, source info "main" with no start line), so
+  it reproduces bash's re-printing no better. `web-automate` speaks only
+  the OpenAI chat-completions shape and sets no tool calling, second text
+  model, memory or skills: so does pa-core's (`web_crawl/automate.rs`,
+  "an OpenAI-compatible chat-completions URL").
+- Remains. `web-crawl` takes no `:retry`, `:normalize`,
+  `:full-resources`, `:throttle`, `:viewport`, `:javascript`, `:scripts`,
+  `:block`, `:init-script`, `:locale`, `:timezone`, `:wait-dom` or
+  `:transform`; `:format` has no `html2text`; an `:actions` Screenshot step
+  saves no file; a rendered page is read at its load event unless
+  `:wait-idle` asks for quiet; the rendered browser takes the first proxy
+  only. `web-read` takes no `select:` (CSS or XPath) of its own. The
+  rotating user agent picks from a short fixed list; stealth and
+  fingerprint settings are not applied. `grep -r` walks a directory in
+  name order (GNU grep: the directory's order). Fixed in review (`port/r9-shell-web-review`): a
   plain or smart crawl took a page the site answered with an error, or one
   neither HTML nor text, for an HTML page and ended with an error; they are
   in `:failed` and `:notes` now. The marks overlay (decode, draw, encode:
