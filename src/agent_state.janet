@@ -219,7 +219,8 @@
       (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
     # Their count joins the revived turn's notice (revival/rust-reaped-key).
     (def reaped (length (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))))
-    (when (pos? reaped)
+    # Only a session revival takes up (it has work) keeps one.
+    (when (and (pos? reaped) (not (empty? work)))
       (log/put-key store (revival/rust-reaped-key id) {:count (+ reaped (get (log/get-key store (revival/rust-reaped-key id)) :count 0))}))
     (def fresh (filter |(nil? (log/get-key store (string "task/" ($ :id)))) work))
     (each t fresh

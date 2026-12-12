@@ -726,11 +726,13 @@
     # calls that turn left without a result are answered. Programs a Rust
     # daemon's commands left running in it, stopped by the import, are
     # counted with its own (revival/rust-reaped-key).
+    # The count is taken here whether or not a notice names it, so a later
+    # death's notice never counts it again.
     (def reaped-key (revival/rust-reaped-key id))
     (def reaped-extra (get (log/get-key store reaped-key) :count 0))
+    (when (log/get-key store reaped-key) (log/delete-key store reaped-key))
     (when (or settled (not (empty? work)))
       (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end :reaped-extra reaped-extra} {}))))
-      (when end (log/delete-key store reaped-key))
       (each t work
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)
                       :trust (keyword (get t :trust "owner")) :source (t :source) :continuation (t :continuation)))

@@ -272,5 +272,22 @@
                                 (transcript/content-text (get-in result [:message :content]))))])
     (is= nil (log/get-key st (revival/rust-reaped-key "r1")))))
 
+(deftest a-rust-reaped-count-no-turn-continues-is-not-left-for-a-later-revival
+  # The Rust notice turn's inbox row was not saved: the turn is failed and
+  # no session opens, so the import's count names nothing now and must not
+  # be added to a later death's notice.
+  (def dir (string tmp "/rust-unstarted"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt)
+    (def st (rt :store))
+    (runtime/open-session rt "r2" {:create true :cwd tmp :model "faux" :script @[]})
+    (runtime/stop-session rt "r2")
+    (log/put-key st "task/t-r2" {:id "t-r2" :session "r2" :kind "steer" :text "" :status "running" :attempts 1
+                                 :at (os/time) :pickedUpMs (transcript/now-ms) :source "rust-daemon"})
+    (log/put-key st (revival/rust-reaped-key "r2") {:count 2})
+    (is= @[] (runtime/revive rt {:model "faux" :script @[]} @["r2"]))
+    (is= ["failed" nil] [((runtime/task rt "t-r2") :status) (log/get-key st (revival/rust-reaped-key "r2"))])))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
