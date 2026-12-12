@@ -40,16 +40,6 @@
 (def- required-fields [:connectionId :serviceId :endpoint :label :status :createdAt :updatedAt])
 (def- field-order [;required-fields :verifiedAt :toolCount :lastError :attemptId])
 
-(defn- well-typed?
-  "Whether a decoded record deserializes as the Rust record does (every required field, each of its type)."
-  [r]
-  (and (dictionary? r)
-       (all |(string? (r $)) [:connectionId :serviceId :endpoint :label])
-       (index-of (r :status) ["connected" "pending" "error"])
-       (all |(and (number? (r $)) (>= (r $) 0) (= (r $) (math/floor (r $)))) [:createdAt :updatedAt])
-       (all |(or (index-of (r $) [nil :null]) (and (number? (r $)) (>= (r $) 0))) [:verifiedAt :toolCount])
-       (all |(or (index-of (r $) [nil :null]) (string? (r $))) [:lastError :attemptId])))
-
 (defn read-records
   ```The records at `file`, a table of connectionId to record (a struct with
   the file's camelCase keys). A missing or unparseable file, another
@@ -63,7 +53,15 @@
   (cond
     (not (and (dictionary? document) (= 1 (document :version)) (dictionary? connections)
               (all |(index-of $ [:version :connections]) (keys document))
-              (all well-typed? (values connections))))
+              # Each record deserializes as the Rust record does: every required field, each of its type.
+              (all (fn [r]
+                     (and (dictionary? r)
+                          (all |(string? (r $)) [:connectionId :serviceId :endpoint :label])
+                          (index-of (r :status) ["connected" "pending" "error"])
+                          (all |(and (number? (r $)) (>= (r $) 0) (= (r $) (math/floor (r $)))) [:createdAt :updatedAt])
+                          (all |(or (index-of (r $) [nil :null]) (and (number? (r $)) (>= (r $) 0))) [:verifiedAt :toolCount])
+                          (all |(or (index-of (r $) [nil :null]) (string? (r $))) [:lastError :attemptId])))
+                   (values connections))))
     @{}
     (tabseq [[id r] :pairs connections
              :let [record (table/to-struct (tabseq [k :in field-order :when (not= :null (r k))] k (r k)))]
@@ -295,12 +293,6 @@
         {:status "not_connected"}))
     {:status "not_connected"}))
 
-(defn- repair-endpoint
-  "The endpoint account `id` of service `e` is pinned to, when its record or bound credential proves one."
-  [id e credentials records]
-  (def eligibility (login-eligibility id e (records id) (get credentials (string "mcp:" id))))
-  (when (and (eligibility :repair) (records id)) (eligibility :endpoint)))
-
 (defn accounts
   ```Every account of service `e` (its own id first, then the other accounts
   its records name, sorted), each {:connectionId :endpoint :status :hint
@@ -312,7 +304,9 @@
     (def others (sort (seq [r :in records :when (and (= (r :serviceId) (e :server)) (not= (r :connectionId) (e :server)))]
                         (r :connectionId))))
     (seq [id :in [(e :server) ;others]
-          :let [pinned (or (repair-endpoint id e credentials records) url)
+          # The endpoint its record or bound credential pins, else the catalog's.
+          :let [eligibility (login-eligibility id e (records id) (get credentials (string "mcp:" id)))
+                pinned (or (when (and (eligibility :repair) (records id)) (eligibility :endpoint)) url)
                 state (connection-status id pinned kind credentials records)]
           :when (or (not= "not_connected" (state :status)) (records id))]
       (merge state {:connectionId id :endpoint pinned
