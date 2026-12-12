@@ -254,7 +254,9 @@
   (layout/frame a 40 12)
   (is= "beta\n\ngamma" (mouse/selected-text a))
   (app/key a {:mouse :release :x 4 :y r2 :button 0})
-  (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of (app/take-effects a)))
+  (def effects (app/take-effects a))
+  (is= @[(clipboard/osc52 "beta\n\ngamma")] (osc52-of effects))
+  (is= @[[:track "tui mouse selection" {:kind "drag"}]] (filter |(= :track ($ 0)) effects))
   # The highlight stays until the next press.
   (is= (theme/style :selected) (get-in (layout/frame a 40 12) [:cells r1 6 1]))
   (app/key a {:mouse :press :x 0 :y 0 :button 0})

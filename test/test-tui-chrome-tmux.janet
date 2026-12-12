@@ -137,13 +137,34 @@
       (def png (string base "/red.png"))
       # 128 x 32, opaque red: 16 x 2 cells.
       (spit png (images/base64-decode "iVBORw0KGgoAAAANSUhEUgAAAIAAAAAgCAYAAADaInAlAAAAaUlEQVR4nO3SMQEAIAzAsIF/z0MGRxMFPXp2Zoes+zuAvwwQZ4A4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNAnAHiDBBngDgDxBkgzgBxBogzQJwB4gwQZ4A4A8QZIM4AcQaIewbdAj5QI2v5AAAAAElFTkSuQmCC"))
-      (def t (launch "halfblock" [{:code (string `(attach-image "` png `")`)} {:text "drawn"}]))
+      # Telemetry on (the harness's PI_OFFLINE cleared), its events read from the
+      # local mirror; the live catalog names a port nothing listens on.
+      (spit (string (agent-dir "halfblock") "/settings.json") `{"catalogUrl": "http://127.0.0.1:9/catalog.v1.json"}`)
+      (def t (launch "halfblock" [{:code (string `(attach-image "` png `")`)} {:text "drawn"}] :env ["PI_OFFLINE="]))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "go" "Enter")
         (def s ((t :wait-for) "▀▀▀▀"))
         (is (string/find "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀" s) s)
-        (is (not (string/find "[image image/png" s)) s)))
+        (is (not (string/find "[image image/png" s)) s)
+        # Narrowed, the window decodes it again at its new width.
+        (defn widest [s] (max ;(map |(length (string/find-all "▀" $)) (string/split "\n" s))))
+        ((t :tmux) "resize-window" "-t" "pa" "-x" "12" "-y" "40")
+        (var narrow ((t :screen)))
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (not (< 0 (widest narrow) 16)) (< (os/clock :monotonic) deadline))
+          (ev/sleep 0.05)
+          (set narrow ((t :screen))))
+        (is (< 0 (widest narrow) 16) narrow)
+        (type-in t "/quit" "Enter")
+        (def gone (+ (os/clock :monotonic) 10))
+        (while (and ((t :alive?)) (< (os/clock :monotonic) gone)) (ev/sleep 0.05))
+        # Its exit counts the one image once, and says what it painted before attaching.
+        (def tracked (seq [line :in (string/split "\n" (slurp (string (t :dir) "/telemetry.jsonl")))
+                           :when (not (empty? line)) :let [e (json/decode line)]
+                           :when (index-of (e :name) ["tui inline images rendered" "tui first frames"])]
+                       [(e :name) (get-in e [:properties :half_block_count] (get-in e [:properties :prepainted]))]))
+        (is= @[["tui first frames" false] ["tui inline images rendered" 1]] tracked)))
 
     (deftest a-window-opening-after-a-daemon-death-says-so
       (def dir (agent-dir "death"))

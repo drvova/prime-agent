@@ -110,7 +110,9 @@
         (let [t (selected-text app)]
           (unless (empty? t)
             (clipboard/copy app t)
-            (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))))
+            (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))
+            # The chat's selection is a drag (pa-tui's word and line gestures are not ported).
+            (array/push (app :effects) [:track "tui mouse selection" {:kind "drag"}])))
         (and p (= (p 1) y))
         (do
           (update-in app [:counters :tui_click_count] |(inc (or $ 0)))

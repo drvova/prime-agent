@@ -143,7 +143,10 @@
   (def image-state @{:ids @{} :next-id 0 :drawn @{}})
   (var placed @[])
   (var shown nil)
+  # The frames painted before the first attach (`tui first frames`).
+  (var frames 0)
   (defn paint []
+    (++ frames)
     (def [cols rows] (size))
     # The wall clock a frame shows (a question's countdown).
     (put a :now-ms (math/floor (* 1000 (os/clock :realtime))))
@@ -465,6 +468,8 @@
         (def first-attach (nil? client))
         (set client c)
         (app/attach a sid snap)
+        # This build paints no previous launch's tray before the attach.
+        (when first-attach (track "tui first frames" {:frames frames :prepainted false}))
         (when-let [_ first-attach name (info :open-screen)] (screens/open a name)))
       [:notice row] (show row)
       [:connect-failed err] (do (set failure err) (set quit "daemon_closed"))
@@ -515,8 +520,9 @@
   # The counters of what this run used ride its exit event.
   (track "tui exit" (table/to-struct (merge (a :counters) {:exit_reason quit :turn_active (a :running)})))
   (def proto (a :image-protocol))
+  # A half-block image decoded at several widths (a resize) is one image.
   (def drawn (if (= proto :half-block)
-               (count |(get $ :lines) (values (a :image-renders)))
+               (length (distinct (seq [[[img] r] :pairs (a :image-renders) :when (r :lines)] img)))
                (length (image-state :drawn))))
   (when (pos? drawn)
     (track "tui inline images rendered" {:protocol (if (= proto :half-block) "half_block" (string proto))
