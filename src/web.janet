@@ -367,8 +367,9 @@
   so script-built pages read as a browser shows them; :mode :smart reads
   each page over HTTP and loads in the browser only one whose HTML needs
   JavaScript. :format "text" or "html" shapes each page instead of
-  markdown; :extract {name css-selector-or-list} gives each page :extract,
-  every name's values; :warc path appends every response to a WARC file
+  markdown; :extract {name selector-or-list} gives each page :extract,
+  every name's values (a CSS selector's matches, an XPath expression's
+  string value of what it selects first: `//a/@href`, `count(//li)`); :warc path appends every response to a WARC file
   (relative: under the session's working directory) and :warc in the
   result is {:path :records}. :automate goal (with :render only) hands each
   page to the model the user's `web.crawl.ai` names for up to 3 rounds
@@ -408,7 +409,7 @@
   (when (and format (not (index-of format crawler/formats)))
     (errorf "web-crawl: :format is one of %s" (string/join crawler/formats ", ")))
   (when (and extract (not (dictionary? extract)))
-    (error "web-crawl: :extract is {name css-selector} (or a list of selectors)"))
+    (error "web-crawl: :extract is {name selector} (CSS or XPath, or a list of them)"))
   (when automate
     (when (not= mode :render)
       (error "web-crawl: :automate drives every page in the browser: pass :render true (:mode :render)"))

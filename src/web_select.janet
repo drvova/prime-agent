@@ -6,9 +6,12 @@
 # (`[a]`, `[a=v]`, `[a~=v]`, `[a^=v]`, `[a$=v]`, `[a*=v]`, quoted or not)
 # and `:first-child` / `:last-child`. A match gives the element's text
 # (whitespace collapsed), or a `meta`'s `content`, a `link`'s `href`, a
-# `script`'s or an `img`'s `src`. XPath is not read.
+# `script`'s or an `img`'s `src`. An XPath expression (one that starts
+# with `/`, `(`, `./`, `..`, `@` or a function call) gives the string value
+# of what it selects first (./web_xpath).
 
 (import ./web_read :as wr)
+(import ./web_xpath :as xpath)
 
 (def max-names "The most names one extraction takes." 100)
 (def max-values "The most values kept for one name." 1000)
@@ -109,19 +112,24 @@
 
 (defn extract
   ```The values `spec` ({name selector-or-list-of-them}) finds in `html`:
-  {name [values]}. Raises naming a selector that is not CSS (an XPath one
-  included) and a spec past `max-names`.```
+  {name [values]}, each selector's in turn. Raises naming a selector that
+  is neither CSS nor XPath, and a spec past `max-names`.```
   [html spec]
   (when (> (length spec) max-names) (errorf "extract takes at most %d names" max-names))
   (def parsed
     (tabseq [[name sel] :pairs spec]
       name (seq [s :in (if (indexed? sel) sel [sel])]
              (unless (string? s) (errorf "extract %s: a selector is a string" name))
-             (when (or (string/has-prefix? "/" s) (string/has-prefix? "(" s)
-                       (peg/match '(* (some (range "az")) "(") s))
-               (errorf "extract %s: %j is an XPath expression, which this build does not read; use a CSS selector" name s))
-             (or (parse s) (errorf "extract %s: %j is not a CSS selector" name s)))))
+             (if (peg/match '(+ (set "/(@") "./" ".." (* (some (+ (range "az") "-")) (any " ") "(")) s)
+               (match (protect (xpath/parse s))
+                 [true tree] [:xpath tree]
+                 [false err] (errorf "extract %s: %s" name err))
+               (or (parse s) (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))))))
   (def root (wr/parse-html html))
+  (defn cut [v] (string/slice v 0 (min (length v) max-value-chars)))
   (table/to-struct
     (tabseq [[name sels] :pairs parsed]
-      name (tuple/slice (take max-values (select root (array/concat @[] ;sels)))))))
+      name (tuple/slice (take max-values (mapcat |(if (= :xpath (get $ 0))
+                                                     (if-let [v (xpath/select ($ 1) root)] [(cut v)] [])
+                                                     (select root $))
+                                                  sels))))))

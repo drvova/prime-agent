@@ -286,13 +286,28 @@
   (is (string/find (string "WARC-Target-URI: " base "/a\r\n") warc))
   (array/clear facts))
 
+# pa-core's XPath extraction: an expression gives the string value of what
+# it selects first (an attribute, a text node, a function's value), nothing
+# when it selects nothing; one that does not parse is refused naming it.
+(deftest an-xpath-selector-gives-the-string-of-what-it-selects-first
+  (def html (string "<html><head><title>T</title><meta name=d content=desc></head><body><h1>Head <b>x</b></h1>"
+                    "<ul><li>a</li><li class=k>b</li><li>c</li></ul><a href=\"/one\">1</a><a href=\"/two\">2</a></body></html>"))
+  (is= [{"href" ["/one"] "h1" ["Head x"] "n" ["3"] "second" ["b"] "k" ["b"] "last" ["/two"] "none" []
+         "sum" ["4"] "desc" ["desc"] "par" ["Head "] "both" ["Head x" "T"]}
+        [false "extract bad: \"//a[@\" is not an XPath expression this reads"]]
+       [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
+                              "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
+                              "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
+                              "both" ["h1" "//title"]})
+        (protect (select/extract html {"bad" "//a[@"}))]))
+
 # A space before a comma or at a selector's end is no descendant
 # combinator (a regression: "h1 , p" read as "h1 *, p" and gave h1's
 # children), and a combinator with nothing after it is no selector.
 (deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
   (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
   (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
-        [false "extract k: \"div >\" is not a CSS selector"]]
+        [false "extract k: \"div >\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
         (protect (select/extract html {"k" "div >"}))]))
 
