@@ -11,6 +11,7 @@
 (import ../src/cron/store :as cron-store)
 (import ../src/cron/scheduler :as scheduler)
 (import ../src/kernel/persistent_shells :as persistent-shells)
+(import ../src/session_files :as session-files)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-subagents-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -170,6 +171,25 @@
   (def child (get-in rt [:sessions "p1" :session :family :children cid]))
   (until "the child to settle" |(not= :running (child :status)))
   (is= [:failed "the child's session stopped"] [(child :status) (child :error)])
+  (runtime/shutdown rt))
+
+(deftest a-childs-transcript-is-exported-and-read-by-its-locator
+  # A child's session is left out of the root listing, never out of the
+  # rollback export or a read of its transcript by path (its display file's
+  # sessionFile).
+  (def dir (string tmp "/f")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "done"}])}
+                                 :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
+  (runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10)
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  (def locator ((session/record (rt :store) cid) :locator))
+  (def out (string dir "/export"))
+  (def report (session-files/export-jsonl (rt :store) out :base dir))
+  (is= [true (string/join (session/lines (rt :store) cid))]
+       [(truthy? (index-of (string out "/session-artifacts/p1/" cid "/" cid ".jsonl") (report :written)))
+        (string/join (session-files/stored-lines (rt :store) locator))])
   (runtime/shutdown rt))
 
 (os/execute ["rm" "-rf" tmp] :p)

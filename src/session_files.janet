@@ -104,7 +104,8 @@
   files a Rust build reads (agent_state/exported-files). A file already
   there is never overwritten. Returns {:written [paths] :unchanged [...] :failed [[locator reason] ...]}.```
   [store out &named session base]
-  (def records (session/list-sessions store))
+  # A sub-agent's transcript is exported too: it is a session of its own.
+  (def records (session/list-sessions store :subagents true))
   (def chosen
     (if session
       (let [exact (filter |(= ($ :id) session) records)
@@ -154,5 +155,5 @@
 (defn stored-lines
   "The stored transcript lines of the session whose locator is `locator`, or nil."
   [store locator]
-  (when-let [rec (find |(= ($ :locator) locator) (session/list-sessions store))]
+  (when-let [rec (find |(= ($ :locator) locator) (session/list-sessions store :subagents true))]
     (session/lines store (rec :id))))
