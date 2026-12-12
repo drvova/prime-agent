@@ -14,15 +14,19 @@
 (log {:argv (slice (dyn :args) 1)})
 
 (var loaded "about:blank")
+(var contexts 0)
 
 (defn answer [msg send-event]
   (def p (or (msg :params) {}))
   (case (msg :method)
+    "Target.createBrowserContext" {:browserContextId (string "C" (++ contexts))}
     "Target.createTarget" {:targetId "T1"}
     "Target.attachToTarget" {:sessionId "S1"}
     "Page.navigate" (do (set loaded (p :url))
                       (ev/go (fn [] (send-event {:method "Page.loadEventFired" :sessionId "S1" :params {:timestamp 1}})))
-                      {:frameId "F1"})
+                      # A page whose network never goes idle names its loader, so a
+                      # quiet load has one to wait for.
+                      (if (os/getenv "FAKE_BROWSER_NEVER_IDLE") {:frameId "F1" :loaderId "L1"} {:frameId "F1"}))
     "Page.getLayoutMetrics" {:cssContentSize {:width 800 :height 2400}}
     "Page.captureScreenshot" {:data (http/base64 (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255)))}
     "Page.printToPDF" {:data (http/base64 "%PDF bytes")}
@@ -34,7 +38,10 @@
                 :value (cond
                          (= e "document.title") "Fake page"
                          (= e "location.href") loaded
-                         (= e "document.documentElement.outerHTML") (string "<title>Rendered</title><p>" loaded "</p>")
+                         (= e "document.documentElement.outerHTML")
+                         # A page under /rotate/ links the next one, for a crawl of two.
+                         (string "<title>Rendered</title><p>" loaded "</p>"
+                                 (if (string/find "/rotate/1" loaded) "<a href=\"/rotate/2\">two</a>" ""))
                          (string/has-prefix? "((fullPage, limit)" e)
                          [{:tag "a" :role :null :name "Next" :href "https://example.test/next" :selector "#next"
                            :left 10 :top 20 :width 30 :height 10}

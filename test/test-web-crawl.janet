@@ -177,6 +177,76 @@
           @[[(string base "/robots.txt") "Basic dXNlcjpwdw=="] [(string base "/a") "Basic dXNlcjpwdw=="]]
           @[["su" "spw" "127.0.0.1" site-port] ["su" "spw" "127.0.0.1" site-port]]
           @["/" "/b"]]
-         [(map |($ :title) (result :pages)) via-http via-socks heard])))
+         [(map |($ :title) (result :pages)) via-http via-socks heard]))
+
+  # The user's rotateUserAgent sends each plain request a real browser's
+  # user agent from ua_generator's list, never the honest one.
+  (deftest a-rotating-user-agent-is-a-real-browsers-on-each-request
+    (def agents @[])
+    (def s (http/serve "127.0.0.1" 0
+                       (fn [req]
+                         (array/push agents (get-in req [:headers "user-agent"]))
+                         (case (req :target)
+                           "/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")
+                           {:status 404 :body "no"}))))
+    (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
+    (def result (defer (:close s) ((crawler {:web {:crawl {:rotateUserAgent true}}}) (string base "/"))))
+    (is= [3 true]
+         [(length (result :pages)) (all |(index-of $ web-identity/plain-agents) agents)]))
+
+  # pa-core's full_resources_keep_the_linked_documents: a crawl skips the
+  # links that name a resource by their extension unless :full-resources,
+  # which reads the stylesheet as text.
+  (deftest full-resources-keep-the-linked-documents
+    (def heard @[])
+    (def [s base] (site {"/" (html "Home" "/style.css")
+                         "/style.css" {:status 200 :headers {"Content-Type" "text/css"} :body "main { color: teal; }"}}
+                        heard))
+    (def crawl (crawler {}))
+    (def urls |(map (fn [p] (string/slice (p :url) (length base))) ($ :pages)))
+    (is= [@["/"] @["/" "/style.css"]]
+         (defer (:close s)
+           [(urls (crawl (string base "/"))) (urls (crawl (string base "/") :full-resources true))])))
+
+  # :normalize counts URLs that differ only in a trailing slash or the
+  # order of their query as one page.
+  (deftest normalize-reads-a-page-once-under-its-spellings
+    (def heard @[])
+    (def [s base] (site {"/" (html "Home" "/a" "/a/" "/q?x=1&y=2" "/q?y=2&x=1")
+                         "/a" (html "A") "/a/" (html "A") "/q?x=1&y=2" (html "Q") "/q?y=2&x=1" (html "Q")}
+                        heard))
+    (def crawl (crawler {}))
+    (def titles |(map (fn [p] (p :title)) ($ :pages)))
+    (is= [@["Home" "A" "A" "Q" "Q"] @["Home" "A" "Q"]]
+         (defer (:close s)
+           [(titles (crawl (string base "/"))) (titles (crawl (string base "/") :normalize true))])))
+
+  # pa-core's browser_options_need_render and the block and throttle
+  # parses: each is refused before anything is fetched.
+  (deftest browser-options-need-render-and-are-checked-first
+    (def crawl (crawler {}))
+    (is= [[false "web-crawl: :block works with :render true or :mode :smart"]
+          [false "web-crawl: :locale works with :render true or :mode :smart"]
+          [false "web.crawl block: \"gifs\" is not a kind (images, stylesheets, scripts, analytics, ads) or a URL pattern"]
+          [false "web.crawl throttle must be fixed or auto; got :fast"]
+          [false "web.crawl viewport sides must be 1 to 8192 pixels"]]
+         [(protect (crawl "http://127.0.0.1:1/" :block ["images"]))
+          (protect (crawl "http://127.0.0.1:1/" :locale "de-DE"))
+          (protect (crawl "http://127.0.0.1:1/" :mode :smart :block ["images" "gifs"]))
+          (protect (crawl "http://127.0.0.1:1/" :throttle :fast))
+          (protect (crawl "http://127.0.0.1:1/" :render true :viewport [9000 10]))]))
+
+  # A Screenshot step writes a file, so a gate that admits the crawl but
+  # no write (a read-only web worker's) refuses it before anything is fetched.
+  (deftest a-screenshot-step-asks-the-call-policy-for-its-write
+    (def asked @[])
+    (def crawl (dsl/bind-tool web/web-crawl
+                              {:scope (types/make-scope :cwd tmp :env {}) :kernel @{}
+                               :policy (fn [call] (array/push asked [(call :tool) (call :effect)])
+                                         (if (= (call :effect) :write) (string "refused for a read-only worker: " (call :call)) true))}))
+    (is= [[false "refused for a read-only worker: (web-crawl \"http://127.0.0.1:1/\" :actions {\"/\" [{:Screenshot {:output \"/elsewhere/x.png\"}}]})"]
+          @[["web-crawl" :net] ["web-crawl screenshot" :write]]]
+         [(protect (crawl "http://127.0.0.1:1/" :render true :actions {"/" [{:Screenshot {:output "/elsewhere/x.png"}}]}))
+          asked])))
 
 (report)

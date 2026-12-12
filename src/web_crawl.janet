@@ -8,7 +8,7 @@
 # robots.txt (unless the user's `web.crawl.respectRobotsTxt` is false),
 # stays on the start page's host (`:subdomains` adds those under it),
 # within `:max-pages` and `:max-depth`, and returns what it read by its
-# `:timeout`. Each page can be shaped (`:format`), have values extracted
+# `:timeout`. Each page can be shaped (`:shaping`, ./web_shape), have values extracted
 # (`:extract`, ./web_select), be handed to the user's web.crawl.ai model
 # first (`:automate`, rendered crawls only: ./web_automate's engine, three
 # rounds a page), and every response is appended to a WARC file (`:warc`).
@@ -26,6 +26,8 @@
 (import ./web_automate :as automate)
 (import ./web_read :as wr)
 (import ./web_select :as select)
+(import ./web_shape :as shape)
+(import ./web_identity :as web-identity)
 (import ./std/http :as http)
 (import ./shell/regex :as regex)
 
@@ -37,11 +39,12 @@
 (def default-timeout "The whole crawl's deadline in seconds unless asked otherwise." 60)
 (def max-timeout "The longest deadline a crawl may ask for, in seconds." 600)
 (def automate-rounds "Model rounds `:automate` runs on each page." 3)
-(def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html" "xml"])
 (def- page-timeout "Seconds one page's read may take." 30)
 (def total-chars "Characters of markdown one crawl's result holds; a page past them is paged out." 400000)
 (def max-budget "The most pages one `:budget` entry may allow." 200)
 (def max-wait "The longest any one browser wait may be, in seconds." 60)
+(def delay-ms "The polite pause between a crawl's pages, in milliseconds (pa-core's DELAY_MS)." 250)
+(def max-throttle-ms "The longest pause `:throttle :auto` makes between pages, in milliseconds." 10000)
 (def- max-sitemaps "The most sitemap files one crawl reads (an index and the sitemaps it lists)." 10)
 
 (defn patterns
@@ -57,6 +60,28 @@
       [true re] re
       [false err] (errorf "web.crawl: invalid pattern %j: %s" p err))))
 
+(def max-viewport "The largest viewport side, in CSS pixels (pa-core's MAX_VIEWPORT)." 8192)
+
+(defn blocking
+  ```The `:block` value (a kind, a URL pattern, or a list of them) as
+  {:kinds {kind true} :patterns [...]}, `web_browser/blocked?`'s; kinds are
+  images, stylesheets, scripts, analytics and ads, and a pattern holds a
+  `/`, `.` or `*`. Anything else raises with pa-core's words.```
+  [value]
+  (def entries (cond (or (string? value) (keyword? value)) [value] (indexed? value) value
+                     (error "web.crawl block must be a kind, a URL pattern, or a list of them")))
+  (def kinds @{})
+  (def found @[])
+  (each entry entries
+    (unless (or (string? entry) (keyword? entry))
+      (error "web.crawl block takes kinds and URL patterns as strings"))
+    (def e (string entry))
+    (cond
+      (index-of e ["images" "stylesheets" "scripts" "analytics" "ads"]) (put kinds (keyword e) true)
+      (some |(string/find $ e) ["/" "." "*"]) (array/push found e)
+      (errorf "web.crawl block: %j is not a kind (images, stylesheets, scripts, analytics, ads) or a URL pattern" e)))
+  {:kinds (table/to-struct kinds) :patterns (tuple/slice found)})
+
 (defn budget
   ```The `:budget` ({path-prefix pages}, "*" for every path) as [[prefix pages]
   ...], longest prefix first; an entry out of range raises.```
@@ -70,18 +95,29 @@
 
 (defn settle-script
   ```The JavaScript a rendered page runs before it is read, for `waits`
-  ({:delay secs :selector css :idle secs}; each at most `max-wait`): a
-  promise that resolves once the delay passed, the selector matches (or
-  its wait ran out) and the page's resources stopped growing for half a
-  second (at most :idle seconds); nil when there is nothing to wait for.```
+  ({:delay secs :selector css :dom css :idle secs}; each at most
+  `max-wait`): a promise that resolves once the delay passed, the selector
+  matches (or its wait ran out), the DOM under the :dom selector (the
+  document when nothing matches it) went half a second without a change,
+  and the page's resources stopped growing for half a second (at most
+  :idle seconds); nil when there is nothing to wait for.```
   [waits]
-  (def {:delay delay :selector selector :idle idle} waits)
-  (when (or delay selector idle)
+  (def {:delay delay :selector selector :dom dom :idle idle} waits)
+  (when (or delay selector dom idle)
     (string "(async () => {const sleep = ms => new Promise(r => setTimeout(r, ms));"
             (if delay (string "await sleep(" (math/round (* 1000 delay)) ");") "")
             (if selector
               (string/format "for (const end = Date.now() + %d; !document.querySelector(%j) && Date.now() < end;) await sleep(100);"
                              (* 1000 max-wait) selector)
+              "")
+            (if dom
+              (string/format (string "await new Promise((done) => {const root = document.querySelector(%j) || document.documentElement;"
+                                     " let last = Date.now(); const end = last + %d;"
+                                     " const seen = new MutationObserver(() => { last = Date.now(); });"
+                                     " seen.observe(root, {subtree: true, childList: true, attributes: true, characterData: true});"
+                                     " const check = () => { if (Date.now() - last >= 500 || Date.now() >= end) { seen.disconnect(); done(true); } else setTimeout(check, 100); };"
+                                     " check();});")
+                             dom (* 1000 max-wait))
               "")
             (if idle
               (string "for (let end = Date.now() + " (math/round (* 1000 idle)) ", seen = -1, still = 0; still < 500 && Date.now() < end;)"
@@ -91,17 +127,49 @@
               "")
             "return true;})()")))
 
+(defn- for-page
+  "The values `per-url` ({url-or-path value}) names for page `u`: those keyed by its URL or its path."
+  [per-url u]
+  (def path (or ((http/parse-url u) :target) "/"))
+  (seq [[k v] :pairs (or per-url {}) :when (index-of (string k) [u path])] v))
+
 (defn page-steps
   ```The automation steps `actions` ({url-or-path [step ...]}) names for
   page `u`, as [[action value] ...]: a step is a one-entry dictionary
   ({:Click "css"}) or an action's name alone ("WaitForNavigation").```
   [actions u]
-  (def path (or ((http/parse-url u) :target) "/"))
-  (seq [[k steps] :pairs (or actions {})
-        :when (index-of (string k) [u path])
+  (seq [steps :in (for-page actions u)
         step :in steps
         pair :in (if (dictionary? step) (pairs step) [[step nil]])]
     [(keyword (pair 0)) (pair 1)]))
+
+(def- asset-extensions
+  "What a link's path ends in when it names a resource rather than a page: a crawl follows these with `:full-resources` only."
+  ["css" "js" "mjs" "map" "json" "xml" "txt" "csv" "pdf" "png" "jpg" "jpeg" "gif" "svg" "webp" "avif" "ico" "bmp"
+   "tif" "tiff" "woff" "woff2" "ttf" "otf" "eot" "mp3" "mp4" "m4a" "webm" "ogg" "ogv" "wav" "flac" "avi" "mov" "mkv"
+   "zip" "gz" "tgz" "bz2" "xz" "7z" "rar" "tar" "dmg" "exe" "msi" "deb" "rpm" "apk" "iso" "bin" "wasm"])
+
+(defn resource?
+  "Whether the URL `u` names a resource by its path's extension (`asset-extensions`)."
+  [u]
+  (def path (string/ascii-lower (first (string/split "?" (or ((http/parse-url u) :target) "/")))))
+  (def name (last (string/split "/" path)))
+  (def dot (last (string/find-all "." name)))
+  (truthy? (and dot (index-of (string/slice name (inc dot)) asset-extensions))))
+
+(defn normalized
+  ```The URL `u` as the crawl's `:normalize` counts it: scheme and host
+  lower-cased, the default port and a trailing slash dropped, the query's
+  parameters in order, so URLs that differ only so are one page.```
+  [u]
+  (def p (http/parse-url u))
+  (def [path query] (let [t (or (p :target) "/") i (string/find "?" t)]
+                      (if i [(string/slice t 0 i) (string/slice t (inc i))] [t nil])))
+  (def path (if (and (> (length path) 1) (string/has-suffix? "/" path)) (string/trimr path "/") path))
+  (string (string/ascii-lower (p :scheme)) "://" (string/ascii-lower (p :host))
+          (if (= (p :port) (if (= (p :scheme) "https") 443 80)) "" (string ":" (p :port)))
+          path
+          (if (and query (not (empty? query))) (string "?" (string/join (sort (string/split "&" query)) "&")) "")))
 
 (defn sitemap-locations
   "The <loc> URLs of sitemap XML `text`, in order."
@@ -190,10 +258,14 @@
 
 (defn crawl
   ```Crawl `url` for `scope`. `opts`: :max-pages :max-depth :subdomains
-  :max-chars :timeout :mode (:http :render :smart) :format :extract :warc
+  :max-chars :timeout :mode (:http :render :smart) :shaping (web_shape `parse`'s)
+  :resolve (fn [base ref] -> url) :extract :warc
   (an absolute path) :include and :exclude (`patterns`), :budget
-  (`budget`), :external-domains, :sitemap, :waits (`settle-script`'s),
-  :actions (`page-steps`'), :retry (0 to 3),
+  (`budget`), :external-domains, :sitemap, :normalize (`normalized`),
+  :full-resources (follow `resource?` links), :auto-throttle, :waits
+  (`settle-script`'s), :actions (`page-steps`'), :scripts ({url-or-path
+  js}), :browsing (what ./web_browser `with-page` sets up: :viewport
+  :javascript :block :init-script :locale :timezone), :retry (0 to 3),
   :keep (fn [text] -> a handle
   or nil), :automate (a goal) with :model, :identity, :jar,
   :journal, and the reader's :fetch (fn [url site] -> {:url :status
@@ -241,7 +313,9 @@
   (def rules
     (if (id :robots)
       (match (automate/bounded page-timeout |(fetch (string origin "/robots.txt") nil))
-        [:value r] (if (= 200 (r :status)) (robots-rules (string (r :body)) (id :user-agent)) [])
+        [:value r] (if (= 200 (r :status))
+                     (robots-rules (string (r :body)) ((if (= mode :http) web-identity/plain-agent web-identity/browser-agent) id))
+                     [])
         _ [])
       []))
   (defn permitted? [u] (allowed? rules (or ((http/parse-url u) :target) "/")))
@@ -252,20 +326,29 @@
     (or (zero? depth)
         (and (or (empty? includes) (some |(regex/find $ u) includes))
              (not (some |(regex/find $ u) excludes)))))
+  # A link to a resource (a stylesheet, a script, media) is followed with
+  # :full-resources only; with :normalize, URLs differing only in a
+  # trailing slash and the like are one page.
   (defn enqueue [u depth]
     (def u (first (string/split "#" u)))
-    (when (and (not (seen u)) (on-site? u) (wanted? u depth))
-      (put seen u true)
+    (def key (if (opts :normalize) (normalized u) u))
+    (when (and (not (seen key)) (on-site? u) (wanted? u depth)
+               (or (zero? depth) (opts :full-resources) (not (resource? u))))
+      (put seen key true)
       (array/push queue [u depth])))
   (enqueue url 0)
   # One page read: kept, failed or noted.
   (defn keep-page [u final-url status html depth automation]
     (def p (read-html html final-url))
-    (def shaped (case (opts :format) "text" (p :text) "html" html "xml" (wr/to-xml html)
-                   "commonmark" (wr/commonmark (p :markdown)) (p :markdown)))
+    (def shape-notes @[])
+    (def shaped (if-let [shaping (opts :shaping)]
+                  (match (protect (shape/shape html |((opts :resolve) final-url $) shaping))
+                    [true s] (s :text)
+                    [false err] (do (array/push shape-notes (string "not shaped: " err)) (p :markdown)))
+                  (p :markdown)))
     (def [shown truncated] (wr/truncate shaped max-chars))
     (def entry @{:url u :final-url final-url :status status :title (p :title) :markdown shown
-                 :truncated truncated :total-chars (length shaped) :links (tuple/slice (take 200 (p :links))) :notes @[]})
+                 :truncated truncated :total-chars (length shaped) :links (tuple/slice (take 200 (p :links))) :notes shape-notes})
     (when automation (put entry :automation automation))
     (when-let [spec (opts :extract)]
       (match (protect (select/extract html spec))
@@ -315,7 +398,7 @@
   # A page in the browser: loaded (unless it is the one already there),
   # automated, and read as it is then.
   (defn read-rendered [page u depth first-load]
-    (match (automate/bounded page-timeout |(if first-load [true nil] (browser/try-navigate page u)))
+    (match (automate/bounded page-timeout |(if first-load [true nil] (do (browser/rotate page u) (browser/try-navigate page u))))
       [:timeout] (array/push notes (string u ": timed out after " page-timeout "s"))
       [:error err] (array/push notes (string u ": " err))
       [:value [false why]] (array/push notes (string u ": " why))
@@ -326,7 +409,13 @@
                   [:timeout] (array/push notes (string u ": the wait ran out"))
                   [:error err] (array/push notes (string u ": the wait failed: " err))
                   _ nil))
-            # The automation steps named for the page's URL or path, in order.
+            # The scripts named for the page's URL or path, then its
+            # automation steps, in order.
+            _ (each script (for-page (opts :scripts) u)
+                (match (protect (browser/try-evaluate page script))
+                  [true [false why]] (array/push notes (string u ": the script failed: " why))
+                  [false err] (array/push notes (string u ": the script failed: " err))
+                  _ nil))
             _ (each [action value] (page-steps (opts :actions) u)
                 (when-let [why (automate/run-step page action value)]
                   (array/push notes (string u ": " action " failed: " why))))
@@ -369,6 +458,20 @@
                        (if (string/find "<sitemapindex" text) (array/push files loc) (enqueue loc depth-limit))))
         [:timeout] (array/push notes (string f ": timed out after " page-timeout "s"))
         [:error err] (array/push notes (string f ": " err)))))
+  # What the browser is set up with, for a load of `u` doing `doing`.
+  (defn page-setup [u doing]
+    (merge (or (opts :browsing) {})
+           {:url u :identity id :jar (opts :jar) :timeout (+ timeout 5) :journal (opts :journal)
+            :doing doing :quiet true :emulate true}))
+  # A pause before each page but the first: the fixed polite one, or with
+  # :throttle :auto the last page's response time when that is longer (at
+  # most `max-throttle-ms`).
+  (var last-ms nil)
+  (var read-any false)
+  (defn pause []
+    (when read-any
+      (ev/sleep (/ (if (and (opts :auto-throttle) last-ms) (max delay-ms (min max-throttle-ms last-ms)) delay-ms) 1000)))
+    (set read-any true))
   (var smart-page nil)
   (var bfs nil)
   (set bfs (fn [page]
@@ -380,6 +483,9 @@
       (def entry (when u (budget-of u)))
       (when (and u (permitted? u) (or (nil? entry) (< (get taken (entry 0) 0) (entry 1))))
         (when entry (put taken (entry 0) (inc (get taken (entry 0) 0))))
+        (unless first-load (pause))
+        (def read-from (os/clock :monotonic))
+        (defer (set last-ms (* 1000 (- (os/clock :monotonic) read-from)))
         (cond
           page (do (read-rendered page u depth first-load) (set first-load false))
           (= mode :smart)
@@ -391,8 +497,7 @@
               # needs it: the rest of the crawl goes on inside it.
               smart-page (read-rendered smart-page u depth false)
               (match (automate/bounded (+ timeout 5)
-                                       |(browser/with-page scope {:url u :identity id :jar (opts :jar) :timeout (+ timeout 5)
-                                                                  :journal (opts :journal) :doing "rendering"}
+                                       |(browser/with-page scope (page-setup u "rendering")
                                           (fn [pg]
                                             (set smart-page pg)
                                             (read-rendered pg u depth true)
@@ -402,16 +507,13 @@
                 # the loop, and the next page that needs one starts another.
                 [:timeout] (do (set smart-page nil) (array/push notes (string u ": timed out after " (+ timeout 5) "s")))
                 [:error err] (do (set smart-page nil) (array/push notes (string u ": " err))))))
-          (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil)))))))
+          (when-let [[r body] (read-http u depth)] (keep-page u (r :url) (r :status) body depth nil))))))))
   (match (automate/bounded timeout
                            |(cond
                               # robots.txt keeps the browser off a start page it disallows.
                               (not (permitted? url)) nil
                               (= mode :render)
-                              (let [[_ cookies] (browser/with-page scope {:url url :identity id :jar (opts :jar)
-                                                                          :timeout (+ timeout 5) :journal (opts :journal)
-                                                                          :doing "crawling"}
-                                                  bfs)]
+                              (let [[_ cookies] (browser/with-page scope (page-setup url "crawling") bfs)]
                                 (set session-cookies cookies))
                               (bfs nil)))
     [:timeout] (set timed-out true)
@@ -441,7 +543,7 @@
                :warc (when (opts :warc) {:path (opts :warc) :records records})
                :automation automation :text (string/join lines "\n")})
   [(automate/scrub result (get model :key))
-   {:pages (length pages) :mode mode :warc (truthy? (opts :warc)) :shaped (truthy? (opts :format))
+   {:pages (length pages) :mode mode :warc (truthy? (opts :warc)) :shaped (truthy? (opts :shaping))
     :extracted (truthy? (opts :extract)) :session-cookies session-cookies
     :automate-calls (when goal (usage :llm-calls))
     :ms (math/round (* 1000 (- (os/clock :monotonic) started)))}])

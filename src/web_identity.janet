@@ -23,12 +23,50 @@
   "What the web tools announce themselves as unless the user's settings say otherwise."
   "Mozilla/5.0 (compatible; prime-agent web.crawl; +https://github.com/PrimeIntellect-ai/prime-agent)")
 
-(def- browser-agents
-  "Real browsers' user agents, one taken at random when the user asks for rotation."
-  ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
-   "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
-   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"])
+(def plain-agents
+  "Real browsers' user agents a plain request takes one of at random when the user asks for rotation (ua_generator's list, as spider's get_ua)."
+  ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5.2 Safari/605.1.15"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0"
+   "Mozilla/5.0 (Android 16; Mobile; rv:160.0) Gecko/160.0 Firefox/160.0"])
+
+(def browser-agents
+  "Real Chrome user agents a rendered crawl's browser takes one of at random when the user asks for rotation (ua_generator's Chrome list)."
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"])
+
+(defn- pick [agents] (agents (math/floor (* (math/random) (length agents)))))
+
+(defn plain-agent
+  "The User-Agent of one plain request with identity `id`: its own, or a different real browser's each time when it rotates."
+  [id]
+  (if (id :rotate) (pick plain-agents) (id :user-agent)))
+
+(defn browser-agent
+  "The user agent a browser presents for identity `id` (one rotation's pick for the whole load)."
+  [id]
+  (if (id :rotate) (pick browser-agents) (id :user-agent)))
 
 (def off
   "Why `web-automate` does not run until the user turns it on (pa-core's words)."
@@ -41,7 +79,9 @@
 
 (defn identity
   ```The identity the `web.crawl` settings `crawl` (a dictionary, or nil)
-  give: {:user-agent :headers :cookies :proxies :site-headers :robots :changed},
+  give: {:user-agent :rotate :headers :cookies :proxies :site-headers :robots
+  :stealth :fingerprint :changed} (`plain-agent` and `browser-agent` pick
+  the user agent a request or a browser sends),
   `site-headers` being what a plain request adds (the cookies as Cookie,
   the Basic credentials as Authorization), `robots` whether a crawl obeys
   robots.txt (`respectRobotsTxt`, default true) and `changed` whether any
@@ -64,15 +104,15 @@
       (unless (index-of scheme ["http" "https" "socks5" "socks5h"])
         (errorf "the web.crawl.proxies entry %j must be one of http://, https://, socks5://, socks5h://" p))
       p))
-  (def ua (cond (crawl :userAgent) (header-value "userAgent" (crawl :userAgent))
-                (crawl :rotateUserAgent) (browser-agents (math/floor (* (math/random) (length browser-agents))))
-                user-agent))
+  (def ua (if (crawl :userAgent) (header-value "userAgent" (crawl :userAgent)) user-agent))
+  (def rotate (and (nil? (crawl :userAgent)) (= true (crawl :rotateUserAgent))))
   (def site-headers (merge headers (if cookies {"Cookie" cookies} {})
                            (if-let [a (crawl :auth)]
                              {"Authorization" (string "Basic " (http/base64 (string (a :username) ":" (a :password))))}
                              {})))
-  {:user-agent ua :headers (table/to-struct headers) :cookies cookies :proxies (tuple/slice proxies)
+  {:user-agent ua :rotate rotate :headers (table/to-struct headers) :cookies cookies :proxies (tuple/slice proxies)
    :site-headers site-headers :robots (not= false (crawl :respectRobotsTxt))
+   :stealth (= true (crawl :stealth)) :fingerprint (= true (crawl :fingerprint))
    :changed (truthy? (or (= false (crawl :respectRobotsTxt)) (crawl :userAgent) (crawl :rotateUserAgent)
                          (not (empty? headers)) cookies (not (empty? proxies)) (crawl :stealth)
                          (crawl :fingerprint) (crawl :auth)))})

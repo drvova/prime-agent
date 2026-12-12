@@ -276,8 +276,8 @@
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
   (def result (defer (:close s)
                 (crawl (string base "/") :format "text" :extract {"heads" "h1"} :warc "out/site.warc")))
-  (is= @[[(string base "/") "Home" "Home\na p" {"heads" ["Home"]}]
-         [(string base "/a") "A" "Page A\none" {"heads" ["Page A"]}]]
+  (is= @[[(string base "/") "Home" "Home\nHome a p" {"heads" ["Home"]}]
+         [(string base "/a") "A" "A\nPage A one" {"heads" ["Page A"]}]]
        (map |[($ :url) ($ :title) ($ :markdown) ($ :extract)] (result :pages)))
   (is= [{:path (string work "/out/site.warc") :records 2} @["/" "/a" "/robots.txt"]]
        [(result :warc) (sort heard)])
@@ -303,7 +303,7 @@
          "sum" ["4"] "desc" ["desc"] "par" ["Head"] "both" ["Head x" "T"] "blank" [] "pad" ["pad"]}
         {"inf" ["Infinity"] "mod" ["-1"] "times" ["6"] "sub" ["ell"] "tr" ["ABc"] "bool" ["false"]
          "rounds" ["2" "-3" "-2"] "half" ["1.5"]}
-        [false "extract bad: \"//a[@\" is neither a CSS selector nor an XPath expression"]]
+        [false "web.crawl extract \"bad\": \"//a[@\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
                               "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
                               "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
@@ -319,7 +319,7 @@
 (deftest a-selectors-spaces-around-a-comma-or-at-its-end-select-nothing-more
   (def html "<div><h1>Head <b>bold</b></h1><p class='x'>para</p></div>")
   (is= [{"k" ["Head bold" "para"]} {"k" ["Head bold"]} {"k" ["para"]}
-        [false "extract k: \"div >\" is neither a CSS selector nor an XPath expression"]]
+        [false "web.crawl extract \"k\": \"div >\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"k" "h1 , p"}) (select/extract html {"k" "h1 "}) (select/extract html {"k" " .x "})
         (protect (select/extract html {"k" "div >"}))]))
 
@@ -349,14 +349,14 @@
                      (fn [req]
                        (case (req :target)
                          "/" {:status 200 :headers {"Content-Type" "text/html"}
-                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img.png\">i</a>"}
-                         "/img.png" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
+                              :body "<title>Home</title><a href=\"/missing\">m</a> <a href=\"/img\">i</a>"}
+                         "/img" {:status 200 :headers {"Content-Type" "image/png"} :body "x"}
                          {:status 404 :body "no"}))))
   (def base (string "http://127.0.0.1:" (in (net/localname s) 1)))
   (def crawl (dsl/bind-tool web/web-crawl with-browser))
   (def result (defer (:close s) (crawl (string base "/"))))
   (is= [@[(string base "/")] [{:url (string base "/missing") :status 404}]
-        [(string base "/img.png: not HTML or text (image/png)")]]
+        [(string base "/img: not HTML or text (image/png)")]]
        [(map |($ :url) (result :pages)) (result :failed) (result :notes)])
   (array/clear facts))
 
@@ -415,6 +415,40 @@
         [false "web-crawl: :actions works with :render true or :mode :smart"]]
        [asked (result :notes) (protect (crawl (string base "/") :actions {"/" ["WaitForNavigation"]}))])
   (array/clear facts))
+
+# A rendered crawl takes the user's proxies in turn, page by page: each in a
+# browser context of its own (socks5h is socks5 to Chrome), a proxy's
+# credentials answered when it asks for them and never put in its URL.
+(deftest a-rendered-crawl-takes-the-users-proxies-in-turn
+  (def dir (string tmp "/agent-proxies"))
+  (os/mkdir dir)
+  (spit (string dir "/settings.json")
+        (json/encode {:web {:crawl {:respectRobotsTxt false
+                                    :proxies ["http://u:p@127.0.0.1:1" "socks5h://127.0.0.1:2"]}}}))
+  (def scope (types/make-scope :cwd work :env {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file}))
+  (def crawl (dsl/bind-tool web/web-crawl {:scope scope :kernel @{} :orphan-journal journal
+                                           :host-call (fn [_ payload] (web-identity/serve dir scope payload))}))
+  (def result (crawl "https://example.test/rotate/1" :render true :max-pages 2))
+  (def log (browser-log))
+  (defn of [method] (seq [e :in log :when (= (e :method) method)] (e :params)))
+  (is= [@["https://example.test/rotate/1" "https://example.test/rotate/2"]
+        @[{:proxyServer "http://127.0.0.1:1" :disposeOnDetach false} {:proxyServer "socks5://127.0.0.1:2" :disposeOnDetach false}]
+        @["C1" "C2"]
+        @[{:patterns [{:urlPattern "*" :requestStage "Request"}] :handleAuthRequests true}]]
+       [(map |($ :url) (result :pages)) (of "Target.createBrowserContext")
+        (map |($ :browserContextId) (of "Target.createTarget")) (of "Fetch.enable")])
+  (array/clear facts))
+
+# A quiet load waits at most 15 s for the network to go idle, but the
+# page's own deadline still ends it (a regression: the quiet wait took the
+# caller's deadline for its own and the work went on past it).
+(deftest a-quiet-load-keeps-the-callers-deadline
+  (def scope (types/make-scope :cwd work :env {"CHROME_PATH" program "FAKE_BROWSER_LOG" log-file
+                                                "FAKE_BROWSER_NEVER_IDLE" "1"}))
+  (is= [false "loading https://example.test/q timed out after 1s"]
+       (protect (browser/with-page scope {:url "https://example.test/q" :timeout 1 :quiet true :doing "loading"}
+                  (fn [_] :read))))
+  (browser-log))
 
 # A stopped cell's cancel ends the crawl: it is the crawl's error, never a
 # page's note in a result the crawl goes on to return.

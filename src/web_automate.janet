@@ -559,7 +559,27 @@ Rules:
     :Evaluate (if-let [code (text value)]
                 (when-let [why (js page code)] (string "JS error: " (tail why 150)))
                 "missing JS code")
-    :Screenshot nil
+    # A step with an output (a crawl's, made absolute under the session's
+    # directory) saves the png there; the model's own steps name none.
+    :Screenshot (when-let [out (text (field :output))]
+                  (def transparent (= true (field :omit_background)))
+                  (when transparent
+                    (browser/call page "Emulation.setDefaultBackgroundColorOverride" {:color {:r 0 :g 0 :b 0 :a 0}}))
+                  (def size (when (= true (field :full_page)) (get (browser/call page "Page.getLayoutMetrics") :cssContentSize)))
+                  (def data ((browser/call page "Page.captureScreenshot"
+                                           (if size
+                                             {:format "png" :captureBeyondViewport true
+                                              :clip {:x 0 :y 0 :width (size :width) :height (size :height) :scale 1}}
+                                             {:format "png"}))
+                              :data))
+                  (when transparent (browser/call page "Emulation.setDefaultBackgroundColorOverride" {}))
+                  (var at "")
+                  (each part (slice (string/split "/" out) 1 -2)
+                    (set at (string at "/" part))
+                    (unless (os/stat at) (os/mkdir at)))
+                  (match (protect (spit out (http/base64-decode data)))
+                    [true _] nil
+                    [false err] (string "screenshot not saved: " err)))
     :SetViewport (if (dictionary? value)
                    (do (browser/call page "Emulation.setDeviceMetricsOverride"
                                      {:width (max 1 (min 16384 (math/trunc (num :width 1280))))

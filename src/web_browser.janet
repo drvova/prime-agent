@@ -26,6 +26,8 @@
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
 (import ./kernel/processes :as processes)
+(import ./web_identity :as web-identity)
+(import ./web_stealth :as stealth)
 
 (def no-browser
   "What the error for a missing browser says to do (pa-core's NO_BROWSER)."
@@ -76,10 +78,18 @@
           (when-let [ch (get (b :pending) id)]
             (put (b :pending) id nil)
             (ev/give ch msg))
-          (let [hit (filter |(and (= ($ :method) (msg :method)) (= ($ :session) (msg :sessionId))) (b :waiters))]
+          (let [params (msg :params)
+                hit (filter |(and (= ($ :method) (msg :method)) (= ($ :session) (msg :sessionId))
+                                  (or (nil? ($ :when)) (($ :when) params)))
+                            (b :waiters))]
             (each w hit
-              (ev/give (w :ch) {:params (msg :params)})
-              (array/remove (b :waiters) (index-of w (b :waiters))))))))
+              (ev/give (w :ch) {:params params})
+              (array/remove (b :waiters) (index-of w (b :waiters))))
+            # A listener's work that asks the browser runs on a fiber of
+            # its own, so this reader is never the one waiting.
+            (each l (b :listeners)
+              (when (and (= (l :method) (msg :method)) (= (l :session) (msg :sessionId)))
+                (if (l :inline) ((l :fn) params) (ev/go (fn [] ((l :fn) params)) nil (ev/chan 1)))))))))
     ([err] (set lost err)))
   # Every command still waiting, and every event waiter, gets why.
   (def why (string "the browser closed before " (or (b :doing) "the work") " was done"
@@ -119,6 +129,8 @@
              "--no-first-run" "--no-default-browser-check" "--disable-background-networking"
              "--disable-component-update" "--disable-default-apps" "--disable-extensions" "--disable-sync"
              "--disable-gpu" "--mute-audio" "--password-store=basic" "--use-mock-keychain"
+             # As chromey launches it for spider: navigator.webdriver reads false.
+             "--disable-blink-features=AutomationControlled"
              (string "--user-data-dir=" profile) ;extra-args
              # Chrome refuses to start its sandbox as root.
              ;(if (= 0 (os/stat "/proc/self" :uid)) ["--no-sandbox"] [])
@@ -129,7 +141,7 @@
   (def log |(types/scope-log scope :warn $0 $1))
   (when journal (orphans/record journal (proc :pid) true log))
   (def b @{:proc proc :pid (proc :pid) :profile profile :journal journal :log log
-           :next-id 0 :pending @{} :waiters @[]})
+           :next-id 0 :pending @{} :waiters @[] :listeners @[] :contexts @{}})
   (try
     (do
       (ev/close (proc :in))
@@ -215,20 +227,43 @@
   "A promise that settles once the document has loaded: evaluated after a step that may have navigated the page."
   "new Promise((done) => document.readyState === 'complete' ? done(true) : addEventListener('load', () => done(true), { once: true }))")
 
+(def quiet-wait "The longest a crawl waits after a load for the page's network to go idle, in seconds." 15)
+
 (defn try-navigate
-  "Load `url` in `page` and wait for its load event: [true nil], or [false why] when the load failed."
+  ```Load `url` in `page` and wait for its load event, and on a page whose
+  setup asks for :quiet for its network to go idle (no request for half a
+  second, Chrome's networkIdle; at most `quiet-wait` seconds), as spider
+  reads a rendered page: [true nil], or [false why] when the load failed.```
   [page url]
   (def b (page :browser))
+  (def quiet (get-in page [:setup :quiet]))
   # Waiting for the event is asked before the load that fires it.
   (def waiter {:method "Page.loadEventFired" :session (page :session) :ch (ev/chan 1)})
+  (defn unwait [] (when-let [i (index-of waiter (b :waiters))] (array/remove (b :waiters) i)))
   (array/push (b :waiters) waiter)
   (def r (try (call page "Page.navigate" {:url url})
-           ([err f] (when-let [i (index-of waiter (b :waiters))] (array/remove (b :waiters) i)) (propagate err f))))
+           ([err f] (unwait) (propagate err f))))
   (if-let [why (r :errorText)]
-    (do (when-let [i (index-of waiter (b :waiters))] (array/remove (b :waiters) i))
-      [false (string "loading " url ": " why)])
+    (do (unwait) [false (string "loading " url ": " why)])
     (let [got (ev/take (waiter :ch))]
       (when (got :error) (error (got :error)))
+      (when quiet
+        (def idle (page :idle))
+        # The wait runs in a fiber of its own, so only its own deadline
+        # ends it quietly: the caller's deadline or cancel goes on up.
+        (def done (ev/chan 1))
+        (def waiting
+          (ev/go (fn []
+                   (try
+                     (ev/with-deadline quiet-wait
+                       (while (not= (get idle :loader) (r :loaderId))
+                         (def seen (ev/take (idle :ch)))
+                         (when (seen :error) (error (seen :error)))))
+                     ([err f] (unless (= err "deadline expired") (propagate err f)))))
+                 nil done))
+        (defer (unless (= :dead (fiber/status waiting)) (ev/cancel waiting "stopped"))
+          (ev/take done))
+        (unless (= :dead (fiber/status waiting)) (error (fiber/last-value waiting))))
       [true nil])))
 
 # ------------------------------------------------------------------
@@ -266,56 +301,204 @@
     (array/push jar kept))
   (when (> (length jar) max-jar) (array/remove jar 0 (- (length jar) max-jar))))
 
+# ------------------------------------------------------------------
+# What the browser refuses to load, and proxies' credentials
+
+(def- analytics-hosts
+  "Hosts of analytics and tracking requests (`:block [\"analytics\"]`)."
+  ["google-analytics.com" "googletagmanager.com" "analytics.google.com" "stats.g.doubleclick.net" "segment.io"
+   "segment.com" "cdn.segment.com" "api.segment.io" "mixpanel.com" "hotjar.com" "static.hotjar.com" "fullstory.com"
+   "amplitude.com" "heap.io" "heapanalytics.com" "clarity.ms" "plausible.io" "matomo.cloud" "newrelic.com"
+   "nr-data.net" "quantserve.com" "scorecardresearch.com" "chartbeat.com" "mc.yandex.ru" "bat.bing.com"
+   "connect.facebook.net" "snap.licdn.com" "px.ads.linkedin.com" "t.co" "static.ads-twitter.com"])
+
+(def- ad-hosts
+  "Hosts of ad requests (`:block [\"ads\"]`), a short built-in filter list."
+  ["doubleclick.net" "googlesyndication.com" "googleadservices.com" "adservice.google.com" "adnxs.com"
+   "adsrvr.org" "amazon-adsystem.com" "criteo.com" "criteo.net" "taboola.com" "outbrain.com" "pubmatic.com"
+   "rubiconproject.com" "openx.net" "casalemedia.com" "moatads.com" "adform.net" "smartadserver.com"
+   "yieldmo.com" "media.net" "33across.com" "sharethrough.com" "advertising.com" "zedo.com"])
+
+(defn- host-in? [url hosts]
+  (def host (string/ascii-lower (or (get (peg/match '(* (some (range "az" "AZ")) "://" (? (* (to "@") "@")) (<- (some (if-not (set "/:?#") 1)))) url) 0) "")))
+  (some |(or (= host $) (string/has-suffix? (string "." $) host)) hosts))
+
+(defn- pattern-hit?
+  "Whether `url` matches a block `pattern`: a substring, or a glob where `*` is any run."
+  [pattern url]
+  (if (string/find "*" pattern)
+    (let [parts (string/split "*" pattern)]
+      (var at 0)
+      (var ok (string/has-prefix? (first parts) url))
+      (when ok (set at (length (first parts))))
+      (each part (slice parts 1)
+        (when ok (if-let [i (string/find part url at)] (set at (+ i (length part))) (set ok false))))
+      (and ok (or (= "" (last parts)) (string/has-suffix? (last parts) url))))
+    (truthy? (string/find pattern url))))
+
+(defn blocked?
+  ```Whether a request for `url` of DevTools resource type `kind` is one
+  `block` ({:kinds {kind true} :patterns [...]}) refuses: images (and
+  media and fonts), stylesheets, scripts, analytics, ads, or a URL
+  pattern; first-party or not. The page's document itself never is.```
+  [block url kind]
+  (def kinds (or (block :kinds) {}))
+  (and (not= kind "Document")
+       (truthy? (or (and (kinds :images) (index-of kind ["Image" "Media" "Font"]))
+                    (and (kinds :stylesheets) (= kind "Stylesheet"))
+                    (and (kinds :scripts) (= kind "Script"))
+                    (and (kinds :analytics) (host-in? url analytics-hosts))
+                    (and (kinds :ads) (host-in? url ad-hosts))
+                    (some |(pattern-hit? $ url) (or (block :patterns) []))))))
+
+(defn- proxy-parts
+  "A proxy URL as [server user password]: the server without its credentials, as Chrome takes one (socks5h is socks5 there)."
+  [proxy]
+  (def [scheme rest] (let [i (string/find "://" proxy)] [(string/slice proxy 0 i) (string/slice proxy (+ i 3))]))
+  (def at (last (string/find-all "@" rest)))
+  (def creds (when at (string/slice rest 0 at)))
+  (def server (string (if (= scheme "socks5h") "socks5" scheme) "://" (if at (string/slice rest (inc at)) rest)))
+  (def [user password] (if creds (let [i (string/find ":" creds)] (if i [(string/slice creds 0 i) (string/slice creds (inc i))] [creds ""])) [nil nil]))
+  [(string/trimr server "/") user password])
+
+# ------------------------------------------------------------------
+# A page
+
+(defn- open-target
+  ```Open a page on `b` for `setup` (`with-page`'s), in proxy turn `turn`'s
+  browser context when the identity names proxies, and set it up before
+  any load: the user agent with stealth and fingerprint, the locale, time
+  zone, viewport, JavaScript, the init script, the blocking and the
+  proxy's credentials, the session's and the user's cookies for `url`,
+  the user's headers. Returns [page started-with-session-cookies].```
+  [b setup url turn]
+  (def identity (or (setup :identity) {}))
+  (def proxies (or (identity :proxies) []))
+  (def proxy (unless (empty? proxies) (proxy-parts (proxies (% turn (length proxies))))))
+  (def context
+    (when proxy
+      (def k (% turn (length proxies)))
+      (or (get-in b [:contexts k])
+          (let [id ((command b "Target.createBrowserContext" {:proxyServer (proxy 0) :disposeOnDetach false}) :browserContextId)]
+            (put (b :contexts) k id)
+            id))))
+  (def target ((command b "Target.createTarget" (if context {:url "about:blank" :browserContextId context} {:url "about:blank"})) :targetId))
+  (def session ((command b "Target.attachToTarget" {:targetId target :flatten true}) :sessionId))
+  (def page @{:browser b :session session :target target :setup setup :turn turn})
+  (call page "Page.enable")
+  (call page "Network.enable")
+  (when (setup :quiet)
+    # The page's networkIdle loaders, for `try-navigate` to wait on.
+    (def idle @{:ch (ev/chan 64)})
+    (put page :idle idle)
+    (array/push (b :listeners)
+                {:method "Page.lifecycleEvent" :session session :inline true
+                 :fn (fn [p] (when (= (p :name) "networkIdle")
+                               (put idle :loader (p :loaderId))
+                               (when (< (ev/count (idle :ch)) 60) (ev/give (idle :ch) {:loader (p :loaderId)}))))})
+    (call page "Page.setLifecycleEventsEnabled" {:enabled true}))
+  (def ua (web-identity/browser-agent identity))
+  (when ua (call page "Network.setUserAgentOverride" {:userAgent ua}))
+  # A crawl renders as spider does: the stealth and fingerprint scripts
+  # with the init script wrapped after them; a capture adds its init
+  # script as it is.
+  (def emulated (if (setup :emulate)
+                  (stealth/emulation ua {:stealth (identity :stealth) :fingerprint (identity :fingerprint)
+                                         :init-script (setup :init-script)})
+                  {:script (setup :init-script)}))
+  (when-let [n (emulated :concurrency)] (call page "Emulation.setHardwareConcurrencyOverride" {:hardwareConcurrency n}))
+  (when-let [locale (setup :locale)] (call page "Emulation.setLocaleOverride" {:locale locale}))
+  (when-let [zone (setup :timezone)] (call page "Emulation.setTimezoneOverride" {:timezoneId zone}))
+  (when (= false (setup :javascript)) (call page "Emulation.setScriptExecutionDisabled" {:value true}))
+  # Requests are held for a verdict only when something is refused or a
+  # proxy asks for credentials.
+  (def block (setup :block))
+  (def credentials (when (and proxy (proxy 1)) proxy))
+  (when (or block credentials)
+    (def continue |(command b "Fetch.continueRequest" {:requestId $} session))
+    (array/push (b :listeners)
+                {:method "Fetch.requestPaused" :session session
+                 :fn (fn [p] (try (if (and block (blocked? block (get-in p [:request :url]) (p :resourceType)))
+                                    (command b "Fetch.failRequest" {:requestId (p :requestId) :errorReason "BlockedByClient"} session)
+                                    (continue (p :requestId)))
+                               ([err] ((b :log) "web: a held request was not let go" {:error (string err)}))))})
+    (array/push (b :listeners)
+                {:method "Fetch.authRequired" :session session
+                 :fn (fn [p] (try (command b "Fetch.continueWithAuth"
+                                           {:requestId (p :requestId)
+                                            :authChallengeResponse
+                                            (if (and credentials (= "Proxy" (get-in p [:authChallenge :source])))
+                                              {:response "ProvideCredentials" :username (credentials 1) :password (credentials 2)}
+                                              {:response "Default"})}
+                                           session)
+                               ([err] ((b :log) "web: a proxy's challenge was not answered" {:error (string err)}))))})
+    (call page "Fetch.enable" {:patterns [{:urlPattern "*" :requestStage "Request"}] :handleAuthRequests (truthy? credentials)}))
+  # The session's cookies for the URL first, so the user's own settings
+  # win, each set for the page's URL.
+  (def jar (setup :jar))
+  (def from-jar (if jar (jar-cookies jar url) @[]))
+  (def cookies (array/concat @[] from-jar
+                             (seq [pair :in (string/split ";" (or (identity :cookies) ""))
+                                   :let [i (string/find "=" pair)] :when i]
+                               {:name (string/trim (string/slice pair 0 i))
+                                :value (string/trim (string/slice pair (inc i))) :url url :path "/"})))
+  (unless (empty? cookies) (call page "Network.setCookies" {:cookies cookies}))
+  # The browser sends the headers on the page's own requests, to
+  # whichever host each goes; the cookies are the page's URL's.
+  (unless (empty? (or (identity :headers) {}))
+    (call page "Network.setExtraHTTPHeaders" {:headers (identity :headers)}))
+  (when-let [[w h] (setup :viewport)]
+    (call page "Emulation.setDeviceMetricsOverride" {:width w :height h :deviceScaleFactor 1 :mobile false}))
+  (when-let [script (emulated :script)] (call page "Page.addScriptToEvaluateOnNewDocument" {:source script}))
+  [page (not (empty? from-jar))])
+
+(defn- close-target
+  "Keep the cookies `page` holds in its setup's jar, and close its target and its listeners."
+  [page]
+  (def b (page :browser))
+  (when-let [jar (get-in page [:setup :jar])] (keep-cookies jar ((call page "Network.getCookies") :cookies)))
+  (def mine (filter |(= ($ :session) (page :session)) (b :listeners)))
+  (each l mine (array/remove (b :listeners) (index-of l (b :listeners))))
+  (command b "Target.closeTarget" {:targetId (page :target)}))
+
+(defn rotate
+  ```Before `page` loads `url`: with more than one proxy in its identity, move
+  it to a fresh page in the next proxy's browser context (its cookies kept
+  in the jar, the new one set up as the first was), so every proxy is
+  taken in turn, page by page; with one proxy or none, nothing changes.```
+  [page url]
+  (def proxies (or (get-in page [:setup :identity :proxies]) []))
+  (when (> (length proxies) 1)
+    (close-target page)
+    (def [fresh _] (open-target (page :browser) (page :setup) url (inc (page :turn))))
+    (merge-into page fresh)))
+
 (defn with-page
   ```Open `setup` :url in a fresh headless browser and run (work page) on it
   once loaded, all within `setup` :timeout seconds; the browser is killed
   when this returns, raises or its fiber is cancelled. `setup` also has
   :identity (web_identity), :jar (the session's cookies, an array, or nil
-  for none kept), :viewport [w h], :init-script, :journal and :doing (what
-  the deadline's error says was being done: "capturing"). Returns
+  for none kept), :viewport [w h], :init-script, :locale, :timezone,
+  :javascript (false: the pages' scripts do not run), :block (`blocked?`'s),
+  :emulate (the identity's stealth and fingerprint scripts, as a crawl's),
+  :quiet (a load waits for the network to go idle), :journal and :doing
+  (what the deadline's error says was being done: "capturing"). Returns
   [result started-with-session-cookies].```
   [scope setup work]
   (def url (setup :url))
-  (def identity (or (setup :identity) {}))
   (def program (or (find-browser scope) (error no-browser)))
   (def doing (string (setup :doing) " " url))
   (def timeout (setup :timeout))
-  (def jar (setup :jar))
-  (var session-cookies false)
-  (def b (start scope program (if-let [p (get-in identity [:proxies 0])] [(string "--proxy-server=" p)] [])
-                (setup :journal)))
+  (def b (start scope program [] (setup :journal)))
   (put b :doing doing)
   (defer (stop b)
     (try
       (ev/with-deadline timeout
-        (def target ((command b "Target.createTarget" {:url "about:blank"}) :targetId))
-        (def session ((command b "Target.attachToTarget" {:targetId target :flatten true}) :sessionId))
-        (def page {:browser b :session session})
-        (call page "Page.enable")
-        (call page "Network.enable")
-        (when-let [ua (identity :user-agent)] (call page "Network.setUserAgentOverride" {:userAgent ua}))
-        # The session's cookies for the URL first, so the user's own
-        # settings win, each set for the page's URL.
-        (def from-jar (if jar (jar-cookies jar url) @[]))
-        (set session-cookies (not (empty? from-jar)))
-        (def cookies (array/concat from-jar
-                                   (seq [pair :in (string/split ";" (or (identity :cookies) ""))
-                                         :let [i (string/find "=" pair)] :when i]
-                                     {:name (string/trim (string/slice pair 0 i))
-                                      :value (string/trim (string/slice pair (inc i))) :url url :path "/"})))
-        (unless (empty? cookies) (call page "Network.setCookies" {:cookies cookies}))
-        # The browser sends the headers on the page's own requests, to
-        # whichever host each goes; the cookies are the page's URL's.
-        (unless (empty? (or (identity :headers) {}))
-          (call page "Network.setExtraHTTPHeaders" {:headers (identity :headers)}))
-        (when-let [[w h] (setup :viewport)]
-          (call page "Emulation.setDeviceMetricsOverride" {:width w :height h :deviceScaleFactor 1 :mobile false}))
-        (when-let [script (setup :init-script)]
-          (call page "Page.addScriptToEvaluateOnNewDocument" {:source script}))
+        (def [page session-cookies] (open-target b setup url 0))
         (let [[ok why] (try-navigate page url)] (unless ok (error why)))
         (def done (work page))
         # What the page holds now, for the next load.
-        (when jar (keep-cookies jar ((call page "Network.getCookies") :cookies)))
+        (when-let [jar (setup :jar)] (keep-cookies jar ((call page "Network.getCookies") :cookies)))
         [done session-cookies])
       ([err f]
         (if (= err "deadline expired")
