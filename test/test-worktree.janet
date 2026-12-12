@@ -5,6 +5,7 @@
 (import ../src/shell :as shell)
 (import ../src/types :as types)
 (import ../src/checkpoints :as checkpoints)
+(import ../src/agent_state :as agent-state)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-wt-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -74,5 +75,46 @@
     (is= ["new.txt"] (tuple/slice (r :removed)))
     (is= "v1" (string (slurp (string cwd "/keep.txt"))))
     (is (not (os/stat (string cwd "/new.txt"))))))
+
+(deftest a-rust-builds-checkpoints-carry-over-and-rewind-its-turns
+  (def dir (string tmp "/rust-checkpoints"))
+  (def work (string tmp "/rust-checkpoints-work"))
+  (each d [dir work] (os/mkdir d))
+  (defer (os/execute ["rm" "-rf" dir work] :p)
+    (spit (string work "/a.txt") "before the turn\n")
+    # The workspace's Rust shadow store as checkpoints.rs makes it: its own
+    # git dir and session index, the trees unreferenced, and the session's
+    # record log of `before:`/`at:` keys.
+    (def rust (checkpoints/rust-store-dir dir work))
+    (os/execute ["mkdir" "-p" (string rust "/sessions")] :px)
+    (defn rust-git [& args]
+      (def p (os/spawn ["git" ;args] :pe
+                       (merge env {"GIT_DIR" (string rust "/git") "GIT_WORK_TREE" work
+                                   "GIT_INDEX_FILE" (string rust "/sessions/s1.index") "GIT_CONFIG_NOSYSTEM" "1"
+                                   "GIT_CONFIG_GLOBAL" "/dev/null" :out :pipe})))
+      (def out (string/trim (string (ev/read (p :out) :all))))
+      (assert (zero? (os/proc-wait p)) (string "git " (first args)))
+      out)
+    (rust-git "init" "--quiet")
+    (rust-git "add" "--all" "--" ".")
+    (def before (rust-git "write-tree"))
+    (spit (string work "/a.txt") "after the turn\n")
+    (spit (string work "/b.txt") "made by the turn\n")
+    (rust-git "add" "--all" "--" ".")
+    (def after (rust-git "write-tree"))
+    (spit (string rust "/sessions/s1.jsonl") (string (json/encode ["before:e1" before]) "\n" (json/encode ["at:e2" after]) "\n"))
+    # The session, as the transcript import keeps it.
+    (def st (log/open (string dir "/agent.wal")))
+    (defer (log/close st)
+      (log/put-key st "session/s1" {:id "s1" :cwd work :model "faux" :locator (string dir "/sessions/s1.jsonl")})
+      (is= @[(string rust "/sessions/s1.jsonl")] ((agent-state/import-all st dir :env env) :imported))
+      # A rewind onto the Rust turn's opening puts its files back.
+      (def r (checkpoints/rewind dir (types/make-scope :cwd work :env env) "s1" ["e1"]))
+      (is= {:checkpoint before :restored 1 :removed ["b.txt"] :kept []} (table/to-struct (put (merge r) :undo nil)))
+      (is= "before the turn\n" (string (slurp (string work "/a.txt"))))
+      (is (not (os/stat (string work "/b.txt"))))
+      # Carried once; the Rust store is only read.
+      (is= @[] ((agent-state/import-all st dir :env env) :imported))
+      (is= before (rust-git "rev-parse" (string before "^{tree}"))))))
 
 (report)

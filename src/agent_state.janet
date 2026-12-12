@@ -32,6 +32,9 @@
 #                tasks of each (agent.db's `tasks`) become the Janet lanes'
 #                records, for the Janet daemon to revive (`:revive`), and
 #                the programs its commands left running are reaped
+#   checkpoints  (files) a Rust shadow store's session record logs
+#                (checkpoints/<digest>/sessions/<id>.jsonl), carried into
+#                the session's Janet index (checkpoints/import-rust)
 #   runtime-sources (no path)
 #                stays: the timers the Rust daemon armed for the scheduled
 #                jobs, which the Janet daemon arms from the jobs themselves
@@ -50,6 +53,8 @@
 (import ./events :as events)
 (import ./continual :as continual)
 (import ./kernel/orphan_journal :as orphans)
+(import ./checkpoints :as checkpoints)
+(import ./types :as types)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt"])
 
@@ -110,8 +115,8 @@
   transcript's lease has a live owner) is not taken: an error, retried on
   the next boot. The programs the dead daemon's commands left running
   (its journal, runtime-daemon/<id>.orphans.jsonl, by that daemon's pid)
-  are reaped; for a session with unfinished work they move to the Janet
-  journal instead, so the revived session's open reaps and counts them.
+  are reaped here, since the session may be open already (a scheduled
+  job's wake): the revived turn's notice does not count them.
   Each unfinished task becomes the Janet lanes' record (a running one with
   its run's start as :pickedUpMs, for the revival's verdict on how far it
   got); a task with an empty prompt, a Rust notice turn over the Rust
@@ -130,33 +135,19 @@
     (def own (filter |(= ($ :session) id) tasks))
     (array/concat notices (map |($ :id) (filter |(empty? ($ :prompt)) own)))
     (def work (filter |(not (empty? ($ :prompt))) own))
-    (def journal (string agent-dir "/runtime-daemon/" id ".orphans.jsonl"))
-    (if (empty? work)
-      (orphans/reap journal (held :daemonPid))
-      (do
-        (unless (log/get-key store (string "session/" id))
-          (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
-        (def left (orphans/active journal (held :daemonPid)))
-        (unless (empty? left)
-          (def janet-journal (orphans/journal-path agent-dir id))
-          (def dir (string/slice janet-journal 0 (last (string/find-all "/" janet-journal))))
-          (unless (os/stat dir) (os/mkdir dir))
-          (with [f (file/open janet-journal :a)]
-            (each o left
-              (file/write f (string (json/encode (merge {:version 1 :pid (o :pid) :active true
-                                                         :recordedAt (os/strftime "%Y-%m-%dT%H:%M:%SZ" (os/time))}
-                                                        (if (o :processStartId) {:processStartId (o :processStartId)} {})))
-                                    "\n")))))
-        (each t work
-          (def key (string "task/" (t :id)))
-          (unless (log/get-key store key)
-            (def running (= (t :state) "running"))
-            (log/put-key store key
-                         (merge {:id (t :id) :session id :kind (get rust-task-kinds (t :priority) "prompt")
-                                 :text (t :prompt) :status (t :state) :attempts (t :attempts)
-                                 :at (/ (t :created) 1000) :trust (t :trust) :source "rust-daemon"}
-                                (if running {:pickedUpMs (t :updated)} {})))))
-        (array/push revive id))))
+    (unless (or (empty? work) (log/get-key store (string "session/" id)))
+      (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
+    (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))
+    (unless (empty? work)
+      (each t work
+        (def key (string "task/" (t :id)))
+        (unless (log/get-key store key)
+          (log/put-key store key
+                       (merge {:id (t :id) :session id :kind (get rust-task-kinds (t :priority) "prompt")
+                               :text (t :prompt) :status (t :state) :attempts (t :attempts)
+                               :at (/ (t :created) 1000) :trust (t :trust) :source "rust-daemon"}
+                              (if (= (t :state) "running") {:pickedUpMs (t :updated)} {})))))
+      (array/push revive id)))
   {:revive (sort revive) :notices notices})
 
 (defn- crash-lines
@@ -268,6 +259,32 @@
                  :harness (harness path (json/decode text))
                  :crashes (import-crashes store (crash-lines text))
                  :cron (do (cron-store/import-state cron (json/decode text)) (cron-store/notify cron)))))))
+  # The checkpoints a Rust build recorded (checkpoints/import-rust): each
+  # session record log of a Rust shadow store, carried into the session's
+  # Janet index once its session is in the store (matched by the log's file
+  # name, then by the store its working directory hashes to).
+  (def stores (string agent-dir "/checkpoints"))
+  (def logs (if (= :directory (os/stat stores :mode))
+              (seq [d :in (sort (os/dir stores))
+                    :let [sessions (string stores "/" d "/sessions")]
+                    :when (and (= 32 (length d)) (os/stat (string stores "/" d "/git/HEAD"))
+                               (= :directory (os/stat sessions :mode)))
+                    f :in (sort (os/dir sessions))
+                    :when (and (string/has-suffix? ".jsonl" f) (not (string/has-suffix? ".repl.jsonl" f)))
+                    :let [path (string sessions "/" f)]
+                    :unless (log/get-key store (marker path))]
+                path)
+              @[]))
+  (def by-name (tabseq [path :in logs] (last (string/split "/" path)) true))
+  (unless (empty? logs)
+    (each key (log/keys-with-prefix store "session/")
+      (def rec (log/get-key store key))
+      (def id (rec :id))
+      (when (and (string? id) (string? (rec :cwd)) (string/has-prefix? "/" (rec :cwd))
+                 (by-name (last (string/split "/" (checkpoints/rust-session-file "" id)))))
+        (def path (checkpoints/rust-session-file (checkpoints/rust-store-dir agent-dir (rec :cwd)) id))
+        (when (index-of path logs)
+          (bring path (fn [] (checkpoints/import-rust agent-dir (types/make-scope :cwd (rec :cwd) :env (or env {})) id) nil))))))
   (table/to-struct report))
 
 # ------------------------------------------------------------------

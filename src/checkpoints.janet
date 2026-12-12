@@ -8,6 +8,8 @@
 (use ./dsl)
 (import ./types :as types)
 (import ./shell :as shell)
+(import ./std/sha256 :as sha256)
+(import ./std/json :as json)
 
 (defn- dir-hash [s]
   (string/format "%08x" (% (+ (hash s) 4294967296) 4294967296)))
@@ -123,6 +125,56 @@
     (note-entry agent-dir scope session-id "-" target)
     {:checkpoint target :undo undo :restored (length restored) :removed (tuple/slice removed)
      :kept (tuple/slice (sort (keys outside)))}))
+
+# A Rust build's checkpoints (pa-core `session/checkpoints.rs`) are its own
+# shadow store per workspace, checkpoints/<the first 32 hex digits of the
+# SHA-256 of the workspace's canonical path>/: a git dir (`git/`) holding
+# the recorded trees, unreferenced, and a record log per session
+# (`sessions/<id>.jsonl`, `[key, tree]` rows, the newest winning) whose
+# keys are `before:<entry>` (the workspace before the turn that entry
+# opened) and `at:<entry>` (as the turn settled there). `import-rust`
+# carries one session's records over: the Janet shadow repository of the
+# workspace reads the Rust git dir's objects as its alternates (the Rust
+# store is only read), and each record becomes an index line of its entry,
+# ahead of any the Janet session wrote, so a rewind onto a turn the Rust
+# build ran puts its files back.
+
+(defn rust-store-dir
+  "Where a Rust build keeps the shadow store of workspace `cwd`."
+  [agent-dir cwd]
+  (string agent-dir "/checkpoints/" (string/slice (sha256/digest (try (os/realpath cwd) ([_] cwd))) 0 32)))
+
+(defn rust-session-file
+  "A session's record log in the Rust store `rust-dir`: its id with every character but letters, digits and - as _."
+  [rust-dir session-id]
+  (string rust-dir "/sessions/" (peg/replace-all '(if-not (+ (range "az" "AZ" "09") "-") 1) "_" session-id) ".jsonl"))
+
+(defn import-rust
+  ```Carry the Rust build's checkpoint records of session `session-id`
+  (whose working directory is `scope`'s) into its Janet index. Returns how
+  many entries were carried, or nil when the Rust store has none for it.```
+  [agent-dir scope session-id]
+  (def rust (rust-store-dir agent-dir (scope :cwd)))
+  (def records (rust-session-file rust session-id))
+  (when (and (os/stat (string rust "/git/HEAD")) (os/stat records))
+    (ensure agent-dir scope)
+    (def alternates (string (store-dir agent-dir (scope :cwd)) "/objects/info/alternates"))
+    (def objects (string rust "/git/objects"))
+    (def listed (string/split "\n" (or (try (string (slurp alternates)) ([_] nil)) "")))
+    (unless (index-of objects listed)
+      (with [f (file/open alternates :a)] (file/write f objects "\n")))
+    # A torn last line (a crash mid-append) is no record, as Rust reads it.
+    (def lines (seq [line :in (string/split "\n" (string (slurp records)))
+                     :let [row (try (json/decode line) ([_] nil))]
+                     :when (and (indexed? row) (string? (get row 0)) (string? (get row 1)))
+                     :let [[key tree] row
+                           colon (string/find ":" key)]
+                     :when colon]
+                 (string (string/slice key (inc colon)) " " tree "\n")))
+    (def index (index-path agent-dir scope session-id))
+    (def janet-lines (or (try (string (slurp index)) ([_] nil)) ""))
+    (spit index (string (string/join lines) janet-lines))
+    (length lines)))
 
 (defn handle
   "Serve a kernel host call; :unhandled when it is not a checkpoint call."

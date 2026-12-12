@@ -163,6 +163,10 @@
       (def task (call "session.prompt" {:id (ids "delegate") :text "is the kid done?"}))
       (def done (call "task.wait" {:id (task :id)}))
       (is= "the kid is done" (get-in done [:result :text]))
+      # On the model its Rust transcript names (the Rust faux provider's
+      # faux-1, which the Janet catalog lacks), built on its provider's
+      # template, not the project's default.
+      (is= "faux/faux-1" ((call "session.usage" {:id (ids "delegate")}) :model))
       # Settings and auth as the Rust build left them.
       (def conf (settings/open agent))
       (is= @["light" "high" true] (map |(settings/get-setting conf $) ["theme" "defaultThinkingLevel" "hideThinkingBlock"]))
