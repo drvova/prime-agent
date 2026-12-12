@@ -151,6 +151,32 @@
          (call "session.navigate_tree" {:id sid :targetId u2 :restoreFiles true :filesOnly true}))
     (is= [(summary :id) "v2"] [((call "session.tree" {:id sid}) :leaf) (string (slurp (file "a.txt")))])))
 
+(deftest a-turn-that-compacts-still-notes-its-first-entry-for-a-rewind
+  # A compaction inside the turn moves the turn's prompt from the position
+  # it had when the turn started; the index still notes it (a move back to
+  # before that prompt rewinds to the workspace before it).
+  (def dir (fresh-dir "rewind-compacted"))
+  (def work (fresh-dir "rewind-compacted-work"))
+  # The compaction keeps only the turn's own messages.
+  (spit (string dir "/settings.json") `{"compaction": {"keepRecentTokens": 1}}`)
+  (def rt (runtime/make-runtime dir))
+  (def call (caller rt))
+  (defer (runtime/shutdown rt)
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:text "one"}
+                                               {:code "(compact)"}
+                                               {:text "the summary"} {:text "two"}]}) :id))
+    (prompt call rt sid "first")
+    (prompt call rt sid "second")
+    (is (find |(= "compaction" ($ :type)) (session/transcript-rows (rt :store) sid)) "the turn compacted")
+    (def [u1 a1 u2] (map |($ :id) ((call "session.tree" {:id sid}) :nodes)))
+    # The index (one per workspace store under the agent dir's checkpoints/)
+    # notes each turn's prompt and its leaf.
+    (def store (string dir "/checkpoints/" (first (os/dir (string dir "/checkpoints")))))
+    (def noted (map |(first (string/split " " $))
+                    (filter |(not= $ "") (string/split "\n" (slurp (string store "/index-" sid))))))
+    (is= @[u1 a1 u2 ((call "session.tree" {:id sid}) :leaf)] noted)))
+
 (deftest a-move-whose-summary-fails-leaves-the-lane-running
   (def dir (fresh-dir "summary-fails"))
   (def rt (runtime/make-runtime dir))
