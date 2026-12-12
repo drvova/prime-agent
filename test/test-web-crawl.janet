@@ -143,7 +143,8 @@
                                   (def path (string/slice (req :target) (length base)))
                                   (case path "/" (html "Home" "/a" "/b") "/a" (html "A") "/b" (html "B")
                                     {:status 404 :body "no"}))))
-    # A SOCKS5 proxy relays to the host and port it is asked for.
+    # A SOCKS5 proxy asks for a user and password (RFC 1929) and relays to
+    # the host and port it is asked for.
     (def via-socks @[])
     (def socks (net/listen "127.0.0.1" "0"))
     (ev/go (fn []
@@ -151,13 +152,16 @@
                (net/accept-loop socks
                  (fn [c]
                    (defn take-n [n] (def b @"") (while (< (length b) n) (ev/read c (- n (length b)) b)) b)
-                   (take-n 3)
-                   (ev/write c (string/from-bytes 5 0))
+                   (def methods (take-n ((take-n 2) 1)))
+                   (ev/write c (string/from-bytes 5 (if (index-of 2 methods) 2 0xff)))
+                   (def user (string (take-n ((take-n 2) 1))))
+                   (def password (string (take-n ((take-n 1) 0))))
+                   (ev/write c (string/from-bytes 1 0))
                    (def head (take-n 5))
                    (def host (string (take-n (head 4))))
                    (def pb (take-n 2))
                    (def port (+ (* 256 (pb 0)) (pb 1)))
-                   (array/push via-socks [host port])
+                   (array/push via-socks [user password host port])
                    (def up (net/connect host (string port) :stream))
                    (ev/write c (string/from-bytes 5 0 0 1 127 0 0 1 0 0))
                    (ev/go (fn [] (try (while (def b (ev/read c 4096)) (ev/write up b)) ([_] nil)) (try (ev/close up) ([_] nil))))
@@ -166,12 +170,12 @@
                ([_] nil))))
     (def port-of |(in (net/localname $) 1))
     (def crawl (crawler {:web {:crawl {:proxies [(string "http://user:pw@127.0.0.1:" (port-of http-proxy))
-                                                 (string "socks5h://127.0.0.1:" (port-of socks))]}}}))
+                                                 (string "socks5h://su:spw@127.0.0.1:" (port-of socks))]}}}))
     (def site-port (port-of s))
     (def result (defer (do (:close s) (:close http-proxy) (:close socks)) (crawl (string base "/"))))
     (is= [@["Home" "A" "B"]
           @[[(string base "/robots.txt") "Basic dXNlcjpwdw=="] [(string base "/a") "Basic dXNlcjpwdw=="]]
-          @[["127.0.0.1" site-port] ["127.0.0.1" site-port]]
+          @[["su" "spw" "127.0.0.1" site-port] ["su" "spw" "127.0.0.1" site-port]]
           @["/" "/b"]]
          [(map |($ :title) (result :pages)) via-http via-socks heard])))
 
