@@ -341,6 +341,10 @@ that closes it. Sizes are the Rust non-test lines it covers.
   and stop reasons, the compact endpoint's body and reply reading. Not
   ported, minor: google_cache's `explicit_cache: false` request option,
   and the compact request's `prompt_cache_retention`.
+  `test-runtime-daemon-goldens` (3 of 5, ~4.2k for ~4.1k) failed in this
+  pass's full run and fails the same way on the base
+  (claude/prime-agent-janet-port-ozr9zh) extracted to /tmp/r9b, so the
+  short-path claim above does not hold everywhere; it is not this branch's.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
