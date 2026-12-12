@@ -448,7 +448,8 @@
         (when parent (subagents/attribute-child-usage rt id (if (= (task :source) "rlm-spawn") "spawn_task" "direct_user")))
         (defn run-completed [outcome &opt result]
           (def metrics (run-metrics/finish (entry :run-meter) :outcome outcome :stop (get result :stop)
-                                           :final-text (get result :text) :error (unless ok r)))
+                                           :final-text (get result :text) :error (unless ok r)
+                                           :run-index (inc ((entry :run-totals) :run_count))))
           (put entry :run-meter nil)
           (run-metrics/add-run (entry :run-totals) (if (= (task :kind) "prompt") "prompt" "continuation") outcome metrics)
           (tm/track (rt :telemetry) "agent run completed"
