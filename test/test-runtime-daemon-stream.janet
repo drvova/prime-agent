@@ -37,7 +37,7 @@
            "message_start" "text_start" "text_delta" "text_end" "message_end" "turn_end" "agent_end"]
          (map stream-type frames))
     (def result (find |(= "tool_execution_end" (stream-type $)) frames))
-    (is= ["ok" "42"] [(get-in result [:data :result :details :status]) (get-in result [:data :result :details :value])])
+    (is= ["ok" "42"] [(get-in result [:data :result :details :status]) (get-in result [:data :result :details :result])])
     # The snapshot's sequence is the newest the stream sent.
     (def snap (call "session.snapshot" {:id sid :shape "state"}))
     (is (>= (snap :lastEventSequence) (last numbers)))))

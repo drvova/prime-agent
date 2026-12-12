@@ -30,7 +30,7 @@
     (agent/run-turn s "go")
     (array/concat out ((build :finish) {:stop "answered"}))
     (is= @["agent_start" "turn_start" "message_start" "message_end" "message_start" "text_start" "text_delta" "text_end"
-           "toolcall_start" "toolcall_delta" "toolcall_end" "message_end" "todo_update" "tool_execution_start"
+           "toolcall_start" "toolcall_delta" "toolcall_end" "message_end" "tool_execution_start" "todo_update"
            "tool_execution_end" "message_start" "message_end" "turn_end" "turn_start" "message_start" "text_start"
            "text_delta" "text_end" "message_end" "turn_end" "agent_end"]
          (map |(if (= "message_update" ($ :type)) (get-in $ [:assistantMessageEvent :type]) ($ :type)) out))

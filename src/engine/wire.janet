@@ -10,7 +10,8 @@
 # step adds, the reply's message_start (its `assistantMessageEvent` is
 # {type: "start"}), message_update frames carrying the reply's snapshot and
 # one stream event ({type, delta}: text_*, thinking_*, toolcall_*) and its
-# message_end; each cell's tool_execution_start/_end as it settles (its
+# message_end; each cell's tool_execution_start behind that message_end and
+# tool_execution_end as it settles (its
 # result's own fields in `result.details`: status, result, stdout, error); turn_end {message toolResults};
 # agent_end {messages} at the run's end, with the run's :stop (and :error
 # when it failed). The live context-usage estimate rides each message_update
@@ -55,19 +56,22 @@
   [messages model]
   (var usage nil)
   (var stream nil)
-  (def calls @{})
   (def out @[])
+  # The executions the reply's calls start, sent behind its message_end.
+  (def starts @[])
+  (defn started [] (array/concat out starts) (array/clear starts))
   (defn emit [f]
     (case (f :type)
-      # The daemon sends a cell's execution as it settles (the :result event).
+      # The daemon sends a cell's execution as it starts and settles (the :call and :result events).
       "tool_execution_start" nil
       "tool_execution_end" nil
       "message_start" (array/push out (if (= (get-in f [:message :role]) "assistant")
                                         (merge f {:assistantMessageEvent {:type "start"}})
                                         f))
-      "message_end" (array/push out (if (and usage (= (get-in f [:message :role]) "assistant"))
-                                      (merge f {:contextUsage (context-usage-wire usage)})
-                                      f))
+      "message_end" (if (= (get-in f [:message :role]) "assistant")
+                      (do (array/push out (if usage (merge f {:contextUsage (context-usage-wire usage)}) f))
+                        (started))
+                      (array/push out f))
       "message_update" (let [ae (f :assistantMessageEvent)]
                          (array/push out (merge f {:assistantMessageEvent (if (ae :delta) {:type (ae :type) :delta (ae :delta)} {:type (ae :type)})}
                                                 (if usage {:contextUsage (context-usage-wire usage)} {}))))
@@ -89,11 +93,14 @@
       (case (e :type)
         :text (((or stream (open)) :event) e)
         :thinking (((or stream (open)) :event) e)
-        :call (do (put calls (e :id) (e :code)) (((or stream (open)) :event) e))
+        # A cell's execution starts behind the reply's message_end (or
+        # its own result, whichever the engine sends first).
+        :call (do (((or stream (open)) :event) e)
+                (array/push starts {:type "tool_execution_start" :toolCallId (e :id) :toolName "eval"
+                                    :args {:code (e :code)}}))
         :context-usage (do (set usage e) (when stream ((stream :event) e)))
         :result (let [r (e :result)]
-                  (array/push out {:type "tool_execution_start" :toolCallId (e :id) :toolName "eval"
-                                   :args {:code (get calls (e :id) "")}})
+                  (started)
                   (array/push out {:type "tool_execution_end" :toolCallId (e :id) :toolName "eval"
                                    :result (result-wire r) :isError (= (r :status) :error)}))
         :notify (array/push out {:type "notify" :text (e :text) :ping (e :ping)})
