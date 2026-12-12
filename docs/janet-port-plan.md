@@ -715,6 +715,15 @@ Status (branch `port/w4-tools4`):
   (pa-core: chars). XPath in `:extract` does not read the following,
   preceding and namespace axes, `comment()` and
   `processing-instruction()`, or `id`, `lang` and `namespace-uri`.
+  Fixed in review (`port/r11-shell-web-review`): an `:actions`
+  Screenshot step wrote its file without asking the call policy (`:warc`
+  asks; a read-only web worker could write anywhere); the quiet wait after
+  a rendered load took the page's or crawl's own deadline for its own and
+  went on past it; the browser's request and proxy-challenge listeners
+  swallowed their failures (now logged); `:format "text"` left the page's
+  character references undecoded; an extracted value cut at its bound
+  could end inside a UTF-8 character. Still untested: the 250 ms pause
+  between pages and `:throttle :auto`'s pacing.
   Fixed in review (`port/r10-shell-web-review`): an extraction kept an
   empty value and an untrimmed XPath one, and gave a list's values in its
   order (pa-core trims, drops empties and puts a name's CSS matches before
