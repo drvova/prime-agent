@@ -44,11 +44,12 @@
   [store call payload &opt note session-id local]
   (defn check-kind [k] (unless (index-of k kinds) (errorf "harness: unknown kind %v" k)) k)
   # A name written as the digest and the overview show it, global:<name> or
-  # local:<name>, selects its store.
+  # local:<name>, is read bare; its global: prefix selects the cross-session
+  # store, and local: leaves the store :global names (harness.rs `store`).
   (def [shown name] (or (when (string? (payload :name))
                           (peg/match ~(* (<- (+ "global" "local")) ":" (<- (some 1)) -1) (payload :name)))
                         [nil (payload :name)]))
-  (def payload (merge payload {:name name} (if shown {:global (= shown "global")} {})))
+  (def payload (merge payload {:name name} (if (= shown "global") {:global true} {})))
   (def global (payload :global))
   # A session kept nowhere has no store of its own: a write there is refused,
   # a read finds it empty (harness.rs `writable` and `read`).

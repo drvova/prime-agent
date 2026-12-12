@@ -186,7 +186,7 @@
   (session/turn st a "keep")
   (session/close a)
   (def b (session/open st "own-b" {:dir tmp :create true :cwd tmp :model "faux"
-                                   :script @[{:code "[(map |($ :name) (harness-query)) (map |($ :name) (harness-query :global true)) (harness-get \"memory\" \"mine\") (harness-get \"memory\" \"global:ours\")]"}
+                                   :script @[{:code "[(map |($ :name) (harness-query)) (map |($ :name) (harness-query :global true)) (harness-get \"memory\" \"mine\") (harness-get \"memory\" \"global:ours\") (harness-get \"memory\" \"local:ours\" :global true)]"}
                                              {:text "read"}]}))
   (session/turn st b "read")
   (session/close b)
@@ -198,8 +198,9 @@
   (def c-read ((find |(= ($ :role) :tool) (c :messages)) :text))
   (session/close c)
   (defn tool-text [s] ((last (filter |(= ($ :role) :tool) (s :messages))) :text))
-  # A name written as the digest shows it, global:<name>, reads the cross-session store.
-  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil \"everywhere\")" "(@[] nil)"
+  # A name written as the digest shows it, global:<name>, reads the
+  # cross-session store; local:<name> leaves the store :global names.
+  (is= ["@[\"mine\"]" "(@[] @[\"ours\"] nil \"everywhere\" \"everywhere\")" "(@[] nil)"
         "error: harness: an unsaved session has no store of its own: pass :global true"]
        [(tool-text a) (tool-text b) c-read (tool-text c)]))
 
