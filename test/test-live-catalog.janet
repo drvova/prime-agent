@@ -139,4 +139,18 @@
     (is= [@["once"] @["once"]] [(map |($ :id) (ev/take answers)) (map |($ :id) (ev/take answers))])
     (is= 1 (length seen))))
 
+(deftest the-bundled-snapshot-joins-the-compiled-prime-inference-entries
+  (def dir (fresh-dir))
+  (def compiled-prime (filter |(= ($ :provider) :prime-inference) models/compiled))
+  (spit (string dir "/" live/bundled-file)
+        (json/encode (payload (raw-entry "bundled-1")
+                              (raw-entry "bundled/prime" {"provider" "prime-inference" "api" "openai-completions"
+                                                          "baseUrl" "https://api.pinference.ai/api/v1"})
+                              (raw-entry "internal/secret" {"provider" "prime-inference" "api" "openai-completions"
+                                                            "baseUrl" "https://api.pinference.ai/api/v1"}))))
+  (is= @["bundled-1" "bundled/prime" ;(map |($ :id) compiled-prime)] (map |($ :id) (live/bundled dir)))
+  (spit (string dir "/" live/bundled-file) "{\"not json")
+  (is= nil (live/bundled dir))
+  (is= "/opt/pa" (live/package-dir {"PI_PACKAGE_DIR" "/opt/pa"})))
+
 (report)

@@ -15,9 +15,13 @@
 # URL when that names no `{location}`, else the project's
 # (GOOGLE_CLOUD_PROJECT or GCLOUD_PROJECT, and GOOGLE_CLOUD_LOCATION).
 #
-# Not ported: the Gemini context cache (google_cache.rs).
+# A Gemini API request of a session rides the explicit context cache
+# (src/ai/gemini-cache.janet): its static prefix is sent once, as a cache
+# entry, and named after; a request whose entry the API refuses goes out
+# once more uncached.
 
 (import ../turn :as turn)
+(import ../gemini-cache :as gemini-cache)
 (import ../../std/json :as json)
 (import ../../types :as types)
 (import ../../shell :as shell)
@@ -308,12 +312,22 @@
   (def model (target :model))
   (def env (or (target :env) {}))
   (def vertex (= (model :api) "google-vertex"))
+  (def root (let [b (get model :base-url "")] (if (empty? b) gemini-api-root (string/trimr b "/"))))
   (def url (if vertex
              (vertex-url model env)
-             (string (let [b (get model :base-url "")] (if (empty? b) gemini-api-root (string/trimr b "/")))
-                     "/models/" (model :id) ":streamGenerateContent?alt=sse")))
-  (turn/stream (merge target {:base url}) ""
-               (turn/merge-headers (get model :headers {}) (get request :headers {})
-                                   (if vertex (vertex-auth (target :key) env) {"x-goog-api-key" (or (target :key) "")}))
-               (build-params model request) request on-event
-               |(parse-stream $0 model $1)))
+             (string root "/models/" (model :id) ":streamGenerateContent?alt=sse")))
+  (def headers (turn/merge-headers (get model :headers {}) (get request :headers {})
+                                   (if vertex (vertex-auth (target :key) env) {"x-goog-api-key" (or (target :key) "")})))
+  (def params (build-params model request))
+  (defn send [body]
+    (turn/stream (merge target {:base url}) "" headers body request on-event |(parse-stream $0 model $1)))
+  (def cached (unless vertex (gemini-cache/prepare model root headers params request env)))
+  (if cached
+    (try (send (cached :body))
+      ([err fib]
+        # A refusal (before any event) of a request that named the entry.
+        (def status (when (string? err) (peg/match ~(* (thru " returned ") (<- (3 (range "09")))) err)))
+        (if (and status (gemini-cache/refused? (scan-number (first status))))
+          (do (gemini-cache/abandon cached) (send params))
+          (propagate err fib))))
+    (send params)))

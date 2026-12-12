@@ -13,10 +13,13 @@
 # (1, true, yes) turns the network off: the cache serves.
 #
 # Nothing user-visible waits on any of it: callers start `refresh` on a
-# background fiber (`start`), and the catalog read is in memory.
+# background fiber (`start`), the `/model` picker arms one (`arm`), and the
+# catalog read is in memory.
 #
-# Not ported: the bundled catalog asset (the compiled catalog is the
-# fallback) and the prime-inference live model list.
+# Before the first fetch or cache, the release's bundled snapshot
+# (`models.bundled.json` in the package dir: `PI_PACKAGE_DIR`, else the
+# standalone executable's dir) serves, then the compiled catalog. The
+# prime-inference live list is src/ai/prime-inference.janet's.
 
 (import ../std/http :as http)
 (import ../std/json :as json)
@@ -27,6 +30,7 @@
   "The published catalog."
   "https://raw.githubusercontent.com/PrimeIntellect-ai/prime-agent-catalog/main/models/catalog.v1.json")
 (def cache-file "The cache's file name in the agent dir." "provider-model-catalog.v1.json")
+(def bundled-file "The bundled snapshot's file name in the package dir." "models.bundled.json")
 (def refresh-interval-ms (* 60 60 1000))
 (def- fetch-timeout 5)
 (def- max-bytes (* 8 1024 1024))
@@ -176,11 +180,13 @@
 (defn fetch
   ```GET the catalog at `url`, revalidating with `etag`: {:not-modified
   true} on a 304, else {:body :etag}. Raises on a redirect, a failing
-  status, a body over 8 MiB, a timeout or a transport failure.```
-  [url etag env]
+  status, a body over `limit` bytes (default 8 MiB), a timeout or a
+  transport failure. `headers` are sent besides the catalog's own.```
+  [url etag env &named headers limit]
+  (def max-bytes (or limit max-bytes))
   (defn run []
     (def res (http/open "GET" url {:headers (merge {"accept" "application/json" "cache-control" "no-cache"}
-                                                   (if etag {"if-none-match" etag} {}))
+                                                   (if etag {"if-none-match" etag} {}) (or headers {}))
                                    :proxy (http/proxy-for env (http/parse-url url))}))
     (defer ((res :close))
       (def status (res :status))
@@ -289,13 +295,75 @@
   (when result (models/set-live result))
   result)
 
+(defn package-dir
+  ```The release's package dir: `PI_PACKAGE_DIR` (in `env`, else the
+  process's) when set, else the standalone executable's dir (through a
+  launcher symlink), else nil.```
+  [env]
+  (def named (or (get env "PI_PACKAGE_DIR") (os/getenv "PI_PACKAGE_DIR")))
+  (cond
+    (and named (not (empty? named))) named
+    (dyn :prime-agent-standalone)
+    (when-let [exe (os/realpath (dyn *executable*))]
+      (string/slice exe 0 (last (string/find-all "/" exe))))))
+
+(defn bundled
+  ```The bundled snapshot's pinned models in `dir` (see `package-dir`), or nil
+  when there is none or it does not load (the compiled catalog then
+  serves). Its public prime-inference entries join, and the compiled
+  prime-inference entries it lacks, so onboarding works before the first
+  credentialed fetch.```
+  [dir]
+  (when dir
+    (def [ok models]
+      (protect
+        (let [entries (parse (json/decode (slurp (string dir "/" bundled-file)) :string))
+              prime (filter |(and (= ($ :provider) :prime-inference) (= ($ :api) "openai-completions")
+                                  (= ($ :base-url) "https://api.pinference.ai/api/v1")
+                                  (not (let [id (string/ascii-lower ($ :id))]
+                                         (or (string/has-prefix? "internal/" id) (string/has-prefix? "dev/" id)
+                                             (string/find ":" id)))))
+                            entries)
+              held (tabseq [e :in prime] (e :id) true)]
+          [;(pin entries) ;prime
+           ;(filter |(and (= ($ :provider) :prime-inference) (not (held ($ :id)))) models/compiled)])))
+    (when ok models)))
+
+(defn arm
+  ```The `/model` picker's background refresh, coalesced: one cycle at a
+  time with at most one queued behind it, so concurrent picker opens cost
+  one cycle. `gate` is a table the caller keeps; `cycle` runs one refresh
+  (given whether it is forced); `changed` is called when a cycle changes
+  the served catalog. Returns at once and never raises.```
+  [gate cycle changed &named force]
+  (if (gate :in-flight)
+    (put gate :queued true)
+    (do
+      (put gate :in-flight true)
+      (ev/go (fn []
+               (var forced force)
+               (var going true)
+               (while going
+                 (def before (array/slice models/catalog))
+                 (protect (cycle forced))
+                 (unless (deep= before models/catalog) (protect (changed)))
+                 (if (gate :queued)
+                   (do (put gate :queued false) (set forced false))
+                   (set going false)))
+               (put gate :in-flight false))
+             nil (ev/chan 1))))
+  nil)
+
 (defn start
   ```On a background fiber: serve the cached catalog, refresh it at once
   (forced, as at startup) and then hourly, until `stop` (a channel) is
-  closed or given a value. Nothing waits on it and it never raises.```
-  [cat env stop]
+  closed or given a value. Without a cache the bundled snapshot in
+  `bundle-dir` serves first. Nothing waits on it and it never raises.```
+  [cat env stop &opt bundle-dir]
   (ev/go (fn []
-           (let [[ok cached] (protect (load-cache cat))] (when (and ok cached) (models/set-live cached)))
+           (let [[ok cached] (protect (load-cache cat))
+                 first-served (if (and ok cached) cached (bundled bundle-dir))]
+             (when first-served (models/set-live first-served)))
            (protect (refresh cat env :force true))
            (while (not (first (protect (ev/with-deadline (/ refresh-interval-ms 1000) (ev/take stop)))))
              (protect (refresh cat env))))

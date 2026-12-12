@@ -267,9 +267,26 @@
   (def cut (if adopted (adopted :cut) (compaction/cut-point msgs (s :compact-keep-tokens))))
   (when (pos? cut)
     ((s :on-event) {:type :compaction :phase :start})
+    # The provider's own compaction, where the model's provider serves one
+    # (`compaction.native`, on by default), runs beside the readable
+    # summary; its opaque items replay to this model in the summary's place.
+    (def target (session-target s))
+    (def native
+      (when (and (not= false (s :compact-native)) (providers/native-compaction? (target :model)))
+        (def ch (ev/chan 1))
+        (ev/go (fn [] (ev/give ch (protect (providers/compact-native target (s :system) (slice msgs 0 cut)
+                                                                     {:session-id (get-in s [:scope :session-id])}))))
+               nil (ev/chan 1))
+        ch))
     (def r (or adopted
-               (compaction/summarize (session-target s) (slice msgs 0 cut)
+               (compaction/summarize target (slice msgs 0 cut)
                                      :instructions instructions :script (s :script))))
+    (def native-result
+      (when native
+        (def [ok v] (ev/take native))
+        (if ok
+          (do (cost/record (s :meter) (get-in v [:cost :total] 0)) v)
+          (do ((s :on-event) {:type :compaction :phase :native-failed :error (string v)}) nil))))
     (update (s :usage) :input + (get-in r [:usage :input] 0))
     (update (s :usage) :output + (get-in r [:usage :output] 0))
     (def model (models/find-model (s :model-id)))
@@ -279,6 +296,10 @@
     (put s :carried carried)
     ((s :on-compact) cut text carried)
     (put s :messages (compaction/compacted msgs cut text))
+    (when native-result
+      (put (s :messages) 0 (struct ;(kvs ((s :messages) 0))
+                                   :native (table/to-struct (merge (native-result :native)
+                                                                   {:companion (compaction-carry/render carried)})))))
     (when-let [files (compaction-files/row-text (compaction-files/recent-paths (slice msgs 0 cut) (slice msgs cut))
                                                 (get-in s [:scope :cwd]) (model :context))]
       (array/push (s :messages) {:role :user :custom compaction-files/custom-type :text files}))
@@ -388,6 +409,9 @@
         (do
       (def turn (try (request-with-retries s target {:system (s :system) :system-prefix-len (s :system-prefix-len) :script (s :script)
                                                      :thinking (s :thinking-level)
+                                                     # The session names its requests (a provider's cache key, the
+                                                     # websocket connection it keeps) and its transport setting.
+                                                     :session-id (get-in s [:scope :session-id]) :transport (s :transport)
                                                      # The session's tier preference, as its model takes it.
                                                      :service-tier (models/clamp-service-tier (target :model) (s :service-tier))})
                   ([err fib]

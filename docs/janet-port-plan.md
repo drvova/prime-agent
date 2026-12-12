@@ -253,21 +253,98 @@ that closes it. Sizes are the Rust non-test lines it covers.
   and refinement passes are admitted as `:helper` requests, as pa-core
   sends them (they went as foreground); the unused `try-acquire` and
   `pacing` view were dropped.
+- Done on `port/r9-ai`:
+  - The Codex websocket transport (`src/ai/responses-websocket.janet` over
+    `src/std/websocket.janet`, `providers/openai-codex.janet`): one
+    connection per session (five-minute idle reuse), each `response.create`
+    after the first sends only the new input with `previous_response_id`;
+    a stale continuation (`previous_response_not_found`) is resent whole
+    once on a fresh connection; a transport failure before visible output
+    falls back to SSE and pins the session to SSE; the `transport` setting
+    (`sse`, `websocket`, `auto`) chooses. `turn/stream` reads any framing
+    through an `events` function. Test: `test/test-codex-websocket.janet`.
+  - The Responses compaction endpoint (`openai-responses/compact`,
+    `providers/compact-native`): a compaction on a model that supports it
+    (`compat.supportsNativeCompaction`, else OpenAI gpt-5/gpt-6/gpt-4.1/o3
+    on the Responses API) also posts `/responses/compact`; its opaque
+    output items ride the summary row (`:native`) and are replayed, with
+    the summary as companion text, only to the same provider, API and
+    model; a failure keeps the text summary (`compaction.native: false`
+    turns it off). The assistant message's item id is replayed too.
+    Test: `test/test-native-compaction.janet`.
+  - The Gemini explicit context cache (`src/ai/gemini-cache.janet`): a
+    session's stable prefix (system instruction, tools, tool config) is
+    created once as `cachedContents` above the model's floor (2,048 tokens
+    for 2.5, 4,096 for 3), extended by PATCH, sent as `cachedContent`, and
+    deleted at session close off the close path; a refusal (400/403/404)
+    abandons it and resends uncached. Test: `test/test-gemini-cache.janet`.
+  - Bedrock Converse Stream (`providers/bedrock.janet`): SigV4 in pure
+    Janet (environment keys, session token, the shared credentials file and
+    profile) or the bearer token (`AWS_BEARER_TOKEN_BEDROCK`), the AWS
+    event-stream framing with both CRCs checked, Claude cache points and
+    thinking. Test: `test/test-provider-bedrock.janet` (the Rust SigV4
+    vectors).
+  - The live catalog (`src/ai/live-catalog.janet`, `runtime/arm-catalog`):
+    opening the `/model` picker (`session.model_catalog`) answers from
+    memory and arms a coalesced background refresh (one cycle in flight,
+    one queued); a prime-inference credential scope that changed since the
+    last cycle (a sign-in or out) forces it; a cycle that changes the
+    catalog publishes `runtime/models`. The bundled snapshot
+    (`models.bundled.json` in `PI_PACKAGE_DIR` or beside the standalone
+    executable) serves before the first cache or fetch, with the compiled
+    prime-inference entries it lacks. The prime-inference live model list
+    (`src/ai/prime-inference.janet`: parse, reasoning controls from the
+    declared parameters, the build over the compiled templates with its
+    half-coverage gate, a cache file per credential and team scope, a
+    401/403 dropping the scope's snapshot; `models/set-prime-inference`).
+    Tests: `test/test-prime-inference.janet`, additions to
+    `test-live-catalog`.
+  - The xAI and Copilot device flows count their deadline in wall time (a
+    `now` clock), and their default wait ends at once when the UI's
+    `cancelled?` turns true (`oauth/wait-ms`). Tests: additions to
+    `test-oauth-subscriptions`.
 - Remains:
   - Admission: the `/usage` page's pacing rows (pa-ai `pacing()`, the
     controller's learned view per key) are not shown.
-  - Providers: the Codex websocket transport (`previous_response_id`
-    continuation), the Gemini context cache, Bedrock (SigV4 or the bearer
-    token, and the AWS event-stream framing), the Responses compaction
-    endpoint.
-  - The live catalog's refresh on picker open and on an auth change, the
-    bundled catalog asset and the prime-inference live model list; a
-    cancel key for the device flows in the TUI (the CLI login ends on
-    interrupt).
-  - The xAI and Copilot device flows count their deadline in the waits
-    they make (so a scripted sleep runs a whole flow), not in wall time as
-    the Rust flows do: a slow token endpoint stretches the poll past the
-    code's lifetime until the endpoint answers `expired_token`.
+  - Bedrock: `credential_process`, container and instance credentials,
+    SSO profiles, HTTP/2; the Converse API without streaming.
+  - Native compaction: the payload lives on the in-memory summary row; a
+    reopened session replays the text summary only. The plain Responses
+    provider (not Codex) has no websocket transport, and the transport's
+    counters are kept in memory (no `/debug` view).
+  - The prime-inference list refreshes at startup and on picker opens, not
+    hourly as the Rust daemon's loop does; the Janet release archive
+    (`scripts/package-janet.sh`) does not stage `models.bundled.json` yet.
+  - A cancel key for the device flows in the TUI (the flows honour the
+    UI's `cancelled?`; the CLI login ends on interrupt).
+  - A replayed assistant message's item id past 64 characters is shortened
+    with a SHA-256 prefix, not pa-ai's `short_hash` (ported as
+    `providers/mistral` `short-hash`); only its determinism is relied on.
+- Review (`port/r9-ai-review`): the claimed but untested behaviours got
+  tests: a prime-inference sign-in forces the catalog refresh the hour
+  would skip (`test-prime-inference`), and Bedrock's credentials come from
+  the keys, else the profile's section of the shared credentials file, with
+  the profile's region (`test-provider-bedrock`).
+  Fixed: a Codex websocket transport failure after output now pins the
+  session to SSE as well (pa-ai `record_failure` pins on every transport
+  failure; the port pinned only before output), with a regression test in
+  `test-codex-websocket`. The daemon goldens' context estimate reads 4.2k
+  in place of 4.1k from a checkout with a long path (the built-in skills'
+  `<location>` paths are in the prompt); from a shorter checkout path it
+  passes, on the base as on this branch.
+  Second review pass: the Gemini cache now deletes an entry whose create
+  or extension was still answering when its session ended (pa-ai
+  google_cache `store`; the port kept it in the dropped session state
+  until its TTL), with a regression test in `test-gemini-cache`. Checked
+  against the Rust and found faithful: prime-inference's reasoning
+  controls and template build, Bedrock's endpoint and region resolution
+  and stop reasons, the compact endpoint's body and reply reading. Not
+  ported, minor: google_cache's `explicit_cache: false` request option,
+  and the compact request's `prompt_cache_retention`.
+  `test-runtime-daemon-goldens` (3 of 5, ~4.2k for ~4.1k) failed in this
+  pass's full run and fails the same way on the base
+  (claude/prime-agent-janet-port-ozr9zh) extracted to /tmp/r9b, so the
+  short-path claim above does not hold everywhere; it is not this branch's.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
@@ -363,7 +440,11 @@ that closes it. Sizes are the Rust non-test lines it covers.
   `test/test-preview-noise.janet`, additions to
   `test-engine-better` and `test-spill-preview`.
 - Remains: the Rust wire's `message_start`/`message_update` coalescing
-  shape (the Janet wire keeps its own event names).
+  shape (the Janet wire keeps its own event names). Not taken in
+  `port/r9-ai`: it needs the engine to stream the assistant message's
+  snapshot with each delta and moves every client of the wire (the TUI,
+  RPC, ACP and their goldens) at once, so it belongs in one change with
+  those clients.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
