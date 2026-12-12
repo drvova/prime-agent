@@ -329,9 +329,9 @@ that closes it. Sizes are the Rust non-test lines it covers.
   session to SSE as well (pa-ai `record_failure` pins on every transport
   failure; the port pinned only before output), with a regression test in
   `test-codex-websocket`. The daemon goldens' context estimate reads 4.2k
-  in place of 4.1k when the checkout sits inside a directory whose parents
-  hold an AGENTS.md or skills (an agent worktree under the repository); it
-  passes from a checkout elsewhere, on the base as on this branch.
+  in place of 4.1k from a checkout with a long path (the built-in skills'
+  `<location>` paths are in the prompt); from a shorter checkout path it
+  passes, on the base as on this branch.
 
 ### W3 — Session engine (session_engine 62k, pa-agent 6k)
 - Sources: `pa-core/src/session_engine/*`: auto-retry and error
