@@ -930,6 +930,12 @@ Status (branch `port/w6-mcp`):
       as a follow-up on the parent's lane (`agent/take-owed-continuation`).
     - The threshold arm compacts before its held continuation; a test pins
       this.
+    - Review (`port/r9-extensions-review`): a print run (`-p`) waits for the
+      owed continuation and its follow-up tasks (it exited after the held
+      turn, reporting success); an autonomous take stays owed while its
+      gates run, so a second settle takes nothing. Not ported: the goal's
+      backoff window before an owed continuation (the in-turn continuation
+      waits it out; the owed one is submitted at once).
   - Refinement: the local/global stores and `subagent` entries. The Janet
     harness is one store, with kinds prompt, memory, skill and refinement.
     Done (`port/r9-extensions`):
@@ -955,6 +961,8 @@ Status (branch `port/w6-mcp`):
     - The outbox's mutation locks are an in-process lease, because the
       daemon is the one writer: one upload of a session runs at a time, and
       the delivery fiber never waits behind one; it retries later instead.
+    - Review (`port/r9-extensions-review`): a key pasted while the browser
+      login waits ends it without its "Browser sign-in unavailable" line.
   - The reuse ledger's `/skill:` expansion tracking. Done
     (`port/core-rest`): `fs-read` of a tracked skill's file counts a use
     and `fs-write` of `skills/<name>/SKILL.md` records it, through the
