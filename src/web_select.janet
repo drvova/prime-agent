@@ -6,9 +6,9 @@
 # (`[a]`, `[a=v]`, `[a~=v]`, `[a^=v]`, `[a$=v]`, `[a*=v]`, quoted or not)
 # and `:first-child` / `:last-child`. A match gives the element's text
 # (whitespace collapsed), or a `meta`'s `content`, a `link`'s `href`, a
-# `script`'s or an `img`'s `src`. An XPath expression (one that starts
-# with `/`, `(`, `./`, `..`, `@` or a function call) gives the string value
-# of what it selects first (./web_xpath).
+# `script`'s or an `img`'s `src`. A selector that is not CSS is read as
+# XPath, which gives the string value of what it selects first
+# (./web_xpath).
 
 (import ./web_read :as wr)
 (import ./web_xpath :as xpath)
@@ -21,6 +21,9 @@
   (peg/compile
     ~{:ws (any (set " \t\r\n"))
       :ident (some (+ (range "az" "AZ" "09") (set "-_") (range "\x80\xff")))
+      # A type selector's name starts as a CSS identifier does: no digit,
+      # nor a hyphen and a digit (`1 div 0` is XPath, not CSS).
+      :tag (* (! (+ (range "09") (* "-" (range "09")))) :ident)
       :quoted (+ (* "\"" (<- (any (if-not "\"" 1))) "\"") (* "'" (<- (any (if-not "'" 1))) "'"))
       :attr (* "[" :ws (<- :ident) :ws
                (+ (* (<- (+ "~=" "^=" "$=" "*=" "|=" "=")) :ws (+ :quoted (<- :ident)) :ws "]")
@@ -31,7 +34,7 @@
                (/ ":first-child" ,(fn [] [:first]))
                (/ ":last-child" ,(fn [] [:last])))
       # Never empty, so the space before a comma or at the end is no combinator.
-      :compound (/ (+ (* (+ (/ (<- :ident) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any]))) (any :part))
+      :compound (/ (+ (* (+ (/ (<- :tag) ,|[:tag (string/ascii-lower $)]) (/ "*" ,(fn [] [:any]))) (any :part))
                       (* (constant [:any]) (some :part)))
                    ,(fn [& parts] parts))
       :combinator (+ (* :ws ">" :ws (constant :child)) (* (some (set " \t\r\n")) (constant :descendant)))
@@ -122,11 +125,12 @@
     (tabseq [[name sel] :pairs spec]
       name (seq [s :in (if (indexed? sel) sel [sel])]
              (unless (string? s) (errorf "extract %s: a selector is a string" name))
-             (if (peg/match '(+ (set "/(@") "./" ".." (* (some (+ (range "az") "-")) (any " ") "(")) s)
+             # CSS first, then XPath, as spider_utils' build_selectors_base.
+             (if-let [css (parse s)]
+               [:css css]
                (match (protect (xpath/parse s))
                  [true tree] [:xpath tree]
-                 [false err] (errorf "extract %s: %s" name err))
-               [:css (or (parse s) (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))]))))
+                 _ (errorf "extract %s: %j is neither a CSS selector nor an XPath expression" name s))))))
   (def root (wr/parse-html html))
   (table/to-struct
     (tabseq [[name sels] :pairs parsed]

@@ -9,12 +9,15 @@
 # `text()`, `node()`, the axes child, descendant, descendant-or-self, self,
 # parent, ancestor, ancestor-or-self, attribute, following-sibling and
 # preceding-sibling), predicates (a number is a position), `|`, `or`,
-# `and`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, unary minus, string
-# and number literals, and the functions last, position, count, string,
-# concat, contains, starts-with, substring-before, substring-after,
-# string-length, normalize-space, name, local-name, not, true, false,
-# number, sum. Element names compare in lower case, as the HTML parser
-# writes them.
+# `and`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `div`, `mod`,
+# unary minus, string and number literals, and the functions last,
+# position, count, string, concat, contains, starts-with,
+# substring-before, substring-after, substring, string-length,
+# normalize-space, translate, name, local-name, boolean, not, true, false,
+# number, sum, floor, ceiling, round. Not read: the following, preceding
+# and namespace axes, comment() and processing-instruction() tests, and
+# the functions id, lang and namespace-uri. Element names compare in lower
+# case, as the HTML parser writes them.
 
 (import ./web_read :as wr)
 
@@ -46,8 +49,8 @@
             "attribute" "following-sibling" "preceding-sibling"])
 (def- functions
   ["last" "position" "count" "string" "concat" "contains" "starts-with" "substring-before"
-   "substring-after" "string-length" "normalize-space" "name" "local-name" "not" "true" "false"
-   "number" "sum"])
+   "substring-after" "substring" "string-length" "normalize-space" "translate" "name" "local-name"
+   "boolean" "not" "true" "false" "number" "sum" "floor" "ceiling" "round"])
 
 (defn parse
   "XPath `expr` as its tree; raises naming it when this reads no such expression."
@@ -136,7 +139,8 @@
         (++ i)
         (set e [:binary o e (next)]))
       e))
-  (def additive (binary unary ["+" "-"]))
+  (def multiplicative (binary unary ["*" "div!" "mod!"]))
+  (def additive (binary multiplicative ["+" "-"]))
   (def relational (binary additive ["<" "<=" ">" ">="]))
   (def equality (binary relational ["=" "!="]))
   (def conjunction (binary equality ["and!"]))
@@ -220,6 +224,11 @@
         (array? v) (if (empty? v) math/nan (number-of (string-value (first v))))
         (or (scan-number (string/trim v)) math/nan)))
 
+(defn- round-of
+  "XPath's round: the nearest integer, a half toward positive infinity."
+  [x]
+  (if (or (nan? x) (= x math/inf) (= x math/-inf)) x (math/floor (+ x 0.5))))
+
 (defn- format-number [x]
   (cond (nan? x) "NaN"
         (= x math/inf) "Infinity"
@@ -285,15 +294,29 @@
     "substring-before" (let [s (string-of (a 0)) at (string/find (string-of (a 1)) s)] (if at (string/slice s 0 at) ""))
     "substring-after" (let [s (string-of (a 0)) t (string-of (a 1)) at (string/find t s)]
                         (if at (string/slice s (+ at (length t))) ""))
+    "substring" (let [s (string-of (a 0))
+                      from (round-of (number-of (a 1)))
+                      to (if (> (length a) 2) (+ from (round-of (number-of (a 2)))) math/inf)]
+                  (string/join (seq [p :range [1 (inc (length s))] :when (and (>= p from) (< p to))]
+                                 (string/from-bytes (s (dec p))))))
     "string-length" (length (arg-string))
+    "translate" (let [from (string-of (a 1)) to (string-of (a 2))]
+                  (string/join (seq [c :in (string-of (a 0))
+                                     :let [at (index-of c from)]
+                                     :unless (and at (>= at (length to)))]
+                                 (string/from-bytes (if at (to at) c)))))
     "normalize-space" (string/join (filter |(not= $ "") (peg/match '(any (+ (<- (some (if-not (set " \t\r\n") 1))) 1)) (arg-string))) " ")
     "name" (let [ns (if (empty? a) [(ctx :node)] (a 0))] (if (empty? ns) "" (or ((first ns) :name) "")))
     "local-name" (let [ns (if (empty? a) [(ctx :node)] (a 0))] (if (empty? ns) "" (or ((first ns) :name) "")))
+    "boolean" (boolean-of (a 0))
     "not" (not (boolean-of (a 0)))
     "true" true
     "false" false
     "number" (if (empty? a) (number-of (string-value (ctx :node))) (number-of (a 0)))
-    "sum" (sum (map |(number-of (string-value $)) (a 0)))))
+    "sum" (sum (map |(number-of (string-value $)) (a 0)))
+    "floor" (math/floor (number-of (a 0)))
+    "ceiling" (math/ceil (number-of (a 0)))
+    "round" (round-of (number-of (a 0)))))
 
 (set evaluate
   (fn [e ctx]
@@ -320,6 +343,11 @@
                   "and" (and (boolean-of (evaluate l ctx)) (boolean-of (evaluate r ctx)))
                   "+" (+ (number-of (evaluate l ctx)) (number-of (evaluate r ctx)))
                   "-" (- (number-of (evaluate l ctx)) (number-of (evaluate r ctx)))
+                  "*" (* (number-of (evaluate l ctx)) (number-of (evaluate r ctx)))
+                  "div" (/ (number-of (evaluate l ctx)) (number-of (evaluate r ctx)))
+                  # The remainder keeps the dividend's sign, as XPath's (and C's fmod).
+                  "mod" (let [x (number-of (evaluate l ctx)) y (number-of (evaluate r ctx))]
+                          (if (zero? y) math/nan (- x (* y (math/trunc (/ x y))))))
                   (compare o (evaluate l ctx) (evaluate r ctx)))))))
 
 (defn select

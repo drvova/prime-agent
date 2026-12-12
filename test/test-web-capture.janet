@@ -291,17 +291,26 @@
 # when it selects nothing; one that does not parse is refused naming it. A
 # name's CSS matches come before its XPath values, and every value is
 # trimmed with an empty one dropped (a regression: an empty string value
-# was kept, and a list's values came in its order).
+# was kept, and a list's values came in its order). A selector is read as
+# CSS first and as XPath when it is not CSS, so `1 div 0` is XPath (a
+# regression: it read as CSS and found nothing), and XPath 1.0's `*`,
+# `div`, `mod`, substring, translate, boolean, floor, ceiling and round
+# are read (a regression: they were refused).
 (deftest an-xpath-selector-gives-the-string-of-what-it-selects-first
   (def html (string "<html><head><title>T</title><meta name=d content=desc></head><body><h1>Head <b>x</b></h1>"
                     "<ul><li>a</li><li class=k>b</li><li>c</li></ul><a href=\"/one\">1</a><a href=\"/two\">2</a><p> </p><i> pad </i></body></html>"))
   (is= [{"href" ["/one"] "h1" ["Head x"] "n" ["3"] "second" ["b"] "k" ["b"] "last" ["/two"] "none" []
          "sum" ["4"] "desc" ["desc"] "par" ["Head"] "both" ["Head x" "T"] "blank" [] "pad" ["pad"]}
-        [false "extract bad: \"//a[@\" is not an XPath expression this reads"]]
+        {"inf" ["Infinity"] "mod" ["-1"] "times" ["6"] "sub" ["ell"] "tr" ["ABc"] "bool" ["false"]
+         "rounds" ["2" "-3" "-2"] "half" ["1.5"]}
+        [false "extract bad: \"//a[@\" is neither a CSS selector nor an XPath expression"]]
        [(select/extract html {"href" "//a/@href" "h1" "string(//h1)" "n" "count(//li)" "second" "//li[2]"
                               "k" "//li[@class='k']/text()" "last" "(//a)[last()]/@href" "none" "//table"
                               "sum" "count(//li) + 1" "desc" "//meta[@name='d']/@content" "par" "//b/../text()"
                               "both" ["//title" "h1"] "blank" ["string(//p)" "p"] "pad" "//i"})
+        (select/extract html {"inf" "1 div 0" "mod" "-1 mod 3" "times" "count(//li) * 2" "sub" "substring('hello', 2, 3)"
+                              "tr" "translate('abc', 'ab', 'AB')" "bool" "boolean(//table)"
+                              "rounds" ["floor(2.5)" "ceiling(-3.5)" "round(-2.5)"] "half" "3 div 2"})
         (protect (select/extract html {"bad" "//a[@"}))]))
 
 # A space before a comma or at a selector's end is no descendant
