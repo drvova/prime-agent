@@ -155,4 +155,20 @@
                              "script" "string-length(//script)"
                              "prefixed" "string(//body/text())"})))
 
+
+# :format "xml" is spider's html2xml over html5ever's document: spider's
+# own test_xml_transformations page byte for byte (the DOCTYPE, the XHTML
+# namespace, `<meta ... />`, the script's text in CDATA and escaped), and
+# a page without html, head or body tags given the head and body HTML's
+# tree construction gives it, a comment before it kept beside it, and
+# SVG's names written with their namespaces as spider writes html5ever's.
+(deftest xml-is-spiders-html2xml-of-the-html5-document
+  (defn xml [page] ((shape/shape page identity (shape/parse "web.read" "xml" nil)) :text))
+  (is= [`<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>Transform Test</title></head><body><h1>Fun is fun</h1><a href="https://spider.cloud">Spider Cloud</a><pre>The content is ready</pre><script><![CDATA[document.querySelector(&amp;quot;pre&amp;quot;)]]></script></body></html>`
+        (string `<!-- top --><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T &amp; t</title>` "\n"
+                `</head><body><p class="a" id="b">x<br />y</p><http://www.w3.org/2000/svg:svg http//www.w3.org/2000/xmlns/xmlns="http://www.w3.org/2000/svg">`
+                `<http://www.w3.org/2000/svg:use http//www.w3.org/1999/xlinkhref="#i" /></http://www.w3.org/2000/svg:svg></body></html>`)]
+       [(xml `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Transform Test</title></head><body><h1>Fun is fun</h1><a href="https://spider.cloud">Spider Cloud</a><pre>The content is ready</pre><script>document.querySelector(&quot;pre&quot;)</script></body></html>`)
+        (xml "<!-- top --><title>T &amp; t</title>\n<p class=\"a\" id=b>x<br>y</p><svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#i\"></use></svg>")]))
+
 (report)

@@ -68,8 +68,9 @@
   [node]
   (def out @"")
   (defn write [n]
-    (if (string? n)
-      (buffer/push out n)
+    (cond
+      (string? n) (buffer/push out n)
+      (= (n :tag) "#comment") (buffer/push out "<!--" (n :text) "-->")
       (let [tag (n :tag)]
         (unless (= tag "#root")
           (buffer/push out "<" tag)
@@ -158,6 +159,106 @@
 # ------------------------------------------------------------------
 # Formats
 
+(def- head-tags "Elements HTML puts in the head while the body has not begun."
+  ["base" "basefont" "bgsound" "link" "meta" "noscript" "script" "style" "template" "title"])
+(def- foreign {"svg" "http://www.w3.org/2000/svg" "math" "http://www.w3.org/1998/Math/MathML"})
+(def- foreign-attributes
+  {"xlink" "http://www.w3.org/1999/xlink" "xml" "http://www.w3.org/XML/1998/namespace"})
+
+(defn- xml-escape [buf text]
+  (each c text
+    (case c
+      38 (buffer/push buf "&amp;") 60 (buffer/push buf "&lt;") 62 (buffer/push buf "&gt;")
+      34 (buffer/push buf "&quot;") 39 (buffer/push buf "&apos;")
+      (buffer/push-byte buf c))))
+
+(defn to-xml
+  ```The tree `root` as spider's XML (spider_transformations' html2xml over
+  html5ever's document): the DOCTYPE, then one `html` element in the XHTML
+  namespace holding a `head` and a `body` as HTML's tree construction
+  places the page's nodes (head elements before the body begins in the
+  head, whitespace between them in `html`, the rest in the body); an
+  element without children written `<name />`, a script's text in CDATA
+  (escaped all the same, as spider writes it), comments kept, an
+  attribute's name without its colons. An SVG or MathML element is named
+  by its namespace URI and local name, and a foreign xlink:, xml: or xmlns
+  attribute by its namespace's, as spider writes html5ever's names.```
+  [root]
+  (def html-el (find |(and (table? $) (= ($ :tag) "html")) (root :children)))
+  (def head @{:tag "head" :attrs @{} :children @[]})
+  (def body @{:tag "body" :attrs @{} :children @[]})
+  (def html @{:tag "html" :attrs (if html-el (html-el :attrs) @{}) :attr-order (get html-el :attr-order)
+              :children @[]})
+  (def before @[])
+  (var mode :before-head)
+  (defn blank? [n] (and (string? n) (= "" (string/trim n " \t\r\n\f"))))
+  (defn into-body [n] (set mode :in-body) (array/push (body :children) n))
+  (defn take-attrs [from to]
+    (eachp [k v] (from :attrs) (unless (get-in to [:attrs k]) (put (to :attrs) k v)))
+    (put to :attr-order (distinct [;(or (to :attr-order) []) ;(or (from :attr-order) [])])))
+  (defn place [n]
+    (def tag (when (table? n) (n :tag)))
+    (cond
+      (= tag "html") (each c (n :children) (place c))
+      (= tag "head")
+      (if (= mode :before-head)
+        (do (set mode :in-head) (take-attrs n head)
+          (each c (n :children) (place c))
+          (when (= mode :in-head) (set mode :after-head)))
+        (each c (n :children) (place c)))
+      (= tag "body") (do (set mode :in-body) (take-attrs n body) (each c (n :children) (place c)))
+      (= mode :in-body) (array/push (body :children) n)
+      (blank? n) (case mode
+                   :in-head (array/push (head :children) n)
+                   :after-head (array/push (html :children) n))
+      (= tag "#comment") (array/push (if (= mode :in-head) (head :children) (html :children)) n)
+      (index-of tag head-tags) (do (when (= mode :before-head) (set mode :in-head)) (array/push (head :children) n))
+      (into-body n)))
+  # Before the document's element starts, a comment stays beside it and
+  # whitespace is dropped, as html5ever's "before html" mode does.
+  (var started false)
+  (each c (root :children)
+    (cond
+      (and (not started) (blank? c)) nil
+      (and (not started) (table? c) (= (c :tag) "#comment")) (array/push before c)
+      (do (set started true) (place c))))
+  (array/insert (html :children) 0 head)
+  (array/push (html :children) body)
+  (def out @"")
+  (defn write [n ns raw]
+    (cond
+      (string? n) (xml-escape out (if raw n (wr/decode-entities n)))
+      (= (n :tag) "#comment") (do (buffer/push out "<!--") (xml-escape out (n :text)) (buffer/push out "-->"))
+      (let [tag (n :tag)
+            ns (or (foreign tag) ns)
+            name (if ns (string ns ":" tag) tag)
+            attrs (n :attrs)]
+        (buffer/push out "<" name)
+        (when (= n html) (buffer/push out " xmlns=\"http://www.w3.org/1999/xhtml\""))
+        (each k (or (n :attr-order) (sort (keys attrs)))
+          (when-let [v (attrs k)]
+            (def [prefix local] (let [at (string/find ":" k)] (if at [(string/slice k 0 at) (string/slice k (inc at))] [nil k])))
+            # html5ever's name in foreign content: xlink:, xml: and xmlns attributes namespaced.
+            (def qualified (cond (nil? ns) k
+                                 (= k "xmlns") "http://www.w3.org/2000/xmlns/:xmlns"
+                                 (= prefix "xmlns") (string "http://www.w3.org/2000/xmlns/:" local)
+                                 (foreign-attributes prefix) (string (foreign-attributes prefix) ":" local)
+                                 k))
+            (buffer/push out " " (string/replace-all ":" "" qualified) "=\"")
+            (xml-escape out v)
+            (buffer/push out "\"")))
+        (if (empty? (n :children))
+          (buffer/push out " />")
+          (let [cdata (= tag "script")]
+            (buffer/push out ">")
+            (when cdata (buffer/push out "<![CDATA["))
+            (each c (n :children) (write c ns (index-of tag ["script" "style" "xmp" "iframe" "noembed" "noframes"])))
+            (buffer/push out (if cdata "]]>" "") "</" name ">"))))))
+  (when-let [d (root :doctype)] (buffer/push out "<!DOCTYPE " d ">"))
+  (each c before (write c nil false))
+  (write html nil false)
+  (string out))
+
 (defn text-of
   ```The words of the tree under `node` (spider_transformations'
   extract_text): each text run but those of scripts, styles, SVG and
@@ -186,7 +287,7 @@
   (markdown and CommonMark with links resolved by `resolve`). Raises when
   the page nests deeper than `web_select/max-nesting`.```
   [html resolve shaping]
-  (def root (wr/parse-html html (inc select/max-nesting)))
+  (def root (wr/parse-html html :depth (inc select/max-nesting) :comments (= (shaping :format) "xml")))
   (select/check-nesting root)
   (def tree (if-let [t (shaping :transform)] (transformed root t) root))
   (def page-html (if (shaping :transform) (to-html tree) html))
@@ -198,4 +299,4 @@
            "text" (text-of tree)
            "html2text" (html2text/render tree)
            "html" page-html
-           "xml" (wr/to-xml page-html))})
+           "xml" (to-xml tree))})

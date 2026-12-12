@@ -71,9 +71,14 @@
       :open (/ (* "<" :name (group (any :attr)) :ws (any "/") (<- (? "")) ">")
                ,(fn [n a _] [:open (string/ascii-lower n) a]))
       :close (/ (* "</" :name (any (if-not ">" 1)) ">") ,|[:close (string/ascii-lower $)])
-      :skip (+ (* "<!--" (+ (thru "-->") (any 1))) (* "<!" (thru ">")) (* "<?" (thru ">")))
+      :comment (/ (* "<!--" (<- (+ (to "-->") (any 1))) (? "-->")) ,|[:comment $])
+      :doctype (/ (* "<!" (set "dD") (set "oO") (set "cC") (set "tT") (set "yY") (set "pP") (set "eE")
+                     :ws (<- (any (if-not (set " \t\r\n\f>") 1))) (thru ">"))
+                  ,|[:doctype (string/ascii-lower $)])
+      # Any other <!...> or <?...> is a bogus comment, as HTML reads it.
+      :skip (/ (+ (* "<!" (<- (to ">")) ">") (* "<" (<- (* "?" (to ">"))) ">")) ,|[:comment $])
       :text (/ (<- (some (if-not "<" 1))) ,|[:text $])
-      :main (* (+ :skip :close :open :text (/ (<- "<") ,|[:text $])) (position))}))
+      :main (* (+ :comment :doctype :skip :close :open :text (/ (<- "<") ,|[:text $])) (position))}))
 
 (defn- attrs-of [groups]
   (def t @{})
@@ -84,10 +89,13 @@
 
 (defn parse-html
   ```The tree of `html`: the root element @{:tag :attrs :children :nesting},
-  children elements and text strings. Elements nested deeper than `depth`
-  (default `max-depth`) are flattened into their parent; :nesting is how
-  deep the page nests, those included.```
-  [html &opt depth]
+  children elements (each with :attr-order, its attributes' names as
+  written) and text strings; the root's :doctype is the name of the
+  page's first DOCTYPE. Elements nested deeper than `depth` (default
+  `max-depth`) are flattened into their parent; :nesting is how deep the
+  page nests, those included. With `comments`, a comment is a node
+  @{:tag "#comment" :text :attrs :children} too; otherwise it is dropped.```
+  [html &named depth comments]
   (default depth max-depth)
   (def lower (string/ascii-lower html))
   (def root @{:tag "#root" :attrs @{} :children @[] :nesting 0})
@@ -105,11 +113,14 @@
     (when tok
       (case (tok 0)
         :text (array/push ((top) :children) (tok 1))
+        :comment (when comments (array/push ((top) :children) @{:tag "#comment" :text (tok 1) :attrs @{} :children @[]}))
+        :doctype (unless (root :doctype) (put root :doctype (tok 1)))
         :open
         (let [[_ tag groups] tok]
           (when-let [ends (implied-ends tag)]
             (when (index-of ((top) :tag) ends) (array/pop stack)))
-          (def el @{:tag tag :attrs (attrs-of groups) :children @[]})
+          (def el @{:tag tag :attrs (attrs-of groups) :children @[]
+                    :attr-order (distinct (map |(string/ascii-lower ($ 0)) groups))})
           (array/push ((top) :children) el)
           (cond
             (index-of tag raw-tags)
@@ -265,39 +276,6 @@
           (= 1 (length articles)) [(first articles) false]
           [(or (first (find-all-tag root "body" @[])) root) true]))
   {:title (when (and title (not= title "")) title) :markdown (render body resolve drop-chrome)})
-
-(defn to-xml
-  ```The `html` made well-formed XML (pa-core's web_read/html.rs `to_xml`):
-  every element closed, text and attribute values escaped, names XML has
-  no form for dropped (their content kept), characters XML 1.0 has no form
-  for dropped, the whole under one `html` element.```
-  [html]
-  (def root (parse-html html))
-  (defn xml-name? [n] (truthy? (peg/match '(* (+ (range "az" "AZ") "_") (any (+ (range "az" "AZ" "09") (set "-_."))) -1) n)))
-  (def out @"")
-  (defn escape [text]
-    (each c text
-      (case c
-        38 (buffer/push out "&amp;") 60 (buffer/push out "&lt;") 62 (buffer/push out "&gt;") 34 (buffer/push out "&quot;")
-        (unless (or (< c 9) (= c 11) (= c 12) (< 13 c 32)) (buffer/push-byte out c)))))
-  (defn write [node raw]
-    (if (string? node)
-      (escape (if raw node (decode-entities node)))
-      (let [name (node :tag) named (xml-name? name)]
-        (when named
-          (buffer/push out "<" name)
-          (each k (sort (keys (node :attrs)))
-            (when (xml-name? k) (buffer/push out " " k "=\"") (escape ((node :attrs) k)) (buffer/push out "\"")))
-          (buffer/push out ">"))
-        (each c (node :children) (write c (index-of name ["script" "style"])))
-        (when named (buffer/push out "</" name ">")))))
-  (def elements (filter table? (root :children)))
-  (def only-html (and (= 1 (length elements)) (= "html" ((first elements) :tag))
-                      (all |(or (table? $) (= "" (string/trim $))) (root :children))))
-  (unless only-html (buffer/push out "<html>"))
-  (each c (root :children) (write c false))
-  (unless only-html (buffer/push out "</html>"))
-  (string out))
 
 (defn commonmark
   "`markdown` (html->markdown's) as plain CommonMark: its headings' `{#id}` anchors dropped."

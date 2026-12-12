@@ -169,7 +169,7 @@
   `max-nesting`, and when the values pass `total-chars`.```
   [html spec &opt who key]
   (def parsed (parse-spec spec (or who "web.crawl") (or key "extract")))
-  (def root (wr/parse-html html (inc max-nesting)))
+  (def root (wr/parse-html html :depth (inc max-nesting)))
   (check-nesting root)
   (var chars 0)
   (table/to-struct

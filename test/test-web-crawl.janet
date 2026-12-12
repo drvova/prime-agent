@@ -129,7 +129,7 @@
                   (seq [f :in ["markdown" "commonmark" "xml"]]
                     ((first ((crawl (string base "/") :format f) :pages)) :markdown))))
     (is= @["# Top {#top}\n\nx < y\nz" "# Top\n\nx < y\nz"
-           "<html><title>T</title><h1 id=\"top\">Top</h1><p class=\"a\">x &lt; y<br></br>z</p></html>"]
+           "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>T</title></head><body><h1 id=\"top\">Top</h1><p class=\"a\">x &lt; y<br />z</p></body></html>"]
          shaped))
 
   (deftest a-crawl-goes-through-the-users-proxies-in-turn
