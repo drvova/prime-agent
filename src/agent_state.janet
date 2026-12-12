@@ -121,12 +121,15 @@
   its run's start as :pickedUpMs, for the revival's verdict on how far it
   got); a task with an empty prompt, a Rust notice turn over the Rust
   daemon's own inbox rows, has nothing to run here. Returns {:revive [ids
-  with work] :notices [task ids left]}.```
+  with work brought in now] :notices [task ids left]}: a task an earlier,
+  failed import brought in is the daemon's boot revival's (runtime/revive)
+  by now, so its session is not revived again. Sessions go in id order.```
   [store agent-dir roster tasks]
   (def revive @[])
   (def notices @[])
   # An entry without its transcript or daemon is passed over, as held.rs's `Held::of` does.
-  (eachp [k held] (tabseq [[k h] :pairs roster :when (and (dictionary? h) (string? (h :path)) (int? (h :daemonPid)))] k h)
+  (each [k held] (sort-by |(string (first $)) (filter (fn [[_ h]] (and (dictionary? h) (string? (h :path)) (int? (h :daemonPid))))
+                                                       (pairs roster)))
     (def id (string k))
     (def path (held :path))
     (when-let [owner (lease/live-owner agent-dir path)]
@@ -138,16 +141,14 @@
     (unless (or (empty? work) (log/get-key store (string "session/" id)))
       (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
     (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))
-    (unless (empty? work)
-      (each t work
-        (def key (string "task/" (t :id)))
-        (unless (log/get-key store key)
-          (log/put-key store key
-                       (merge {:id (t :id) :session id :kind (get rust-task-kinds (t :priority) "prompt")
-                               :text (t :prompt) :status (t :state) :attempts (t :attempts)
-                               :at (/ (t :created) 1000) :trust (t :trust) :source "rust-daemon"}
-                              (if (= (t :state) "running") {:pickedUpMs (t :updated)} {})))))
-      (array/push revive id)))
+    (def fresh (filter |(nil? (log/get-key store (string "task/" ($ :id)))) work))
+    (each t fresh
+      (log/put-key store (string "task/" (t :id))
+                   (merge {:id (t :id) :session id :kind (get rust-task-kinds (t :priority) "prompt")
+                           :text (t :prompt) :status (t :state) :attempts (t :attempts)
+                           :at (/ (t :created) 1000) :trust (t :trust) :source "rust-daemon"}
+                          (if (= (t :state) "running") {:pickedUpMs (t :updated)} {}))))
+    (unless (empty? fresh) (array/push revive id)))
   {:revive (sort revive) :notices notices})
 
 (defn- crash-lines

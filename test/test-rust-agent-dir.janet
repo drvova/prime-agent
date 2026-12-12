@@ -17,6 +17,8 @@
 (import ../src/agent_db :as agent-db)
 (import ../src/cron/scheduler :as scheduler)
 (import ../src/runtime/daemon :as daemon)
+(import ../src/session_files :as session-files)
+(import ../src/agent_state :as agent-state)
 (import ../src/kernel/processes :as processes)
 
 (def here (let [f (dyn :current-file)
@@ -238,6 +240,30 @@
            (map |{:kind ($ :kind) :session ($ :session)} (call "crashes.list" {})))
       # The dead daemon's program was stopped as the session opened.
       (is= false (processes/running? leftover-pid)))))
+
+(deftest an-import-retried-after-a-failure-does-not-revive-what-it-brought-in-before
+  # The Rust roster's second session has unfinished work and no transcript:
+  # the first import fails after the first session's tasks came in, and the
+  # next daemon's boot revival runs those. Its retried import must not hand
+  # them to a second revival.
+  (def [home agent] (materialize))
+  (def alpha (session-id-named (rust-lines agent) "alpha"))
+  (sql agent (string/format (string "INSERT INTO tasks (id, session, priority, state, trigger, prompt, trust, attempts, created, updated) VALUES "
+                                    "('rust-a', '%s', 'prompt', 'queued', 'evt-1', 'go on', 'owner', 0, 1, 1), "
+                                    "('rust-z', 'zzgone', 'prompt', 'queued', 'evt-2', 'lost', 'owner', 0, 2, 2);")
+                            alpha))
+  (sql agent (string "UPDATE kv SET value = json_set(value, '$.zzgone', json('{\"path\":\"" agent
+                     "/sessions/zzgone.jsonl\",\"cwd\":\"" home "/work\",\"daemonPid\":345}')) "
+                     "WHERE scope = 'runtime-daemon' AND key = 'sessions';"))
+  (def st (log/open (string agent "/agent.wal")))
+  (defer (log/close st)
+    (session-files/import-all st agent :env env)
+    (def first-run (agent-state/import-all st agent :env env))
+    (is= [["runtime-daemon" "session zzgone has unfinished tasks and its transcript is not in the store"] @[]]
+         [(get-in first-run [:failed 0]) (first-run :revive)])
+    (is= "queued" ((log/get-key st "task/rust-a") :status))
+    (sql agent "DELETE FROM tasks WHERE id = 'rust-z';")
+    (is= @[] ((agent-state/import-all st agent :env env) :revive))))
 
 (deftest the-rpc-and-acp-modes-see-the-rust-sessions
   # Each mode keeps the store itself, so it runs the boot imports first.
