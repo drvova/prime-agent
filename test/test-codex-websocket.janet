@@ -123,4 +123,20 @@
     (is= @["GET" "POST" "POST"] (map |($ :method) seen))
     (is= [true {:websocket-failures 1 :sse-fallbacks 2}] [(ws/demoted? session) (ws/counts session)])))
 
+(deftest a-transport-failure-after-output-is-the-turns-error-and-pins-the-session
+  # The server streams the first text and then drops the connection.
+  (def server (wss/serve (fn [peer _]
+                           ((peer :recv))
+                           (each e (slice (response-events "resp_1" "msg_1" "Hel") 0 3)
+                             ((peer :send) (json/encode-string e))))))
+  (defer (:close server)
+    (def target (target-for (string "http://127.0.0.1:" (wss/port-of server)) "codex-ws-midstream"))
+    (def session "session-midstream")
+    (def seen @[])
+    (def [ok err] (protect (providers/stream-turn target {:session-id session :messages [{:role :user :text "x"}]}
+                                                  |(array/push seen $))))
+    (ws/close-session session)
+    (is= [false true @[{:type :text :delta "Hel"}] true]
+         [ok (string/has-prefix? "provider: the Codex websocket failed:" (string err)) seen (ws/demoted? session)])))
+
 (report)

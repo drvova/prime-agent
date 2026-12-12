@@ -16,9 +16,9 @@
 # its `previous_response_id`.
 #
 # A transport failure (the connection cannot open, closes or ends before a
-# terminal event) raises {:transport text}; the provider falls back to SSE
-# and pins the session to SSE (`demote`) when it happened before any
-# output. A connection whose request did not complete is closed, never
+# terminal event) raises {:transport text}; the provider pins the session
+# to SSE (`demote`) and, when it happened before any output, falls back to
+# SSE for the request. A connection whose request did not complete is closed, never
 # reused.
 
 (import ../std/websocket :as websocket)

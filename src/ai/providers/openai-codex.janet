@@ -10,8 +10,8 @@
 # follow-up requests sent as the delta after `previous_response_id`. A
 # stale continuation (`previous_response_not_found` before any output) is
 # sent again once, whole, on a fresh connection; a transport failure
-# before any output falls back to SSE for the turn and pins the session
-# to SSE; one after output is the turn's error.
+# pins the session to SSE, and falls back to SSE for the turn when it came
+# before any output (one after output is the turn's error).
 
 (import ../turn :as turn)
 (import ./openai-responses :as responses)
@@ -228,11 +228,13 @@
       (and (= v :stale-continuation) (not retried))
       (do (set retried true) (ws/count! session :stale-continuation-retries))
       (= v :stale-continuation) (error "provider: Codex error: previous_response_not_found")
+      # Any transport failure pins the session to SSE (pa-ai record_failure);
+      # one after output is still the turn's error.
       (and (dictionary? v) (v :transport))
-      (if (attempt :started)
-        (errorf "provider: the Codex websocket failed: %s" (v :transport))
-        (do (ws/demote session (v :transport)) (ws/count! session :sse-fallbacks)
-          (set outcome :fallback)))
+      (do (ws/demote session (v :transport))
+        (when (attempt :started) (errorf "provider: the Codex websocket failed: %s" (v :transport)))
+        (ws/count! session :sse-fallbacks)
+        (set outcome :fallback))
       (error v)))
   (unless (= outcome :fallback) outcome))
 
