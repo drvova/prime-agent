@@ -29,7 +29,8 @@
   `title` (or nil) and the window's first row `wanted` (clamped so the
   window never rides past the end): [lines visible scroll].```
   [app laid title wanted w h]
-  (def fixed (+ (if title 4 3) 1))
+  # The rule, the title, the blank under it and the key hint.
+  (def fixed (if title 4 3))
   (def total (length laid))
   (def visible (max 1 (- h fixed (if (> total (max 1 (- h fixed))) 1 0))))
   (def scroll (max 0 (min wanted (- total visible))))
@@ -41,7 +42,10 @@
   (when (zero? total) (array/push out @[["  Nothing to show" :muted]]))
   (when (or (< end total) (pos? scroll))
     (array/push out @[[(string "  (" (inc scroll) "/" total ")") :muted]]))
-  (array/push out (screens/footer app w [["scroll" "tui.select.down"] ["close" "tui.select.cancel"]]))
+  (def km (app :keymap))
+  (def scroll-keys (string/join (keep |(kb/hint km $) ["tui.select.up" "tui.select.down"]) "/"))
+  (array/push out (screens/footer app w [;(if (empty? scroll-keys) [] [(string scroll-keys " scroll")])
+                                         ["close" "tui.select.cancel"]]))
   [(if (> (length out) h) (array/slice out 0 h) out) visible scroll])
 
 (defn scroll-key
