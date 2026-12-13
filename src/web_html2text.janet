@@ -593,7 +593,8 @@
            :dd (let [[_ min-width] (estimate n)]
                  (sub (width-minus (top) 2 (- min-width 2)))
                  (walk-kids n)
-                 (append-subrender (top) (array/pop stack) (fn [_] "  ")))
+                 (let [inner (array/pop stack)]
+                   (append-subrender (top) inner (fn [_] "  "))))
            :break (let [r (top) w (r :wrapping)]
                     (if (or (nil? w) (and (zero? (w :linelen)) (zero? (w :wordlen))))
                       (add-empty-line r)
