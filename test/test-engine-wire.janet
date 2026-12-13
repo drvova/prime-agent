@@ -65,6 +65,30 @@
         (boundary/settled-context-usage [{:role :user :text "earlier" :compaction true} question] 1000)
         (boundary/settled-context-usage [question] 0)]))
 
+(deftest a-streaming-estimate-grows-from-the-prompt-its-request-reported
+  # wire_events `streaming_context_usage`: a prompt the provider reported
+  # (Anthropic's message_start usage) replaces the last reading, and its
+  # split is the request's; the reply so far is added by chars/4.
+  (def msgs @[])
+  (def build (wire/make-builder (fn [] msgs) |{:id "m" :api "faux" :provider :faux :context 1000}))
+  ((build :begin))
+  # The prompt's row settles a reading of its own (1 token), which the reported prompt replaces.
+  (array/push msgs {:role :user :text "hi"})
+  ((build :event) {:type :prompt-usage :input 500 :cache-read 200 :cache-write 0})
+  (def frames ((build :event) {:type :text :delta "abcdefgh"}))
+  (is= {:tokens 702 :contextWindow 1000 :percent (* 100 (/ 702 1000)) :estimated true
+        :lastRequest {:input 500 :cacheRead 200 :cacheWrite 0}}
+       ((find |(= "text_delta" (get-in $ [:assistantMessageEvent :type])) frames) :contextUsage)))
+
+(deftest a-users-bash-row-counts-nothing-in-the-settled-reading
+  # pa-types `estimate_tokens` sizes a row by its content: a `bashExecution`
+  # row has none, so a `!` command after the anchoring reply adds nothing.
+  (def reply {:role :assistant :text "ok" :calls [] :usage {:input 100 :output 10 :cache-read 0 :cache-write 0}})
+  (is= {:tokens 110 :context-window 1000 :percent 11 :last-request {:input 100 :cacheRead 0 :cacheWrite 0}}
+       (boundary/settled-context-usage [{:role :user :text "hi"} reply
+                                        {:role :user :bash true :text (string "Ran `ls`\n" (string/repeat "x" 400))}]
+                                       1000)))
+
 (deftest the-coalescer-sends-the-leading-edge-and-merges-the-rest
   # wire_events tests: the leading edge at once, the rest merged until a
   # full interval passed, a direct frame sending the parked text ahead of it.

@@ -279,7 +279,12 @@
     (when (and (message-events (ev :event)) (not= (ev :data) ""))
       (def d (json/decode (ev :data)))
       (case (d :type)
-        "message_start" (do (set started true) (take-usage (get-in d [:message :usage] {})))
+        "message_start" (do (set started true) (take-usage (get-in d [:message :usage] {}))
+                          # The prompt this request measured, reported before the reply
+                          # streams: the live context estimate grows from it (engine/wire).
+                          (when (pos? (+ (usage :input) (usage :cache-read) (usage :cache-write)))
+                            (on-event {:type :prompt-usage :input (usage :input) :cache-read (usage :cache-read)
+                                       :cache-write (usage :cache-write)})))
         "content_block_start"
         (let [b (d :content_block)]
           (put blocks (d :index)

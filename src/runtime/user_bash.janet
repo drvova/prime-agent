@@ -115,7 +115,7 @@
                           (put s :leaf eid)
                           (unless excluded
                             (array/push (s :messages) {:role :user :text (transcript/bash-context-text command output)
-                                                       :entry-id eid})
+                                                       :entry-id eid :bash true})
                             (put s :saved (length (s :messages)))))))
                     (publish {:type "bash_end" :command command :exitCode exit-code :output output
                               :cancelled cancelled :truncated truncated :excluded excluded}))
