@@ -140,18 +140,6 @@
                (screens/notice app "Share cancelled")
                :close))}))
 
-(defn- upload [app run]
-  (screens/work app (fn [info]
-                      (def [code out err] (run-gh (or (info :env) {}) ["gist" "create" "--public=false" (run :file)] run))
-                      (cond
-                        (not= code 0) [:failed (let [m (string/trim err)] (if (empty? m) "Unknown error" m))]
-                        (nil? (gist-id out)) [:failed "Failed to parse gist ID from gh output"]
-                        [:ok (string/trim out) (viewer-url (or (info :env) {}) (gist-id out))]))
-                (fn [app [ok r]]
-                  (match (if ok r [:failed (string r)])
-                    [:ok url viewer] (share-done app run (string "Share URL: " viewer "\nGist: " url) :text)
-                    [:failed message] (share-done app run (string "Failed to create gist: " message) :error)))))
-
 (commands/define "share"
   {:usage "/share" :doc "upload this session as a secret GitHub gist"
    :to (fn [args _]
@@ -183,6 +171,19 @@
                                                   (fn [app ok r]
                                                     (cond
                                                       (run :cancelled) (share-done app run "" nil)
-                                                      ok (upload app run)
+                                                      ok
+                                                      (screens/work
+                                                        app
+                                                        (fn [info]
+                                                          (def env (or (info :env) {}))
+                                                          (def [code out err] (run-gh env ["gist" "create" "--public=false" (run :file)] run))
+                                                          (cond
+                                                            (not= code 0) [:failed (let [m (string/trim err)] (if (empty? m) "Unknown error" m))]
+                                                            (nil? (gist-id out)) [:failed "Failed to parse gist ID from gh output"]
+                                                            [:ok (string/trim out) (viewer-url env (gist-id out))]))
+                                                        (fn [app [ok r]]
+                                                          (match (if ok r [:failed (string r)])
+                                                            [:ok url viewer] (share-done app run (string "Share URL: " viewer "\nGist: " url) :text)
+                                                            [:failed message] (share-done app run (string "Failed to create gist: " message) :error))))
                                                       (share-done app run (string "Failed to export session: " r) :error))))))))))}
            {:error "Usage: /share"}))})
