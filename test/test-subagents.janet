@@ -15,6 +15,11 @@
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-subagents-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
+# The sessions' workspace, empty: each turn's checkpoint records the whole
+# of it, so a workspace holding the tests' agent dirs (and their checkpoint
+# stores) would grow with every test.
+(def work (string tmp "/work"))
+(os/mkdir work)
 
 (defn call [rt method params]
   (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
@@ -43,7 +48,7 @@
   (def rt (runtime/make-runtime dir))
   (def roster-sub (bus/subscribe (rt :bus) "runtime/roster"))
   (def traffic-sub (bus/subscribe (rt :bus) "runtime/traffic"))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string child-script)}
                                  :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
   (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
@@ -75,7 +80,7 @@
 (deftest a-reopened-parent-gets-its-children-back-settled-and-a-cut-off-one-failed
   (def dir (string tmp "/b")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"})
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"})
   # What a dying daemon left: one settled child, one still running.
   (log/put-key (rt :store) "rlm-ledger/agent_a" {:id "agent_a" :parent "p1" :root "p1" :name "a" :status "done"
                                                  :result "A" :created 1})
@@ -98,7 +103,7 @@
   (def dir (string tmp "/own-harness")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
   (defer (runtime/shutdown rt)
-    (runtime/open-session rt "ph" {:create true :cwd tmp :model "faux"
+    (runtime/open-session rt "ph" {:create true :cwd work :model "faux"
                                    :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                          (json/encode-string [{:code `(harness-put "memory" "n" "the child's own") (end-turn :message (harness-get "memory" "n"))`}])}
                                    :script @[{:code `(rlm-spawn "keep a note" :name "noter")`} {:text "ok"}]})
@@ -115,7 +120,7 @@
   # session opens, on its own transcript under the family, at its first use.
   (def dir (string tmp "/reopen")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "child done"} {:text "child again"}])}
                                  :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
   (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
@@ -143,7 +148,7 @@
   # a refusal that it is not open.
   (def dir (string tmp "/passive-command")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "child done"}])}
                                  :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
   (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
@@ -161,7 +166,7 @@
   # row on the parent's assistant row that spawned it.
   (def dir (string tmp "/spend")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                        (json/encode-string [{:text "child done" :usage {:input 100 :output 10}}
                                                             {:text "child again" :usage {:input 5 :output 1}}])}
@@ -183,7 +188,7 @@
   (def clock @[(jobs/now-ms)])
   (def rt (runtime/make-runtime dir))
   (def sch (schedules/start rt :clock (fn [] (clock 0))))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                        (json/encode-string [{:code `(event-define "pulse" :kind "heartbeat" :prompt "child pulse")`}
                                                             {:text "armed"} {:text "pulsed"} {:text "again"}])}
@@ -225,7 +230,7 @@
 (deftest the-saved-list-merges-sub-agents-with-their-spend-and-persistent-shells
   (def dir (string tmp "/d")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                        (json/encode-string [{:text "done" :usage {:input 100 :output 10}}])}
                                  :script @[{:code `(rlm-spawn "keep me" :name "kept")`}
@@ -253,7 +258,7 @@
   # revival, so the parent's wait must end on the stop, not poll forever.
   (def dir (string tmp "/e")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
                                        (json/encode-string [{:code `(bash "/bin/sleep 30")`} {:text "late"}])}
                                  :script @[{:code `(rlm-spawn "wait" :name "sleeper" :background true)`} {:text "ok"}]})
@@ -272,7 +277,7 @@
   # sessionFile).
   (def dir (string tmp "/f")) (os/mkdir dir)
   (def rt (runtime/make-runtime dir))
-  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+  (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "done"}])}
                                  :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
   (runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10)
@@ -289,9 +294,6 @@
   # runtime session/host.rs's OwedRetry consult: the turn ends while the
   # child runs, and its settling runs the goal's continuation as a turn.
   (def dir (string tmp "/g")) (os/mkdir dir)
-  # Its own workspace: each turn's checkpoint records the whole of it, and
-  # the shared tmp grows with every test before this one.
-  (def work (string tmp "/g-work")) (os/mkdir work)
   (def rt (runtime/make-runtime dir))
   (runtime/open-session rt "p1" {:create true :cwd work :model "faux"
                                  :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT"
