@@ -12,6 +12,7 @@
 
 (import ./sandbox :as sandbox)
 (import ../dsl :as dsl)
+(import ../cell_diff :as cell-diff)
 (use ../dsl)
 
 (def default-step-budget
@@ -44,6 +45,37 @@
   []
   (def env (fiber/getenv (fiber/root)))
   (when env (get env :pa-cell)))
+
+# ------------------------------------------------------------------
+# What a cell's result shows (pa-core `kernel/scheme/cell.rs` records)
+
+(def- command-shown-chars 1000)
+
+(defn record-diff
+  ```A file the running cell wrote or edited: `old` became `new`, `old`
+  beginning at line `start-line`. Kept as its numbered rows (cell_diff,
+  within the cell's budget), the result's `:diffs`.```
+  [path old new start-line]
+  (when-let [S (cell-of-current)]
+    (unless (S :diff-budget) (put S :diff-budget (table ;(kvs cell-diff/cell-budget))))
+    (array/push (or (S :diffs) ((put S :diffs @[]) :diffs))
+                {:path path :diff (cell-diff/diff-string old new 4 start-line (S :diff-budget))})))
+
+(defn record-bash
+  ```A `bash` command the running cell started: the result's
+  `:bash-commands` {:first (its first, cut at 1,000 characters) :count
+  :lines (their non-blank lines)}.```
+  [command]
+  (when-let [S (cell-of-current)]
+    (def lines (count |(not (empty? (string/trim $))) (string/split "\n" command)))
+    (if-let [b (S :bash-commands)]
+      (do (update b :count inc) (update b :lines + lines))
+      # The byte where the command's 1,001st character starts, if it has one.
+      (let [starts (seq [i :range [0 (length command)] :when (not= 0x80 (band (command i) 0xC0))] i)
+            end (get starts command-shown-chars)]
+        (put S :bash-commands
+             @{:first (if end (string (string/slice command 0 end) "\n... [command truncated]") command)
+               :count 1 :lines lines})))))
 
 (defn tick
   "Counted at every loop iteration and function entry of cell code."
@@ -148,7 +180,9 @@
 
 (defn- finish [K S result]
   (put S :result (merge result {:output (truncate (S :output) (sandbox/limits :output-bytes))
-                                :steps (S :steps)}))
+                                :steps (S :steps)
+                                :diffs (when-let [xs (S :diffs)] (tuple/slice xs))
+                                :bash-commands (when-let [b (S :bash-commands)] (table/to-struct b))}))
   (when-let [t (S :timer)] (when (fiber/can-resume? t) (ev/cancel t "done")))
   (each c (S :children) (when (fiber/can-resume? c) (ev/cancel c "cell finished")))
   (running- K)

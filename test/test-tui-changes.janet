@@ -1,54 +1,97 @@
-# The session changes panel (pa-tui `session_changes/`), pure: the files
-# and their counts, a file's diff, the scope switch, an attached diff in the
-# editor and `tui session changes` once per action.
+# The session changes panel (pa-tui `session_changes/`), pure: the ledger
+# over the chat's cells (their `details.diffs`, the checks they and the
+# user's `!` commands ran), each file's evidence, a file's diffs, the scope
+# switch, an attached diff in the editor and `tui session changes` once per
+# action with the untested files counted. Ported from pa-tui
+# `session_changes/tests.rs`.
 (use ./harness)
 (import ../src/tui/app :as app)
 (import ../src/tui/editor :as editor)
 (import ../src/tui/screens :as screens)
-(import ../src/tui/changes_view :as changes-view)
+(import ../src/tui/changes_ledger :as ledger)
+(import ../src/transcript :as transcript)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-changes-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
 
 (defn- press [a & ks] (each k ks (app/key a k)) a)
 (defn- texts [lines] (map (fn [l] (string/trimr (string/join (map first l)))) lines))
-(def seen "Every effect the answers took." @[])
-(defn- answer
-  "Answer the panel's newest session.changes call with `r`; the call's params."
-  [a r]
-  (def es (app/take-effects a))
-  (array/concat seen es)
-  (def c (last (filter |(and (= (first $) :call) (= ($ 1) "session.changes")) es)))
-  (app/reply a (c 3) true r)
-  (table/to-struct (c 2)))
 
-(def files [{:path "src/a.janet" :added 3 :removed 1} {:path "logo.png" :added nil :removed nil}])
-(def diff "diff --git a/src/a.janet b/src/a.janet\n@@ -1 +1,3 @@\n-old\n+new\n+more\n+lines\n")
+(defn- cell
+  # A cell's call and its result as the transcript keeps them, through the
+  # engine's own row writer: `details` is what the kernel recorded.
+  [id details &opt output]
+  (def row |((transcript/message-row $ {:id id :ms 0}) :message))
+  [(row {:role :assistant :text "" :calls [{:id id :code "(work)"}] :usage {}})
+   (row {:role :tool :id id :text (or output "") :details details})])
 
-(deftest the-panel-lists-the-files-shows-a-diff-and-attaches-it
+(def a-diff "-1 old\n+1 new\n+2 more")
+(def b-diff "+1 b")
+
+(deftest the-ledger-reads-each-files-edits-and-the-checks-after-them
+  (def rows [{:role "user" :content "first"}
+             ;(cell "c1" {:diffs [{:path (string tmp "/src/a.janet") :diff a-diff}]})
+             # A test run of one command whose value is its result: failed.
+             ;(cell "c2" {:bashCommands {:first "cargo test" :count 1 :lines 1} :result "{:exit 101 :stdout \"\"}"})
+             {:role "user" :content "second"}
+             ;(cell "c3" {:diffs [{:path (string tmp "/b.txt") :diff b-diff}
+                                  {:path (string tmp "/src/a.janet") :diff "-2 more"}]})
+             # The user's build after it: passed.
+             {:role "bashExecution" :command "cargo build" :output "" :exitCode 0}])
   (def a (app/make {:cwd tmp :model "faux" :env {}}))
-  (app/attach a "s1" {:model "faux" :messages []})
+  (app/attach a "s1" {:model "faux" :messages (map |{:message $} rows)})
+  (app/take-effects a)
+  (def entries (get-in a [:chat :entries]))
+  (is= @[{:path (string tmp "/src/a.janet") :added 2 :removed 2 :edits 2 :entries [2 5]
+          :evidence {:kind :build :passed true}}
+         {:path (string tmp "/b.txt") :added 1 :removed 0 :edits 1 :entries [5]
+          :evidence {:kind :build :passed true}}]
+       (ledger/summary entries :session))
+  (is= {:kind :test :passed false} ((ledger/facts (entries 3)) :check))
+  # The test failed after the first edit; the build after the second is the
+  # newer evidence, but a test said more had it run then.
+  (press a "alt+g")
+  (def s (screens/top a))
+  (is= @["Changes · this turn" "  2 files · +1 -1"
+         "› b.txt        +1 -0  1 edit  built after ✓" "  src/a.janet  +0 -1  1 edit  built after ✓"]
+       (array/slice (texts ((s :render) s a 70 20)) 0 4))
+  (press a "t")
+  (is= @["Changes · whole session" "  2 files · +3 -2"
+         "› src/a.janet  +2 -2  2 edits  built after ✓" "  b.txt        +1 -0  1 edit   built after ✓"]
+       (array/slice (texts ((s :render) s a 70 20)) 0 4))
+  (press a "enter")
+  (is= @["Changes › src/a.janet" "  +2 -2 · 2 edits · built after ✓" "-1 old" "+1 new" "+2 more" "    ..." "-2 more"]
+       (array/slice (texts ((s :render) s a 70 20)) 0 7))
+  (press a "a")
+  (is= nil (screens/top a))
+  (is= "src/a.janet: 2 edits, +2 -2\n```diff\n-1 old\n+1 new\n+2 more\n...\n-2 more\n```\n"
+       (editor/submit-text (a :editor)))
+  (is= @[["open" 2 0] ["scope" 2 0] ["diff" 2 0] ["attach" 2 0]]
+       (seq [e :in (app/take-effects a) :when (= (e 1) "tui session changes")]
+         [(get-in e [2 :action]) (get-in e [2 :files]) (get-in e [2 :untested])])))
+
+(deftest a-file-no-check-ran-after-is-untested
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  # The kernel's test summary line passed before the edit; nothing after it.
+  (app/attach a "s1" {:model "faux"
+                      :messages (map |{:message $}
+                                     [{:role "user" :content "go"}
+                                      ;(cell "c1" {:bashCommands {:first "make test" :count 1 :lines 1}}
+                                              "[tests: cargo · 3 passed · 0 failed]\n")
+                                      ;(cell "c2" {:diffs [{:path "/elsewhere/x.rs" :diff "+1 x"}]})])})
   (app/take-effects a)
   (press a "alt+g")
-  (is= {:scope "turn"} (answer a {:scope "turn" :files files}))
   (def s (screens/top a))
-  (is= @["Changes · this turn" "  2 files · +3 -1" "› src/a.janet  +3 -1" "  logo.png     +bin -bin"]
-       (array/slice (texts ((s :render) s a 60 20)) 0 4))
-  (press a "enter")
-  (is= {:scope "turn" :path "src/a.janet"} (answer a {:scope "turn" :files files :diff diff}))
-  (def shown (texts ((s :render) s a 60 20)))
-  (is= @["Changes › src/a.janet" "  +3 -1" "diff --git a/src/a.janet b/src/a.janet" "@@ -1 +1,3 @@" "-old" "+new"]
-       (array/slice shown 0 6))
-  # Left goes back to the list; t switches to the whole session.
-  (press a "left" "t")
-  (is= {:scope "session"} (answer a {:scope "session" :files [(files 0)]}))
-  (press a "a")
-  (answer a {:scope "session" :files [(files 0)] :diff diff})
-  (is= nil (screens/top a))
-  (is= (changes-view/attachment (files 0) diff) (editor/submit-text (a :editor)))
-  (is= "src/a.janet: +3 -1\n```diff\ndiff --git a/src/a.janet b/src/a.janet\n@@ -1 +1,3 @@\n-old\n+new\n+more\n+lines\n```\n"
-       (changes-view/attachment (files 0) diff))
-  (is= @["open" "diff" "scope" "attach"]
-       (map |(get-in $ [2 :action]) (filter |(= ($ 1) "tui session changes") [;seen ;(app/take-effects a)]))))
+  (is= "› /elsewhere/x.rs  +1 -0  1 edit  no test after" ((texts ((s :render) s a 70 20)) 2))
+  (is= @[["open" 1 1]]
+       (seq [e :in (app/take-effects a) :when (= (e 1) "tui session changes")]
+         [(get-in e [2 :action]) (get-in e [2 :files]) (get-in e [2 :untested])])))
+
+(deftest check-kind-reads-the-commands-a-check-runs
+  (is= @[:test :build :test :build :test nil :build :test nil]
+       (map ledger/check-kind ["cargo test" "FOO=1 timeout -s KILL 10 cargo +nightly build --release"
+                               "ls && make check" "npm run build" "python3 -m pytest -x" "echo cargo test"
+                               "/usr/bin/go vet ./..." "cargo build; cargo test" "npm run lint"])))
 
 (os/rmdir tmp)
+(report)

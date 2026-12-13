@@ -46,11 +46,14 @@
   # A cell's result as a tool execution's result, as the Rust daemon sends
   # it: its text (what it printed, then its value or error), and its own
   # fields in the details (status, result, stdout, error, the images
-  # attach-image loaded).
+  # attach-image loaded, the diffs of the files it wrote and its bash
+  # commands).
   [r]
   {:content [{:type "text" :text (string/join (filter |(and $ (not= $ "")) [(r :output) (or (r :error) (r :value))]) "\n")}]
    :details {:status (string (r :status)) :result (r :value) :stdout (r :output) :error (r :error)
-             :images (when-let [xs (r :images)] (map |{:mimeType ($ :mime) :data ($ :data)} xs))}})
+             :images (when-let [xs (r :images)] (map |{:mimeType ($ :mime) :data ($ :data)} xs))
+             # pa-core kernel_cell: the files the cell wrote, the commands it ran.
+             :diffs (r :diffs) :bashCommands (r :bash-commands)}})
 
 (defn make-builder
   ```A session's builder over `messages` (fn: the session's conversation)

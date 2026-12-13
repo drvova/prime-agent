@@ -415,7 +415,11 @@
                                # A failed cell is marked, for what a compaction carries.
                                :error (when (= (r :status) :error) true)
                                # What attach-image loaded rides the cell's result.
-                               :images (r :images)})
+                               :images (r :images)
+                               # The files it wrote and the commands it ran, as its
+                               # card and the changes panel read them.
+                               :details (when (or (r :diffs) (r :bash-commands))
+                                          {:diffs (r :diffs) :bashCommands (r :bash-commands) :result (r :value)})})
     (when-let [list (r :todo)]
       (unless (deep= list (s :todos))
         (put s :todos list)
