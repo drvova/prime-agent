@@ -3375,6 +3375,13 @@ Remains (found by the audit, no failure seen):
   threads' first TLS connects can each make one (one leaks); `tls/write`
   of a buffer reads it in place while it waits, so a caller must not change
   the buffer until the write returns (none does).
+- Review (port/r14-native-review): the regression test was rerun against
+  the base (net/connect: the swept errors come back as `"zzzz..."`) and the
+  boot-import test against the old `db-stamp` (fails); the click test now
+  waits for the turn's footer and the placeholder in either order. Nits
+  left: `socket/connect`'s immediate failure says only the `strerror` text
+  (net/connect said "could not connect socket: ..."), and it uses
+  `strerror`, not `strerror_r`, on the daemon's threads.
 
 ### port/incident: the daemon's log and what reads it
 
