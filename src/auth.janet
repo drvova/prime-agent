@@ -223,6 +223,30 @@
 
 (def- refresh-flights "Each descriptor provider's refresh lock: concurrent requests share one refresh." @{})
 
+(def- metrics
+  # The resolver's counters, process-wide (pa-core auth/resolver
+  # `AuthMetrics`): a models.json descriptor's resolves and refreshes, and
+  # the token-exchange credentials served. Counts only.
+  @{:token-exchange-resolves 0 :exchanges 0 :exchange-failures 0 :rejected-retries 0
+    :oauth-resolves 0 :oauth-refreshes 0 :oauth-refresh-failures 0})
+
+(defn auth-metrics "The resolver's counters now (a session's baseline)." [] (table/to-struct metrics))
+
+(defn auth-strategy-properties
+  ```The `agent session ended` auth properties for what the resolver counted
+  since `baseline` (pa-core session_engine/telemetry): the strategy the
+  session's credentials took (token_exchange over oauth) with the exchange,
+  refresh-failure and rejected-retry counts; nothing when no descriptor
+  resolved a credential.```
+  [baseline]
+  (def d (tabseq [[k v] :pairs metrics] k (max 0 (- v (get baseline k 0)))))
+  (if (pos? (+ (d :token-exchange-resolves) (d :oauth-resolves)))
+    {:auth_strategy (if (pos? (d :token-exchange-resolves)) "token_exchange" "oauth")
+     :auth_token_exchange_count (d :exchanges)
+     :auth_refresh_failed_count (+ (d :exchange-failures) (d :oauth-refresh-failures))
+     :auth_rejected_retry_count (d :rejected-retries)}
+    {}))
+
 (defn- descriptor-key
   # A models.json `oauth` descriptor's sign-in (pa-core
   # auth/descriptor_oauth.rs's resolver), on the request path only: its
@@ -233,6 +257,7 @@
   # client is refused; a failed refresh is the request's error, never a
   # fallback to another key.
   [path scope provider]
+  (update metrics :oauth-resolves inc)
   (defn fail [reason]
     (errorf "Authentication failed for \"%s\": %s.\n\nSign in again: prime-agent login %s" provider reason provider))
   (def [found s] (protect (descriptor/spec (string/slice path 0 (last (string/find-all "/" path))) provider)))
@@ -254,6 +279,7 @@
           (def c (bound))
           (or (fresh c)
               (let [[ok updated] (protect (descriptor/refresh-grant s c scope resolve-config-value))]
+                (update metrics (if ok :oauth-refreshes :oauth-refresh-failures) inc)
                 (unless ok (fail updated))
                 (update-file path (fn [data]
                                     (when (= (get-in data [provider "refresh"]) (c "refresh"))
@@ -291,8 +317,9 @@
                 (refresh-oauth path scope pid stored (or refresh default-refresh)
                                (when env-key {:key env-key :type "env"})))
       "mcp_static_token" {:key (stored "bearer") :type "mcp_static_token"}
-      "token_exchange" (when (and (stored "access") (or (nil? (stored "expires")) (< (now-ms) (stored "expires"))))
-                         {:key (stored "access") :type "token_exchange"})
+      "token_exchange" (do (update metrics :token-exchange-resolves inc)
+                         (when (and (stored "access") (or (nil? (stored "expires")) (< (now-ms) (stored "expires"))))
+                           {:key (stored "access") :type "token_exchange"}))
       (errorf "auth: %s holds an unknown credential type %v for %s" path (stored "type") pid))
     env-key {:key env-key :type "env"}))
 

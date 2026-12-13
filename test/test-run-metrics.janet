@@ -36,7 +36,8 @@
         :tool_call_count 1 :tool_error_count 0 :eval_cell_count 1 :eval_cell_duration_ms 700
         :input_tokens 3100 :output_tokens 50 :cache_read_tokens 1000 :cache_write_tokens 4100 :total_tokens 8250
         :compaction_count 1 :background_compaction_started_count 0 :background_compaction_used_count 0
-        :background_compaction_discarded_count 0
+        :background_compaction_discarded_count 0 :stub_compaction_count 0 :idle_compaction_count 0
+        :fast_model_summary_count 0
         :first_model_event_ms 200 :visible_ttft_ms 1600 :run_to_first_text_ms 1600
         :cache_hit_percent (* 100 (/ 1000 8200))
         :usage_complete true :estimated_cost_usd 0.03

@@ -10,7 +10,10 @@
 # stream events of the run, across its requests as pa-core's
 # `max_stream_gap_ms`), `:result` (an eval cell's end) and
 # `:compaction` (its start and end time its duration; an end says whether
-# the provider's own compaction wrote the summary), `:thinking` (the first
+# the provider's own compaction wrote the summary, whether a stub stood in
+# for one, and whether the default fast model wrote it; `:idle` a
+# background summary committed before a prompt whose cache had expired),
+# `:thinking` (the first
 # reasoning), `:continuation` (a reply continued behind a guiding row),
 # `:tool-repeat-nudge` (the loop guard's note on a repeated cell) and
 # `:cache-prefix-break` (a request that changed the previous one's prefix,
@@ -48,7 +51,7 @@
     :requests 0 :failed-requests 0 :latency-ms 0 :max-latency-ms 0 :cost 0 :usage-complete true
     :input 0 :output 0 :cache-read 0 :cache-write 0
     :cells 0 :cell-errors 0 :cell-ms 0 :retries 0 :error-categories @{}
-    :compactions 0 :background-started 0 :background-used 0 :background-discarded 0
+    :compactions 0 :stub-compactions 0 :idle-compactions 0 :fast-summaries 0 :background-started 0 :background-used 0 :background-discarded 0
     :latencies @[] :retry-wait-ms 0 :last-stream nil :max-gap nil :compaction-started nil :compaction-ms 0})
 
 (def- latency-samples "The most request latencies a run keeps for its median." 10000)
@@ -126,6 +129,8 @@
                   :start (put m :compaction-started now)
                   :end (do (++ (m :compactions))
                          (when (e :native) (++ (m :native-compactions)))
+                         (when (= (e :strategy) :stub) (++ (m :stub-compactions)))
+                         (when (= (e :summarizer) :fast) (++ (m :fast-summaries)))
                          # How full the context was, and the cache baseline reset.
                          (when-let [f (m :last-context)] (array/push (m :compaction-percents) (* 100 f)))
                          (put m :last-context nil)
@@ -136,6 +141,7 @@
                   :background-start (++ (m :background-started))
                   :background-used (++ (m :background-used))
                   :background-discarded (++ (m :background-discarded))
+                  :idle (++ (m :idle-compactions))
                   nil)
     nil))
 
@@ -186,6 +192,9 @@
       :background_compaction_started_count (m :background-started)
       :background_compaction_used_count (m :background-used)
       :background_compaction_discarded_count (m :background-discarded)
+      :stub_compaction_count (m :stub-compactions)
+      :idle_compaction_count (m :idle-compactions)
+      :fast_model_summary_count (m :fast-summaries)
       :end_reason (end-reason m outcome stop final-text)
       :tool_duration_ms (m :cell-ms)
       :retry_wait_ms (m :retry-wait-ms)

@@ -201,6 +201,7 @@
   (def [s url log] (rotating-server false))
   (def dir (agent-dir url))
   (store-sign-in dir url "at-1" "rt-1" (+ (now-ms) 30000))
+  (def baseline (auth/auth-metrics))
   (def before (now-ms))
   # Inside the minute's margin it refreshes; the fresh token then serves alone.
   (def first-key (resolve dir))
@@ -213,7 +214,10 @@
   (is= [{:key "at-2" :type "oauth"} {:key "at-2" :type "oauth"}
         @{"type" "oauth" "access" "at-2" "refresh" "rt-2" "expires" true "tokenEndpoint" (url "/token") "clientId" "cli"}
         {:key "at-3" :type "oauth"} @["rt-1" "rt-2"]]
-       [first-key second-key stored third-key (sent-refreshes log)]))
+       [first-key second-key stored third-key (sent-refreshes log)])
+  # A session's end reports the strategy its credentials took (nothing when none resolved).
+  (is= [{:auth_strategy "oauth" :auth_token_exchange_count 0 :auth_refresh_failed_count 0 :auth_rejected_retry_count 0} {}]
+       [(auth/auth-strategy-properties baseline) (auth/auth-strategy-properties (auth/auth-metrics))]))
 
 (deftest concurrent-resolutions-single-flight-one-refresh
   # With rotation a second refresh would spend rt-1 twice and fail.
@@ -233,7 +237,9 @@
                                                          :error_description "refresh token rt-secret-1 revoked"}))))
   (def dir (agent-dir url))
   (store-sign-in dir url "at-secret-1" "rt-secret-1" 1)
+  (def baseline (auth/auth-metrics))
   (def err (try (resolve dir) ([e] e)))
+  (is= 1 ((auth/auth-strategy-properties baseline) :auth_refresh_failed_count))
   (:close s)
   (is= ["Authentication failed for \"acme\": the token refresh failed (the token endpoint answered HTTP 400 (invalid_grant)).\n\nSign in again: prime-agent login acme"
         {"type" "oauth" "access" "at-secret-1" "refresh" "rt-secret-1" "expires" 1

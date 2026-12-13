@@ -262,6 +262,8 @@
     (each [name props] (ended :before) (tm/track (rt :telemetry) name props))
     (tm/track (rt :telemetry) "agent session ended"
               (merge (e :run-totals)
+                     # How its credentials resolved since it opened (counts only).
+                     (auth/auth-strategy-properties (e :auth-baseline))
                      {:session_id sid :duration_ms (math/round (* 1000 (- (os/clock :monotonic) (e :opened-at))))
                       :terminal_outcome (if (e :failed) "error" "success")}))
     (each [name props] (ended :after) (tm/track (rt :telemetry) name props))
@@ -467,6 +469,7 @@
                             :on-checks-failed |(lanes/submit (get-in rt [:sessions id :lane]) "steer" $)}))
     (def s (session/open store id sopts))
     (def entry @{:id id :session s :crashes 0 :stream-seq stream-seq :capability-counts counts :opened-at (os/clock :monotonic)
+                 :auth-baseline (auth/auth-metrics)
                  # Its streamed text, paced and merged (engine/wire).
                  :coalescer (session-stream/coalescer rt id)
                  :parent parent
