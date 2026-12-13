@@ -3013,9 +3013,10 @@ here as release.yml builds them.
   double-linked list", SIGABRT, `daemon-deaths.jsonl` exit 134) about
   0.1 s after it listens, and the window exits 1 (its pane is dead). Seen
   with the daemon's stderr sent to a file (`2>` on the tmux command in
-  `test/tui_tmux.janet`) and tmux's `remain-on-exit`. That test alone
-  clears `PI_OFFLINE`, so telemetry and the catalog fetch run; the
-  natives in play are `csrc/` `tls.c` and `slice.c`. Open: a memory bug
+  `test/tui_tmux.janet`) and tmux's `remain-on-exit`. Both tests that
+  fail run a cell calling `attach-image` on a PNG (the click test with
+  `PI_OFFLINE` kept, so not telemetry alone); the natives in play are
+  `csrc/` `slice.c` and `tls.c`. Open: a memory bug
   in a C shim or in how one is used across threads (W12/W1), to be found
   under ASan or valgrind.
 
