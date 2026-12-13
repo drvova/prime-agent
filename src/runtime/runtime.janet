@@ -239,6 +239,9 @@
 (defn stop-session
   "Close a session: abort its turn, end its kernel, release its lease."
   [rt id]
+  # Its passive children (and it, passive) are let go unopened.
+  (put-in rt [:passive id] nil)
+  (each cid (seq [[cid parent] :pairs (get rt :passive {}) :when (= parent id)] cid) (put-in rt [:passive cid] nil))
   (when-let [e (get-in rt [:sessions id])]
     (put e :stopping true)
     # A session's sub-agents end with it.
@@ -350,6 +353,7 @@
                              :policy (merge pol {:reach (keyword (get pol :reach "full")) :trust (keyword (get pol :trust "owner"))})
                              :parent-meter (get-in pe [:session :meter])
                              :child-host (fn [call payload] (family/child-calls (get-in rt [:sessions parent :session :family]) id call payload))}))))
+  (put-in rt [:passive id] nil)
   (def waiters @[])
   (put-in rt [:opening id] waiters)
   (defer (do (put-in rt [:opening id] nil) (each ch waiters (ev/give ch true)))
@@ -544,27 +548,24 @@
     (lanes/start lane)
     (put entry :lane lane)
     (put (rt :sessions) id entry)
-    # The live children its ledger records open again with it, each on its
-    # own transcript, as settled children (family.rs), off the parent's open:
-    # one the parent's stop overtook is not opened, or stopped once open.
-    (def children (subagents/reopen-children rt id))
-    (unless (empty? children)
-      (ev/go (fn []
-               (each cid children
-                 (when (and (= entry (get-in rt [:sessions id])) (not (entry :stopping)))
-                   (try
-                     (do (open-session rt cid {})
-                       (when (or (entry :stopping) (not= entry (get-in rt [:sessions id]))) (stop-session rt cid)))
-                     ([err] (note rt "warn" (string "Session " cid " was not reopened with its parent " id ": " err)))))))
-             nil (ev/chan 1)))
+    # The live children its ledger records come back with it as settled
+    # children, passive (family.rs `reopen_children`, `open_passive`): each
+    # session is opened, on its own transcript under the family, at its
+    # first use (a task, a client's command, a due job), never up front.
+    (each cid (subagents/reopen-children rt id)
+      (unless (get-in rt [:sessions cid]) (put-in rt [:passive cid] id)))
     # A sub-agent's roster row is its ledger row's (subagents/on-family).
     (unless parent (subagents/session-changed rt id))
     (unless (or revived parent) (tm/track (rt :telemetry) "agent started" {:session_id (session-events/session-uuid id)}))
     (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
     entry))
 
-(defn- entry-of [rt id]
-  (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
+(defn- entry-of
+  "Open session `id`'s entry; a passive child (reopen-children) is opened for it."
+  [rt id]
+  (or (get-in rt [:sessions id])
+      (when (get-in rt [:passive id]) (open-session rt id {}))
+      (errorf "no open session %s" id)))
 
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
@@ -695,9 +696,15 @@
     (var end nil)
     (var settled false)
     (each t (pending id)
+      # A Rust notice turn (an empty prompt, src/agent_state.janet) starts
+      # with the inbox row it delivered, not a user message.
+      (def notice (empty? (get t :text "")))
       # A compaction cut off by the death just runs again.
       (if (and (= (t :status) "running") (not= (t :kind) "compact"))
-        (let [evidence (if (t :pickedUpMs) (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)) :unstarted)
+        (let [evidence (if (t :pickedUpMs)
+                         (revival/transcript-evidence (session/transcript-rows store id) (t :pickedUpMs)
+                                                      (when notice revival/rust-notice-type))
+                         :unstarted)
               [message action] (revival/host-death evidence (dec (get t :attempts 1)))]
           (log/append store "crashes" {:session id :at (os/time) :kind "daemon_restart" :error message})
           (set end :daemon-restart)
@@ -709,12 +716,23 @@
             # An interrupted turn: the notice replaces its batched texts too (the cut-off turn's rows hold them).
             (= evidence :interrupted)
             (array/push work (put (merge t {:text revival/turn-interrupted-notice :continuation true}) :texts nil))
+            # A notice turn none of whose rows were saved read inbox rows
+            # only the dead Rust daemon held: nothing is left to run.
+            notice (log/put-key store (string "task/" (t :id))
+                                (merge t {:status "failed" :error "a Rust notice turn whose inbox rows were not saved: nothing to run"}))
             (array/push work t)))
         (array/push work t)))
     # A session whose turn was settled is rebuilt all the same, so the
-    # calls that turn left without a result are answered.
+    # calls that turn left without a result are answered. Programs a Rust
+    # daemon's commands left running in it, stopped by the import, are
+    # counted with its own (revival/rust-reaped-key).
+    # The count is taken here whether or not a notice names it, so a later
+    # death's notice never counts it again.
+    (def reaped-key (revival/rust-reaped-key id))
+    (def reaped-extra (get (log/get-key store reaped-key) :count 0))
+    (when (log/get-key store reaped-key) (log/delete-key store reaped-key))
     (when (or settled (not (empty? work)))
-      (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end} {}))))
+      (def e (open-session rt id (merge (or opts {}) (if end {:interrupted-end end :reaped-extra reaped-extra} {}))))
       (each t work
         (lanes/submit (e :lane) (t :kind) (t :text) :id (t :id) :attempts (t :attempts)
                       :trust (keyword (get t :trust "owner")) :source (t :source) :continuation (t :continuation)))

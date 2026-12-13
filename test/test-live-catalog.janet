@@ -7,8 +7,7 @@
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-live-catalog-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "live-catalog"))
 (var n 0)
 (defn fresh-dir [] (++ n) (def d (string tmp "/d" n)) (os/mkdir d) d)
 

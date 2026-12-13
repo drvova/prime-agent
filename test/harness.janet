@@ -8,6 +8,18 @@
 
 (def- results @{:pass 0 :fail 0})
 
+(def- temp-dirs @[])
+
+(defn temp-dir
+  ```A new empty directory `<TMPDIR>/pa-<name>-<unique>`, removed with
+  everything in it when the file's `report` runs.```
+  [name]
+  (def d (string (os/getenv "TMPDIR" "/tmp") "/pa-" name "-" (os/time) "-"
+                 (string/join (map |(string/format "%02x" $) (os/cryptorand 6)))))
+  (os/mkdir d)
+  (array/push temp-dirs d)
+  d)
+
 (defn record
   "Record a test outcome (used by `deftest`)."
   [name f res]
@@ -53,10 +65,12 @@
        (,record ,(if (symbol? name) (string name) name) ,f (resume ,f)))))
 
 (defn report
-  ```Print the summary and exit: non-zero on any failure. The exit is explicit
+  ```Print the summary, remove the `temp-dir`s and exit: non-zero on any
+  failure. The exit is explicit
   so a test that leaves a task behind (a crashed kernel's thread) cannot keep
   its file's process, and the run, waiting.```
   []
   (print (string/format "%d passed, %d failed" (results :pass) (results :fail)))
   (flush)
+  (unless (empty? temp-dirs) (os/execute ["rm" "-rf" ;temp-dirs] :p))
   (os/exit (if (zero? (results :fail)) 0 1)))

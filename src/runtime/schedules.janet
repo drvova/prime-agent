@@ -48,6 +48,8 @@
      :runtimeKind (if (rec :subagentOf) "subagent" "top-level")}))
 
 (defn- run-job [rt sch job]
+  # The daemon's boot import runs first (src/runtime/daemon.janet): a closed gate.
+  (when-let [gate (rt :boot-import)] (ev/take gate))
   (def id (job :activeSessionId))
   (def rec (session/record (rt :store) id))
   (cond
@@ -142,13 +144,24 @@
 
 (defn stop-on-purpose
   ```Stop session `id` on purpose (session.stop: `prime-agent stop`, the
-  agents view): it closes, and its scheduled jobs and heartbeats are
-  cancelled, so no due job wakes it again, in this daemon or the next
-  (schedules.rs's close of a stop). A daemon's own stop keeps them.```
-  [rt id]
+  agents view): it closes, and what it keeps of its scheduled jobs follows
+  why (pa-core session/close.rs, its `rlmCloseReason` marker, `reason`):
+  a stop (nil) cancels every job and heartbeat, so no due job wakes it
+  again, in this daemon or the next; "replaced" (a child closed as its
+  parent's session is replaced) cancels a sub-agent's model heartbeats and
+  keeps its plain jobs (a root's are all kept); "shutdown" (a child closed
+  as its parent's daemon goes down) keeps them all. A daemon's own stop
+  keeps them.```
+  [rt id &opt reason]
+  (unless (index-of reason [nil "replaced" "shutdown"])
+    (errorf "%j is no close reason of a stop (shutdown, replaced)" reason))
+  (def subagent (get (session/record (rt :store) id) :subagentOf))
   (runtime/stop-session rt id)
-  (store/cancel-jobs-for-session (if-let [sch (rt :schedules)] (sch :store) (store/make-store (rt :store)))
-                                 {:activeSessionId id} (jobs/now-ms))
+  (def st (if-let [sch (rt :schedules)] (sch :store) (store/make-store (rt :store))))
+  (case reason
+    nil (store/cancel-jobs-for-session st {:activeSessionId id} (jobs/now-ms))
+    "replaced" (when subagent (heartbeats/cancel-rlm-heartbeats-for-session st id (jobs/now-ms)))
+    "shutdown" nil)
   true)
 
 # ------------------------------------------------------------------

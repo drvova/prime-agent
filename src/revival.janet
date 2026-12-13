@@ -30,6 +30,18 @@
   "The notice a continued turn opens with."
   "[turn-interrupted]\n\nThe daemon hosting this session restarted while your previous turn was running. Everything above was saved; a reply that was in flight was lost, and a tool call that was running was answered after the restart: one that only read files was run again, any other was not and its result says what is known of it (check what it changed before you repeat it). Continue the interrupted turn from where it stopped.")
 
+(defn rust-reaped-key
+  ```Where the count of programs the Rust daemon's commands left running in
+  session `id`, stopped by the import (src/agent_state.janet), waits for the
+  session's revival to name them in its interrupted turn's notice
+  (runtime/revive takes it).```
+  [id]
+  (string "revival/rust-reaped/" id))
+
+(def rust-notice-type
+  "The row a Rust notice turn (an empty-prompt task) starts with: the inbox row it delivers."
+  "agent_message")
+
 (defn transcript-evidence
   ```How far the turn picked up at `picked-up-ms` got in the transcript
   `rows`: :unstarted (none of its rows were saved), :interrupted (its

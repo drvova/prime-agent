@@ -4,8 +4,7 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-digest-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "digest"))
 
 (def state [{:kind "memory" :name "pref" :text "user likes tabs\nsecond line"}
             {:kind "skill" :name "twice" :text "(defn twice [x] (* 2 x))"}])

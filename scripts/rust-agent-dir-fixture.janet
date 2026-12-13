@@ -12,7 +12,13 @@
 #            harness entry; woken by `send` in the daemon, its cell defines a
 #            scheduled job and a heartbeat; `schedule add` adds another job;
 #            woken again, its turn holds a cell while the daemon is killed,
-#            so the next daemon revives it and records a daemon_restart crash
+#            so the next daemon revives it and records a daemon_restart crash;
+#            the two daemon turns write notes.txt in ~/work, which the
+#            daemons' workspace checkpoints record; woken a last time, its
+#            turn holds a cell that started a program while the daemon is
+#            killed, and no daemon follows: agent.db keeps that turn's task
+#            running, its transcript the call without a result, and the
+#            daemon's orphan journal the program (stopped here)
 #   delegate a print session whose cell spawns a subagent `kid`
 #   settings.json, written before the runs, and auth.json (a fake key)
 # agent.db is kept as its sqlite3 dump (agent.sql), so the fixture is text;
@@ -26,7 +32,9 @@
 
 (def [rust out] (slice (dyn :args) 1))
 (unless (and rust out) (error "usage: janet scripts/rust-agent-dir-fixture.janet <rust prime-agent> <fixture dir>"))
+# Both absolute: the runs below change the working directory.
 (def rust (if (string/has-prefix? "/" rust) rust (string (os/cwd) "/" rust)))
+(def out (if (string/has-prefix? "/" out) out (string (os/cwd) "/" out)))
 
 # A fixed HOME: agent.db keeps each transcript line's byte offset, so the
 # test swaps this path for one of the same length (`fixture-home`).
@@ -128,7 +136,8 @@
 # Daemon 1: alpha, woken, defines a scheduled job and a heartbeat; the CLI adds a job.
 (def d1 (start-daemon
           {"responses" [(eval-step (string "(event-define \"nightly\" #f kind: \"schedule\" prompt: \"run the nightly check\" timer: '((cron . \"0 3 * * *\")))\n"
-                                           "(event-define \"pulse\" #f kind: \"heartbeat\" prompt: \"check in on the work\")"))
+                                           "(event-define \"pulse\" #f kind: \"heartbeat\" prompt: \"check in on the work\")\n"
+                                           "(fs-write \"notes.txt\" \"the jobs' turn wrote this\")"))
                         "jobs set"]}))
 (cli "send" "alpha" "set up the jobs")
 (wait-until |(string/find "run the nightly check" (cli "schedule" "list")) "the scheduled job")
@@ -139,7 +148,7 @@
 # Daemon 2: alpha's turn holds in a cell; the daemon dies under it.
 (def started (string work "/started"))
 (def go (string work "/go"))
-(def d2 (start-daemon {"responses" [(eval-step "(bash \"touch started; until [ -f go ]; do sleep 0.05; done; echo released\")")
+(def d2 (start-daemon {"responses" [(eval-step "(bash \"echo changed by the held turn > notes.txt; touch started; until [ -f go ]; do sleep 0.05; done; echo released\")")
                                     "released"]}))
 (cli "send" "alpha" "hold on")
 (wait-until |(os/stat started) "the held cell")
@@ -152,12 +161,31 @@
 (wait-until |(idle? "alpha") "alpha's revival")
 (stop-daemon d3)
 
+# Daemon 4: alpha's turn holds in a cell that started a program; the daemon
+# dies under it and no daemon follows.
+(def started2 (string work "/started2"))
+(def go2 (string work "/go2"))
+(def d4 (start-daemon {"responses" [(eval-step "(bash \"/bin/sleep 600 & touch started2; until [ -f go2 ]; do sleep 0.05; done\")")
+                                    "never read"]}))
+(cli "send" "alpha" "hold on again")
+(wait-until |(os/stat started2) "the second held cell")
+(processes/signal-child d4 :kill)
+(os/proc-wait d4)
+(spit go2 "")
+# The program the dead daemon's journal lists is stopped (its group, as the
+# built-in shell started it), so nothing outlives the run.
+(def journals (string agent "/runtime-daemon"))
+(each name (filter |(string/has-suffix? ".orphans.jsonl" $) (os/dir journals))
+  (each line (string/split "\n" (string/trimr (slurp (string journals "/" name))))
+    (def pid ((json/decode line) :pid))
+    (when (processes/running? pid) (processes/signal-group pid "KILL"))))
+
 (spit (string agent "/auth.json")
       (json/encode {"anthropic" {"type" "api_key" "key" "sk-ant-fixture-not-a-key"}}))
 (os/chmod (string agent "/auth.json") 8r600)
 
-# The fixture: the agent dir's files (not the checkpoints' shadow git
-# repository) and agent.db as its dump.
+# The fixture: the agent dir's files (the checkpoints' shadow store
+# included) and agent.db as its dump.
 (os/execute ["rm" "-rf" out] :p)
 (os/execute ["mkdir" "-p" out] :p)
 (def dump (let [p (os/spawn ["sqlite3" "-readonly" (string agent "/agent.db") ".dump"] :p {:out :pipe})
@@ -169,9 +197,10 @@
                (os/proc-wait p)
                text))
 (spit (string out "/agent.sql") (string dump "PRAGMA user_version=" version ";\n"))
-(def skipped-names ["agent.db" "agent.db-wal" "agent.db-shm" "logs" "runtime-daemon.lock" "checkpoints"])
+(def skipped-names ["agent.db" "agent.db-wal" "agent.db-shm" "logs" "runtime-daemon.lock"])
+# Not the shadow git dir's sample hooks (git's templates, never run there).
 (defn copy-tree [from to]
-  (each name (sort (os/dir from))
+  (each name (filter |(not= "hooks" $) (sort (os/dir from)))
     (def src (string from "/" name))
     (def dst (string to "/" name))
     (case (os/lstat src :mode)

@@ -174,7 +174,9 @@
         (type-in t "hi" "Enter")
         ((t :wait-for) "— answered")
         (type-in t "/tree" "Enter")
-        ((t :wait-for) "Session tree")
+        # The selector's title shows while the tree loads, and a key then is
+        # dropped: its filter line shows once the tree is there.
+        ((t :wait-for) "filter: ")
         (type-in t "L")
         ((t :wait-for) "label: ")
         (type-in t "mark" "Enter")

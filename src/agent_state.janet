@@ -20,7 +20,11 @@
 #                <id>/harness/) that session's (src/continual.janet's
 #                harness-local/<id>/); their Scheme skills do not run in the
 #                Janet kernel and stay in the Rust store; its refinement
-#                events become harness/refinement/<id> records
+#                events become harness/refinement/<id> records, joined by
+#                each pass's result (its edits' before and after), which a
+#                rollback reverts: the cross-session ones from
+#                harness/refinement_history.jsonl (a file), a session's own
+#                from its transcript's prime-agent.refinement rows
 #   reuse        the reuse ledger (src/reuse.janet), while the store has none
 #                or only the one a session's open read from the stale file
 #   crashes      the crash log's records, onto the store's "crashes" stream
@@ -56,6 +60,7 @@
 (import ./continual :as continual)
 (import ./kernel/orphan_journal :as orphans)
 (import ./checkpoints :as checkpoints)
+(import ./revival :as revival)
 (import ./types :as types)
 
 (def harness-kinds "The Rust harness kinds a Janet session reads." ["memory" "prompt" "subagent"])
@@ -63,6 +68,20 @@
 (defn- marker [name] (string "import/state/" name))
 
 (defn- decode-text [x] (when (string? x) (json/decode x)))
+
+(defn- entry-at [e] (math/floor (/ (or (transcript/iso-ms (get e :updated_at)) 0) 1000)))
+
+(defn- janet-entry
+  ```A Rust harness entry (refinement's HarnessEntry: id, kind, title,
+  content, path, source, created_at, updated_at, version) as the Janet store
+  keeps one, its title and the fields export-jsonl writes back kept.```
+  [kind id e extra]
+  (merge {:kind kind :name (string id) :text (get e :content "") :at (entry-at e)}
+         (tabseq [k :in [:title :path :source :created_at :updated_at] :let [v (get e k)]
+                  :when (and (string? v) (not (empty? v)))]
+           k v)
+         (if (int? (get e :version)) {:version (e :version)} {})
+         extra))
 
 (defn- import-harness [store doc prefix extra]
   (def entries (get doc :entries {}))
@@ -74,23 +93,59 @@
       (cond
         (not (index-of kind harness-kinds)) (array/push kept key)
         (log/get-key store key) nil
-        (log/put-key store key (merge {:kind kind :name (string id) :text (get e :content "")
-                                       :at (math/floor (/ (or (transcript/iso-ms (e :updated_at)) 0) 1000))}
-                                      extra)))))
+        (log/put-key store key (janet-entry kind id e extra)))))
   # Its refinement events, as the digest reads a pass's record, keeping the
-  # event for the export (it carries no applied edits: no rollback).
+  # event for the export (it carries no applied edits: its pass's result,
+  # which a rollback reverts, is in the refinement history: import-results).
   (each ev (let [r (get doc :refinements)] (if (indexed? r) r []))
     (def key (string prefix "harness/refinement/" (get ev :id)))
-    (unless (or (not (dictionary? ev)) (not (string? (ev :id))) (log/get-key store key))
+    (when (and (dictionary? ev) (string? (ev :id)))
       (def changes (get ev :changes []))
       (log/put-key store key (merge {:kind "refinement" :name (ev :id)
                                      :text (string (get ev :trigger "")
                                                    (if (empty? changes) "" (string " (" (string/join changes ", ") ")"))
                                                    "\nEvidence: " (get ev :evidence "") "\nExpected outcome: " (get ev :outcome ""))
-                                     :at (math/floor (/ (or (transcript/iso-ms (ev :created_at)) 0) 1000))
-                                     :event ev}
-                                    extra))))
+                                     :at (math/floor (/ (or (transcript/iso-ms (ev :created_at)) 0) 1000))}
+                                    extra
+                                    # A result its history brought first stays.
+                                    (or (log/get-key store key) {})
+                                    {:event ev}))))
   (sort kept))
+
+(def rust-audit-type
+  "The custom row a Rust session keeps each of its refinement passes' results in (refine.rs REFINEMENT_AUDIT_CUSTOM_TYPE)."
+  "prime-agent.refinement")
+
+(defn- import-results
+  ```Rust refinement results (pa-core RefinementResult: id, summary,
+  rationale, expectedOutcome, appliedEdits with their before and after
+  entries, rollbackOf, scope) as the records a Janet rollback reverts
+  (refinement/history), under `prefix` (the store whose entries they
+  edited): each joins the record its harness store's event made, or is one.```
+  [store prefix results extra]
+  (each r results
+    (when (and (dictionary? r) (string? (r :id)) (indexed? (r :appliedEdits)))
+      (defn entry [e] (when (dictionary? e) (janet-entry (string (e :kind)) (e :id) e extra)))
+      (def result {:id (r :id) :summary (get r :summary "") :rationale (get r :rationale "")
+                   :expectedOutcome (get r :expectedOutcome "") :rollbackOf (r :rollbackOf) :scope (r :scope)
+                   :appliedEdits (seq [e :in (r :appliedEdits) :when (dictionary? e)]
+                                   (merge (tabseq [k :in [:action :kind :id :title :content :path :reason :error]
+                                                   :let [v (e k)] :when (string? v)]
+                                            k v)
+                                          {:applied (= true (e :applied))}
+                                          (if-let [b (entry (e :before))] {:before b} {})
+                                          (if-let [a (entry (e :after))] {:after a} {})))})
+      (def key (string prefix "harness/refinement/" (r :id)))
+      # A Rust id is refine_<the ISO time's first 17 digits>: its pass's time.
+      (def at (when-let [[y mo d h mi sec] (peg/match ~(* "refine_" (<- 4) (<- 2) (<- 2) (<- 2) (<- 2) (<- 2)) (r :id))]
+                (transcript/iso-ms (string y "-" mo "-" d "T" h ":" mi ":" sec ".000Z"))))
+      (def changes (seq [e :in (result :appliedEdits) :when (e :applied)] (string (e :action) " " (e :kind) ":" (e :id))))
+      (log/put-key store key
+                   (merge {:kind "refinement" :name (r :id)
+                           :text (string (result :summary) (if (empty? changes) "" (string " (" (string/join changes ", ") ")"))
+                                         "\nEvidence: " (result :rationale) "\nExpected outcome: " (result :expectedOutcome))
+                           :at (math/floor (/ (or at 0) 1000))}
+                          extra (or (log/get-key store key) {}) {:result result})))))
 
 (def- own-harness-tail
   "The end of a session's own harness store's path, its id captured."
@@ -131,17 +186,24 @@
   the next boot. The programs the dead daemon's commands left running
   (its journal, runtime-daemon/<id>.orphans.jsonl, by that daemon's pid)
   are reaped here, since the session may be open already (a scheduled
-  job's wake): the revived turn's notice does not count them.
+  job's wake); their count is kept for the revived turn's notice.
   Each unfinished task becomes the Janet lanes' record (a running one with
   its run's start as :pickedUpMs, for the revival's verdict on how far it
   got); a task with an empty prompt, a Rust notice turn over the Rust
-  daemon's own inbox rows, has nothing to run here. Returns {:revive [ids
+  daemon's own inbox rows, is brought in only when it was running (its
+  revival judges it by its agent_message row), else it has nothing to run
+  here. Returns {:revive [ids
   with work brought in now] :notices [task ids left]}: a task an earlier,
   failed import brought in is the daemon's boot revival's (runtime/revive)
   by now, so its session is not revived again. Sessions go in id order.```
   [store agent-dir roster tasks]
   (def revive @[])
   (def notices @[])
+  # A notice turn (an empty prompt: the turn reads the inbox rows the Rust
+  # daemon delivered) is brought in when it was running, for its revival
+  # to judge by its transcript (its agent_message row); a queued one's rows
+  # are in the Rust daemon's inbox, nothing this build can run.
+  (defn runnable? [t] (or (not (empty? (t :prompt))) (= (t :state) "running")))
   # An entry without its transcript or daemon is passed over, as held.rs's `Held::of` does.
   (each [k held] (sort-by |(string (first $)) (filter (fn [[_ h]] (and (dictionary? h) (string? (h :path)) (int? (h :daemonPid))))
                                                        (pairs roster)))
@@ -151,11 +213,15 @@
       (unless (= (owner :pid) (lease/own-pid))
         (errorf "session %s is still held by a running daemon (pid %v)" id (owner :pid))))
     (def own (filter |(= ($ :session) id) tasks))
-    (array/concat notices (map |($ :id) (filter |(empty? ($ :prompt)) own)))
-    (def work (filter |(not (empty? ($ :prompt))) own))
+    (array/concat notices (map |($ :id) (filter |(not (runnable? $)) own)))
+    (def work (filter runnable? own))
     (unless (or (empty? work) (log/get-key store (string "session/" id)))
       (errorf "session %s has unfinished tasks and its transcript is not in the store" id))
-    (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))
+    # Their count joins the revived turn's notice (revival/rust-reaped-key).
+    (def reaped (length (orphans/reap (string agent-dir "/runtime-daemon/" id ".orphans.jsonl") (held :daemonPid))))
+    # Only a session revival takes up (it has work) keeps one.
+    (when (and (pos? reaped) (not (empty? work)))
+      (log/put-key store (revival/rust-reaped-key id) {:count (+ reaped (get (log/get-key store (revival/rust-reaped-key id)) :count 0))}))
     (def fresh (filter |(nil? (log/get-key store (string "task/" ($ :id)))) work))
     (each t fresh
       (log/put-key store (string "task/" (t :id))
@@ -206,7 +272,21 @@
     (def kept
       (cond
         (= (lease/canonical-session-path path) global-harness) (import-harness store doc "" {})
-        own (import-harness store doc (continual/local-prefix (own 0)) {:scope "local"})))
+        own (let [id (own 0)
+                  prefix (continual/local-prefix id)]
+              # The session's own passes' results are its transcript's audit
+              # rows (a global pass's is also the agent dir's history file).
+              (import-results store prefix
+                              (seq [r :in (transcript/rows (or (log/read-stream store (string "jsonl/" id)) []))
+                                    :when (and (= (r :type) "custom") (= (r :customType) rust-audit-type))
+                                    :let [d (r :data)] :when (dictionary? d)
+                                    :let [scopes (distinct (keep |(when (dictionary? $)
+                                                                    (get (or (get $ :after) (get $ :before)) :scope))
+                                                                 (get d :appliedEdits [])))]
+                                    :unless (or (= (d :scope) "global") (and (nil? (d :scope)) (deep= scopes @["global"])))]
+                                d)
+                              {:scope "local"})
+              (import-harness store doc prefix {:scope "local"}))))
     (cond
       (nil? kept) "not a harness store a Janet session reads"
       (empty? kept) nil
@@ -254,12 +334,13 @@
                                        (agent-db/unfinished-tasks program db))]
                  (array/concat (report :revive) (held :revive))
                  (unless (empty? (held :notices))
-                   (array/push (report :kept) [scope (string "notice turns over the Rust daemon's inbox, with no prompt to run: "
+                   (array/push (report :kept) [scope (string "queued notice turns over the Rust daemon's inbox, with no prompt to run: "
                                                             (string/join (held :notices) ", "))])))
                "runtime-sources" "the Rust runtime daemon's timers (the scheduled jobs are re-armed from their store)"
                "a cache that refills"))))
   # The files whose partition the database does not hold.
   (def files @[[:harness (string agent-dir "/harness/harness_state.json")]
+               [:refinements (string agent-dir "/harness/refinement_history.jsonl")]
                [:crashes (string agent-dir "/session-crashes.jsonl")]
                [:crashes (string agent-dir "/runtime-daemon/session-crashes.jsonl")]])
   (def artifacts (string agent-dir "/session-artifacts"))
@@ -273,6 +354,10 @@
                (def text (string (slurp path)))
                (case kind
                  :harness (harness path (json/decode text))
+                 # The cross-session passes' results; a line Rust cannot read is skipped, as it is there.
+                 :refinements (import-results store "" (keep |(let [[ok r] (protect (json/decode $))] (when ok r))
+                                                             (string/split "\n" text))
+                                              {})
                  :crashes (import-crashes store (crash-lines text))
                  :cron (do (cron-store/import-state cron (json/decode text)) (cron-store/notify cron)))))))
   # The checkpoints a Rust build recorded (checkpoints/import-rust): each

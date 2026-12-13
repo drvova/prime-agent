@@ -11,6 +11,7 @@
 (import ../src/reuse :as reuse)
 (import ../src/cron/store :as cron-store)
 (import ../src/refinement :as refinement)
+(import ../src/continual :as continual)
 (import ./sqlite3_standin :as standin)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-state-" (os/time) (math/floor (* 1e6 (os/clock)))))
@@ -123,17 +124,19 @@
   (is= {:jobs [(job "job-1" "2026-10-02T00:00:00.000Z" "newer") (job "job-2" "2026-10-02T00:00:00.000Z")]
         :dispatches [{:id "d1" :jobId "job-1" :claimedAt "2026-10-02T00:00:00.000Z" :scheduledFor "2026-10-02T00:00:00.000Z"}]}
        (cron-store/state cron))
-  (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800}
-        {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800}]
-       (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness/"))))
+  # Each entry keeps its title.
+  (def m1 {:kind "memory" :name "m1" :title "m1" :text "The build needs make janet-native first." :at 1790812800
+           :updated_at "2026-10-01T00:00:00.000Z"})
+  (def p1 {:kind "prompt" :name "p1" :title "p1" :text "Answer briefly." :at 1790812800 :updated_at "2026-10-01T00:00:00.000Z"})
+  (is= @[m1 p1] (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness/"))))
   # A session's own store is that session's.
-  (is= @[{:kind "memory" :name "m1" :text "The build needs make janet-native first." :at 1790812800 :scope "local"}
-        {:kind "prompt" :name "p1" :text "Answer briefly." :at 1790812800 :scope "local"}]
+  (is= @[(table/to-struct (merge m1 {:scope "local"})) (table/to-struct (merge p1 {:scope "local"}))]
        (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/s1/"))))
   # A sub-agent's own store, kept under its parent's, is the sub-agent's.
   (is= @[{:kind "refinement" :name "refine_1" :at 1790812800 :scope "local" :event child-event
           :text "Keep the reviewer (create subagent:reviewer)\nEvidence: asked twice\nExpected outcome: reused"}
-         {:kind "subagent" :name "reviewer" :text "Review a diff for missed tests." :at 1790812800 :scope "local"}]
+         {:kind "subagent" :name "reviewer" :title "Reviewer" :text "Review a diff for missed tests." :at 1790812800
+          :updated_at "2026-10-01T00:00:00.000Z" :scope "local"}]
        (map |(log/get-key st $) (sort (log/keys-with-prefix st "harness-local/c1/"))))
   (is= "2026-10-01T00:00:00.000Z" ((reuse/record-of st "harness/memory/m1") :createdAt))
   # The database's crash records, then the file's (its torn last line left out).
@@ -153,13 +156,58 @@
   (is= 9 (length (again :skipped)))
   (log/close st))
 
+(defn- transcript-text
+  "A Rust v3 transcript of session `id`: its header (with `header`'s fields) and `rows`."
+  [id header & rows]
+  (string/join (map |(string (json/encode $) "\n")
+                    [(merge {:type "session" :version 3 :id id :timestamp "2026-10-01T00:00:00.000Z" :cwd tmp} header)
+                     ;rows])))
+
+(defn- rust-entry [id content version]
+  {:id id :kind "memory" :title "Port" :content content :path "general" :reference {} :arguments {} :metadata {}
+   :source "refine" :created_at "2026-10-01T00:00:00.000Z" :updated_at "2026-10-01T00:00:00.000Z" :version version})
+
+(deftest an-imported-rust-pass-rolls-back-where-rust-can-roll-it-back
+  # A Rust pass's result (pa-core RefinementResult) is kept where Rust's
+  # rollback reads it: a cross-session pass's in harness/refinement_history.jsonl,
+  # a session's own pass's in that session's transcript (a
+  # prime-agent.refinement row). The store's event carries no edits.
+  (def dir (install "rollback"))
+  (def st (log/open (string dir "/agent.wal")))
+  (def global-pass {:id "refine_20261001000000000" :summary "Keep the port" :rationale "said so" :expectedOutcome "recall"
+                    :harnessStatePath (string dir "/harness/harness_state.json") :scope "global"
+                    :appliedEdits [{:action "update" :kind "memory" :id "m1" :title "Port" :content "The build needs make janet-native first."
+                                    :applied true :before (rust-entry "m1" "make first" 1)
+                                    :after (rust-entry "m1" "The build needs make janet-native first." 2)}]})
+  (def local-pass {:id "refine_20261001000000100" :summary "Note the port" :rationale "said so" :expectedOutcome "recall"
+                   :harnessStatePath (string dir "/session-artifacts/s1/harness/harness_state.json")
+                   :appliedEdits [{:action "create" :kind "prompt" :id "p1" :title "Port" :content "Answer briefly."
+                                   :applied true :after (merge (rust-entry "p1" "Answer briefly." 1) {:kind "prompt" :scope "local"})}]})
+  (spit (string dir "/harness/refinement_history.jsonl") (string (json/encode global-pass) "\n" `{"id":"torn` "\n"))
+  (files/import-transcript st (string dir "/sessions/s1.jsonl")
+                           (transcript-text "s1" {}
+                                            {:type "custom" :customType "prime-agent.refinement" :data local-pass :id "a1"
+                                             :parentId nil :timestamp "2026-10-01T00:00:00.000Z"}))
+  (agent-state/import-all st dir :env {"PATH" (string dir "/bin")})
+  (def model {:context 200000 :max-output 4096})
+  # The cross-session pass: m1's content as it was before it.
+  (refinement/run st [] model nil :rollback (global-pass :id))
+  (is= ["make first" "global"] [((log/get-key st "harness/memory/m1") :text)
+                                ((last (refinement/history st)) :scope)])
+  # The session's own pass: the entry it created is gone from its store only.
+  (def local (continual/local-prefix "s1"))
+  (refinement/run st [] model nil :rollback (local-pass :id) :local local)
+  (is= [nil "Answer briefly."] [(log/get-key st (string local "harness/prompt/p1")) ((log/get-key st "harness/prompt/p1") :text)])
+  (log/close st))
+
 (deftest export-jsonl-writes-the-state-as-the-files-a-rust-build-reads
   (def dir (install "export"))
   (def st (log/open (string dir "/agent.wal")))
+  # c1 is s1's sub-agent, its transcript in s1's artifact dir as Rust keeps
+  # it, imported with no spawn ledger row: its store goes back under s1's tree.
+  (files/import-transcript st (string dir "/session-artifacts/s1/sub-1/c1.jsonl")
+                           (transcript-text "c1" {:parentSession (string dir "/sessions/s1.jsonl")}))
   (agent-state/import-all st dir :env {"PATH" (string dir "/bin")})
-  # c1 is s1's sub-agent: its transcript in s1's artifact dir.
-  (log/put-key st "session/c1" {:id "c1" :cwd dir :model "faux" :subagentOf "s1"
-                                :locator (string dir "/session-artifacts/s1/sub-1/c1.jsonl")})
   # A pass of the Janet build's own, in the cross-session store.
   (def pass (refinement/apply-proposal st "harness/" {:summary "Keep the port" :rationale "said so" :expectedOutcome "recall"
                                                        :edits [{:action "create" :kind "memory" :id "port" :title "Port" :content "8080"}

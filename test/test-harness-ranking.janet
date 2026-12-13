@@ -7,8 +7,7 @@
 (import ../src/continual :as continual)
 (import ../src/log :as log)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-ranking-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "ranking"))
 
 (defn- near? [a b] (< (math/abs (- a b)) 1e-9))
 (defn- memory [name title text &opt path] {:kind "memory" :name name :title title :text text :path path})

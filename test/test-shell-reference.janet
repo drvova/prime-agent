@@ -10,8 +10,7 @@
 (import ../src/shell/utilities :as utilities)
 (import ../src/kernel/api_help :as api-help)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-shell-reference-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "shell-reference"))
 (var dirs 0)
 
 (defn- remove-tree [p]

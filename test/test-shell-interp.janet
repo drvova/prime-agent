@@ -13,8 +13,7 @@
 (import ../src/shell :as shell)
 (import ../src/types :as types)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-shell-interp-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "shell-interp"))
 (var dirs 0)
 
 (defn- fresh-dir []

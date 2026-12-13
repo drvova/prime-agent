@@ -6,8 +6,7 @@
 (import ../src/engine/retry :as retry)
 (import ../src/engine/loop-guard :as loop-guard)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-loop-guard-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "loop-guard"))
 
 (def looped "provider: Model output started repeating itself (repetition_loop): \"again\" x40; cut after 4096 streamed bytes")
 

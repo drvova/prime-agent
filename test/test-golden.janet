@@ -6,8 +6,7 @@
 (import ../src/agent :as agent)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-golden-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "golden"))
 (def expected-path "test/golden/expected.jsonl")
 (def cases (eval-string (slurp "test/golden/cases.janet")))
 

@@ -960,6 +960,11 @@ Status (branch `port/w5-state`):
   and its refinement events come in and go out too (an imported event is
   kept as it came, a Janet pass's record is written as one)
   (`test-agent-state`).
+- Done (branch `port/r12-runtime`): an imported harness entry keeps its
+  title, path, source, times and version (`agent_state/janet-entry`); a
+  child store with no spawn ledger row is exported under its parent's
+  tree, read from its transcript's location (the export test imports the
+  child's transcript rather than a hand-made record).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1404,6 +1409,16 @@ Status (branch `port/w6-mcp`):
   - Not ported by design: the Rust per-session artifact partitions and the
     cross-process lock-directory tests (the daemon is the agent store's one
     writer).
+- Done (branch `port/r12-runtime`): imported Rust refinement passes roll
+  back where Rust's can: the global history
+  (`harness/refinement_history.jsonl`) and a session's transcript audit
+  rows (`prime-agent.refinement`) become Janet pass records with their
+  `appliedEdits`' before/after entries
+  (`an-imported-rust-pass-rolls-back-where-rust-can-roll-it-back`,
+  test-agent-state). `session.stop {rlmCloseReason}` follows pa-core's
+  `SessionCloseReason`: none cancels the session's jobs, `"replaced"` only
+  a sub-agent's RLM heartbeats, `"shutdown"` none, anything else refused
+  (`a-replacement-cancels-a-sub-agents-heartbeats-and-keeps-its-plain-jobs`).
 - Review (branch `port/w8-sched2-review`): overlapping opens of one session
   (a due job's wake beside a revival or a client's open) now share one open
   instead of failing the job on the session lease (`runtime/open-session`);
@@ -1599,6 +1614,15 @@ Done (branch `port/r10-runtime`):
   (`test-subagents`).
 - A child's run waits on its task (`lanes/await-task`), not polling; a
   wait on a stopped lane's task ends at once (`test-runtime`).
+
+Done (branch `port/r12-runtime`): a reopened parent's live children are
+passive, as Rust's `open_passive`: seeded in its family, each opened at
+its first use (a prompt, a job's run, a read), let go unopened when the
+parent stops (`a-reopened-parents-children-are-passive-until-first-used`,
+test-subagents). The tree's label test waits for the loaded selector, not
+its title, which the loading frame shows too (test-tui-rest-tmux). Test
+files remove their temporary directories (`harness/temp-dir`, removed by
+`report`).
 
 Done (branch `port/r11-runtime`):
 - `a-daemon-stop-waits-the-stuck-cell-grace-once-for-all-its-sessions`
@@ -2706,14 +2730,34 @@ by the Janet build.
     store only read), so a rewind onto a turn the Rust build ran puts its
     files back (`test-worktree`, a store made by git as checkpoints.rs
     makes it: the fixture holds none).
-  - Not done: a Rust session the import revives while a scheduled job's
-    wake already opened it does not answer the calls its interrupted turn
-    left without a result (the open that does it already happened), and
-    the revived turn's notice does not count the Rust daemon's reaped
-    programs.
-- Remains: the fixture covers one Rust release's `agent.db` (migration 4)
-  and holds no Rust checkpoints nor a dead daemon's unfinished tasks (the
-  tests add the tasks to its database and build a Rust-layout store).
+- Done (branch `port/r12-runtime`):
+  - A due job's wake waits for the boot import and the revival of what it
+    brought in (`run-job` takes the daemon's `:boot-import` gate, closed
+    when the import ends), so a job never opens a session a Rust daemon
+    died holding before its revival answers the calls its interrupted
+    turn left (`a-due-job-waits-for-the-boot-import-before-it-wakes-its-session`,
+    test-cron-runtime). A client's open during the import is not gated
+    (paint latency): it would open such a session before its revival.
+  - A Rust notice turn (`send`'s empty-prompt steer task) the dead daemon
+    was running is imported and judged by the inbox row it starts with
+    (`agent_message`): continued behind the notice when that row was
+    saved, failed when not (its rows lived only in the Rust daemon); a
+    queued one is reported as kept. The programs the import reaped from
+    the Rust journal are counted in the answers to the interrupted calls
+    (`revival/rust-reaped-key`;
+    `a-revived-rust-notice-turn-counts-the-programs-the-import-reaped`,
+    test-revival); the count is kept only for a session with work brought
+    in, and the revival takes it whether or not a turn continues, so a
+    later death's notice never counts it again (review fix,
+    `a-rust-reaped-count-no-turn-continues-is-not-left-for-a-later-revival`).
+  - The fixture is regenerated (the generator wrote it under the runs'
+    working directory, which it removes): it holds the Rust checkpoints'
+    shadow store, whose record of alpha's jobs turn a rewind replays
+    (`a-rust-checkpoint-rewinds-the-workspace`), and a fourth daemon
+    killed under alpha's notice turn with a program running, which the
+    Janet daemon revives from the fixture's own task, transcript and
+    orphan journal, the due job running after the continuation.
+- Remains: the fixture covers one Rust release's `agent.db` (migration 4).
 - Review (branch `port/r10-cutover-review`): a subagent's header depth
   (`rlmDepth` 1) now has its own check in test-subagents.
 - Review (branch `port/r11-runtime-review`): the revival of imported Rust

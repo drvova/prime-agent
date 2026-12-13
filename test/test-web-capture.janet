@@ -27,8 +27,7 @@
 # What the fake browser's screenshot is: a white 160x90 PNG.
 (def white-shot (string (png/encode 160 90 (buffer/new-filled (* 160 90 4) 255))))
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-capture-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "web-capture"))
 (def work (string tmp "/work"))
 (os/mkdir work)
 (def agent-dir (string tmp "/agent"))

@@ -7,8 +7,7 @@
 (import ../src/compaction :as compaction)
 (import ../src/attach :as attach)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-images-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "images"))
 
 (defn screenshot [n] {:role :tool :id (string "call-" n) :text "" :images [{:data (string "aW1hZ2Ug" n) :mime "image/png"}]})
 

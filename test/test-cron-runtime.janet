@@ -6,13 +6,13 @@
 (import ../src/runtime/rpc :as rpc)
 (import ../src/cron/jobs :as jobs)
 (import ../src/cron/store :as store)
+(import ../src/cron/heartbeats :as heartbeats)
 (import ../src/cron/scheduler :as scheduler)
 (import ../src/runtime/bus :as bus)
 (import ../src/session :as session)
 (import ../src/transcript :as transcript)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-cron-rt-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "cron-rt"))
 (defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
 
 (defn until
@@ -110,6 +110,30 @@
   (is= 1 ((find |(= ($ :id) (job :id)) (store/read-jobs (sch3 :store))) :runCount))
   (stop rt3))
 
+(deftest a-due-job-waits-for-the-boot-import-before-it-wakes-its-session
+  # The daemon's boot import (src/runtime/daemon.janet) may revive the
+  # session a Rust daemon died holding: a job's wake must not open it first.
+  (def dir (fresh-dir "gated"))
+  (def rt1 (runtime/make-runtime dir))
+  (runtime/open-session rt1 "s1" {:create true :cwd tmp :model "faux" :script @[]})
+  (runtime/stop-session rt1 "s1")
+  (def job (store/create (store/make-store (rt1 :store))
+                         (merge (schedules/binding rt1 "s1") {:prompt "scheduled ping" :schedule "every 10m"
+                                                              :now (- (jobs/now-ms) (* 15 60000))})))
+  (runtime/shutdown rt1)
+  (def rt2 (runtime/make-runtime dir))
+  (def gate (ev/chan))
+  (put rt2 :boot-import gate)
+  (def sch (schedules/start rt2 :open-opts {:script @[{:text "pong"}]}))
+  # The job's run waits at the gate (it takes what is given there; the
+  # daemon closes the gate instead), the session still closed.
+  (ev/with-deadline 30 (ev/give gate :imported))
+  (is= nil (get-in rt2 [:sessions "s1"]))
+  (put rt2 :boot-import nil)
+  (until 30 "the job to run" |(= 1 (get (find |(= ($ :id) (job :id)) (store/read-jobs (sch :store))) :runCount)))
+  (is= 1 (said rt2 "s1" "scheduled ping"))
+  (stop rt2))
+
 (deftest a-fire-a-dying-daemon-claimed-is-released-not-run-again
   (def dir (fresh-dir "claimed"))
   (def rt1 (runtime/make-runtime dir))
@@ -167,6 +191,29 @@
             ["stopped" "sibling"]))
   (is (nil? (get-in rt2 [:sessions "stopped"])))
   (stop rt2))
+
+(deftest a-replacement-cancels-a-sub-agents-heartbeats-and-keeps-its-plain-jobs
+  # pa-core session/close.rs: a stop marked `rlmCloseReason` "replaced" (a
+  # child closed as its parent's session is replaced) cancels a sub-agent's
+  # model heartbeats only; a root's jobs stay, and "shutdown" keeps them all.
+  (def dir (fresh-dir "replaced"))
+  (def rt (runtime/make-runtime dir))
+  (def sch (schedules/start rt))
+  (session/create (rt :store) :cwd tmp :model "faux" :id "root")
+  (session/create (rt :store) :cwd tmp :model "faux" :id "child" :subagent-of "root")
+  (defn call [method params] (def r (rpc/dispatch rt (rpc/make-conn (fn [_] nil)) {:id 1 :method method :params params}))
+    (when (r :error) (error (r :error)))
+    (r :result))
+  (each id ["root" "child"]
+    (heartbeats/create-rlm-heartbeat (sch :store) (merge (schedules/binding rt id) {:schedule "every 10m" :prompt "keep going"}))
+    (store/create (sch :store) (merge (schedules/binding rt id) {:schedule "every 1h" :prompt "sweep"})))
+  (throws (call "session.stop" {:id "child" :rlmCloseReason "gone"}) `"gone" is no close reason of a stop (shutdown, replaced)`)
+  (each id ["root" "child"] (call "session.stop" {:id id :rlmCloseReason "replaced"}))
+  (is= @[["root" "rlm_heartbeat" "active"] ["root" "cron" "active"] ["child" "rlm_heartbeat" "cancelled"] ["child" "cron" "active"]]
+       (map |[($ :activeSessionId) ($ :source) ($ :status)] (store/read-jobs (sch :store))))
+  (call "session.stop" {:id "child" :rlmCloseReason "shutdown"})
+  (is= "active" ((last (store/read-jobs (sch :store))) :status))
+  (stop rt))
 
 (deftest the-wire-sets-and-manages-a-heartbeat
   (def dir (fresh-dir "wire"))

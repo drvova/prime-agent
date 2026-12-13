@@ -7,8 +7,7 @@
 (import ../src/checkpoints :as checkpoints)
 (import ../src/agent_state :as agent-state)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-wt-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "wt"))
 (def env {"PATH" (os/getenv "PATH")})
 
 (defn sh [dir cmd]

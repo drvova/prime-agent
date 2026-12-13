@@ -385,7 +385,9 @@
                                :log (opts :log)))
   # A lifetime that ended under a turn (:interrupted-end, src/revival.janet)
   # left calls without a result: each is answered once, before the session
-  # adopts the transcript (a call that only read files by running it again).
+  # adopts the transcript (a call that only read files by running it again);
+  # :reaped-extra counts programs stopped for it elsewhere (a Rust daemon's
+  # journal, at the import).
   # The interrupted turn's trust is not known here, so a read is run again
   # only where an untrusted turn's would be admitted, under the session's
   # own reach (pa-runtime's host: `TrustGate::untrusted` of its cwd).
@@ -393,7 +395,7 @@
     (def rows (transcript-rows store id))
     (def taken (tabseq [r :in rows :when (transcript/entry? r)] (r :id) true))
     (var parent (transcript/leaf rows))
-    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (length reaped) (transcript/now-ms)
+    (each result (first (revival/interrupted-call-results (transcript/branch rows) end (+ (length reaped) (get opts :reaped-extra 0)) (transcript/now-ms)
                                                        :rerun (revival/read-only-rerun
                                                                 scope (merge {:cwd (rec :cwd)} (or (opts :policy) {})
                                                                              {:trust :untrusted}))))

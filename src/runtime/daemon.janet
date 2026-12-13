@@ -214,6 +214,10 @@
   # a session that opens takes one instead of waiting for a build.
   (put rt :spares (spares/fill (spares/make-pool agent/default-tool-modules)))
   # Scheduled jobs run before revival, so a revived session's jobs are served.
+  # A due job waits for the boot import below (and the revival of what it
+  # brought in): a wake that opened a session a Rust daemon died holding
+  # would run before its interrupted turn was continued.
+  (put rt :boot-import (ev/chan))
   (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
   # The boot's adoption event goes out now, on the worker: nothing waits on it.
@@ -228,18 +232,21 @@
   (put d :import
        (ev/go (fn []
                 (def report
-                  (try (boot-import/run (rt :store) dir :env (or launch-env {})
-                                        :cron-store (get-in d [:schedules :store]) :registry (rt :events))
-                    ([err] {:error (string err)})))
-                (when (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error))))
-                # The sessions a Rust daemon died holding with work unfinished
-                # are revived as this daemon's own were at its boot.
-                (def revive (get-in report [:state :revive] []))
-                (unless (empty? revive)
-                  (def [ok revived] (protect (runtime/revive rt {:env (or launch-env {})} revive)))
-                  (if ok
-                    (array/concat (d :revived) revived)
-                    (daemon-log/append dir (string "revival of the Rust daemon's sessions stopped: " revived))))
+                  (defer (do (ev/chan-close (rt :boot-import)) (put rt :boot-import nil))
+                    (def report
+                      (try (boot-import/run (rt :store) dir :env (or launch-env {})
+                                            :cron-store (get-in d [:schedules :store]) :registry (rt :events))
+                        ([err] {:error (string err)})))
+                    (when (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error))))
+                    # The sessions a Rust daemon died holding with work unfinished
+                    # are revived as this daemon's own were at its boot.
+                    (def revive (get-in report [:state :revive] []))
+                    (unless (empty? revive)
+                      (def [ok revived] (protect (runtime/revive rt {:env (or launch-env {})} revive)))
+                      (if ok
+                        (array/concat (d :revived) revived)
+                        (daemon-log/append dir (string "revival of the Rust daemon's sessions stopped: " revived))))
+                    report))
                 (ev/give (d :imported) report))
               nil (ev/chan 1)))
   (put d :stop

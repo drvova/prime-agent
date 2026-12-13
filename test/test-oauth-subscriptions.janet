@@ -12,8 +12,7 @@
 (import ../src/ai/models :as models)
 (import ../src/std/json :as json)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-oauth-subs-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "oauth-subs"))
 (var n 0)
 (defn fresh-path [] (++ n) (def d (string tmp "/a" n)) (os/mkdir d) (auth/auth-path d))
 (defn now-ms [] (math/floor (* 1000 (os/time))))

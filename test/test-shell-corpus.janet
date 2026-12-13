@@ -30,8 +30,7 @@
                 (string trimmed "\n")))
     {:name name :script script :code code :output want}))
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-shell-corpus-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "shell-corpus"))
 
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))

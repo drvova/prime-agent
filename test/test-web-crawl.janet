@@ -14,8 +14,7 @@
 (import ../src/std/json :as json)
 (import ../src/std/http :as http)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-web-crawl-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "web-crawl"))
 
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))

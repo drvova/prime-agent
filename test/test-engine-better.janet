@@ -12,8 +12,7 @@
 (import ../src/engine/turn :as turn)
 (import ../src/kernel/facts :as facts)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-better-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "better"))
 
 (deftest the-last-blocks-win-and-unresolved-lines-are-cleaned
   (is= {:rewrite "Fix `parse_expr` in `src/parser.rs`." :unresolved @["`src/lexer.rs`" "parse_expr"]}

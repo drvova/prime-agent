@@ -9,8 +9,7 @@
 (import ../src/ai/models :as models)
 (import ../src/engine/context-thinning :as thinning)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-thinning-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "thinning"))
 
 (defn cell-output
   "A realistic cell body of `chars` characters: numbered lines."

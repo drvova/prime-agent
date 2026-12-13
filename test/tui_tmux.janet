@@ -3,9 +3,9 @@
 # server never takes a test's session with it. A test types with `type-in`
 # and waits for what it expects to appear (never a fixed sleep).
 (import ../src/std/json :as json)
+(import ./harness)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tmux-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (harness/temp-dir "tmux"))
 (def- null (file/open "/dev/null" :w))
 (def- janet-bin (or (dyn *executable*) "janet"))
 

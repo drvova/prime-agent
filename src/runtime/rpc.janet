@@ -90,7 +90,7 @@
     "session.withdraw" (fn [rt conn p] (runtime/withdraw rt (need p :id)))
     "session.restore_input" (fn [rt conn p] (runtime/restore-input rt (need p :id) (need p :messages)))
     "session.messages" (fn [rt conn p] (runtime/messages rt (need p :id)))
-    "session.stop" (fn [rt conn p] (schedules/stop-on-purpose rt (need p :id)))
+    "session.stop" (fn [rt conn p] (schedules/stop-on-purpose rt (need p :id) (p :rlmCloseReason)))
     "sessions.list" (fn [rt conn p] (if (= (p :shape) "saved") (saved-list/saved-list rt p) (runtime/list-sessions rt)))
     "task.get" (fn [rt conn p] (runtime/task rt (need p :id)))
     "task.wait" (fn [rt conn p] (runtime/wait-task rt (need p :id) (p :timeout)))

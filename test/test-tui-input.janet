@@ -10,8 +10,7 @@
 (import ../src/tui/screens :as screens)
 (import ../src/tui/app :as app)
 
-(def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tui-input-" (os/time) (math/floor (* 1e6 (os/clock)))))
-(os/mkdir tmp)
+(def tmp (temp-dir "tui-input"))
 
 (deftest keys-decode-named-keys-modifiers-pastes-and-mouse
   (def d (keys/decoder))

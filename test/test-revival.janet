@@ -242,5 +242,52 @@
           ((runtime/wait-task rt2 "t-rust" 30) :status)])
     (is= @[] (log/read-stream st "crashes"))))
 
+(deftest a-revived-rust-notice-turn-counts-the-programs-the-import-reaped
+  # A Rust notice turn (an empty prompt: its inbox row starts it) died under
+  # a call; the import stopped one program the Rust daemon's journal listed.
+  (def dir (string tmp "/rust-open"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt)
+    (def st (rt :store))
+    (def started (transcript/now-ms))
+    (runtime/open-session rt "r1" {:create true :cwd tmp :model "faux" :script @[]})
+    (runtime/stop-session rt "r1")
+    (var parent (transcript/leaf (session/transcript-rows st "r1")))
+    (eachp [i row] [{:type "custom_message" :customType revival/rust-notice-type :content "hold on" :display true}
+                    {:type "message" :message {:role "assistant" :stopReason "toolUse"
+                                               :content [{:type "toolCall" :id "call-r" :name "eval" :arguments {:code `(bash "/bin/sleep 600 &")`}}]}}]
+      (def entry (string "r1-" i))
+      (session/append-line st "r1" (transcript/line (merge row {:id entry :parentId parent :timestamp (transcript/iso-time (inc started))})))
+      (set parent entry))
+    (log/put-key st "task/t-r1" {:id "t-r1" :session "r1" :kind "steer" :text "" :status "running" :attempts 1
+                                 :at (os/time) :pickedUpMs started :source "rust-daemon"})
+    (log/put-key st (revival/rust-reaped-key "r1") {:count 1})
+    (is= @["r1"] (runtime/revive rt {:model "faux" :script @[{:text "Picked up."}]} @["r1"]))
+    (is= ["done" "Picked up."] (let [t (runtime/wait-task rt "t-r1" 30)] [(t :status) (get-in t [:result :text])]))
+    (def result (find |(= (get-in $ [:message :role]) "toolResult") (session/transcript-rows st "r1")))
+    (is= ["call-r" "r1-1" true]
+         [(get-in result [:message :toolCallId]) (result :parentId)
+          (truthy? (string/find "1 program the session's commands left running was stopped with the session"
+                                (transcript/content-text (get-in result [:message :content]))))])
+    (is= nil (log/get-key st (revival/rust-reaped-key "r1")))))
+
+(deftest a-rust-reaped-count-no-turn-continues-is-not-left-for-a-later-revival
+  # The Rust notice turn's inbox row was not saved: the turn is failed and
+  # no session opens, so the import's count names nothing now and must not
+  # be added to a later death's notice.
+  (def dir (string tmp "/rust-unstarted"))
+  (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (defer (runtime/shutdown rt)
+    (def st (rt :store))
+    (runtime/open-session rt "r2" {:create true :cwd tmp :model "faux" :script @[]})
+    (runtime/stop-session rt "r2")
+    (log/put-key st "task/t-r2" {:id "t-r2" :session "r2" :kind "steer" :text "" :status "running" :attempts 1
+                                 :at (os/time) :pickedUpMs (transcript/now-ms) :source "rust-daemon"})
+    (log/put-key st (revival/rust-reaped-key "r2") {:count 2})
+    (is= @[] (runtime/revive rt {:model "faux" :script @[]} @["r2"]))
+    (is= ["failed" nil] [((runtime/task rt "t-r2") :status) (log/get-key st (revival/rust-reaped-key "r2"))])))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)
