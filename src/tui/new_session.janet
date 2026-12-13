@@ -80,7 +80,10 @@
                  :cwd (get-in app [:info :cwd]) :model (get-in app [:status :model])
                  :env (get-in app [:info :env] {})
                  :parent parent
-                 :credential (app :new-session-credential)}
+                 :credential (app :new-session-credential)
+                 # The profile /profile picked, else the launch's (src/tui/profile_command.janet).
+                 :launch (when-let [p (if (has-key? app :profile) (app :profile) (get-in app [:info :launch :profile]))]
+                           {:profile p})}
                 (fn [app ok r]
                   (screens/count-use app (if ok :feature_new_completed_count :feature_new_failed_count))
                   (done app ok r))))

@@ -53,6 +53,13 @@
   [app seconds f]
   (effect app :after seconds f))
 
+(defn work
+  ```Run (f info) off the paint path (the app's [:work] effect: a file it
+  reads or writes, a program it waits for), `info` the launch's (agent dir,
+  env, cwd); (then app [ok result]) runs on the run loop once it returns.```
+  [app f then]
+  (effect app :work f then))
+
 (defn notice "Show `text` in the chat as a notice (role `kind`, default :text)." [app text &opt kind]
   (chat/notice (app :chat) text (or kind :text)))
 

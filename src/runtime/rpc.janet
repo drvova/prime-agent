@@ -26,6 +26,7 @@
 (import ./agent_controls :as agent-controls)
 (import ./user_bash :as user-bash)
 (import ./context_breakdown :as context-breakdown)
+(import ./session_exports :as session-exports)
 (import ./mcp_commands :as mcp-commands)
 (import ./session_commands :as session-commands)
 (import ./saved_list :as saved-list)
@@ -34,6 +35,7 @@
 (import ../transcript :as transcript)
 (import ../session :as session)
 (import ../auth :as auth)
+(import ../ai/models :as models)
 (import ../ai/admission :as admission)
 (import ../types :as types)
 (import ../events :as events)
@@ -74,8 +76,13 @@
                             (get (or (session/record (rt :store) pid) (errorf "no session %s" pid)) :locator)))
       # `credential` (a named credential's id or label, the model picker's
       # account for new sessions) pins the new session to it.
-      (def launch (if-let [selector (p :credential)]
-                    (merge (or (p :launch) {}) {:credential-pin (auth/select-credential (rt :dir) selector)})
+      # A launch that names a profile (the TUI's /profile) pins what the profile maps.
+      (def launch (cond
+                    (p :credential) (merge (or (p :launch) {}) {:credential-pin (auth/select-credential (rt :dir) (p :credential))})
+                    (get-in p [:launch :profile])
+                    (merge (p :launch) {:credential-pin (auth/new-session-pin (rt :dir) :profile (get-in p [:launch :profile])
+                                                                              :provider (when-let [m (try (models/find-model (p :model)) ([_] nil))]
+                                                                                          (string (m :provider))))})
                     (p :launch)))
       (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch launch
                                    :parent-session parent-session
@@ -133,6 +140,8 @@
                                                          now :refresh (p :refresh))
                               {:pacing (admission/pacing admission/local-pool)})})})
 
+# /session, /export and /share's reads of an open session.
+(merge-into methods session-exports/methods)
 (merge-into methods schedules/methods wire/methods snapshot/methods switch-commands/methods kernel-activity/methods
             interaction/methods side-runs/methods subagents/methods)
 (merge-into methods agent-commands/methods events/methods traces-commands/methods)
