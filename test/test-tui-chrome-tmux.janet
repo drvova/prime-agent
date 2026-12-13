@@ -123,7 +123,9 @@
         ((t :wait-for) "> ")
         (type-in t "go" "Enter")
         # Under tmux the image is its placeholder (a multiplexer owns the
-        # grid), once its decode on a thread of its own has failed.
+        # grid), once its decode on a thread of its own has failed, which
+        # may be before or after the turn has ended.
+        ((t :wait-for) "— answered")
         (def s1 ((t :wait-for) "[image image/png 160×64]"))
         (is (string/find "— answered" s1) s1)
         (is (string/find "more lines" s1) s1)

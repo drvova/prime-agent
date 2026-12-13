@@ -1,4 +1,4 @@
-# Where the native shims (csrc/: tls, slice, tty, fs) are: PRIME_AGENT_NATIVE,
+# Where the native shims (csrc/: tls, slice, tty, fs, socket) are: PRIME_AGENT_NATIVE,
 # else build/ beside src/, which is where `make janet-native` builds them in
 # a checkout and where the release archive keeps them beside its binary. The
 # default follows this file, never the process's working directory.
