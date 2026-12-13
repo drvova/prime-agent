@@ -2989,8 +2989,7 @@ here as release.yml builds them.
   transcript whose working directory is `/tmp` and ran a turn there, which
   recorded a workspace checkpoint of all of `/tmp` (2 GB left behind by an
   earlier failed run; on this shared machine the suite's later mkdirs failed
-  with ENOSPC, and `a-png-under-tmux-is-drawn-in-half-blocks` failed in the
-  same two runs and passed once it was fixed). That was a port divergence:
+  with ENOSPC). That was a port divergence:
   pa-core's `CheckpointStore::open` never records the root, a top-level
   directory, the temp directory, or the home directory or its parent;
   `src/checkpoints.janet` now refuses them too (review,
@@ -3006,6 +3005,11 @@ here as release.yml builds them.
   a TMPDIR inside its temporary HOME and none of those variables
   (`the-release-verification-passes-on-the-archive` runs it with
   `PRIME_AGENT_DIR` set and checks that dir is left empty).
+  `test-tui-chrome-tmux`'s `a-png-under-tmux-is-drawn-in-half-blocks` (and
+  once `a-click-expands-a-cell-and-an-image-shows-its-placeholder`) fails
+  about one run in four, alone in a namespace, on this branch and on its
+  base alike (the screen it reads holds only the status line): a W10
+  flake, not the disk; open there.
 
 The walk over the verifiers below, each item's state after
 `port/r13-release` and, where this container cannot close it, what a
