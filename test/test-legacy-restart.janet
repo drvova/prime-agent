@@ -111,6 +111,20 @@
   # A status outside the agent dir's update-restarts is refused.
   (is= 1 ((coordinate dir (string tmp "/none/daemon.sock") (string tmp "/elsewhere.json")) :code)))
 
+(deftest a-daemon-that-cannot-be-identified-fails-the-handoff-and-is-not-commanded
+  # pa-cli legacy_restart: a daemon that answers on the socket without a
+  # hello is not an absent one, and one whose hello names no supervisor
+  # process cannot be waited for; neither is prepared or stopped.
+  (def dir (fresh-dir "unidentified"))
+  (os/mkdir (string dir "/update-restarts"))
+  (each [name opts] [["silent" {:silent true}] ["anonymous" {:anonymous true}]]
+    (def socket (string tmp "/" name "/daemon.sock"))
+    (def ts (fake-daemon/serve socket ts-schema :manifest {:formatVersion 1 :sessions []} ;(kvs opts)))
+    (def status (string dir "/update-restarts/" name ".json"))
+    (defer ((ts :close))
+      (def r (coordinate dir socket status))
+      (is= [1 "failed" @[]] [(r :code) ((json/decode (slurp status)) :phase) (ts :requests)]))))
+
 (deftest a-restore-refuses-actions-it-cannot-keep-before-queuing-any
   (def rt (runtime/make-runtime (fresh-dir "rt")))
   (def work (fresh-dir "work-rt"))

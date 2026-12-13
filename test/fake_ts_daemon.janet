@@ -16,9 +16,11 @@
   carries `schema`. Options: :build (the runtime build id), :sessions (what
   `list` answers), :manifest (what `prepare_update_restart` answers; nil
   refuses it), :stops (false: a shutdown is answered but the daemon keeps
-  serving). Returns @{:requests [command ...] :pid n :close f}; :close stops
-  it if it still serves and waits for its supervisor.```
-  [path schema &named build sessions manifest stops]
+  serving), :anonymous (true: the hello names no supervisor pid), :silent
+  (true: it greets no connection). Returns @{:requests [command ...] :pid n
+  :close f}; :close stops it if it still serves and waits for its
+  supervisor.```
+  [path schema &named build sessions manifest stops anonymous silent]
   (def dir (string/slice path 0 (last (string/find-all "/" path))))
   (os/execute ["mkdir" "-p" dir] :p)
   (def supervisor (os/spawn ["sh" "-c" "read x"] :p {:in :pipe}))
@@ -37,14 +39,15 @@
              server
              (fn [conn]
                (defer (:close conn)
-                 (ev/write conn (string (json/encode {:type "daemon_hello" :schemaId schema
-                                                      :runtime (if build {:buildId build} {})
-                                                      :supervisorPid (supervisor :pid)
-                                                      :supervisorProcessStartId "fake-start"
-                                                      :supervisorGeneration "fake-generation"
-                                                      :appVersion "0.9.8"
-                                                      :protocol {:name "prime-agent.daemon" :version 7}})
-                                        "\n"))
+                 (unless silent
+                   (ev/write conn (string (json/encode {:type "daemon_hello" :schemaId schema
+                                                        :runtime (if build {:buildId build} {})
+                                                        :supervisorPid (unless anonymous (supervisor :pid))
+                                                        :supervisorProcessStartId "fake-start"
+                                                        :supervisorGeneration "fake-generation"
+                                                        :appVersion "0.9.8"
+                                                        :protocol {:name "prime-agent.daemon" :version 7}})
+                                          "\n")))
                  (def buf @"")
                  (while (def chunk (ev/read conn 4096))
                    (buffer/push buf chunk)

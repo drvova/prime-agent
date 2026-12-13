@@ -2622,6 +2622,18 @@ Remains:
   wrote to disk), and the restore of a row's `runtimeMetadata` and
   `config` (the session reopens with what its transcript holds).
 
+Review (branch `port/r12-ui-release-review`): the coordinator took a daemon
+that answered without a hello for an absent one ("skipped", exit 0), and
+one whose hello named no supervisor pid was prepared and stopped with
+nothing to wait for (`process-alive?` of nil is false), so this build's
+daemon could start beside it. As pa-cli `legacy_restart.rs`, both now fail
+the handoff before any command is sent
+(`a-daemon-that-cannot-be-identified-fails-the-handoff-and-is-not-commanded`,
+red without it). Still open beside the above: the shutdown is not re-checked
+against the prepared predecessor's identity (Rust reconnects and compares
+it), and the launch benchmark's one retake of an over-budget reading is
+close to the retry-to-green AGENTS.md rules out for tests.
+
 Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
 were read on a thread was sent after a prompt typed behind it (the session
 ran them swapped); one sender fiber now sends the prompts in the order

@@ -112,12 +112,18 @@
             (protect
               (defer (ev/cancel heartbeat "done")
                 (def hello (legacy-daemon/hello socket))
-                (if (or (keyword? hello) (nil? hello))
+                # A daemon that answers without a hello is not an absent one.
+                (when (= hello :no-hello)
+                  (error "A daemon answers on the socket but did not identify itself; it was left running"))
+                (if (= hello :stale)
                   (do (phase "skipped" "No earlier daemon answered on the socket.")
                     (print "No earlier daemon was running; nothing to restore.")
                     0)
                   (do
+                    # Its exit is what the stop waits for: no pid, no handoff.
                     (def predecessor (hello "supervisorPid"))
+                    (unless (and (int? predecessor) (pos? predecessor))
+                      (error "The earlier daemon supplied no process identity"))
                     (put status :predecessor {:pid predecessor :buildId (get-in hello ["runtime" "buildId"])})
                     (phase "preparing")
                     (def prepared (legacy-daemon/request socket {"type" "prepare_update_restart"} (string "daemon_" rid "-prepare")
