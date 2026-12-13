@@ -22,7 +22,12 @@
 (import ../resources :as resources)
 (import ../kernel/hypotheses :as hypotheses)
 
-(def max-depth "How deep sub-agents may nest." 3)
+(def max-depth
+  ``How deep sub-agents may nest when nothing sets the bound: a session's
+  own bound is its family's :max-depth (a chat override, its parent's, the
+  `rlmMaxDepth` setting or RLM_MAX_DEPTH, src/session.janet), and a child
+  inherits its parent's.``
+  3)
 
 (defn- child-script [scope]
   (when-let [s (types/scope-getenv scope "PRIME_AGENT_FAUX_CHILD_SCRIPT")]
@@ -43,17 +48,20 @@
   (or (get-in fam [:children id]) (errorf "%s: no child %s" who id)))
 
 (defn- run-child [ops child s task]
+  # A background child's settle tells the listener so (:background): no
+  # cell of the parent is waiting on its answer.
+  (defn settled [] (changed (child :family) :settled (merge (roster-row child) {:background (truthy? (child :fiber))})))
   (defer ((ops :close) s)
     (try
       (let [r ((ops :run) s task)]
         (put child :result (r :text))
         (put child :status :done)
-        (changed (child :family) :settled (roster-row child))
+        (settled)
         (r :text))
       ([err]
         (unless (= (child :status) :cancelled) (put child :status :failed))
         (put child :error (string err))
-        (changed (child :family) :settled (roster-row child))
+        (settled)
         (error err)))))
 
 (defn child-calls
@@ -76,7 +84,8 @@
 
 (defn- spawn-child [ops fam parent outer p]
   (def depth (p :depth))
-  (when (> depth max-depth) (errorf "rlm-spawn: sub-agents may nest at most %d deep" max-depth))
+  (def bound (get fam :max-depth max-depth))
+  (when (> depth bound) (errorf "rlm-spawn: sub-agents may nest at most %d deep" bound))
   # A name is admitted once among a parent's children.
   (when-let [name (p :name)]
     (when (find |(= name ($ :name)) (values (fam :children)))
@@ -101,6 +110,7 @@
   # The MCP namespaces defined so far, from the child kernel's start.
   (def extra (if-let [f (fam :child-extra)] (f) {}))
   (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child :name (child :name)
+                       :max-depth bound
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
                        :before-cell (extra :before-cell)
                        :context-files (when cwd (resources/context-files cwd nil))

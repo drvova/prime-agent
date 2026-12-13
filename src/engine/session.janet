@@ -71,6 +71,7 @@
   provider's own compaction or nil);
   :cost-limits {:per-session :per-day}, :read-cost-limits (fn [] limits),
   :day-ledger and :parent-meter for the spending caps (see engine/cost);
+  :max-depth bounds how deep its sub-agents nest (engine/family);
   :on-family (fn [kind data]) hears the sub-agent family's changes
   (engine/family), and :family-ops replaces how its children are opened,
   run and ended (engine/family's `ops`);
@@ -119,7 +120,8 @@
   (def meter (cost/make-meter :parent (opts :parent-meter) :limits (opts :cost-limits)
                               :read-limits (opts :read-cost-limits) :day-ledger (opts :day-ledger)))
   (def fam @{:children @{} :inbox @[] :meter meter :auth-file (opts :auth-file) :shell (opts :shell)
-             :owner (scope :session-id) :on-family (opts :on-family) :child-extra (opts :child-extra)})
+             :owner (scope :session-id) :on-family (opts :on-family) :child-extra (opts :child-extra)
+             :max-depth (get opts :max-depth family/max-depth)})
   (def spill-dir (spill-dir-of opts scope))
   # A runtime opens, runs and ends its sessions' children itself (:family-ops).
   (def ops (or (opts :family-ops) {:open open-session :run turn/run-turn :close close-session}))

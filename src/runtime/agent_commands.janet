@@ -124,16 +124,9 @@
                     (errorf "unknown delivery %j: give `steer` or `follow_up`" (p :delivery))))
       (when-let [from (p :from)]
         (unless (get-in rt [:sessions from]) (errorf "Unknown active session: %s" from)))
-      (boot-import/await (rt :boot-import) id)
-      (unless (session/record (rt :store) id) (errorf "Unknown active session: %s" id))
-      (when (agent-controls/paused? rt id) (error agent-controls/paused-refusal))
-      (def woken (nil? (get-in rt [:sessions id])))
-      (def lane ((runtime/open-session rt id {:env (get p :env {})}) :lane))
-      (def busy (or (lane :running) (not (empty? (lane :queue)))))
-      (def text (if-let [from (p :from)] (string "[message from agent " from "]\n" message) message))
-      (def task (runtime/prompt rt id text kind))
+      (def sent (agent-controls/deliver rt id message kind :from (p :from) :env (p :env)))
       {:target {:activeSessionId id :sessionName (get (catalog/info (rt :store) id) :name)}
-       :deliveryStatus (if busy "queued" "sent") :task (task :id) :woken woken})
+       :deliveryStatus (if (sent :busy) "queued" "sent") :task ((sent :task) :id) :woken (sent :woken)})
     "sessions.export_jsonl"
     (fn [rt conn p]
       (session-files/export-jsonl (rt :store) (need p :out) :session (p :session) :base (rt :dir)))

@@ -351,7 +351,7 @@
                     child (get-in known [:launch :child] {})
                     pol (get child :policy {})]
                 (when-let [e (get-in rt [:sessions id])] (break e))
-                (merge opts {:depth (child :depth) :role :child :max-steps (child :max-steps)
+                (merge opts {:depth (child :depth) :max-depth (child :max-depth) :role :child :max-steps (child :max-steps)
                              :tool-modules (child :tool-modules) :kept-nowhere true
                              # Its transcript is kept, so it has a harness store of its own.
                              :own-harness (not (rt :kept-nowhere))
@@ -390,7 +390,7 @@
       {:open (fn [copts]
                (def scope (copts :scope))
                (def cid (scope :session-id))
-               (def child {:depth (copts :depth) :policy (copts :policy) :max-steps (copts :max-steps)
+               (def child {:depth (copts :depth) :max-depth (copts :max-depth) :policy (copts :policy) :max-steps (copts :max-steps)
                            :tool-modules (copts :tool-modules)})
                ((open-session rt cid (merge child
                                             {:create true :cwd (scope :cwd) :model (copts :model) :env (scope :env)
@@ -578,10 +578,11 @@
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
   task. Options: :trust (:untrusted runs its turn behind the trust gate,
-  its text wrapped as an <untrusted-event>), :source and :images (the
-  prompt's attachments, {:data :mime}).```
-  [rt id text &opt kind &named trust source images]
-  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images))
+  its text wrapped as an <untrusted-event>), :source, :images (the
+  prompt's attachments, {:data :mime}) and :agent-message (lanes/submit).```
+  [rt id text &opt kind &named trust source images agent-message]
+  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images
+                :agent-message agent-message))
 
 (defn submit-input
   ```An input on agent/<id>/input: stored as a durable event, then queued as a
@@ -631,9 +632,12 @@
   {:parked false})
 
 (defn withdraw
-  "Take a session's queued input out, oldest first: {:withdrawn [{:id :kind :text}]}."
+  ```Take a session's queued client input out, oldest first: {:withdrawn
+  [{:id :kind :text}]}. Agent messages stay: they are the inbox's, which a
+  queue clear empties (src/runtime/agent_controls.janet).```
   [rt id]
-  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)} (lanes/withdraw-all ((entry-of rt id) :lane)))})
+  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)}
+                   (lanes/withdraw-all ((entry-of rt id) :lane) |(nil? ($ :agent-message))))})
 
 (defn restore-input
   ```Put withdrawn `texts` back as steers (a running turn reads them at its

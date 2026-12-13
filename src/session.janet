@@ -41,6 +41,7 @@
 (import ./model_prompts :as model-prompts)
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
+(import ./engine/family :as family)
 
 
 (def kernel-reset-notice
@@ -362,6 +363,10 @@
 # ------------------------------------------------------------------
 # Opening, running and reviving
 
+(def rlm-depth-type
+  "The custom row that keeps a chat override of a session's sub-agent depth bound (pa-core's `rlm_max_depth_state`)."
+  "rlm_max_depth_state")
+
 (defn open
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
@@ -617,6 +622,22 @@
     (when-let [objective (launch :goal)]
       (goals/start (s :goal) objective :token-budget (launch :goal-token-budget))))
   (def rows (transcript-rows store id))
+  # The sub-agent depth bound and where it comes from (pa-core's
+  # resolve_rlm_max_depth): a chat override (the newest rlm-depth-type row),
+  # the parent's (a child's :max-depth), the `rlmMaxDepth` setting, the
+  # launch environment's RLM_MAX_DEPTH (1 or more), else the default.
+  (def chat-depth (get-in (last (filter |(and (= ($ :type) "custom") (= ($ :customType) rlm-depth-type)) rows))
+                          [:data :maxDepth]))
+  (def env-depth (when-let [n (scan-number (get (get opts :env {}) "RLM_MAX_DEPTH" ""))]
+                   (when (and (nat? n) (>= n 1)) n)))
+  (def [bound source] (cond
+                        (nat? chat-depth) [chat-depth "chat"]
+                        (opts :max-depth) [(opts :max-depth) "inherited"]
+                        (conf :rlmMaxDepth) [(conf :rlmMaxDepth) "global"]
+                        env-depth [env-depth "env"]
+                        [family/max-depth "default"]))
+  (put (s :family) :max-depth bound)
+  (put s :depth-source source)
   (def history (take-up-branch s rows (transcript/leaf rows)))
   # The branch's context edits and its last goal state carry over a revival.
   # So does its service tier preference: the newest `service_tier_change`
