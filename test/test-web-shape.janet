@@ -39,10 +39,11 @@
                "──────────────────\n")
        ((shape/shape html identity (shape/parse "web.read" "html2text" nil)) :text)))
 
-# Text is the words as the page shows them: its character references
-# decoded (a regression: they came back as written in the HTML).
-(deftest text-decodes-the-pages-character-references
-  (is= {:text "a <b> & c"}
+# Text is spider's extract_text: lol_html's text chunks as the page writes
+# them, so a character reference stays as written (checked against the
+# Rust build; html5ever's decoded text was used before).
+(deftest text-keeps-the-pages-character-references-as-lol-html-reads-them
+  (is= {:text "a &lt;b&gt; &amp; c"}
        (shape/shape "<html><body><p>a &lt;b&gt; &amp; c</p></body></html>" identity (shape/parse "web.read" "text" nil))))
 
 # A root and an exclude selector leave the article without its aside, under
@@ -227,6 +228,31 @@
   (def expected (string/split "\n#####\n" (slurp (string dir "/fixtures/web_shape/xml.txt"))))
   (is= (length expected) (length cases))
   (is= @[] (seq [[i c] :pairs cases :unless (= (expected i) (shape/to-xml c))] [i c])))
+
+# Every case of fixtures/web_shape/transforms.txt (a line
+# `format|flags|root|exclude`, then the page) shapes as the Rust build of
+# spider's transform_content_input shapes it (transforms-expected.txt):
+# the selectors, then the filters, readability and clean-html, in spider's
+# order. Cases whose Rust output varies between runs (scraper keeps the
+# attributes in a hash map) are left out.
+(deftest every-transform-case-shapes-as-spider
+  (def flag {"readability" "readability" "images" "filter-images" "svg" "filter-svg"
+             "main" "main-content" "clean" "clean-html"})
+  (def cases (string/split "\n#####\n" (slurp (string dir "/fixtures/web_shape/transforms.txt"))))
+  (def expected (string/split "\n#####\n" (slurp (string dir "/fixtures/web_shape/transforms-expected.txt"))))
+  (is= (length expected) (length cases))
+  (is= @[]
+       (seq [[i c] :pairs cases
+             :let [nl (or (string/find "\n" c) (length c))
+                   [fmt flags root exclude] (string/split "|" (string/slice c 0 nl))
+                   t (tabseq [f :in (string/split "," flags) :unless (empty? f)] (flag f) true)
+                   _ (unless (empty? root) (put t "root" root))
+                   _ (unless (empty? exclude) (put t "exclude" exclude))
+                   got ((shape/shape (string/slice c (min (length c) (inc nl))) identity
+                                     (shape/parse "web.read" fmt (if (empty? t) nil t))
+                                     :url "https://example.com/docs/page") :text)]
+             :unless (= got (expected i))]
+         i)))
 
 
 # html5ever's tree construction, as spider's XML shows it (a regression:

@@ -464,8 +464,13 @@
 # ------------------------------------------------------------------
 # Tree construction
 
+# Elements are numbered as they are created: the order of html5ever's
+# node arena, which scraper's `Html::select` walks.
+(var- created 0)
+
 (defn- element [tag ns attrs]
-  (def el @{:tag tag :ns ns :attrs @{} :attr-order @[] :children @[]})
+  (++ created)
+  (def el @{:tag tag :ns ns :attrs @{} :attr-order @[] :children @[] :created created})
   (each [k v] attrs (put (el :attrs) k v) (array/push (el :attr-order) k))
   (when (and (= tag "template") (nil? ns)) (put el :content @{:tag "#fragment" :children @[]}))
   el)
@@ -482,8 +487,12 @@
   node)
 
 (defn parse
-  "The document html5ever builds from the HTML `html` (see the module's notes)."
-  [html]
+  ```The document html5ever builds from the HTML `html` (see the module's
+  notes); with `fragment`, the fragment scraper's `Html::parse_fragment`
+  builds: read in the context of a `body` element, one `html` element
+  under the document holding what was read, and no comments (scraper's
+  tree keeps none, so the text around one joins).```
+  [html &named fragment]
   (def s (string/replace-all "\r" "\n" (string/replace-all "\r\n" "\n" html)))
   (def document @{:tag "#document" :children @[]})
   (def open @[])
@@ -571,7 +580,9 @@
   (defn insert-text [t] (unless (empty? t) (insert-node t (place))))
   (defn insert-comment [t &opt target]
     (def c @{:tag "#comment" :text t})
-    (if target (insert-node c [target nil]) (insert-node c (place))))
+    (cond fragment nil
+          target (insert-node c [target nil])
+          (insert-node c (place))))
 
   # The stack and the active formatting elements
   (defn pop-until [pred]
@@ -710,7 +721,7 @@
       (def last? (zero? i))
       (when (nil? (el :ns))
         (set result
-             (case (el :tag)
+             (case (if (and last? fragment) "body" (el :tag))
                "td" (unless last? :in-cell) "th" (unless last? :in-cell)
                "tr" :in-row "tbody" :in-table-body "thead" :in-table-body "tfoot" :in-table-body
                "caption" :in-caption "colgroup" :in-column-group "table" :in-table
@@ -1262,6 +1273,11 @@
         (do (set go false)
           (set result (cond (= r :plaintext) :plaintext raw-state raw-state)))))
     result)
+  (when fragment
+    (def root (element "html" nil []))
+    (insert-node root [document nil])
+    (array/push open root)
+    (set mode :in-body))
   (tokenize s
             (fn [tok]
               (case (tok 0)
@@ -1290,15 +1306,17 @@
   serializer writes them: text escaped (`&`, `<`, `>`, a no-break space as
   `&nbsp;`) but under a raw-text element, attribute values escaped with
   their `"` too, a void element without its end tag or children, comments
-  and DOCTYPEs as written.```
-  [node]
+  and DOCTYPEs as written; with `scraper`, as scraper serializes its tree:
+  a template's contents inside it, and a noscript's text escaped (its
+  serializer runs without scripting).```
+  [node &named scraper]
   (def out @"")
   (defn escaped [text attribute]
     (def t (->> text (string/replace-all "&" "&amp;") (string/replace-all "\xC2\xA0" "&nbsp;")
                 (string/replace-all "<" "&lt;") (string/replace-all ">" "&gt;")))
     (buffer/push out (if attribute (string/replace-all "\"" "&quot;" t) t)))
   (defn children-of [n]
-    (def raw (and (nil? (n :ns)) (raw-text-elements (n :tag))))
+    (def raw (and (nil? (n :ns)) (raw-text-elements (n :tag)) (not (and scraper (= (n :tag) "noscript")))))
     (each c (n :children)
       (cond
         (string? c) (if raw (buffer/push out c) (escaped c false))
@@ -1312,7 +1330,7 @@
             (buffer/push out "\""))
           (buffer/push out ">")
           (unless (and (nil? (c :ns)) (void-elements (c :tag)))
-            (children-of c)
+            (children-of (or (and scraper (c :content)) c))
             (buffer/push out "</" (c :tag) ">"))))))
   (children-of node)
   (string out))

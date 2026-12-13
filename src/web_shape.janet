@@ -1,11 +1,14 @@
 # What a read gives back for an HTML page beyond the default markdown
-# (pa-core's web_read/shape.rs over spider_transformations): `:format`
-# picks CommonMark, plain text, the html2text layout (./web_html2text), the
-# HTML itself or the page as well-formed XML, and `:transform` runs its
-# content filters first (the article only, no page chrome, no images, no
-# SVG, no scripts, styles or attributes, a root selector, an exclude
-# selector). The default (markdown, no transform) is ./web_read's own
-# renderer, untouched.
+# (pa-core's web_read/shape.rs over spider_transformations'
+# transform_content_input): `:transform` runs spider's passes over the
+# page's text in spider's order (the root and exclude selectors on
+# html5ever's fragment of the page, the image, SVG and main-content
+# filters on lol_html, readability on html5ever's document, clean_html on
+# lol_html), then `:format` writes the result: CommonMark, plain text (on
+# lol_html), the html2text layout (./web_html2text), the HTML itself or
+# the page as well-formed XML. The default (markdown, no transform) is
+# ./web_read's own renderer, untouched; markdown with a transform is that
+# renderer over the transformed page, under the page's own title.
 #
 # A page nested deeper than `web_select/max-nesting` elements is refused for shaping
 # and extraction, as pa-core refuses it for spider's recursive parsers.
@@ -17,6 +20,8 @@
 (import ./web_html5 :as html5)
 (import ./web_url :as web-url)
 (import ./web_html2md :as html2md)
+(import ./web_rewriter :as rw)
+(import ./unicode_width :as uw)
 
 (def max-selector-chars "The longest selector a transform takes." 1000)
 (def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html2text" "html" "xml"])
@@ -63,85 +68,93 @@
      :transform (when transformed {:filters (table/to-struct (t :filters)) :root (t :root) :exclude (t :exclude)})}))
 
 # ------------------------------------------------------------------
-# The tree back to HTML
+# Transforms, in spider's order (transform_content_input): the root and
+# exclude selectors, the element filters, readability, then clean_html.
 
-(def- void-tags ["area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "param" "source" "track" "wbr"])
+(defn- selected
+  ```The page `html` cut to spider's selectors (get_html_with_selector_bytes,
+  scraper over html5ever's fragment parse of the page in a `body`): the
+  first element `root` matches as it was created (the whole page when none
+  does), then without what `exclude` matches under its `html` element.```
+  [html root exclude]
+  (def outer |(html5/serialize @{:children @[$]} :scraper true))
+  (var fragment (html5/parse html :fragment true))
+  (var page nil)
+  (when root
+    # scraper's `Html::select` walks the node arena: creation order.
+    (when-let [hit (first (sort-by |($ :created) (select/matching fragment (select/parse root))))]
+      (if exclude
+        (set fragment (html5/parse (outer hit) :fragment true))
+        (set page (outer hit)))))
+  (or page
+      (let [top (find |(not (string/has-prefix? "#" ($ :tag))) (fragment :children))]
+        (when exclude
+          (def hits (tabseq [el :in (select/matching top (select/parse exclude))] el true))
+          (defn prune [n]
+            (when-let [c (n :content)] (prune c))
+            (when (n :children)
+              (put n :children (filter |(not (hits $)) (n :children)))
+              (each c (n :children) (when (table? c) (prune c)))))
+          (prune top))
+        (outer top))))
 
-(defn to-html
-  "The HTML of `node` (./web_read's tree): text as it was read, attributes in their order, values escaped."
-  [node]
-  (def out @"")
-  (defn write [n]
-    (cond
-      (string? n) (buffer/push out n)
-      (let [tag (n :tag)]
-        (unless (= tag "#root")
-          (buffer/push out "<" tag)
-          (each k (or (n :attr-order) (sort (keys (n :attrs))))
-            (when-let [v (get-in n [:attrs k])]
-              (buffer/push out " " k "=\"" (string/replace-all "\"" "&quot;" (string/replace-all "&" "&amp;" v)) "\"")))
-          (buffer/push out ">"))
-        (each c (n :children) (write c))
-        (unless (or (= tag "#root") (index-of tag void-tags)) (buffer/push out "</" tag ">")))))
-  (write node)
-  (string out))
-
-# ------------------------------------------------------------------
-# Transforms
-
-(defn- strip
-  "Drop from the tree under `node` every element `drop?` says to, and (with `clean`) comments' kin and attributes."
-  [node drop? clean]
-  (put node :children
-       (seq [c :in (node :children) :unless (and (table? c) (drop? c))]
-         (when (and clean (table? c))
-           (put c :attrs (tabseq [[k v] :pairs (c :attrs) :when (index-of k ["href" "src" "alt" "title"])] k v)))
-         (when (table? c) (strip c drop? clean))
-         c))
-  node)
+(defn- filtered
+  ```The page `html` without the elements the transform's `filters` drop
+  (spider's clean_html_elements on lol_html, unchanged when lol_html
+  refuses the page): images and pictures, SVG, and for the main content
+  the nav, the first header of its parent, the footer and each aside of
+  the body after its first.```
+  [html filters]
+  (def images (filters :images))
+  (def svg (filters :svg))
+  (def main (filters :main-content))
+  (string (or (rw/rewrite html
+                  :element (fn [el]
+                             (def name (el :name))
+                             (when (or (and images (index-of name ["img" "picture"]))
+                                       (and svg (= name "svg"))
+                                       (and main (or (index-of name ["nav" "footer"])
+                                                     (and (= name "header") (el :first-of-type))
+                                                     (and (= name "aside") (= (el :parent) "body")
+                                                          (not (el :first-of-type))))))
+                               (rw/remove-element el))))
+      html)))
 
 (defn- reader-page
-  ```spider's reader page of the page `html` read from `url`: the article
-  (./web_readability's, on html5ever's document) in its body, its title,
-  language and `base` in its head, parsed again; its relative targets
-  joined to `url` as the url crate joins them.```
+  ```llm_readability's reader page of the page `html` read from `url`
+  (`extractor::extract`): the article (./web_readability's, on html5ever's
+  document) in its body, its title, language and `base` in its head; its
+  relative targets joined to `url` as the url crate joins them.```
   [html url]
   (def {:node node :title title :lang lang} (readability/article (html5/parse html) |(web-url/join url $)))
-  (wr/parse-html
-    (string "<html class=\"paper\"" (if (and lang (not (empty? lang))) (string " lang=\"" lang "\"") "") "><head>\n"
-            "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
-            "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
-            "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
-            # As the url crate writes it: an origin alone ends in `/`.
-            "<base href=\"" url (if (peg/match '(* (thru "://") (any (if-not (set "/?#") 1)) -1) url) "/" "") "\">\n"
-            (if (empty? title) "" (string "<title>" title "</title>")) "\n"
-            "<script>window.isReaderPage = true;</script>\n"
-            "</head><body>\n"
-            (html5/serialize node) "</body></html>")
-    :depth (inc select/max-nesting)))
+  (string "<html class=\"paper\"" (if (and lang (not (empty? lang))) (string " lang=\"" lang "\"") "") "><head>\n"
+          "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
+          "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
+          "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
+          # As the url crate writes it: an origin alone ends in `/`.
+          "<base href=\"" url (if (peg/match '(* (thru "://") (any (if-not (set "/?#") 1)) -1) url) "/" "") "\">\n"
+          (if (empty? title) "" (string "<title>" title "</title>")) "\n"
+          "<script>window.isReaderPage = true;</script>\n"
+          "</head><body>\n"
+          (html5/serialize node) "</body></html>"))
 
-(defn- transformed
-  "The tree `root` of the page `html` read from `url` after `transform` ({:filters :root :exclude}): a new tree."
-  [root html url transform]
-  (def on |(get-in transform [:filters $]))
-  (var tree root)
-  (when (on :readability) (set tree (reader-page html url)))
-  (when (on :clean-html)
-    (set tree (strip tree |(index-of ($ :tag) ["script" "style" "noscript" "template"]) true)))
-  (when (on :main-content)
-    (set tree (strip tree |(or (index-of ($ :tag) ["nav" "header" "footer" "aside"])
-                               (index-of (get-in $ [:attrs "role"]) ["navigation" "banner" "contentinfo" "complementary"]))
-                     false)))
-  (when (on :images) (set tree (strip tree |(index-of ($ :tag) ["img" "picture"]) false)))
-  (when (on :svg) (set tree (strip tree |(= ($ :tag) "svg") false)))
-  (when-let [sel (transform :root)]
-    (def parsed (select/parse sel))
-    (set tree @{:tag "#root" :attrs @{} :nesting 0
-                :children (if-let [hit (first (select/matching tree parsed))] @[hit] @[])}))
-  (when-let [sel (transform :exclude)]
-    (def hits (select/matching tree (select/parse sel)))
-    (set tree (strip tree |(index-of $ hits) false)))
-  tree)
+(defn- cleaned
+  ```The page `html` as spider's clean_html leaves it (on lol_html,
+  unchanged when lol_html refuses the page): no comments, scripts, styles,
+  links or iframes, no element whose style says `display:none` or whose id
+  or class holds `ad` or `tracking` (as written, case and all), and no
+  meta but a title or description.```
+  [html]
+  (string (or (rw/rewrite html :comments :remove
+                  :element (fn [el]
+                             (def has |(when-let [v (rw/attr el $0)] (string/find $1 v)))
+                             (when (or (index-of (el :name) ["script" "style" "link" "iframe"])
+                                       (has "style" "display:none") (has "id" "ad") (has "class" "ad")
+                                       (has "id" "tracking") (has "class" "tracking")
+                                       (and (= (el :name) "meta")
+                                            (not (index-of (rw/attr el "name") ["title" "description"]))))
+                               (rw/remove-element el))))
+      html)))
 
 # ------------------------------------------------------------------
 # Formats
@@ -190,49 +203,79 @@
             (when cdata (buffer/push out "<![CDATA["))
             (each c (n :children) (write c))
             (buffer/push out (if cdata "]]>" "") "</" name ">"))))))
-  (each n ((html5/parse (string/trim html)) :children) (write n))
+  (each n ((html5/parse (uw/trim html)) :children) (write n))
   (string out))
 
 (defn text-of
-  ```The words of the tree under `node` (spider_transformations'
-  extract_text): each text run but those of scripts, styles, SVG and
-  noscript, joined by one space, a title's ended by a line break, then
-  every run of whitespace made one space (a newline where it held one).```
-  [node]
+  ```The words of the page `html` as spider's extract_text takes them on
+  lol_html: each data or RCDATA chunk of text while an element other than
+  a script, style, SVG or noscript is open, its leading whitespace
+  dropped, joined by a space, an RCDATA chunk (a title's, a textarea's)
+  ended by a line break; then fast_html2md's sift: leading ASCII
+  whitespace dropped, each run of it the first of the run (a CR LF a line
+  break), U+00A0, U+202F and U+2009 a space, a byte order mark dropped,
+  trailing whitespace dropped.```
+  [html]
+  (def words @"")
+  (rw/rewrite html
+              :text-selectors [|(not (index-of $ ["script" "style" "svg" "noscript"]))]
+              :text (fn [chunk active]
+                      (when (and active (index-of (chunk :type) [:data :rcdata]))
+                        (def t (chunk :text))
+                        (var from 0)
+                        (while (and (< from (length t)) (uw/whitespace? ((uw/utf8-at t from) 0)))
+                          (+= from ((uw/utf8-at t from) 1)))
+                        (unless (= from (length t))
+                          (unless (or (empty? words) (string/has-suffix? " " words)) (buffer/push words " "))
+                          (buffer/push words (string/slice t from)))
+                        (when (= (chunk :type) :rcdata) (buffer/push words "\n")))))
   (def out @"")
-  (defn walk [n raw-line]
-    (if (string? n)
-      (let [t (string/triml (wr/decode-entities n))]
-        (unless (empty? t)
-          (unless (or (empty? out) (string/has-suffix? " " out)) (buffer/push out " "))
-          (buffer/push out t))
-        (when raw-line (buffer/push out "\n")))
-      (unless (index-of (n :tag) ["script" "style" "svg" "noscript"])
-        (each c (n :children) (walk c (index-of (n :tag) ["title" "textarea"]))))))
-  (walk node false)
-  # The whitespace sifter: a run with a newline is a newline, else a space.
-  (string/trim
-    (string/join
-      (peg/match ~(any (+ (/ (<- (some (set " \t\r\n\f"))) ,|(if (string/find "\n" $) "\n" " ")) (<- 1))) out))))
+  (def ascii-ws |(index-of $ [32 9 10 12 13]))
+  (var i 0)
+  (while (and (< i (length words)) (ascii-ws (words i))) (++ i))
+  (var last-ws false)
+  (var last-cr false)
+  (while (< i (length words))
+    (def b (words i))
+    (if (< b 0x80)
+      (do
+        (++ i)
+        (cond
+          (not (ascii-ws b)) (do (set last-ws false) (set last-cr false) (buffer/push-byte out b))
+          (and (= b 10) last-cr) (do (buffer/push out "\n") (set last-cr false) (set last-ws false))
+          last-ws (set last-cr (= b 13))
+          (do (set last-ws true) (set last-cr (= b 13)) (buffer/push-byte out b))))
+      (let [len (cond (< b 0xE0) 2 (< b 0xF0) 3 4)
+            sequence (string/slice words i (min (length words) (+ i len)))]
+        (+= i len)
+        (set last-cr false)
+        (set last-ws (truthy? (index-of sequence ["\xC2\xA0" "\xE2\x80\xAF" "\xE2\x80\x89"])))
+        (buffer/push out (cond last-ws " " (= sequence "\xEF\xBB\xBF") "" sequence)))))
+  (when last-ws (buffer/popn out 1))
+  (string out))
 
 (defn shape
-  ```Shape the HTML page `html` as `shaping` (`parse`'s, non-nil) asks:
-  {:title :text}, :title the page's own, :text the page in the format
-  (markdown with links resolved by `resolve`, CommonMark as fast_html2md
-  writes it). Raises when
-  the page nests deeper than `web_select/max-nesting`. `url` is the page's
-  (spider's example.net when it has none).```
+  ```Shape the HTML page `html` as `shaping` (`parse`'s, non-nil) asks, as
+  spider's transform_content_input does: {:title :text}, :title the
+  page's own, :text the transformed page in the format (markdown, with
+  links resolved by `resolve`, as ./web_read renders it; CommonMark as
+  fast_html2md writes it). Raises when the page nests deeper than
+  `web_select/max-nesting`. `url` is the page's (spider's example.net
+  when it has none).```
   [html resolve shaping &named url]
-  (def root (wr/parse-html html :depth (inc select/max-nesting)))
-  (select/check-nesting root)
-  (def tree (if-let [t (shaping :transform)] (transformed root html (or url "https://example.net/") t) root))
-  (def page-html (if (shaping :transform) (to-html tree) html))
-  (def title ((wr/html->markdown html resolve) :title))
-  {:title title
+  (select/check-nesting (wr/parse-html html :depth (inc select/max-nesting)))
+  (def url (or url "https://example.net/"))
+  (def t (or (shaping :transform) {:filters {}}))
+  (def on |(get-in t [:filters $]))
+  (var page (if (or (t :root) (t :exclude)) (selected html (t :root) (t :exclude)) html))
+  (when (or (on :images) (on :svg) (on :main-content)) (set page (filtered page (t :filters))))
+  (when (on :readability) (set page (reader-page page url)))
+  (when (on :clean-html) (set page (cleaned page)))
+  {:title ((wr/html->markdown html resolve) :title)
    :text (case (shaping :format)
-           "markdown" ((wr/html->markdown page-html resolve) :markdown)
-           "commonmark" (html2md/convert page-html (or url "https://example.net/"))
-           "text" (text-of tree)
-           "html2text" (html2text/render (html5/parse page-html) (length page-html))
-           "html" page-html
-           "xml" (to-xml page-html))})
+           "markdown" ((wr/html->markdown page resolve) :markdown)
+           "commonmark" (html2md/convert page url)
+           "text" (text-of page)
+           "html2text" (if (empty? page) "" (html2text/render (html5/parse page) (length page)))
+           "html" page
+           "xml" (to-xml page))})

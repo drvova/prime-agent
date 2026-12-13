@@ -114,16 +114,20 @@
         (string/join (filter |(not= $ "") (string/split " " (string/replace-all "\n" " " (string/replace-all "\t" " " (wr/decode-entities (text el)))))) " "))))
 
 (defn matching
-  "The elements under `root` any complex selector of `selectors` (parsed) matches, in document order, at most `limit`."
+  ```The elements under `root` (./web_read's tree or ./web_html5's) any
+  complex selector of `selectors` (parsed) matches, in document order, at
+  most `limit`; a template's contents are under it, without it as their
+  parent, as scraper holds them.```
   [root selectors &opt limit]
   (def out @[])
   (defn walk [node path]
-    (def kids (filter table? (node :children)))
+    (def kids (filter |(and (table? $) (not (string/has-prefix? "#" ($ :tag)))) (node :children)))
     (each el kids
       (def here [;path [el kids]])
       (when (and (or (nil? limit) (< (length out) limit)) (some |(matches? $ here) selectors))
         (array/push out el))
-      (walk el here)))
+      (walk el here)
+      (when-let [c (el :content)] (walk c []))))
   (walk root [])
   out)
 
