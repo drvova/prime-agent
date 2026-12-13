@@ -38,6 +38,7 @@
 # digits and any non-ASCII byte as a word character.
 
 (import ./web_url :as web-url)
+(import ./web_rewriter :as rw)
 
 # ------------------------------------------------------------------
 # Text pieces (fast_html2md's lib.rs)
@@ -359,78 +360,6 @@
     (string/has-suffix? "\n" out) (buffer/popn out 1))
   (string out))
 
-# ------------------------------------------------------------------
-# Mutations (lol_html's): content before, a replacement when removed, and
-# content after; each chunk [text content-type], :text escaped as HTML
-# body text when written.
-
-(defn- mutations [] @{:before @[] :replacement @[] :after @[] :removed false})
-
-(defn- write-chunks [out chunks]
-  (each [text kind] chunks
-    (if (= kind :html)
-      (buffer/push out text)
-      (each b text
-        (case b
-          38 (buffer/push out "&amp;")
-          60 (buffer/push out "&lt;")
-          62 (buffer/push out "&gt;")
-          (buffer/push-byte out b))))))
-
-(defn- write-token
-  "Write a token with mutations `m` (nil for none) whose own bytes `self` writes."
-  [out m self]
-  (if (nil? m)
-    (self)
-    (do
-      (write-chunks out (m :before))
-      (if (m :removed) (write-chunks out (m :replacement)) (self))
-      (write-chunks out (m :after)))))
-
-# Elements (lol_html's Element over a start tag): `can-content` when the
-# element opens (it holds content and has an end tag).
-
-(defn- end-mutations [el] (or (el :end) ((put el :end (mutations)) :end)))
-
-(defn- before [el text kind] (array/push ((el :start) :before) [text kind]))
-
-(defn- after [el text kind]
-  (array/insert (if (el :can-content) ((end-mutations el) :after) ((el :start) :after)) 0 [text kind]))
-
-(defn- remove-content [el]
-  (array/clear ((el :start) :after))
-  (when-let [m (el :end)] (array/clear (m :before)))
-  (put el :remove-content true))
-
-(defn- replace-element [el text kind]
-  (def m (el :start))
-  (put m :removed true)
-  (array/clear (m :replacement))
-  (array/push (m :replacement) [text kind])
-  (when (el :can-content)
-    (remove-content el)
-    (put (end-mutations el) :removed true)))
-
-(defn- remove-element [el]
-  (put (el :start) :removed true)
-  (when (el :can-content)
-    (remove-content el)
-    (put (end-mutations el) :removed true)))
-
-(defn- remove-keep-content [el]
-  (put (el :start) :removed true)
-  (when (el :can-content) (put (end-mutations el) :removed true)))
-
-(defn- on-end-tag [el handler]
-  (when (el :can-content) (array/push (el :end-handlers) handler)))
-
-(defn- attr
-  "The first `name` attribute of `el` (its raw value; \"\" when it has none), or nil."
-  [el name]
-  (some |(when (= (first $) name) (last $)) (el :attrs)))
-
-# ------------------------------------------------------------------
-# fast_html2md's handlers
 
 (def- t-rows 3)
 (def- t-has-th 4)
@@ -537,119 +466,120 @@
   (defn handle-tag [el tag]
     (if (index-of tag ["sub" "sup"])
       (each [name] (array/slice (el :attrs))
-        (when (attr el name)
+        (when (rw/attr el name)
           (put el :attrs (filter |(not= (first $) name) (el :attrs)))
           (put el :modified true)))
-      (remove-keep-content el))
+      (rw/remove-keep-content el))
     (case tag
-      "h1" (do (before el "# " :html) (after el "\n" :text))
-      "h2" (do (before el "## " :text) (after el "\n" :text))
-      "h3" (do (before el "### " :text) (after el "\n" :text))
-      "h4" (do (before el "#### " :text) (after el "\n" :text))
-      "h5" (do (before el "##### " :text) (after el "\n" :text))
-      "h6" (do (before el "###### " :text) (after el "\n" :text))
-      "p" (do (unless list-item-start (before el "\n" :text)) (after el "\n" :text))
-      "hr" (do (before el "\n" :text)
-             (when (el :can-content) (array/push ((end-mutations el) :before) ["---" :text]))
-             (after el "\n" :text))
-      "br" (after el "\n" :text)
-      "a" (let [href (attr el "href")]
+      "h1" (do (rw/before el "# " :html) (rw/after el "\n" :text))
+      "h2" (do (rw/before el "## " :text) (rw/after el "\n" :text))
+      "h3" (do (rw/before el "### " :text) (rw/after el "\n" :text))
+      "h4" (do (rw/before el "#### " :text) (rw/after el "\n" :text))
+      "h5" (do (rw/before el "##### " :text) (rw/after el "\n" :text))
+      "h6" (do (rw/before el "###### " :text) (rw/after el "\n" :text))
+      "p" (do (unless list-item-start (rw/before el "\n" :text)) (rw/after el "\n" :text))
+      "hr" (do (rw/before el "\n" :text)
+             (when (el :can-content) (array/push ((rw/end-mutations el) :before) ["---" :text]))
+             (rw/after el "\n" :text))
+      "br" (rw/after el "\n" :text)
+      "a" (let [href (rw/attr el "href")]
             (if (and (or (nil? href) (string/find "#" href))
                      (> (length (el :attrs)) (if href 1 0))
-                     (when-let [class (attr el "class")]
+                     (when-let [class (rw/attr el "class")]
                        (some |(index-of $ ["headerlink" "hash-link"]) (peg/match '(any (+ (some (set " \t\n\f\r")) (<- (some (if-not (set " \t\n\f\r") 1))))) class))))
-              (remove-element el)
+              (rw/remove-element el)
               (when href
                 (def decoded (percent-decode-lossy href))
                 (def resolved (if (string/has-prefix? "/" decoded) (join-url decoded) decoded))
-                (before el "[\x02" :html)
-                (after el (if (some |(or (< $ 0x20) (= $ 0x7F) (= $ 32)) resolved)
+                (rw/before el "[\x02" :html)
+                (rw/after el (if (some |(or (< $ 0x20) (= $ 0x7F) (= $ 32)) resolved)
                             (string "\x03](<" (strip-markers resolved) ">)")
                             (string "\x03](" resolved ")"))
                        :html))))
-      "img" (let [src (or (attr el "src") "")
-                  alt (or (attr el "alt") "")
-                  title (or (attr el "title") "")]
+      "img" (let [src (or (rw/attr el "src") "")
+                  alt (or (rw/attr el "alt") "")
+                  title (or (rw/attr el "title") "")]
               # With a size or an alignment the image is an <img> set as the
               # element's content, which a void element does not take.
-              (unless (or (attr el "height") (attr el "width") (attr el "align"))
+              (unless (or (rw/attr el "height") (rw/attr el "width") (rw/attr el "align"))
                 (def target (cond
                               (string/find " " src) (fragment-encode src)
                               (string/has-prefix? "/" src) (join-url src)
                               src))
-                (replace-element el (string "![" (strip-markers alt) "](" (strip-markers target)
+                (rw/replace-element el (string "![" (strip-markers alt) "](" (strip-markers target)
                                             (if (empty? title) ")" (string " \"" (strip-markers title) "\")")))
                                  :html)))
       "table" (do (set in-table true) (set table-row-start false))
-      "tr" (do (when in-table (set table-row-start true)) (after el "\n" :text))
-      "th" (do (when (and in-table table-row-start) (before el "|" :html) (set table-row-start false))
-             (before el "** " :html) (after el "**|" :html))
-      "td" (do (when (and in-table table-row-start) (before el "|" :html) (set table-row-start false))
-             (after el "|" :html))
-      "iframe" (when-let [src (attr el "src") md (embed src)] (replace-element el md :text))
-      "b" (do (before el "**" :text) (after el "**" :text))
-      "strong" (do (before el "**" :text) (after el "**" :text))
-      "i" (do (before el "*" :text) (after el "*" :text))
-      "em" (do (before el "*" :text) (after el "*" :text))
-      "s" (do (before el "~~" :text) (after el "~~" :text))
-      "del" (do (before el "~~" :text) (after el "~~" :text))
+      "tr" (do (when in-table (set table-row-start true)) (rw/after el "\n" :text))
+      "th" (do (when (and in-table table-row-start) (rw/before el "|" :html) (set table-row-start false))
+             (rw/before el "** " :html) (rw/after el "**|" :html))
+      "td" (do (when (and in-table table-row-start) (rw/before el "|" :html) (set table-row-start false))
+             (rw/after el "|" :html))
+      "iframe" (when-let [src (rw/attr el "src") md (embed src)] (rw/replace-element el md :text))
+      "b" (do (rw/before el "**" :text) (rw/after el "**" :text))
+      "strong" (do (rw/before el "**" :text) (rw/after el "**" :text))
+      "i" (do (rw/before el "*" :text) (rw/after el "*" :text))
+      "em" (do (rw/before el "*" :text) (rw/after el "*" :text))
+      "s" (do (rw/before el "~~" :text) (rw/after el "~~" :text))
+      "del" (do (rw/before el "~~" :text) (rw/after el "~~" :text))
       "ul" (do (set list-type :ul) (set order-counter 0))
       "menu" (do (set list-type :ul) (set order-counter 0))
       "ol" (do (set list-type :ol) (set order-counter 0))
       "li" (do (set list-item-start true)
              (if (= list-type :ol)
-               (do (++ order-counter) (before el (string "\n" order-counter ". ") :text))
-               (before el "\n* " :text)))
-      "q" (do (++ quote-depth) (on-end-tag el (fn [_] (-- quote-depth))))
-      "cite" (do (++ quote-depth) (on-end-tag el (fn [_] (-- quote-depth))))
-      "blockquote" (do (++ quote-depth) (on-end-tag el (fn [_] (-- quote-depth))))
-      "div" (do (before el "\n" :text) (after el "\n" :text))
-      "section" (do (before el "\n" :text) (after el "\n" :text))
-      "header" (do (before el "\n" :text) (after el "\n" :text))
-      "footer" (do (before el "\n" :text) (after el "\n" :text))
-      "pre" (do (before el "\x0E" :html) (after el "\x0F" :html))
-      "code" (do (before el "`" :html) (after el "`" :html))
-      "samp" (do (before el "`" :html) (after el "`" :html))))
-  (defn element [el parent]
+               (do (++ order-counter) (rw/before el (string "\n" order-counter ". ") :text))
+               (rw/before el "\n* " :text)))
+      "q" (do (++ quote-depth) (rw/on-end-tag el (fn [_] (-- quote-depth))))
+      "cite" (do (++ quote-depth) (rw/on-end-tag el (fn [_] (-- quote-depth))))
+      "blockquote" (do (++ quote-depth) (rw/on-end-tag el (fn [_] (-- quote-depth))))
+      "div" (do (rw/before el "\n" :text) (rw/after el "\n" :text))
+      "section" (do (rw/before el "\n" :text) (rw/after el "\n" :text))
+      "header" (do (rw/before el "\n" :text) (rw/after el "\n" :text))
+      "footer" (do (rw/before el "\n" :text) (rw/after el "\n" :text))
+      "pre" (do (rw/before el "\x0E" :html) (rw/after el "\x0F" :html))
+      "code" (do (rw/before el "`" :html) (rw/after el "`" :html))
+      "samp" (do (rw/before el "`" :html) (rw/after el "`" :html))))
+  (defn element [el]
+    (def parent (el :parent))
     (def tag (el :name))
-    (def id (attr el "id"))
+    (def id (rw/attr el "id"))
     # The cookie banners.
     (when (or (and (= id "onetrust-banner-sdk") (= parent "body"))
               (index-of id ["didomi-host" "qc-cmp2-container" "cookie-banner" "__rptl-cookiebanner"]))
-      (remove-element el))
+      (rw/remove-element el))
     (when (index-of tag ["head" "nav" "footer" "script" "noscript" "style"])
       (if (and (= tag "head") (not repaired-head))
-        (on-end-tag el (fn [end]
+        (rw/on-end-tag el (fn [end]
                          (if (and (= (end :name) "html") (not repaired-head))
-                           (do (set repaired-head true) (array/insert ((end-mutations end) :after) 0 ["</head>" :html]))
-                           (put (end-mutations end) :removed true))))
-        (remove-element el)))
+                           (do (set repaired-head true) (array/insert ((rw/end-mutations end) :after) 0 ["</head>" :html]))
+                           (put (rw/end-mutations end) :removed true))))
+        (rw/remove-element el)))
     (if in-pre
-      (do (remove-keep-content el)
-        (when (= tag "br") (after el "\n" :text)))
+      (do (rw/remove-keep-content el)
+        (when (= tag "br") (rw/after el "\n" :text)))
       (do
         (def is-pre (= tag "pre"))
         (when (and (or is-pre (and (index-of tag ["code" "samp"]) (not in-code))) (el :can-content))
           (set in-code true)
           (set in-pre is-pre)
-          (on-end-tag el (fn [_] (set in-code false) (set in-pre false))))
+          (rw/on-end-tag el (fn [_] (set in-code false) (set in-pre false))))
         (cond
           (= tag "table")
           (do (set in-table-flag true)
             (set table-head 0)
-            (on-end-tag el (fn [end]
+            (rw/on-end-tag el (fn [end]
                              (set in-table-flag false)
                              (when-let [row (table-delimiter table-head)]
-                               (array/push ((end-mutations end) :before) [row :html]))
+                               (array/push ((rw/end-mutations end) :before) [row :html]))
                              (set table-head 0))))
           in-table-flag
           (cond
             (= tag "tr") (let [row (table-delimiter table-head)
                                rows (min 2 (inc (band table-head t-rows)))]
                            (set table-head (bor (band (if row (bor table-head t-done) table-head) (bnot t-rows)) rows))
-                           (when row (before el row :html)))
+                           (when row (rw/before el row :html)))
             (and (index-of tag ["th" "td"]) (= (band table-head t-rows) 1))
-            (let [spans |(if-let [v (attr el $)] (not= (rust-trim v) "1") false)]
+            (let [spans |(if-let [v (rw/attr el $)] (not= (rust-trim v) "1") false)]
               (set table-head (table-cell table-head (and (= tag "th") (not (spans "colspan")) (not (spans "rowspan"))))))))
         (set in-table in-table-flag)
         (set list-item-start list-item-start-flag)
@@ -686,7 +616,7 @@
         (if (and (>= i 1) (= i (dec (length lines))))
           (buffer/push joined line)
           (buffer/push joined prefix line)))
-      (def m (or (chunk :mut) ((put chunk :mut (mutations)) :mut)))
+      (def m (or (chunk :mut) ((put chunk :mut (rw/mutations)) :mut)))
       (put m :removed true)
       (array/clear (m :replacement))
       (array/push (m :replacement) [(string joined) :html])
@@ -708,404 +638,14 @@
       (put chunk :text (strip-markers (chunk :text)))))
   {:element element :text text})
 
-# ------------------------------------------------------------------
-# lol_html's lexer, tree builder simulator and dispatch
-
-(def- void-elements
-  (tabseq [t :in ["area" "base" "basefont" "bgsound" "br" "col" "embed" "hr" "img" "input" "keygen"
-                  "link" "meta" "param" "source" "track" "wbr"]] t true))
-
-(def- foreign-exits
-  (tabseq [t :in ["b" "big" "blockquote" "body" "br" "center" "code" "dd" "div" "dl" "dt" "em" "embed"
-                  "h1" "h2" "h3" "h4" "h5" "h6" "head" "hr" "i" "img" "li" "listing" "menu" "meta" "nobr"
-                  "ol" "p" "pre" "ruby" "s" "small" "span" "strong" "strike" "sub" "sup" "table" "tt"
-                  "u" "ul" "var"]] t true))
-
-(def- text-types
-  {"textarea" :rawtext "title" :rawtext "plaintext" :plaintext "script" :script "style" :rawtext
-   "iframe" :rawtext "xmp" :rawtext "noembed" :rawtext "noframes" :rawtext "noscript" :rawtext})
-
-(defn- ws? [b] (or (= b 32) (= b 9) (= b 10) (= b 13) (= b 12)))
-(defn- alpha? [b] (and b (or (<= 65 b 90) (<= 97 b 122))))
-
-(defn- name-key
-  "The tag name `lower` as lol_html's name hash tells names apart: itself,
-  or :bytes for a name the hash cannot hold (a character outside the letters
-  and 1 to 6, or too long)."
-  [lower]
-  (if (and (peg/match '(* (some (+ (range "az") (range "16"))) -1) lower)
-           (or (<= (length lower) 12)
-               (and (= (length lower) 13) (< (+ (band (lower 0) 0x1F) 5) 16))))
-    lower
-    :bytes))
-
 (defn convert
   ```The CommonMark fast_html2md 0.0.66 writes for the page `html` read from
   `url`: "" when lol_html refuses the page (an ambiguous text tag in a
   select or frameset).```
   [html url]
-  (def s html)
-  (def n (length s))
-  (def handlers (converter url))
-  (def out @"")
-  # The rewriter: the open elements, the text handlers they activate,
-  # those removing their content, and whether output is written.
-  (def stack @[])
-  (var quote-open 0)
-  (var escape-open 0)
-  (var removing 0)
-  (var emitting true)
-  (var text-pending false)
-  (defn text-chunk [text last]
-    (def chunk @{:text text :last last})
-    ((handlers :text) chunk (pos? quote-open) (pos? escape-open))
-    (when emitting (write-token out (chunk :mut) |(buffer/push out (chunk :text)))))
-  (defn flush-text []
-    (when text-pending
-      (set text-pending false)
-      (text-chunk "" true)))
-  (defn start-tag [tag ns]
-    (flush-text)
-    (def name (tag :name))
-    (def opens (if (= ns :html) (not (void-elements name)) (not (tag :self-closing))))
-    (def parent (when-let [top (last stack)] (top :name)))
-    (def item @{:name name})
-    (when opens
-      (array/push stack item)
-      (when (index-of name ["blockquote" "q" "cite"]) (++ quote-open) (put item :quote true))
-      (unless (index-of name ["script" "head" "style" "svg"]) (++ escape-open) (put item :escape true)))
-    (def el @{:name name :attrs (tag :attrs) :can-content opens :start (mutations) :end-handlers @[]})
-    (when (pos? removing) (put (el :start) :removed true))
-    ((handlers :element) el parent)
-    (when opens
-      (when (el :remove-content) (put item :remove true) (++ removing))
-      (when (or (el :end) (not (empty? (el :end-handlers))))
-        (put item :handler (fn [end]
-                             (when (el :end) (put end :end (el :end)))
-                             (each h (el :end-handlers) (h end))))))
-    (when emitting
-      (write-token out (el :start)
-                   |(if (el :modified)
-                      (buffer/push out "<" (tag :raw-name) (if (tag :self-closing) "/>" ">"))
-                      (buffer/push out (tag :raw)))))
-    (set emitting (zero? removing)))
-  (defn end-tag [tag]
-    (flush-text)
-    (def name (tag :name))
-    (var at nil)
-    (loop [i :down-to [(dec (length stack)) 0] :until at]
-      (when (= ((stack i) :name) name) (set at i)))
-    (def popped (if at (array/slice stack at) @[]))
-    (when at (array/remove stack at (length popped)))
-    (each item popped
-      (when (item :quote) (-- quote-open))
-      (when (item :escape) (-- escape-open))
-      (when (item :remove) (-- removing)))
-    (when (and (not emitting) (zero? removing)) (set emitting true))
-    (def active (filter |($ :handler) popped))
-    (def token @{:name name})
-    (each item (reverse active) ((item :handler) token))
-    (when emitting (write-token out (token :end) |(buffer/push out (tag :raw))))
-    (set emitting (zero? removing)))
-  # The lexer.
-  (var pos 0)
-  (var lexeme-start 0)
-  (var state :data)
-  (var text-type :data)
-  (var last-start-key nil)
-  (var cdata-allowed false)
-  (def ns-stack @[:html])
-  (var guard :default)
-  (var template-depth 0)
-  (var refused false)
-  (var done false)
-  (var tag nil)
-  (var name-start 0)
-  (var attr-start 0)
-  (var attr-name nil)
-  (var value-start 0)
-  (defn emit-text [end]
-    (when (> end lexeme-start)
-      (text-chunk (string/slice s lexeme-start end) false)
-      (set text-pending true)
-      (set lexeme-start end)))
-  (defn eof [] (flush-text) (set done true))
-  (defn text-eof [] (emit-text n) (eof))
-  (defn raw [end]
-    (flush-text)
-    (when emitting (buffer/push out (string/slice s lexeme-start end)))
-    (set lexeme-start end))
-  (defn raw-eof [] (raw n) (eof))
-  (defn dropped [end] (flush-text) (set lexeme-start end))
-  (defn at? [text &opt fold]
-    (def got (string/slice s pos (min n (+ pos (length text)))))
-    (= text (if fold (string/ascii-lower got) got)))
-  (defn lower-slice [from to] (string/ascii-lower (string/slice s from to)))
-  (defn finish-attr [value]
-    (array/push (tag :attrs) [attr-name value]))
-  (defn current-ns [] (last ns-stack))
-  (defn enter-ns [ns] (array/push ns-stack ns) (set cdata-allowed (not= ns :html)))
-  (defn leave-ns []
-    (when (> (length ns-stack) 1) (array/pop ns-stack))
-    (set cdata-allowed (not= (current-ns) :html)))
-  (defn ambiguous [name]
-    (when (and (text-types name) (not (and (= guard :in-select) (= name "script"))))
-      (set refused true)))
-  (defn track-start [name]
-    (case guard
-      :default (cond (= name "select") (set guard :in-select)
-                     (= name "frameset") (set guard :frameset))
-      :in-select (cond (index-of name ["select" "textarea" "input" "keygen"]) (set guard :default)
-                       (= name "template") (do (set guard :in-template) (set template-depth 1))
-                       (ambiguous name))
-      :in-template (if (= name "template") (++ template-depth) (ambiguous name))
-      :frameset (unless (= name "noframes") (ambiguous name))))
-  (defn track-end [name]
-    (cond
-      (and (= guard :in-select) (= name "select")) (set guard :default)
-      (and (= guard :in-template) (= name "template"))
-      (if (= template-depth 1) (set guard :in-select) (-- template-depth))))
-  (defn emit-tag
-    "The tag lexeme ending at `p`; lexing goes on in `next` (the text state when nil)."
-    [p &opt next]
-    (def name (tag :name))
-    (def key (name-key name))
-    (set text-type :data)
-    (if (= (tag :kind) :start)
-      (do
-        (track-start name)
-        (cond
-          (= name "svg") (enter-ns :svg)
-          (= name "math") (enter-ns :math)
-          (not= (current-ns) :html)
-          (cond
-            (foreign-exits name) (leave-ns)
-            (or (and (= (current-ns) :svg) (index-of name ["desc" "title" "foreignobject"]))
-                (and (= (current-ns) :math) (index-of name ["mi" "mo" "mn" "ms" "mtext"])))
-            (unless (tag :self-closing) (enter-ns :html))
-            (= name "font")
-            (when (some |(index-of (first $) ["color" "size" "face"]) (tag :attrs)) (leave-ns))
-            (and (= key :bytes) (= (current-ns) :math) (not (tag :self-closing)) (= name "annotation-xml")
-                 (some |(and (= (first $) "encoding")
-                             (index-of (string/ascii-lower (last $)) ["text/html" "application/xhtml+xml"]))
-                       (tag :attrs)))
-            (enter-ns :html))
-          (when-let [t (text-types name)] (set text-type t)))
-        (set last-start-key key))
-      (do
-        (track-end name)
-        (def len (length ns-stack))
-        (if (= (current-ns) :html)
-          (when (>= len 2)
-            (def prev (ns-stack (- len 2)))
-            (when (or (and (= prev :math) (index-of name ["mi" "mo" "mn" "ms" "mtext"]))
-                      (and (= prev :svg) (index-of name ["desc" "title" "foreignobject"]))
-                      (and (= key :bytes) (= prev :math) (= name "annotation-xml")))
-              (leave-ns)))
-          (when (or (and (= (current-ns) :svg) (= name "svg"))
-                    (and (= (current-ns) :math) (= name "math"))
-                    (index-of name ["p" "br"]))
-            (leave-ns)))))
-    (unless refused
-      (put tag :raw (string/slice s lexeme-start (inc p)))
-      (if (= (tag :kind) :start) (start-tag tag (current-ns)) (end-tag tag))
-      (set lexeme-start (inc p))
-      (set pos (inc p))
-      (set state (or next (case text-type :data :data :rawtext :rawtext :script :script
-                            :plaintext :plaintext :cdata :cdata)))))
-  (defn new-tag [kind]
-    (set tag @{:kind kind :attrs @[] :self-closing false})
-    (set name-start pos)
-    (++ pos))
-  (defn finish-name [] (put tag :raw-name (string/slice s name-start pos)) (put tag :name (lower-slice name-start pos)))
-  (defn appropriate? [] (= (name-key (lower-slice name-start pos)) last-start-key))
-  (defn end-tag-name
-    "An end tag's name in raw text, script data or its escape: back to `text` when it is not the open element's."
-    [c text]
-    (cond
-      (nil? c) (text-eof)
-      (or (ws? c) (= c 47) (= c 62))
-      (if (appropriate?)
-        (do (finish-name)
-          (cond (= c 62) (emit-tag pos)
-                (= c 47) (do (set state :self-closing) (++ pos))
-                (do (set state :before-attr) (++ pos))))
-        (do (emit-text pos) (set state text)))
-      (alpha? c) (++ pos)
-      (do (emit-text pos) (set state text))))
-  (while (not (or done refused))
-    (def c (get s pos))
-    (case state
-      :data (if-let [i (string/find "<" s pos)]
-              (do (emit-text i) (set pos (inc i)) (set state :tag-open))
-              (text-eof))
-      :tag-open (cond (nil? c) (text-eof)
-                      (alpha? c) (do (new-tag :start) (set state :tag-name))
-                      (= c 33) (do (++ pos) (set state :markup))
-                      (= c 47) (do (++ pos) (set state :end-tag-open))
-                      (= c 63) (do (++ pos) (set state :bogus))
-                      (do (emit-text pos) (set state :data)))
-      :end-tag-open (cond (nil? c) (text-eof)
-                          (alpha? c) (do (new-tag :end) (set state :tag-name))
-                          (= c 62) (do (raw (inc pos)) (++ pos) (set state :data))
-                          (set state :bogus))
-      :markup (cond (at? "--") (do (+= pos 2) (set state :comment-start))
-                    (at? "doctype" true) (do (+= pos 7) (set state :doctype))
-                    (at? "[CDATA[")
-                    (if cdata-allowed
-                      (do (raw (+ pos 7)) (+= pos 7) (set text-type :cdata) (set state :cdata))
-                      (do (+= pos 7) (set state :bogus)))
-                    (set state :bogus))
-      :bogus (if-let [i (string/find ">" s pos)]
-               (do (dropped (inc i)) (set pos (inc i)) (set state :data))
-               (do (dropped n) (eof)))
-      :doctype (if-let [i (string/find ">" s pos)]
-                 (do (dropped (inc i)) (set pos (inc i)) (set state :data))
-                 (do (dropped n) (eof)))
-      :comment-start (case c
-                       45 (do (++ pos) (set state :comment-start-dash))
-                       62 (do (dropped (inc pos)) (++ pos) (set state :data))
-                       (set state :comment))
-      :comment (case c
-                 nil (do (dropped n) (eof))
-                 45 (do (++ pos) (set state :comment-end-dash))
-                 60 (do (++ pos) (set state :comment-lt))
-                 (++ pos))
-      :comment-start-dash (case c
-                            nil (do (dropped n) (eof))
-                            45 (do (++ pos) (set state :comment-end))
-                            62 (do (dropped (inc pos)) (++ pos) (set state :data))
-                            (set state :comment))
-      :comment-end-dash (case c
-                          nil (do (dropped n) (eof))
-                          45 (do (++ pos) (set state :comment-end))
-                          (set state :comment))
-      :comment-end (case c
-                     nil (do (dropped n) (eof))
-                     62 (do (dropped (inc pos)) (++ pos) (set state :data))
-                     33 (do (++ pos) (set state :comment-end-bang))
-                     45 (++ pos)
-                     (set state :comment))
-      :comment-lt (case c
-                    33 (do (++ pos) (set state :comment-lt-bang))
-                    60 (++ pos)
-                    (set state :comment))
-      :comment-lt-bang (if (= c 45) (do (++ pos) (set state :comment-lt-bang-dash)) (set state :comment))
-      :comment-lt-bang-dash (if (= c 45) (do (++ pos) (set state :comment-end)) (set state :comment-end-dash))
-      :comment-end-bang (case c
-                          nil (do (dropped n) (eof))
-                          45 (do (++ pos) (set state :comment-end-dash))
-                          62 (do (dropped (inc pos)) (++ pos) (set state :data))
-                          (set state :comment))
-      :cdata (if-let [i (string/find "]" s pos)]
-               (do (emit-text i) (set pos (inc i)) (set state :cdata-bracket))
-               (text-eof))
-      :cdata-bracket (cond (at? "]>") (do (raw (+ pos 2)) (+= pos 2) (set text-type :data) (set state :data))
-                           (nil? c) (text-eof)
-                           (do (emit-text pos) (set state :cdata)))
-      :tag-name (cond (nil? c) (raw-eof)
-                      (ws? c) (do (finish-name) (++ pos) (set state :before-attr))
-                      (= c 62) (do (finish-name) (emit-tag pos))
-                      (= c 47) (do (finish-name) (++ pos) (set state :self-closing))
-                      (++ pos))
-      :self-closing (cond (nil? c) (raw-eof)
-                          (= c 62) (do (put tag :self-closing true) (emit-tag pos))
-                          (set state :before-attr))
-      :before-attr (cond (nil? c) (raw-eof)
-                         (ws? c) (++ pos)
-                         (= c 47) (do (++ pos) (set state :self-closing))
-                         (= c 62) (emit-tag pos)
-                         (do (set attr-start pos) (++ pos) (set state :attr-name)))
-      :attr-name (cond (nil? c) (raw-eof)
-                       (or (ws? c) (= c 61) (= c 47) (= c 62))
-                       (do (set attr-name (lower-slice attr-start pos))
-                         (case c
-                           61 (do (++ pos) (set state :before-value))
-                           47 (do (finish-attr "") (++ pos) (set state :self-closing))
-                           62 (do (finish-attr "") (emit-tag pos))
-                           (do (++ pos) (set state :after-attr-name))))
-                       (++ pos))
-      :after-attr-name (cond (nil? c) (raw-eof)
-                             (ws? c) (++ pos)
-                             (= c 47) (do (finish-attr "") (++ pos) (set state :self-closing))
-                             (= c 61) (do (++ pos) (set state :before-value))
-                             (= c 62) (do (finish-attr "") (emit-tag pos))
-                             (do (finish-attr "") (set attr-start pos) (++ pos) (set state :attr-name)))
-      :before-value (cond (nil? c) (raw-eof)
-                          (ws? c) (++ pos)
-                          (or (= c 34) (= c 39))
-                          (if-let [i (string/find (string/from-bytes c) s (inc pos))]
-                            (do (finish-attr (string/slice s (inc pos) i)) (set pos (inc i)) (set state :before-attr))
-                            (raw-eof))
-                          (= c 62) (do (finish-attr "") (emit-tag pos :data))
-                          (do (set value-start pos) (set state :unquoted)))
-      :unquoted (cond (nil? c) (raw-eof)
-                      (ws? c) (do (finish-attr (string/slice s value-start pos)) (++ pos) (set state :before-attr))
-                      (= c 62) (do (finish-attr (string/slice s value-start pos)) (emit-tag pos))
-                      (++ pos))
-      :rawtext (if-let [i (string/find "<" s pos)]
-                 (do (emit-text i) (set pos (inc i)) (set state :raw-lt))
-                 (text-eof))
-      :raw-lt (cond (nil? c) (text-eof)
-                    (= c 47) (do (++ pos) (set state :raw-eto))
-                    (do (emit-text pos) (set state :rawtext)))
-      :raw-eto (cond (nil? c) (text-eof)
-                     (alpha? c) (do (new-tag :end) (set state :raw-etn))
-                     (do (emit-text pos) (set state :rawtext)))
-      :raw-etn (end-tag-name c :rawtext)
-      :plaintext (text-eof)
-      :script (if-let [i (string/find "<" s pos)]
-                (do (emit-text i) (set pos (inc i)) (set state :script-lt))
-                (text-eof))
-      :script-lt (cond (nil? c) (text-eof)
-                       (= c 47) (do (++ pos) (set state :script-eto))
-                       (= c 33) (do (++ pos) (set state :esc-start))
-                       (do (emit-text pos) (set state :script)))
-      :script-eto (cond (nil? c) (text-eof)
-                        (alpha? c) (do (new-tag :end) (set state :script-etn))
-                        (do (emit-text pos) (set state :script)))
-      :script-etn (end-tag-name c :script)
-      :esc-start (cond (at? "--") (do (+= pos 2) (set state :esc-dash-dash))
-                       (nil? c) (text-eof)
-                       (do (emit-text pos) (set state :script)))
-      :esc-dash-dash (case c
-                       nil (text-eof)
-                       45 (++ pos)
-                       60 (do (emit-text pos) (++ pos) (set state :esc-lt))
-                       62 (do (emit-text pos) (set state :script))
-                       (do (++ pos) (set state :esc)))
-      :esc (cond (at? "--") (do (+= pos 2) (set state :esc-dash-dash))
-                 (nil? c) (text-eof)
-                 (= c 60) (do (emit-text pos) (++ pos) (set state :esc-lt))
-                 (++ pos))
-      :esc-lt (cond (at? "script" true) (do (+= pos 6) (set state :dbl-start))
-                    (nil? c) (text-eof)
-                    (= c 47) (do (++ pos) (set state :esc-eto))
-                    (do (emit-text pos) (set state :esc)))
-      :esc-eto (cond (nil? c) (text-eof)
-                     (alpha? c) (do (new-tag :end) (set state :esc-etn))
-                     (do (emit-text pos) (set state :esc)))
-      :esc-etn (end-tag-name c :esc)
-      :dbl-start (cond (nil? c) (text-eof)
-                       (or (ws? c) (= c 47) (= c 62)) (do (++ pos) (set state :dbl))
-                       (set state :esc))
-      :dbl (cond (at? "--") (do (+= pos 2) (set state :dbl-dash-dash))
-                 (nil? c) (text-eof)
-                 (= c 60) (do (emit-text pos) (++ pos) (set state :dbl-lt))
-                 (++ pos))
-      :dbl-dash-dash (case c
-                       nil (text-eof)
-                       45 (++ pos)
-                       60 (do (++ pos) (set state :dbl-lt))
-                       62 (do (emit-text pos) (set state :script))
-                       (do (++ pos) (set state :dbl)))
-      :dbl-lt (cond (nil? c) (text-eof)
-                    (= c 47) (do (++ pos) (set state :dbl-etn))
-                    (set state :dbl))
-      :dbl-etn (cond (at? "script" true) (do (+= pos 6) (set state :dbl-end))
-                     (nil? c) (text-eof)
-                     (set state :dbl))
-      :dbl-end (cond (nil? c) (text-eof)
-                     (or (ws? c) (= c 47) (= c 62)) (do (++ pos) (set state :esc))
-                     (set state :dbl))))
-  (if refused "" (sift out)))
+  (def {:element element :text text} (converter url))
+  (if-let [out (rw/rewrite html :element element :text text :comments :remove :doctypes :remove
+                           :text-selectors [|(index-of $ ["blockquote" "q" "cite"])
+                                            |(not (index-of $ ["script" "head" "style" "svg"]))])]
+    (sift out)
+    ""))
