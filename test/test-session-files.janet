@@ -130,10 +130,8 @@
   # model it names, though this build's catalog lacks it: built on its
   # provider's template (as Rust's build_fallback_model does), not the
   # :model given for a session without one.
-  # The transcript's working directory is /tmp: a turn there would record a
-  # workspace checkpoint of all of /tmp (gigabytes on a shared machine, and
-  # the suite's later mkdirs failed with ENOSPC), so this agent dir keeps none.
-  (spit (string dir "/settings.json") (json/encode {:checkpoints false}))
+  # The transcript's working directory is /tmp, which is no project
+  # workspace: the turn records no checkpoint of it (src/checkpoints.janet).
   (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Still `deploy`."}]}))
   (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}" "It exports `deploy`." session/kernel-reset-notice]
        (tuple/slice (map |($ :text) (s :messages))))

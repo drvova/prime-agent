@@ -30,6 +30,17 @@
   (string/trim (r :stdout)))
 
 (defn- ensure [agent-dir scope]
+  # Never one workspace (pa-core CheckpointStore::open): the root, a
+  # top-level directory (/tmp, /home, ...), the temp directory, the home
+  # directory or its parent. Recording one would copy a whole tree on
+  # every turn.
+  (defn canonical [p] (try (os/realpath p) ([_] nil)))
+  (def cwd (or (canonical (scope :cwd)) (scope :cwd)))
+  (def home (types/scope-getenv scope "HOME"))
+  (when (or (<= (length (filter |(not= $ "") (string/split "/" cwd))) 1)
+            (= cwd (canonical (or (os/getenv "TMPDIR") "/tmp")))
+            (and home (or (= cwd (canonical home)) (= cwd (canonical (string home "/.."))))))
+    (errorf "checkpoint: %s is not a project workspace" cwd))
   (def gd (store-dir agent-dir (scope :cwd)))
   (unless (os/stat (string gd "/HEAD"))
     (os/mkdir (string agent-dir "/checkpoints"))

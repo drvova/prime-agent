@@ -75,6 +75,17 @@
     (is= "v1" (string (slurp (string cwd "/keep.txt"))))
     (is (not (os/stat (string cwd "/new.txt"))))))
 
+(deftest a-home-directory-is-no-project-workspace
+  # pa-core CheckpointStore::open: the root, a top-level, the temp or the
+  # home directory (or its parent) is never recorded, so a session started
+  # there does not copy the whole tree on every turn.
+  (def home (string tmp "/home")) (os/mkdir home)
+  (spit (string home "/f.txt") "x")
+  (def dir (string tmp "/a-home")) (os/mkdir dir)
+  (def [ok err] (protect (checkpoints/record dir (types/make-scope :cwd home :env (merge env {"HOME" home})) "turn")))
+  (is= [false (string "checkpoint: " (os/realpath home) " is not a project workspace") nil]
+       [ok err (os/stat (string dir "/checkpoints"))]))
+
 (deftest a-rust-builds-checkpoints-carry-over-and-rewind-its-turns
   (def dir (string tmp "/rust-checkpoints"))
   (def work (string tmp "/rust-checkpoints-work"))
