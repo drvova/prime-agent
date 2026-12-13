@@ -33,12 +33,11 @@
 # fenced code; `sub` and `sup` kept as tags; text escaped for markdown with
 # a few character references decoded. The sift then collapses whitespace,
 # folds link labels onto one line and writes the code fences.
-#
-# Not as Rust's: the embeds' `\w` and `\d` read ASCII word characters and
-# digits and any non-ASCII byte as a word character.
 
 (import ./web_url :as web-url)
 (import ./web_rewriter :as rw)
+(import ./unicode_width :as uw)
+(import ./unicode_regex :as ur)
 
 # ------------------------------------------------------------------
 # Text pieces (fast_html2md's lib.rs)
@@ -380,20 +379,12 @@
              (pos? cells) (<= cells t-cells-max))
     (string "|" (string/repeat "---|" cells) "\n")))
 
-(defn- rust-trim
-  "`s` without its leading and trailing Unicode white space."
-  [s]
-  (def ws ~(+ (set " \t\n\r\f\v") "\u0085" " " " " (* "\xE2\x80" (range "\x80\x8A")) " " " " " " " " "　"))
-  (first (peg/match ~(* (any ,ws) (<- (any (* (not (* (any ,ws) -1)) 1)))) s)))
-
-(defn- word-byte? [b] (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122) (= b 95) (= b 45) (>= b 0x80)))
-
 (defn- search
   "The captures of `patt`'s first match in `s`, or nil."
   [patt s]
   (peg/match ~(* (any (if-not ,patt 1)) ,patt) s))
 
-(def- embed-word ~(some (+ (range "09" "az" "AZ") (set "_-") (range "\x80\xFF"))))
+(def- embed-word ~(some (+ "-" ,ur/word)))
 
 (defn- embed
   "The markdown of an iframe whose `src` is a YouTube, Instagram or VK embed, or nil."
@@ -402,47 +393,8 @@
     (string "[![Embedded YouTube video](https://img.youtube.com/vi/" id "/0.jpg)](https://www.youtube.com/watch?v=" id ")")
     (if-let [[post] (search ~(* "www.instagram.com/p/" (<- ,embed-word) "/embed") src)]
       (string "[![Embedded Instagram post](https://www.instagram.com/p/" post "/media/?size=m)](https://www.instagram.com/p/" post "/embed/)")
-      (when-let [[oid vid] (search '(* "vk.com/video_ext.php?oid=" (<- (* (? "-") (some (range "09")))) "&id=" (<- (some (range "09"))) "&hash=") src)]
+      (when-let [[oid vid] (search ~(* "vk.com/video_ext.php?oid=" (<- (* (? "-") (some ,ur/digit))) "&id=" (<- (some ,ur/digit)) "&hash=") src)]
         (string "[![Embedded VK video](https://st.vk.com/images/icons/video_empty_2x.png)](https://vk.com/video" oid "_" vid ")")))))
-
-(defn- percent-decode-lossy
-  "`s` with its %XX escapes decoded, a byte sequence that is no UTF-8 written U+FFFD."
-  [s]
-  (def out @"")
-  (var i 0)
-  (while (< i (length s))
-    (def hex (when (and (= (s i) 37) (< (+ i 2) (length s)))
-               (parse-digits (string/slice s (inc i) (+ i 3)) 16)))
-    (if hex
-      (do (buffer/push-byte out hex) (+= i 3))
-      (do (buffer/push-byte out (s i)) (++ i))))
-  (def fixed @"")
-  (var j 0)
-  (while (< j (length out))
-    (def b (out j))
-    (def n (cond (< b 0x80) 1 (<= 0xC2 b 0xDF) 2 (<= 0xE0 b 0xEF) 3 (<= 0xF0 b 0xF4) 4 0))
-    (def lo (case b 0xE0 0xA0 0xED 0x80 0xF0 0x90 0x80))
-    (def hi (case b 0xED 0x9F 0xF4 0x8F 0xBF))
-    (var good (if (zero? n) 0 1))
-    (when (> n 1)
-      (for k 1 n
-        (def c (get out (+ j k)))
-        (when (= good k)
-          (when (and c (if (= k 1) (<= lo c hi) (<= 0x80 c 0xBF))) (++ good)))))
-    (if (and (pos? n) (= good n))
-      (do (buffer/push fixed (buffer/slice out j (+ j n))) (+= j n))
-      (do (buffer/push fixed "�") (+= j (max 1 good)))))
-  (string fixed))
-
-(defn- fragment-encode
-  "`s` percent-encoded with the url crate's FRAGMENT set."
-  [s]
-  (def out @"")
-  (each b s
-    (if (or (< b 0x21) (> b 0x7E) (index-of b [34 60 62 96]))
-      (buffer/push out (string/format "%%%02X" b))
-      (buffer/push-byte out b)))
-  (string out))
 
 (defn- converter
   "fast_html2md's rewriter settings: {:element (fn [el]) :text (fn [chunk quote? escape?])}
@@ -489,8 +441,33 @@
                        (some |(index-of $ ["headerlink" "hash-link"]) (peg/match '(any (+ (some (set " \t\n\f\r")) (<- (some (if-not (set " \t\n\f\r") 1))))) class))))
               (rw/remove-element el)
               (when href
-                (def decoded (percent-decode-lossy href))
-                (def resolved (if (string/has-prefix? "/" decoded) (join-url decoded) decoded))
+                # The target percent-decoded, a byte sequence that is no
+                # UTF-8 written U+FFFD.
+                (def bytes @"")
+                (var i 0)
+                (while (< i (length href))
+                  (def hex (when (and (= (href i) 37) (< (+ i 2) (length href)))
+                             (parse-digits (string/slice href (inc i) (+ i 3)) 16)))
+                  (if hex
+                    (do (buffer/push-byte bytes hex) (+= i 3))
+                    (do (buffer/push-byte bytes (href i)) (++ i))))
+                (def decoded @"")
+                (var j 0)
+                (while (< j (length bytes))
+                  (def b (bytes j))
+                  (def n (cond (< b 0x80) 1 (<= 0xC2 b 0xDF) 2 (<= 0xE0 b 0xEF) 3 (<= 0xF0 b 0xF4) 4 0))
+                  (def lo (case b 0xE0 0xA0 0xED 0x80 0xF0 0x90 0x80))
+                  (def hi (case b 0xED 0x9F 0xF4 0x8F 0xBF))
+                  (var good (if (zero? n) 0 1))
+                  (when (> n 1)
+                    (for k 1 n
+                      (def c (get bytes (+ j k)))
+                      (when (= good k)
+                        (when (and c (if (= k 1) (<= lo c hi) (<= 0x80 c 0xBF))) (++ good)))))
+                  (if (and (pos? n) (= good n))
+                    (do (buffer/push decoded (buffer/slice bytes j (+ j n))) (+= j n))
+                    (do (buffer/push decoded "\uFFFD") (+= j (max 1 good)))))
+                (def resolved (let [d (string decoded)] (if (string/has-prefix? "/" d) (join-url d) d)))
                 (rw/before el "[\x02" :html)
                 (rw/after el (if (some |(or (< $ 0x20) (= $ 0x7F) (= $ 32)) resolved)
                             (string "\x03](<" (strip-markers resolved) ">)")
@@ -503,7 +480,12 @@
               # element's content, which a void element does not take.
               (unless (or (rw/attr el "height") (rw/attr el "width") (rw/attr el "align"))
                 (def target (cond
-                              (string/find " " src) (fragment-encode src)
+                              # Percent-encoded with the url crate's FRAGMENT set.
+                              (string/find " " src)
+                              (string/join (map |(if (or (< $ 0x21) (> $ 0x7E) (index-of $ [34 60 62 96]))
+                                                   (string/format "%%%02X" $)
+                                                   (string/from-bytes $))
+                                                src))
                               (string/has-prefix? "/" src) (join-url src)
                               src))
                 (rw/replace-element el (string "![" (strip-markers alt) "](" (strip-markers target)
@@ -579,7 +561,7 @@
                            (set table-head (bor (band (if row (bor table-head t-done) table-head) (bnot t-rows)) rows))
                            (when row (rw/before el row :html)))
             (and (index-of tag ["th" "td"]) (= (band table-head t-rows) 1))
-            (let [spans |(if-let [v (rw/attr el $)] (not= (rust-trim v) "1") false)]
+            (let [spans |(if-let [v (rw/attr el $)] (not= (uw/trim v) "1") false)]
               (set table-head (table-cell table-head (and (= tag "th") (not (spans "colspan")) (not (spans "rowspan"))))))))
         (set in-table in-table-flag)
         (set list-item-start list-item-start-flag)
