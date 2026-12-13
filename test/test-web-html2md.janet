@@ -7,7 +7,10 @@
 # code, entities and markdown characters escaped, images, iframe embeds,
 # head, nav, footer, script and the cookie banners removed, sub and sup,
 # SVG and MathML with CDATA, unclosed tags and attributes, script data's
-# escapes, a text tag in a select (refused: ""), and 300 random documents.
+# escapes, a text tag in a select (refused: ""), 300 random documents,
+# then embeds whose ids hold non-ASCII (the regex crate's `\w` and `\d`
+# are Unicode's; a regression: any non-ASCII byte was a word character)
+# and a link target that is no UTF-8 once decoded.
 
 (use ./harness)
 (import ../src/web_html2md :as html2md)

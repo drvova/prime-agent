@@ -596,20 +596,3 @@
       (set end (+ i len)))
     (+= i len))
   (if seen (string/slice s start end) ""))
-
-(defn collapsed-width
-  ```The cells `s` takes on one line with each run of whitespace before a
-  word counted as one: html2text's text estimate.```
-  [s]
-  (var total 0)
-  (var in-space false)
-  (var i 0)
-  (while (< i (length s))
-    (def [cp len] (utf8-at s i))
-    (def space (whitespace? cp))
-    (unless space
-      (+= total (or (char-width cp) 0))
-      (when in-space (++ total)))
-    (set in-space space)
-    (+= i len))
-  total)

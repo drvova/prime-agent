@@ -191,20 +191,6 @@
    "-//w3c//dtd html experimental 970421//" "-//w3c//dtd w3 html//" "-//w3o//dtd w3 html 3.0//"
    "-//webtechs//dtd mozilla html 2.0//" "-//webtechs//dtd mozilla html//"])
 
-(defn- quirks?
-  "Whether the DOCTYPE `d` ({:name :public :system :force}) puts the page in quirks mode."
-  [d]
-  (def public (when (d :public) (string/ascii-lower (d :public))))
-  (def system (when (d :system) (string/ascii-lower (d :system))))
-  (truthy?
-    (or (d :force) (not= (d :name) "html")
-        (index-of public ["-//w3o//dtd w3 html strict 3.0//en//" "-/w3c/dtd html 4.0 transitional/en" "html"])
-        (= system "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd")
-        (and public (some |(string/has-prefix? $ public) quirky-public-prefixes))
-        (and public (nil? system)
-             (some |(string/has-prefix? $ public)
-                   ["-//w3c//dtd html 4.01 frameset//" "-//w3c//dtd html 4.01 transitional//"])))))
-
 # ------------------------------------------------------------------
 # The tokenizer
 
@@ -464,8 +450,13 @@
 # ------------------------------------------------------------------
 # Tree construction
 
+# Elements are numbered as they are created: the order of html5ever's
+# node arena, which scraper's `Html::select` walks.
+(var- created 0)
+
 (defn- element [tag ns attrs]
-  (def el @{:tag tag :ns ns :attrs @{} :attr-order @[] :children @[]})
+  (++ created)
+  (def el @{:tag tag :ns ns :attrs @{} :attr-order @[] :children @[] :created created})
   (each [k v] attrs (put (el :attrs) k v) (array/push (el :attr-order) k))
   (when (and (= tag "template") (nil? ns)) (put el :content @{:tag "#fragment" :children @[]}))
   el)
@@ -482,8 +473,14 @@
   node)
 
 (defn parse
-  "The document html5ever builds from the HTML `html` (see the module's notes)."
-  [html]
+  ```The document html5ever builds from the HTML `html` (see the module's
+  notes); with `fragment`, the fragment scraper's `Html::parse_fragment`
+  builds: read in the context of a `body` element, one `html` element
+  under the document holding what was read, and no comments (scraper's
+  tree keeps none, so the text around one joins). Its html5ever (0.26)
+  reads a `select` in the older select insertion modes, which ignore
+  every tag but an option, an optgroup and what ends the select.```
+  [html &named fragment]
   (def s (string/replace-all "\r" "\n" (string/replace-all "\r\n" "\n" html)))
   (def document @{:tag "#document" :children @[]})
   (def open @[])
@@ -521,6 +518,9 @@
       (-- i))
     (truthy? found))
   (defn named-in-scope? [name scope] (in-scope? |(html? $ name) scope))
+  # The fragment parse's select scope: every element but an option and an
+  # optgroup bounds it.
+  (defn select-in-scope? [] (html? (find |(not (in-set? $ (set-of "option" "optgroup"))) (reverse open)) "select"))
   (defn in-open? [name] (some |(html? $ name) open))
 
   # Inserting nodes
@@ -571,7 +571,9 @@
   (defn insert-text [t] (unless (empty? t) (insert-node t (place))))
   (defn insert-comment [t &opt target]
     (def c @{:tag "#comment" :text t})
-    (if target (insert-node c [target nil]) (insert-node c (place))))
+    (cond fragment nil
+          target (insert-node c [target nil])
+          (insert-node c (place))))
 
   # The stack and the active formatting elements
   (defn pop-until [pred]
@@ -710,7 +712,13 @@
       (def last? (zero? i))
       (when (nil? (el :ns))
         (set result
-             (case (el :tag)
+             (case (if (and last? fragment) "body" (el :tag))
+               "select" (when fragment
+                          (var m nil)
+                          (loop [j :down-to [(dec i) 0] :while (nil? m)]
+                            (cond (html? (open j) "template") (set m :in-select)
+                                  (html? (open j) "table") (set m :in-select-in-table)))
+                          (or m :in-select))
                "td" (unless last? :in-cell) "th" (unless last? :in-cell)
                "tr" :in-row "tbody" :in-table-body "thead" :in-table-body "tfoot" :in-table-body
                "caption" :in-caption "colgroup" :in-column-group "table" :in-table
@@ -834,13 +842,13 @@
         (do (reconstruct) (insert-element name attrs :no-push true) (set frameset-ok false))
         (= name "input")
         (do
-          (when (named-in-scope? "select" default-scope) (pop-until-named "select"))
+          (when (and (not fragment) (named-in-scope? "select" default-scope)) (pop-until-named "select"))
           (reconstruct) (insert-element name attrs :no-push true)
           (unless (hidden-input? attrs) (set frameset-ok false)))
         (index-of name ["param" "source" "track"]) (insert-element name attrs :no-push true)
         (= name "hr")
         (do (close-p-in-button-scope)
-          (when (named-in-scope? "select" default-scope) (implied-ends cursory-implied-end))
+          (when (and (not fragment) (named-in-scope? "select" default-scope)) (implied-ends cursory-implied-end))
           (insert-element name attrs :no-push true) (set frameset-ok false))
         (= name "image") (in-body [:start "img" attrs self-closing])
         (= name "textarea") (do (set ignore-lf true) (set frameset-ok false) (raw name attrs :rcdata) :rcdata)
@@ -848,13 +856,17 @@
         (do (close-p-in-button-scope) (reconstruct) (set frameset-ok false) (raw name attrs :rawtext) :rawtext)
         (= name "iframe") (do (set frameset-ok false) (raw name attrs :rawtext) :rawtext)
         (index-of name ["noembed" "noscript"]) (do (raw name attrs :rawtext) :rawtext)
+        (and fragment (= name "select"))
+        (do (reconstruct) (insert-element name attrs) (set frameset-ok false)
+          (set mode (if (index-of mode [:in-table :in-caption :in-table-body :in-row :in-cell])
+                      :in-select-in-table :in-select)))
         (= name "select")
         (if (named-in-scope? "select" default-scope)
           (pop-until-named "select")
           (do (reconstruct) (insert-element name attrs) (set frameset-ok false)))
         (index-of name ["option" "optgroup"])
         (do
-          (if (named-in-scope? "select" default-scope)
+          (if (and (not fragment) (named-in-scope? "select" default-scope))
             (if (= name "option") (implied-ends cursory-implied-end "optgroup") (implied-ends cursory-implied-end))
             (when (html? (current) "option") (pop-open)))
           (reconstruct) (insert-element name attrs))
@@ -1035,6 +1047,41 @@
              :eof (do (pop-open) [:reprocess original-mode])
              :end (do (pop-open) (set mode original-mode) nil))
            :in-table (in-table tok)
+           # The select modes of the fragment parse (html5ever 0.26).
+           :in-select-in-table
+           (cond
+             (and (= kind :start) (index-of name ["caption" "table" "tbody" "tfoot" "thead" "tr" "td" "th"]))
+             (do (pop-until-named "select") [:reprocess (reset-mode)])
+             (and (= kind :end) (index-of name ["caption" "table" "tbody" "tfoot" "thead" "tr" "td" "th"]))
+             (when (named-in-scope? name table-scope) (pop-until-named "select") [:reprocess (reset-mode)])
+             [:reprocess :in-select])
+           :in-select
+           (case kind
+             :text (insert-text name)
+             :comment (insert-comment name)
+             :eof (in-body tok)
+             :start
+             (cond
+               (= name "html") (in-body tok)
+               (= name "option") (do (when (html? (current) "option") (pop-open)) (insert-element name attrs) nil)
+               (= name "optgroup")
+               (do (when (html? (current) "option") (pop-open))
+                 (when (html? (current) "optgroup") (pop-open))
+                 (insert-element name attrs) nil)
+               (= name "select")
+               (when (select-in-scope?) (pop-until-named "select") (set mode (reset-mode)) nil)
+               (index-of name ["input" "keygen" "textarea"])
+               (when (select-in-scope?) (pop-until-named "select") [:reprocess (reset-mode)])
+               (index-of name ["script" "template"]) (in-head tok))
+             :end
+             (cond
+               (= name "optgroup")
+               (do (when (and (html? (current) "option") (html? (get open (- (length open) 2)) "optgroup")) (pop-open))
+                 (when (html? (current) "optgroup") (pop-open)) nil)
+               (= name "option") (do (when (html? (current) "option") (pop-open)) nil)
+               (= name "select")
+               (when (select-in-scope?) (pop-until-named "select") (set mode (reset-mode)) nil)
+               (= name "template") (in-head tok)))
            :in-table-text
            (case kind
              :null nil
@@ -1262,6 +1309,11 @@
         (do (set go false)
           (set result (cond (= r :plaintext) :plaintext raw-state raw-state)))))
     result)
+  (when fragment
+    (def root (element "html" nil []))
+    (insert-node root [document nil])
+    (array/push open root)
+    (set mode :in-body))
   (tokenize s
             (fn [tok]
               (case (tok 0)
@@ -1270,7 +1322,19 @@
                            (insert-node @{:tag "#doctype" :name (or (d :name) "") :public (or (d :public) "")
                                           :system (or (d :system) "")}
                                         [document nil])
-                           (set quirks (quirks? d))
+                           # Whether the DOCTYPE puts the page in quirks mode.
+                           (set quirks
+                                (do
+                                  (def public (when (d :public) (string/ascii-lower (d :public))))
+                                  (def system (when (d :system) (string/ascii-lower (d :system))))
+                                  (truthy?
+                                    (or (d :force) (not= (d :name) "html")
+                                        (index-of public ["-//w3o//dtd w3 html strict 3.0//en//" "-/w3c/dtd html 4.0 transitional/en" "html"])
+                                        (= system "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd")
+                                        (and public (some |(string/has-prefix? $ public) quirky-public-prefixes))
+                                        (and public (nil? system)
+                                             (some |(string/has-prefix? $ public)
+                                                   ["-//w3c//dtd html 4.01 frameset//" "-//w3c//dtd html 4.01 transitional//"]))))))
                            (set mode :before-html)
                            nil)
                 (process tok)))
@@ -1290,15 +1354,17 @@
   serializer writes them: text escaped (`&`, `<`, `>`, a no-break space as
   `&nbsp;`) but under a raw-text element, attribute values escaped with
   their `"` too, a void element without its end tag or children, comments
-  and DOCTYPEs as written.```
-  [node]
+  and DOCTYPEs as written; with `scraper`, as scraper serializes its tree:
+  a template's contents inside it, and a noscript's text escaped (its
+  serializer runs without scripting).```
+  [node &named scraper]
   (def out @"")
   (defn escaped [text attribute]
     (def t (->> text (string/replace-all "&" "&amp;") (string/replace-all "\xC2\xA0" "&nbsp;")
                 (string/replace-all "<" "&lt;") (string/replace-all ">" "&gt;")))
     (buffer/push out (if attribute (string/replace-all "\"" "&quot;" t) t)))
   (defn children-of [n]
-    (def raw (and (nil? (n :ns)) (raw-text-elements (n :tag))))
+    (def raw (and (nil? (n :ns)) (raw-text-elements (n :tag)) (not (and scraper (= (n :tag) "noscript")))))
     (each c (n :children)
       (cond
         (string? c) (if raw (buffer/push out c) (escaped c false))
@@ -1312,7 +1378,7 @@
             (buffer/push out "\""))
           (buffer/push out ">")
           (unless (and (nil? (c :ns)) (void-elements (c :tag)))
-            (children-of c)
+            (children-of (or (and scraper (c :content)) c))
             (buffer/push out "</" (c :tag) ">"))))))
   (children-of node)
   (string out))

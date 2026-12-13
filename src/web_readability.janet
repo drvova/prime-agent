@@ -15,8 +15,10 @@
 # divs of low score, few paragraphs or many links, images or inputs are
 # dropped, with its asides, footers, scripts, objects, comments, blank
 # text, empty blocks and anchors and images without a target, and its
-# relative targets resolved.
+# relative targets resolved. Text is trimmed of Unicode whitespace, as
+# Rust's `str::trim` trims it (a no-break space is blank).
 
+(import ./unicode_width :as uw)
 
 (def- unlikely-candidates
   ["combx" "comment" "community" "disqus" "extra" "foot" "header" "menu" "remark" "rss" "shoutbox"
@@ -54,7 +56,7 @@
   "The characters of `n`'s text, each text trimmed."
   [n]
   (sum (seq [c :in (n :children)]
-         (cond (string? c) (chars (string/trim c))
+         (cond (string? c) (chars (uw/trim c))
                (element? c) (text-len c)
                0))))
 
@@ -106,7 +108,7 @@
                  :let [useless (preprocess c page)
                        paragraph (cond
                                    (element? c) (do (if (= (c :tag) "br") (++ brs) (set brs 0)) false)
-                                   (and (string? c) (>= brs 2) (not= "" (string/trim c))) (do (set brs 0) true))]
+                                   (and (string? c) (>= brs 2) (not= "" (uw/trim c))) (do (set brs 0) true))]
                  :unless useless]
              (if paragraph @{:tag "p" :attrs @{} :attr-order @[] :children @[c]} c)))
       false)
@@ -140,7 +142,7 @@
   [path n candidates]
   (def weight (class-weight n))
   (def score (or (get-in candidates [path :score]) 0))
-  (def texts (count |(and (string? $) (>= (length (string/trim $)) 20)) (n :children)))
+  (def texts (count |(and (string? $) (>= (length (uw/trim $)) 20)) (n :children)))
   (def counts (frequencies (map |($ :tag) (descendants n ["p" "img" "li" "input" "embed"] @[]))))
   (def tally |(get counts $ 0))
   (def paragraphs (+ texts (tally "p")))
@@ -156,7 +158,7 @@
 
 (defn- empty-block? [n]
   (and (element? n)
-       (all |(cond (string? $) (= "" (string/trim $))
+       (all |(cond (string? $) (= "" (uw/trim $))
                    (element? $) (and (index-of ($ :tag) ["li" "dt" "dd" "p" "div"]) (empty-block? $))
                    true)
             (n :children))
@@ -173,7 +175,7 @@
       true))
   (def useless
     (cond
-      (string? n) (= "" (string/trim n))
+      (string? n) (= "" (uw/trim n))
       (= (n :tag) "#comment") true
       (element? n)
       (let [tag (n :tag)

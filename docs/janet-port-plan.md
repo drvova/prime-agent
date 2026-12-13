@@ -888,15 +888,37 @@ Status (branch `port/w4-tools4`):
   `test-web-html2md.janet`, `test-web-html2text.janet`,
   `test-web-readability.janet`, `test-web-url.janet` and the xml cases of
   `test-web-shape.janet`.
-- Remains. The transforms (root, exclude, main-content, the filters,
-  clean-html) and `:format "text"` still read the page with the reader's
-  own parser (`web_read/parse-html`), not html5ever's tree. The url
-  crate's host handling lowercases only Latin, Greek and Cyrillic before
-  punycode (no full IDNA mapping), and the html2md iframe patterns take
-  every non-ASCII byte as a word character (Rust's `\w` is Unicode's).
-  A punycode label UTS #46 refuses (`xn--abc`) joins where the url crate
-  refuses it, and a Windows drive letter in a file path is not treated
-  apart. Fixed in review (`port/r13-html-review`, checked against
+- Done (branch `port/r14-html`). The transforms run in spider's order
+  (`transform_content_input`, `src/web_shape.janet`): the root and exclude
+  selectors on scraper's fragment parse (`web_html5/parse :fragment`: a
+  body context, no comments, html5ever 0.26's select modes, the first
+  match in creation order, its serialization with the template's contents
+  and noscript escaped), then the image, SVG and main-content filters and
+  clean-html on lol_html's rewriter (`src/web_rewriter.janet`, taken out
+  of `web_html2md`: typed sibling counters for `:first-of-type`, parent
+  names, raw attribute values), readability between them; `:format
+  "text"` is spider's `extract_text` on that rewriter (text chunks as
+  written, entities not decoded, the sifter). Readability trims Unicode
+  whitespace as Rust's `trim` does (a regression: a NBSP stayed). Hosts
+  go through idna 1.1's UTS #46 ToASCII as the url crate calls it
+  (`src/web_idna.janet`: the mapping, NFC, punycode labels decoded and
+  validated, ContextJ, the bidi rule, the URL deny list) on ICU4X 2.4's
+  data dumped from the Rust crates (`src/unicode_idna.janet`). The html2md
+  embeds' `\w` and `\d` are regex-syntax's Unicode classes
+  (`src/unicode_regex.janet`). The single-use helpers the review listed
+  are inlined. Checked against the Rust build (spider_transformations
+  2.39.13, fast_html2md 0.0.66, url 2.5.9 with idna 1.1.0): 484 transform
+  cases (`test/fixtures/web_shape/transforms.txt`), 2,095 hosts appended
+  to the url joins, ten embed and link cases appended to the html2md
+  fixture; 1,420 further random transform pages give the same output but
+  for attribute order. `web_read/parse-html` stays only where nothing of
+  spider's is ported: web-read's own markdown, extraction and the nesting
+  bound.
+- Remains. scraper keeps an element's attributes in a hash map, so a page
+  whose selectors cut it is written by Rust with its attributes in an
+  order that changes from run to run; the port keeps them as written (the
+  fixture holds only cases whose Rust output is stable). A Windows
+  drive letter in a file URL's path is not treated apart. Fixed in review (`port/r13-html-review`, checked against
   html5ever 0.39, fast_html2md 0.0.66 and the url crate 2.5.9 built from
   the registry: the three fixtures reproduce, and 1,200 new random pages
   each give the same trees and CommonMark): a join kept an IPv6 address

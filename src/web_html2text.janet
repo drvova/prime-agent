@@ -162,7 +162,21 @@
             (cond
               (index-of k [:text :img])
               (let [t (if (= k :img) (n :title) (n :t))
-                    len (+ (uw/collapsed-width (uw/trim t))
+                    # The cells the trimmed text takes on one line, each run
+                    # of whitespace before a word counted as one.
+                    len (+ (let [s (uw/trim t)]
+                             (var total 0)
+                             (var in-space false)
+                             (var i 0)
+                             (while (< i (length s))
+                               (def [cp len] (uw/utf8-at s i))
+                               (def space (uw/whitespace? cp))
+                               (unless space
+                                 (+= total (or (uw/char-width cp) 0))
+                                 (when in-space (++ total)))
+                               (set in-space space)
+                               (+= i len))
+                             total)
                            (if (uw/starts-with-whitespace? t) 1 0)
                            (if (= k :img) 2 0))]
                 [len (min len min-wrap-width) 0])

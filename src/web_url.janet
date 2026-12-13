@@ -7,13 +7,13 @@
 # against the base (a path, a query, a fragment, or `//` and a host). Hosts
 # are lowercased, percent-decoded, an IPv4 address in any of its forms
 # written dotted, an IPv6 address compressed, a non-ASCII label in
-# punycode; a file URL's host takes no user or port (`localhost` is none)
-# and its path no leading empty segments; paths lose their dot segments;
-# each part is percent-encoded with its own set. Not as the crate: UTS
-# #46's mapping is only the Latin, Greek and Cyrillic letters lowercased,
-# a label already in punycode (`xn--`) must be one punycode writes (UTS
-# #46's validity of what it spells is not checked), and a Windows drive
+# punycode as idna writes it (./web_idna: UTS #46's mapping and checks); a
+# file URL's host takes no user or port (`localhost` is none) and its path
+# no leading empty segments; paths lose their dot segments; each part is
+# percent-encoded with its own set. Not as the crate: a Windows drive
 # letter in a file path is not treated apart.
+
+(import ./web_idna :as idna)
 
 (def- special-ports {"http" 80 "https" 443 "ws" 80 "wss" 443 "ftp" 21 "file" :none})
 
@@ -44,133 +44,6 @@
       (do (buffer/push-byte out hex) (+= i 3))
       (do (buffer/push-byte out c) (++ i))))
   (string out))
-
-# --- Punycode (RFC 3492) for a host's non-ASCII labels.
-
-(defn- code-points [s]
-  (def out @[])
-  (var i 0)
-  (while (< i (length s))
-    (def b (s i))
-    (def [n cp] (cond (< b 0x80) [1 b]
-                      (< b 0xE0) [2 (band b 0x1F)]
-                      (< b 0xF0) [3 (band b 0x0F)]
-                      [4 (band b 0x07)]))
-    (var v cp)
-    (for k 1 n (set v (bor (blshift v 6) (band (get s (+ i k) 0) 0x3F))))
-    (array/push out v)
-    (+= i n))
-  out)
-
-(defn- lower-code-point
-  "`c` lowercased, for the Latin, Greek and Cyrillic letters."
-  [c]
-  (cond
-    (and (<= 0xC0 c 0xDE) (not= c 0xD7)) (+ c 0x20)
-    (= c 0x178) 0xFF
-    (and (<= 0x100 c 0x137) (even? c)) (inc c)
-    (and (<= 0x139 c 0x148) (odd? c)) (inc c)
-    (and (<= 0x14A c 0x177) (even? c)) (inc c)
-    (and (<= 0x179 c 0x17E) (odd? c)) (inc c)
-    (and (<= 0x391 c 0x3AB) (not= c 0x3A2)) (+ c 0x20)
-    (<= 0x400 c 0x40F) (+ c 0x50)
-    (<= 0x410 c 0x42F) (+ c 0x20)
-    c))
-
-(defn- punycode [label]
-  (def cps (map lower-code-point (code-points label)))
-  (def out (buffer ;(map string/from-bytes (filter |(< $ 0x80) cps))))
-  (def basic (length out))
-  (when (pos? basic) (buffer/push out "-"))
-  (defn digit [d] (if (< d 26) (+ d 97) (+ d 22)))
-  (defn adapt [delta numpoints first]
-    (var d (if first (div delta 700) (div delta 2)))
-    (+= d (div d numpoints))
-    (var k 0)
-    (while (> d 455) (set d (div d 35)) (+= k 36))
-    (+ k (div (* 36 d) (+ d 38))))
-  (var n 128) (var delta 0) (var bias 72) (var h basic)
-  (while (< h (length cps))
-    (def m (min ;(filter |(>= $ n) cps)))
-    (+= delta (* (- m n) (inc h)))
-    (set n m)
-    (each c cps
-      (when (< c n) (++ delta))
-      (when (= c n)
-        (var q delta)
-        (var k 36)
-        (var going true)
-        (while going
-          (def t (cond (<= k bias) 1 (>= k (+ bias 26)) 26 (- k bias)))
-          (if (< q t)
-            (set going false)
-            (do (buffer/push-byte out (digit (+ t (% (- q t) (- 36 t)))))
-                (set q (div (- q t) (- 36 t)))
-                (+= k 36))))
-        (buffer/push-byte out (digit q))
-        (set bias (adapt delta (inc h) (= h basic)))
-        (set delta 0)
-        (++ h)))
-    (++ delta)
-    (++ n))
-  (string "xn--" out))
-
-(defn- punycode-decode
-  "The code points the punycode `text` (after its `xn--`) spells; nil when it spells none."
-  [text]
-  (def dash (last (string/find-all "-" text)))
-  (def out (if dash (seq [c :in (string/slice text 0 dash)] c) @[]))
-  (var i 0) (var n 128) (var bias 72) (var at (if dash (inc dash) 0))
-  (var ok (all |(< $ 0x80) out))
-  (while (and ok (< at (length text)))
-    (def old-i i)
-    (var w 1)
-    (var k 36)
-    (var going true)
-    (while (and ok going)
-      (if (>= at (length text))
-        (set ok false)
-        (let [c (text at)
-              d (cond (<= 48 c 57) (- c 22) (<= 97 c 122) (- c 97) (<= 65 c 90) (- c 65))]
-          (++ at)
-          (if (or (nil? d) (> (* d w) 0x7FFFFFFF))
-            (set ok false)
-            (do
-              (+= i (* d w))
-              (def t (cond (<= k bias) 1 (>= k (+ bias 26)) 26 (- k bias)))
-              (if (< d t) (set going false) (do (set w (* w (- 36 t))) (+= k 36))))))))
-    (when ok
-      (def len (inc (length out)))
-      (var delta (if (zero? old-i) (div (- i old-i) 700) (div (- i old-i) 2)))
-      (+= delta (div delta len))
-      (var kk 0)
-      (while (> delta 455) (set delta (div delta 35)) (+= kk 36))
-      (set bias (+ kk (div (* 36 delta) (+ delta 38))))
-      (+= n (div i len))
-      (set i (% i len))
-      (if (> n 0x10FFFF) (set ok false) (array/insert out i n))
-      (++ i)))
-  (when ok out))
-
-(defn- utf8-encode [cps]
-  (def out @"")
-  (each c cps
-    (cond
-      (< c 0x80) (buffer/push-byte out c)
-      (< c 0x800) (buffer/push-byte out (bor 0xC0 (brshift c 6)) (bor 0x80 (band c 0x3F)))
-      (< c 0x10000) (buffer/push-byte out (bor 0xE0 (brshift c 12)) (bor 0x80 (band (brshift c 6) 0x3F)) (bor 0x80 (band c 0x3F)))
-      (buffer/push-byte out (bor 0xF0 (brshift c 18)) (bor 0x80 (band (brshift c 12) 0x3F))
-                        (bor 0x80 (band (brshift c 6) 0x3F)) (bor 0x80 (band c 0x3F)))))
-  (string out))
-
-(defn- bad-ace?
-  "Whether `label` is in punycode (`xn--`) and spells no label punycode would write."
-  [label]
-  (def lower (string/ascii-lower label))
-  (when (string/has-prefix? "xn--" lower)
-    (def cps (punycode-decode (string/slice lower 4)))
-    (or (nil? cps) (all |(< $ 0x80) cps)
-        (not= lower (punycode (utf8-encode cps))))))
 
 # --- Hosts
 
@@ -279,20 +152,12 @@
     (not special)
     (unless (peg/match '(to (set "\0\t\n\r #/:<>?@[\\]^|")) s)
       (c0-set @"" s))
-    (let [decoded (percent-decode s)]
-      (when (and (not (empty? decoded))
-                 (not (peg/match '(to (+ (range "\0\x20") (set "#%/:<>?@[\\]^|\x7F"))) decoded)))
-        (def labels (string/split "." decoded))
-        (def host (unless (some bad-ace? labels) (string/join (map |(if (some |(>= $ 0x80) $) (punycode (string/ascii-lower $)) (string/ascii-lower $))
-                                    labels)
-                               ".")))
-        (def v4 (when host (ipv4 host)))
-        (cond (nil? host) nil (= v4 :fail) nil v4 v4 host)))))
+    (let [host (idna/to-ascii (percent-decode s))]
+      (unless (or (nil? host) (empty? host))
+        (def v4 (ipv4 host))
+        (cond (= v4 :fail) nil v4 v4 host)))))
 
 # --- Paths
-
-(defn- dot? [seg] (index-of (string/ascii-lower seg) ["." "%2e"]))
-(defn- dotdot? [seg] (index-of (string/ascii-lower seg) [".." ".%2e" "%2e." "%2e%2e"]))
 
 (defn- push-path
   "Add the path text `text` to the segments `segs`."
@@ -301,9 +166,9 @@
   (eachp [i seg] parts
     (def at-end (= i (dec (length parts))))
     (cond
-      (dotdot? seg) (do (when (not (empty? segs)) (array/pop segs))
+      (index-of (string/ascii-lower seg) [".." ".%2e" "%2e." "%2e%2e"]) (do (when (not (empty? segs)) (array/pop segs))
                       (when at-end (array/push segs "")))
-      (dot? seg) (when at-end (array/push segs ""))
+      (index-of (string/ascii-lower seg) ["." "%2e"]) (when at-end (array/push segs ""))
       (array/push segs (string (path-set @"" seg)))))
   segs)
 
