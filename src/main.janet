@@ -264,11 +264,17 @@
       (runtime/shutdown rt)
       0)
     "acp"
-    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")
-          import (own-boot-import rt dir env :serving true)]
+    # --no-session: the editor's sessions live in a scratch store, removed
+    # after, and keep nothing (no transcript to load or revive), as the
+    # Rust ACP mode's ephemeral sessions.
+    (let [scratch (when (p :no-session) (scratch-dir env))
+          rt (runtime/make-runtime dir :launch-env env :execution-mode "acp"
+                                   :store-path (when scratch (string scratch "/agent.wal")) :kept-nowhere (truthy? scratch))
+          import (unless scratch (own-boot-import rt dir env :serving true))]
       (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
       (boot-import/await import :done)
       (runtime/shutdown rt)
+      (when scratch (remove-scratch scratch))
       0)
     "interactive"
     (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))

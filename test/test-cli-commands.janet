@@ -564,6 +564,40 @@
   (def lines (map json/decode (string/split "\n" (string/trim ((run-cli ["--mode" "json" "--model" "faux" "--script" script "hi"] dir) :out)))))
   (is= ["session" "agent_start" "agent_end"] [((first lines) :type) ((lines 1) :type) ((last lines) :type)]))
 
+(deftest an-acp-run-with-no-session-keeps-nothing
+  # An editor's session under --no-session (runtime_daemon_e2e acp_calls.rs's
+  # ephemeral session): created and prompted, then nothing of it is kept,
+  # neither in the agent dir's store nor in the scratch store under TMPDIR.
+  (def dir (string tmp "/acp-no-session"))
+  (def scratch-parent (string tmp "/acp-tmpdir"))
+  (os/mkdir scratch-parent)
+  (def p (os/spawn [(or (dyn *executable*) "janet") bin "--mode" "acp" "--no-session"] :pe
+                   (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp "TMPDIR" scratch-parent} {:out :pipe :in :pipe})))
+  (def buf @"")
+  (defn answer [id]
+    (def r (deadline/within 60 (fn []
+                                 (var found nil)
+                                 (while (not found)
+                                   (if-let [at (string/find "\n" buf)]
+                                     (let [msg (json/decode (string (buffer/slice buf 0 at)))
+                                           rest (buffer/slice buf (inc at))]
+                                       (buffer/clear buf)
+                                       (buffer/push buf rest)
+                                       (when (= id (msg :id)) (set found msg)))
+                                     (assert (ev/read (p :out) 4096 buf) "the acp mode ended")))
+                                 found)))
+    (when (= r :timed-out) (errorf "no acp answer %d within 60 s" id))
+    r)
+  (defn send [msg] (ev/write (p :in) (string (json/encode (merge {:jsonrpc "2.0"} msg)) "\n")))
+  (send {:id 1 :method "initialize" :params {:protocolVersion 1}})
+  (answer 1)
+  (send {:id 2 :method "session/new" :params {:cwd tmp :mcpServers []}})
+  (def sid (get-in (answer 2) [:result :sessionId]))
+  (send {:id 3 :method "session/prompt" :params {:sessionId sid :prompt [{:type "text" :text "hello"}]}})
+  (answer 3)
+  (:close (p :in))
+  (is= [0 nil @[]] [(os/proc-wait p) (os/stat (string dir "/agent.wal")) (os/dir scratch-parent)]))
+
 
 (deftest reuse-lists-and-prunes-skills-and-harness-entries
   (is= {:command :list :cwd "/p" :json true} (reuse-command/parse ["list" "--json" "--cwd" "/p"]))
