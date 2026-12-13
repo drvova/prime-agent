@@ -241,7 +241,7 @@ NATIVE_OUT ?= build
 JANET_RT_LIB ?= $(if $(filter Linux,$(shell uname -s)),$(if $(shell ldd --version 2>&1 | grep -i musl),,-lrt),)
 
 .PHONY: janet-native janet-test janet-dist
-janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/fs.so $(NATIVE_OUT)/prime-agent
+janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $(NATIVE_OUT)/fs.so $(NATIVE_OUT)/socket.so $(NATIVE_OUT)/prime-agent
 
 $(NATIVE_OUT)/tls.so: csrc/tls.c
 	mkdir -p $(NATIVE_OUT)
@@ -256,6 +256,10 @@ $(NATIVE_OUT)/tty.so: csrc/tty.c
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
 
 $(NATIVE_OUT)/fs.so: csrc/fs.c
+	mkdir -p $(NATIVE_OUT)
+	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
+
+$(NATIVE_OUT)/socket.so: csrc/socket.c
 	mkdir -p $(NATIVE_OUT)
 	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@
 

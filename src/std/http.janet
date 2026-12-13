@@ -341,13 +341,13 @@
       {"Proxy-Authorization" (string "Basic " (base64 (string (pu :user) ":" (or (pu :password) ""))))}))
   (cond
     (and pu (string/has-prefix? "socks5" (pu :scheme)))
-    (let [stream (net/connect (pu :host) (string (pu :port)) :stream)]
+    (let [stream (natives/connect (pu :host) (string (pu :port)))]
       (try (socks5-connect stream pu (u :host) (u :port))
         ([err f] (ev/close stream) (propagate err f)))
       [(if (= (u :scheme) "https") (tls-conn stream (u :host) (get opts :verify true)) (stream-conn stream))
        false nil])
     pu
-    (let [stream (net/connect (pu :host) (string (pu :port)) :stream)
+    (let [stream (natives/connect (pu :host) (string (pu :port)))
           raw (stream-conn stream)]
       (if (= (u :scheme) "https")
         (do
@@ -363,7 +363,7 @@
           (unless (empty? (r :buf)) (error "http: proxy sent data before the tunnel opened"))
           [(tls-conn stream (u :host) (get opts :verify true)) false nil])
         [raw true credentials]))
-    (let [stream (net/connect (u :host) (string (u :port)) :stream)]
+    (let [stream (natives/connect (u :host) (string (u :port)))]
       [(if (= (u :scheme) "https") (tls-conn stream (u :host) (get opts :verify true))
          (stream-conn stream))
        false nil])))

@@ -16,6 +16,7 @@
 
 (import ../std/json :as json)
 (import ../std/deadline :as deadline)
+(import ../std/natives :as natives)
 
 (def ts-schema-family "The protocol-7 schema family both earlier products' daemons answer." "protocol-7-schema-")
 (def rust-schema-id "The Rust build's own daemon schema." "protocol-7-schema-30-8e4b17c2a9f5")
@@ -32,7 +33,7 @@
 (defn- open
   "A connection to the daemon on socket `path`, or nil when nothing listens there."
   [path]
-  (when-let [stream (try (net/connect :unix path) ([_] nil))]
+  (when-let [stream (try (natives/connect :unix path) ([_] nil))]
     @{:stream stream :buf @""}))
 
 (defn- close [conn] (:close (conn :stream)))

@@ -7,6 +7,7 @@
 # as Chrome names it, so the upstream resolves names as socks5h does.
 
 (import ./http :as http)
+(import ./natives :as natives)
 
 (def- max-connections "Tunnels one relay holds open at once; past it a new one is refused." 256)
 
@@ -51,7 +52,7 @@
       (read-exactly c n)
       (ev/write c (string/from-bytes 5 0))
       (if-let [[host port] (destination c)]
-        (match (protect (let [up (net/connect (pu :host) (string (pu :port)) :stream)]
+        (match (protect (let [up (natives/connect (pu :host) (string (pu :port)))]
                           (put open up true)
                           (try (do (http/socks5-connect up pu host port) up)
                             ([err f] (put open up nil) (:close up) (propagate err f)))))

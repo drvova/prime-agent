@@ -8,7 +8,7 @@
 #
 # --bin-dir holds what `make` built for this platform: the release binary
 # `prime-agent` (csrc/standalone.c, the Janet VM linked in) and the shims
-# tls.so, slice.so, tty.so and fs.so, and, when the build generated it
+# tls.so, slice.so, tty.so, fs.so and socket.so, and, when the build generated it
 # (scripts/release/bundle_catalog.py generate --out <bin-dir>), the MCP
 # catalog snapshot mcp-services.bundled.json and the model catalog snapshot
 # models.bundled.json, shipped at the root. The archive is the field's
@@ -67,7 +67,7 @@ case "$platform" in
   linux-arm64-musl) target=aarch64-unknown-linux-musl ;;
   *) echo "package-janet.sh: unknown platform ${platform}" >&2; exit 2 ;;
 esac
-for f in prime-agent tls.so slice.so tty.so fs.so; do
+for f in prime-agent tls.so slice.so tty.so fs.so socket.so; do
   [ -f "${bin_dir}/${f}" ] || { echo "package-janet.sh: ${bin_dir}/${f} is missing; build it first" >&2; exit 1; }
 done
 
@@ -79,7 +79,7 @@ trap 'rm -rf "$stage"' EXIT
 
 cp "${bin_dir}/prime-agent" "${stage}/prime-agent"
 mkdir -p "${stage}/build"
-for f in tls.so slice.so tty.so fs.so; do cp "${bin_dir}/${f}" "${stage}/build/${f}"; done
+for f in tls.so slice.so tty.so fs.so socket.so; do cp "${bin_dir}/${f}" "${stage}/build/${f}"; done
 cp -R "${root}/src" "${stage}/src"
 # The built-in skills (the Janet kernel's texts, src/builtin-skills, which a
 # session reads from its sources), at the root's skills/ the field's payload

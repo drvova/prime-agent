@@ -30,6 +30,7 @@
 (import ../telemetry/platform :as platform)
 (import ../agent_log :as agent-log)
 (import ../kernel/processes :as processes)
+(import ../std/natives :as natives)
 (import ../kernel/worker :as worker)
 (import ../kernel/spares :as spares)
 (import ../agent :as agent)
@@ -69,7 +70,7 @@
   [dir &opt endpoint]
   (def [port-path token-path] (endpoint-files dir endpoint))
   (unless (os/stat port-path) (errorf "no daemon is running for %s" dir))
-  (def stream (net/connect "127.0.0.1" (string/trim (slurp port-path))))
+  (def stream (natives/connect "127.0.0.1" (string/trim (slurp port-path))))
   (def next-line (rpc/line-reader stream))
   (def pending @{})
   (def events (ev/chan 4096))

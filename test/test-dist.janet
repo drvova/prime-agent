@@ -33,7 +33,7 @@
   (each f ["prime-agent" "package.json" "install.sh" "prime-agent-runtime/pyproject.toml"
            "prime-agent-runtime/src/rlm/repl.py" "theme/prime.json" "export-html/template.html"
            "photon_rs_bg.wasm" "PHOTON-LICENSE.md" "skills/" "LICENSE" "README.md" "THIRD-PARTY-NOTICES.txt"
-           "src/main.janet" "build/tls.so" "build/slice.so" "build/tty.so" "build/fs.so"]
+           "src/main.janet" "build/tls.so" "build/slice.so" "build/tty.so" "build/fs.so" "build/socket.so"]
     (is (index-of f members) (string f " is in the archive")))
   (is= (string (rf/sha256-hex archive) "  " archive-name "\n") (string (slurp (string out "/SHA256SUMS"))))
   (def manifest (json/decode (slurp (string out "/manifest.json")) :string))
@@ -57,7 +57,7 @@
   (def snap-out (temp-dir "dist-snap"))
   (def x (temp-dir "dist-snap-x"))
   (defer (os/execute ["rm" "-rf" bin snap-out x] :p)
-    (each f ["prime-agent" "tls.so" "slice.so" "tty.so" "fs.so"]
+    (each f ["prime-agent" "tls.so" "slice.so" "tty.so" "fs.so" "socket.so"]
       (os/symlink (string build "/" f) (string bin "/" f)))
     (spit (string bin "/models.bundled.json") `{"version":1,"models":[]}`)
     (spit (string bin "/mcp-services.bundled.json") `{"services":[]}`)

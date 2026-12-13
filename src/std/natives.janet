@@ -31,3 +31,13 @@
   "The function `name` of the shim `shim`, as `module` loads it."
   [shim name]
   (get-in (module shim) [(symbol name) :value]))
+
+(defn connect
+  ```A stream connected to `host`:`port` (or, with host :unix, to the unix
+  socket at `port`), as net/connect's: csrc/socket.c's connect, since
+  Janet 1.37's net/connect runs a pending connect's completion inside a
+  collection, which frees the refused connect's error while the scheduler
+  still holds it (heap corruption) or resumes an unfinished connect as
+  done. Use this, never net/connect.```
+  [host port]
+  ((function "socket" "connect") host port))

@@ -38,6 +38,7 @@
 (import ./types :as types)
 (import ./sources :as sources)
 (import ./std/json :as json)
+(import ./std/natives :as natives)
 (import ./runtime/bus :as bus)
 (import ./auth :as auth)
 
@@ -192,7 +193,7 @@
                                              :hmac-secret hmac-secret))
   # Janet's listener sets SO_REUSEPORT, so a port another listener holds
   # would be shared: one that answers a connect is taken.
-  (defn taken? [port] (try (do (:close (net/connect "127.0.0.1" (string port))) true) ([_] false)))
+  (defn taken? [port] (try (do (:close (natives/connect "127.0.0.1" (string port))) true) ([_] false)))
   (def w (if-let [port (hook :port)]
            (if (taken? port) (listen 0) (try (listen port) ([_] (listen 0))))
            (listen 0)))
