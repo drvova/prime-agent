@@ -75,6 +75,20 @@
     (is= "v1" (string (slurp (string cwd "/keep.txt"))))
     (is (not (os/stat (string cwd "/new.txt"))))))
 
+(deftest a-top-level-temp-or-home-directory-is-never-a-checkpoint-workspace
+  # pa-core CheckpointStore::open: recording such a workspace would copy all
+  # of it (a session in /tmp copied every other test's files).
+  (def dir (string tmp "/a3")) (os/mkdir dir)
+  (def home (string tmp "/home")) (os/mkdir home)
+  (is= ["checkpoint: /tmp is not a project workspace"
+        (string "checkpoint: " (os/realpath home) " is not a project workspace")
+        (string "checkpoint: " (os/realpath tmp) " is not a project workspace")
+        false]
+       [(try (checkpoints/record dir (types/make-scope :cwd "/tmp" :env env) "t") ([e] e))
+        (try (checkpoints/record dir (types/make-scope :cwd home :env (merge env {"HOME" home})) "t") ([e] e))
+        (try (checkpoints/record dir (types/make-scope :cwd tmp :env (merge env {"HOME" home})) "t") ([e] e))
+        (truthy? (os/stat (string dir "/checkpoints")))]))
+
 (deftest a-rust-builds-checkpoints-carry-over-and-rewind-its-turns
   (def dir (string tmp "/rust-checkpoints"))
   (def work (string tmp "/rust-checkpoints-work"))
