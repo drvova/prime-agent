@@ -34,6 +34,18 @@
 # ------------------------------------------------------------------
 # Kernel thread side
 
+(def layout-modules
+  ```The modules a kernel thread loads for its layout, before its tool
+  modules (the launch image keeps them compiled, src/launch_image.janet).```
+  (map |(string src-dir "/" $) ["kernel/sandbox" "kernel/scheduler" "dsl" "kernel/policy" "kernel/api_help"]))
+
+(def default-tool-modules
+  "Modules whose def-tools every session binds (engine/session's default)."
+  (map |(string src-dir "/" $)
+       ["tools" "engine/family" "engine/todos" "engine/goals" "engine/context-edits" "continual" "web" "mcp"
+        "checkpoints" "worktree" "history" "kernel/persistent_shells" "attach" "rizin" "events" "refinement"
+        "engine/better" "user_questions"]))
+
 (defn- load-native [dir name]
   (def env (native (string dir "/" name ".so")))
   (fn [fname] (get-in env [(symbol fname) :value])))
@@ -45,15 +57,12 @@
   the session's own part (its scope, policy, budget, ...) and the kernel
   goes on as one opened for that session; a :close ends it unused.```
   [launch]
-  (def sandbox (require (string src-dir "/kernel/sandbox")))
-  (def scheduler (require (string src-dir "/kernel/scheduler")))
-  (def dsl (require (string src-dir "/dsl")))
-  (def policy (require (string src-dir "/kernel/policy")))
+  (def [sandbox scheduler dsl policy api-help] (map require layout-modules))
   (defn S [env name] (get-in env [(symbol name) :value]))
   (def in-ch (launch :in))
   (def out-ch (launch :out))
   (each m (or (launch :tool-modules) []) (require m))
-  (def api-help-call (S (require (string src-dir "/kernel/api_help")) "call"))
+  (def api-help-call (S api-help "call"))
   (def base ((S sandbox "make-safe-base")))
   (def adopted (when (launch :spare)
                  (ev/give out-ch {:op :spare-ready})
@@ -247,6 +256,10 @@
   (try
     (do
       (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
+      # The kernel's modules come from the launch image's kernel part when
+      # it was made for this tree, else they compile from source.
+      (let [image (require (msg :launch-image))]
+        ((get-in image ['load :value]) (get-in image ['root :value]) :kernel))
       ((get-in (require (msg :worker)) ['run :value]) (merge msg {:on-crash on-crash})))
     ([err f]
       # The hooks first, so a host that saw :failed sees what they undo.
@@ -256,7 +269,7 @@
 (defn- kernel-launch
   "What a kernel thread is started with, before any session's part."
   [in-ch out-ch tool-modules]
-  {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker")
+  {:in in-ch :out out-ch :worker (string src-dir "/kernel/worker") :launch-image (string src-dir "/launch_image")
    :native-dir (natives/native-dir) :tool-modules tool-modules})
 
 (defn open-spare

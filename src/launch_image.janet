@@ -3,8 +3,9 @@
 # them (about 0.04 s) instead of compiling about 300 modules from source
 # (about 0.75 s of CPU in every process: the TUI, the daemon, each command).
 #
-# The image lives beside the sources, in `<root>/build/launch.jimage`, with
-# its stamp in `<root>/build/launch.stamp`: the product version, the root,
+# The image lives beside the sources, in `<root>/build/launch.jimage` (and
+# the part a session's kernel thread loads, `kernel.jimage`), with its
+# stamp in `<root>/build/launch.stamp`: the product version, the root,
 # which launch it serves (the release binary's or a checkout's `janet
 # bin/prime-agent`, whose modules differ in the release mark) and every
 # source file's path, size and modification time. A launch
@@ -35,7 +36,8 @@
     (string/slice abs 0 (- (length abs) (length "/src/launch_image.janet")))))
 
 (defn- paths [root]
-  {:image (string root "/build/launch.jimage") :stamp (string root "/build/launch.stamp")})
+  {:launch (string root "/build/launch.jimage") :kernel (string root "/build/kernel.jimage")
+   :stamp (string root "/build/launch.stamp")})
 
 (defn stamp
   ```What the image for the tree at `root` must have been made from: the
@@ -61,15 +63,17 @@
 (defn load
   ```Put the modules of the image beside `root` in `module/cache` when its
   stamp names this tree: the launch's `require`s then find them compiled.
-  Returns :loaded, or why it was not (:missing, :stale, :unreadable); the
-  launch then compiles from source.```
-  [root]
+  `part` :kernel takes only the modules a kernel thread loads (its own
+  image, so a session's kernel holds no more than it compiles). Returns
+  :loaded, or why it was not (:missing, :stale, :unreadable); the launch
+  then compiles from source.```
+  [root &opt part]
   (def p (paths root))
   (def kept (try (slurp (p :stamp)) ([_] nil)))
   (cond
     (nil? kept) :missing
     (not= (string kept) (stamp root)) :stale
-    (let [[ok modules] (protect (unmarshal (slurp (p :image)) load-image-dict))]
+    (let [[ok modules] (protect (unmarshal (slurp (p (or part :launch))) load-image-dict))]
       (if (and ok (table? modules))
         (do (merge-into module/cache modules) :loaded)
         :unreadable))))
@@ -80,18 +84,26 @@
   # every module they load, and write the image and then its stamp, each
   # through a temporary file renamed into place.
   [root release]
+  # A new thread's module cache starts as a copy of the making process's
+  # (the daemon's live modules): emptied, every module compiles afresh.
+  (table/clear module/cache)
   # The binary binds its mark in the root environment every module loads under.
   (when release (put root-env :prime-agent-standalone true))
   (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
   (def before (stamp root))
+  # A kernel thread's modules first (src/kernel/worker.janet): its layout
+  # and every session's tool modules.
+  (def worker (require (string root "/src/kernel/worker")))
+  (each m [;(get-in worker ['layout-modules :value]) ;(get-in worker ['default-tool-modules :value])] (require m))
+  (def kernel (table ;(kvs module/cache)))
   (require (string root "/src/main"))
   # Core's values are named by core's own image dictionaries, never by this
   # thread's root environment: it is a copy of the making process's, whose
   # bindings a launch lacks (a value equal to one of them would load as nil).
-  (def image (marshal (table ;(kvs module/cache)) make-image-dict))
+  (def launch (marshal (table ;(kvs module/cache)) make-image-dict))
   (def p (paths root))
   (def tag (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))
-  (each [path bytes] [[(p :image) image] [(p :stamp) before]]
+  (each [path bytes] [[(p :launch) launch] [(p :kernel) (marshal kernel make-image-dict)] [(p :stamp) before]]
     (def tmp (string path ".tmp-" tag))
     (spit tmp bytes)
     (os/rename tmp path)))

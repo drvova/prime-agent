@@ -23,16 +23,9 @@
 (import ../ai/responses-websocket :as responses-websocket)
 (import ../ai/gemini-cache :as gemini-cache)
 
-(def- here
-  (let [f (dyn :current-file)] (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))))
-(def- src-dir (string/slice here 0 (- (length here) (length "/engine/session.janet"))))
-
 (def default-tool-modules
   "Modules whose def-tools every session binds."
-  [(string src-dir "/tools") (string src-dir "/engine/family") (string src-dir "/engine/todos") (string src-dir "/engine/goals") (string src-dir "/engine/context-edits") (string src-dir "/continual") (string src-dir "/web") (string src-dir "/mcp")
-   (string src-dir "/checkpoints") (string src-dir "/worktree") (string src-dir "/history")
-   (string src-dir "/kernel/persistent_shells") (string src-dir "/attach") (string src-dir "/rizin") (string src-dir "/events") (string src-dir "/refinement") (string src-dir "/engine/better")
-   (string src-dir "/user_questions")])
+  worker/default-tool-modules)
 
 (defn- spill-dir-of [opts scope]
   (or (opts :spill-dir)

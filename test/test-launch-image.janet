@@ -25,7 +25,8 @@
               (def platform (module/cache %j))
               (prin (string/format "%%j" [loaded (and cached (= cached main) true)
                                          (get-in platform ['release-build :value])
-                                         (get-in (module/cache %j) ['root :value])]))```
+                                         (get-in (module/cache %j) ['root :value])
+                                         (truthy? (module/cache "/made-for/live.janet"))]))```
               release (string root "/src/launch_image") root (string root "/src/main.janet")
               (string root "/src/main") (string root "/src/telemetry/platform.janet")
               (string root "/src/launch_image.janet")))
@@ -44,15 +45,32 @@
     # module holds too (here the tree's root) is not how the image names
     # that value: a launch has no such binding.
     (put root-env 'made-for @{:value tmp})
+    # Nor are the modules it has loaded (the daemon's, live) the image's:
+    # the image's are compiled afresh.
+    (put module/cache "/made-for/live.janet" @{})
     (def made (ev/take (launch-image/refresh tmp)))
     (def again (launch-image/refresh tmp))
     (def after (launch tmp))
+    # A kernel thread's part holds its worker and tool modules, not the program's.
+    (def kernel-part
+      (let [code (string/format
+                   ```(array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
+                   (def li (require %j))
+                   (def loaded ((get-in li ['load :value]) %j :kernel))
+                   (prin (string/format "%%j" [loaded (truthy? (module/cache %j)) (truthy? (module/cache %j))]))```
+                   (string tmp "/src/launch_image") tmp (string tmp "/src/tools.janet") (string tmp "/src/main.janet"))
+            p (os/spawn ["janet" "-e" code] :p {:out :pipe})
+            out (:read (p :out) :all)]
+        (os/proc-wait p)
+        (parse (string out))))
     # This process is a checkout's: the release binary's launch, whose
     # modules carry its mark, does not take that image.
     (def release (launch tmp true))
     # A stamp that names another tree (an update, an edited source) is stale.
     (spit (string tmp "/build/launch.stamp") "0.0.0\n")
-    (is= [[:missing nil false tmp] [:ok] nil [:loaded true false tmp] [:stale nil true tmp] [:stale nil false tmp]]
-         [before made again after release (launch tmp)])))
+    (is= [[:missing nil false tmp false] [:ok] nil [:loaded true false tmp false] [:stale nil true tmp false]
+          [:stale nil false tmp false]]
+         [before made again after release (launch tmp)])
+    (is= [:loaded true false] kernel-part)))
 
 (report)
