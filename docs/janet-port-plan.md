@@ -2382,6 +2382,12 @@ not loaded) then says "from loaded history" (`hasMore` on the snapshot).
 The half-block test's abort reproduced once more in this worktree (the
 same test passed when its steps were run from a script outside `test/`);
 still not located.
+Found by the same review's suite runs: the workspace checkpoints
+recorded any working directory, so a session in `/tmp` (test-session-files'
+imported Rust session) copied all of `/tmp` into a shadow repository and
+filled the disk; the store now refuses the root, a top-level directory, the
+temp directory, the home directory and its parent, as pa-core's
+`CheckpointStore::open` does.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
