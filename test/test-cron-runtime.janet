@@ -11,6 +11,7 @@
 (import ../src/runtime/bus :as bus)
 (import ../src/session :as session)
 (import ../src/transcript :as transcript)
+(import ../src/boot_import :as boot-import)
 
 (def tmp (temp-dir "cron-rt"))
 (defn fresh-dir [name] (def d (string tmp "/" name)) (os/mkdir d) d)
@@ -122,12 +123,12 @@
                                                               :now (- (jobs/now-ms) (* 15 60000))})))
   (runtime/shutdown rt1)
   (def rt2 (runtime/make-runtime dir))
-  (def gate (ev/chan))
+  (def gate (boot-import/gate (rt2 :store)))
   (put rt2 :boot-import gate)
   (def sch (schedules/start rt2 :open-opts {:script @[{:text "pong"}]}))
   # The job's run waits at the gate (it takes what is given there; the
-  # daemon closes the gate instead), the session still closed.
-  (ev/with-deadline 30 (ev/give gate :imported))
+  # imports close the gate instead), the session still closed.
+  (ev/with-deadline 30 (ev/give (gate :done) :imported))
   (is= nil (get-in rt2 [:sessions "s1"]))
   (put rt2 :boot-import nil)
   (until 30 "the job to run" |(= 1 (get (find |(= ($ :id) (job :id)) (store/read-jobs (sch :store))) :runCount)))

@@ -17,6 +17,10 @@
  *                         refuses, so it cannot serve one; the tests' stand-in
  *                         for an earlier product's daemon serves there.
  *
+ *   (fs/modified path) -> [seconds nanoseconds]: the file's modification time
+ *                         at the resolution the file system keeps (os/stat
+ *                         gives whole seconds), nil when there is no file.
+ *
  * renameat2(RENAME_EXCHANGE) (macOS: renamex_np(RENAME_SWAP)) swaps two
  * existing paths atomically, so the self-update replaces the installed
  * payload directory with no moment at which the launcher's path is missing
@@ -32,6 +36,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #ifndef RENAME_EXCHANGE
@@ -90,6 +95,23 @@ static Janet cfun_read_stdin(int32_t argc, Janet *argv) {
     }
 }
 
+static Janet cfun_modified(int32_t argc, Janet *argv) {
+    janet_fixarity(argc, 1);
+    const char *path = janet_getcstring(argv, 0);
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) return janet_wrap_nil();
+        janet_panicf("fs/modified: %s: %s", path, strerror(errno));
+    }
+#if defined(__APPLE__)
+    struct timespec at = st.st_mtimespec;
+#else
+    struct timespec at = st.st_mtim;
+#endif
+    Janet out[2] = {janet_wrap_number((double)at.tv_sec), janet_wrap_number((double)at.tv_nsec)};
+    return janet_wrap_tuple(janet_tuple_n(out, 2));
+}
+
 static Janet listener_close(int32_t argc, Janet *argv) {
     janet_fixarity(argc, 1);
     JanetStream *stream = janet_getabstract(argv, 0, &janet_stream_type);
@@ -125,6 +147,7 @@ static Janet cfun_unix_listen(int32_t argc, Janet *argv) {
 static const JanetReg cfuns[] = {
     {"unix-listen", cfun_unix_listen, "(fs/unix-listen path)\n\nA listening unix-socket stream at path, for net/accept-loop."},
     {"exchange", cfun_exchange, "(fs/exchange a b)\n\nSwap two existing paths in one step; false when the file system cannot."},
+    {"modified", cfun_modified, "(fs/modified path)\n\nThe file's modification time as [seconds nanoseconds], nil when there is none."},
     {"read-stdin", cfun_read_stdin, "(fs/read-stdin idle-ms)\n\nStandard input's bytes until it closes or stays silent for idle-ms: [buffer closed?]."},
     {NULL, NULL, NULL}
 };

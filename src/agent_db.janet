@@ -201,3 +201,13 @@
   "The unfinished tasks `db` holds (unfinished-tasks-query's rows), none for a database without the table."
   [program db]
   (if ((tables program db) "tasks") (query program db unfinished-tasks-query) @[]))
+
+(def unfinished-sessions-query
+  "The query that names the sessions the Rust runtime daemon's unfinished tasks belong to."
+  "SELECT DISTINCT session FROM tasks WHERE state IN ('queued','running') ORDER BY session;")
+
+(defn unfinished-sessions
+  ```The ids of the sessions `db`'s unfinished tasks belong to (a superset of
+  those its import revives), none for a database without the table.```
+  [program db]
+  (if ((tables program db) "tasks") (map |($ :session) (query program db unfinished-sessions-query)) @[]))

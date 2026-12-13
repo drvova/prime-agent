@@ -37,6 +37,7 @@
 (import ../ai/admission :as admission)
 (import ../types :as types)
 (import ../events :as events)
+(import ../boot_import :as boot-import)
 
 # ------------------------------------------------------------------
 # Line framing
@@ -65,6 +66,8 @@
   @{"session.create"
     (fn [rt conn p]
       (def id (or (p :id) (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))))
+      # An id the client chose may name a session the boot import brings in.
+      (when (p :id) (boot-import/await (rt :boot-import) id))
       # `parent` (a session id): the new session's header names that
       # session's transcript as its parent (the agents view's scoped new key).
       (def parent-session (when-let [pid (p :parent)]
@@ -81,6 +84,8 @@
       {:id id})
     "session.open"
     (fn [rt conn p]
+      # A session the boot import brings in or revives opens after it (src/boot_import.janet).
+      (boot-import/await (rt :boot-import) (need p :id))
       (runtime/open-session rt (need p :id) {:env (get p :env {})
                                              :script (when (p :script) (array ;(p :script)))})
       {:id (p :id)})
@@ -92,7 +97,9 @@
     "session.restore_input" (fn [rt conn p] (runtime/restore-input rt (need p :id) (need p :messages)))
     "session.messages" (fn [rt conn p] (runtime/messages rt (need p :id)))
     "session.stop" (fn [rt conn p] (schedules/stop-on-purpose rt (need p :id) (p :rlmCloseReason)))
-    "sessions.list" (fn [rt conn p] (if (= (p :shape) "saved") (saved-list/saved-list rt p) (runtime/list-sessions rt)))
+    "sessions.list" (fn [rt conn p]
+                      (boot-import/await (rt :boot-import) :transcripts)
+                      (if (= (p :shape) "saved") (saved-list/saved-list rt p) (runtime/list-sessions rt)))
     "task.get" (fn [rt conn p] (runtime/task rt (need p :id)))
     "task.wait" (fn [rt conn p] (runtime/wait-task rt (need p :id) (p :timeout)))
     "session.set_model" (fn [rt conn p] (runtime/set-model rt (need p :id) (need p :model)))
@@ -101,6 +108,7 @@
     # With entryId, the copy ends at that entry (position "at" keeps it; else
     # it is before that user message, whose text comes back as selectedText).
     "session.fork" (fn [rt conn p]
+                     (boot-import/await (rt :boot-import) (need p :id))
                      (def f (runtime/fork rt (need p :id) (p :new_id) :entry-id (p :entryId) :position (p :position)))
                      (runtime/open-session rt (f :id) {:env (get p :env {})})
                      {:id (f :id) :selectedText (f :selected-text)})
@@ -240,7 +248,8 @@
                                                    :env (or launch-env {})})
                       (notify-updates id)
                       {:sessionId id})
-      "session/load" (do (runtime/open-session rt (need p :sessionId) {:env (or launch-env {})})
+      "session/load" (do (boot-import/await (rt :boot-import) (need p :sessionId))
+                       (runtime/open-session rt (need p :sessionId) {:env (or launch-env {})})
                        (notify-updates (p :sessionId))
                        :null)
       "session/prompt" (let [t (runtime/prompt rt (need p :sessionId) (acp-prompt-text (need p :prompt)))

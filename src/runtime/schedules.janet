@@ -31,6 +31,7 @@
 (import ./runtime :as runtime)
 (import ./lanes :as lanes)
 (import ./bus :as bus)
+(import ../boot_import :as boot-import)
 
 (defn heartbeat-text
   "The prompt a heartbeat's fire runs: its header, then its instruction."
@@ -48,8 +49,9 @@
      :runtimeKind (if (rec :subagentOf) "subagent" "top-level")}))
 
 (defn- run-job [rt sch job]
-  # The daemon's boot import runs first (src/runtime/daemon.janet): a closed gate.
-  (when-let [gate (rt :boot-import)] (ev/take gate))
+  # The daemon's boot import, and the revival after it, run first
+  # (src/boot_import.janet's gate).
+  (boot-import/await (rt :boot-import) :done)
   (def id (job :activeSessionId))
   (def rec (session/record (rt :store) id))
   (cond

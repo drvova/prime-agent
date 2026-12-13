@@ -13,3 +13,8 @@
   []
   (or (os/getenv "PRIME_AGENT_NATIVE")
       (string (string/slice src-dir 0 (- (length src-dir) 4)) "/build")))
+
+(defn function
+  "The function `name` of the shim `module` (fs, tls, ...), loaded from native-dir."
+  [module name]
+  (get-in (native (string (native-dir) "/" module ".so")) [(symbol name) :value]))

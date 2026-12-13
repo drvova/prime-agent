@@ -16,6 +16,7 @@
 (import ./runtime :as runtime)
 (import ./agent_controls :as agent-controls)
 (import ../transcript :as transcript)
+(import ../boot_import :as boot-import)
 
 (defn- need [p k] (or (get p k) (errorf "missing parameter %s" k)))
 
@@ -92,6 +93,7 @@
       {:hits (content-hits (rt :store) ids (need p :text))})
     "sessions.summaries"
     (fn [rt conn p]
+      (boot-import/await (rt :boot-import) :transcripts)
       (def rows (map |(summary rt $) (session/list-sessions (rt :store))))
       {:sessions (if (p :open) (filter |($ :open) rows) rows)})
     "session.rename"
@@ -121,6 +123,7 @@
                     (errorf "unknown delivery %j: give `steer` or `follow_up`" (p :delivery))))
       (when-let [from (p :from)]
         (unless (get-in rt [:sessions from]) (errorf "Unknown active session: %s" from)))
+      (boot-import/await (rt :boot-import) id)
       (unless (session/record (rt :store) id) (errorf "Unknown active session: %s" id))
       (when (agent-controls/paused? rt id) (error agent-controls/paused-refusal))
       (def woken (nil? (get-in rt [:sessions id])))

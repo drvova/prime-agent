@@ -90,10 +90,16 @@
 (defn- own-boot-import
   ```The boot imports (src/boot_import.janet) for a run that keeps the store
   of agent dir `dir` itself (print, json, rpc, acp), on runtime `rt`'s
-  store, unless a daemon, which imports at its boot, holds it.```
-  [rt dir env]
+  store, unless a daemon, which imports at its boot, holds it. With
+  :serving (the rpc and acp modes) they run on a fiber of their own while
+  the mode reads its frames, a command waiting at their gate for what it
+  needs of them; the gate is returned (nil when they do not run). A print
+  run waits for them.```
+  [rt dir env &named serving]
   (unless (lease/live-owner dir (string dir "/daemon"))
-    (boot-import/run (rt :store) dir :env env)))
+    (if serving
+      (in (put rt :boot-import (boot-import/start (boot-import/gate (rt :store)) dir :env env)) :boot-import)
+      (boot-import/run (rt :store) dir :env env))))
 
 (defn- print-run
   ```A print (or json) run: the session chosen, forked or created, each
@@ -250,15 +256,18 @@
         (while (not (d :finished)) (ev/sleep 0.05))
         0))
     "rpc"
-    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "rpc")]
-      (own-boot-import rt dir env)
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "rpc")
+          import (own-boot-import rt dir env :serving true)]
       (rpc/run-stdio rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w))
+      # The imports end before the store closes (the next run need not copy again).
+      (boot-import/await import :done)
       (runtime/shutdown rt)
       0)
     "acp"
-    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")]
-      (own-boot-import rt dir env)
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")
+          import (own-boot-import rt dir env :serving true)]
       (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
+      (boot-import/await import :done)
       (runtime/shutdown rt)
       0)
     "interactive"

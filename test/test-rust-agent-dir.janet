@@ -22,6 +22,7 @@
 (import ../src/kernel/processes :as processes)
 (import ../src/checkpoints :as checkpoints)
 (import ../src/types :as types)
+(import ../src/std/natives :as natives)
 
 (def here (let [f (dyn :current-file)
                 abs (if (string/has-prefix? "/" f) f (string (os/cwd) "/" f))]
@@ -341,6 +342,93 @@
   (defer (log/close st)
     (is (session/record st alpha) "the acp mode imported the Rust session")))
 
+(defn- held-sqlite3
+  ```A sqlite3 on a PATH of its own under `home` that holds the transcripts'
+  read (the boot import's copy) until `(release)`: returns [path held?
+  release], `held?` true once a read waits there.```
+  [home]
+  (def bin-dir (string home "/held-bin"))
+  (os/mkdir bin-dir)
+  (def waiting (string home "/copy-waiting"))
+  (def go-on (string home "/copy-go-on"))
+  (spit (string bin-dir "/sqlite3")
+        (string "#!/bin/sh\ncase \"$*\" in *transcript_lines*) touch " waiting
+                "; while [ ! -e " go-on " ]; do sleep 0.02; done;; esac\nexec " sqlite3 ` "$@"` "\n"))
+  (os/chmod (string bin-dir "/sqlite3") 8r755)
+  [(string bin-dir ":" (os/getenv "PATH")) |(truthy? (os/stat waiting)) |(spit go-on "")])
+
+(defn- wait-until
+  "Wait (60 s at most) until `ready?` answers true."
+  [what ready?]
+  (def deadline (+ (os/clock :monotonic) 60))
+  (while (not (ready?))
+    (when (> (os/clock :monotonic) deadline) (errorf "timed out waiting for %s" what))
+    (ev/sleep 0.02)))
+
+(deftest a-client-opening-a-rust-session-during-the-import-gets-it-revived-first
+  # The import holds on its copy; a client opens alpha, which the Rust
+  # daemon died holding with its notice turn running. The open answers once
+  # the revival settled (the open the revival makes answers the call its
+  # interrupted turn left), while the daemon goes on serving meanwhile.
+  (def [home agent] (materialize))
+  (def alpha (session-id-named (rust-lines agent) "alpha"))
+  (def st (log/open (string agent "/agent.wal")))
+  (log/put-key st (string "faux/" alpha) (seq [_ :range [0 8]] {:text "answered"}))
+  (log/close st)
+  (def [path held? release] (held-sqlite3 home))
+  (def d (daemon/start agent :launch-env (merge env {"HOME" home "PATH" path})))
+  (defer (do (release) ((d :stop)))
+    (wait-until "the import's copy" held?)
+    (def c (daemon/connect agent))
+    (def call (c :call))
+    (defer ((c :close))
+      (def opened (ev/chan 1))
+      (ev/go (fn [] (ev/give opened [(protect (call "session.open" {:id alpha})) (index-of alpha (d :revived))])))
+      # A later command is answered while the open waits: nothing else does.
+      (is= 0 (length (call "crashes.list" {})))
+      (is= 0 (ev/count opened))
+      (release)
+      (def [[ok r] revived-at] (ev/with-deadline 60 (ev/take opened)))
+      (is= [true {:id alpha}] [ok r])
+      (is (number? revived-at) "the open answered after the revival")
+      (def messages (call "session.messages" {:id alpha}))
+      (is (find |(and (= "tool" ($ :role)) (string/has-prefix? "[outcome-unknown]" (get $ :text ""))) messages)
+          "the interrupted call is answered"))))
+
+(deftest the-rpc-and-acp-modes-read-frames-while-the-import-runs
+  # The import holds on its copy: a command that needs nothing of it is
+  # answered meanwhile, and a listing answers once the transcripts are in.
+  (each mode ["rpc" "acp"]
+    (def [home agent] (materialize))
+    (def alpha (session-id-named (rust-lines agent) "alpha"))
+    (def [path held? release] (held-sqlite3 home))
+    (def p (os/spawn ["sh" "-c" `cd "$0" && exec "$@"` (string home "/work") (or (dyn *executable*) "janet") bin "--mode" mode] :pe
+                     (merge (tabseq [[k v] :pairs (os/environ) :unless (index-of k ["PRIME_AGENT_DIR" "PRIME_AGENT_CODING_AGENT_DIR"])] k v)
+                            {"HOME" home "PATH" path :out :pipe :in :pipe})))
+    (defer (do (release) (:close (p :in)) (os/proc-wait p))
+      (def next-line (let [buf @""]
+                       (fn []
+                         (ev/with-deadline 60
+                           (while (not (string/find "\n" buf)) (assert (ev/read (p :out) 4096 buf) "the mode ended")))
+                         (def at (string/find "\n" buf))
+                         (def line (string (buffer/slice buf 0 at)))
+                         (def rest (buffer/slice buf (inc at)))
+                         (buffer/clear buf)
+                         (buffer/push buf rest)
+                         (json/decode line))))
+      (wait-until "the import's copy" held?)
+      (if (= mode "rpc")
+        (do (ev/write (p :in) (string (json/encode {:id 1 :method "session.create" :params {:cwd (string home "/work") :model "faux"}}) "\n"))
+          (is (get-in (next-line) [:result :id]) "rpc: a create is answered during the import")
+          (release)
+          (ev/write (p :in) (string (json/encode {:id 2 :method "sessions.list" :params {}}) "\n"))
+          (is (index-of alpha (map |($ :id) ((next-line) :result))) "rpc: the listing holds the Rust session"))
+        (do (ev/write (p :in) (string (json/encode {:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion 1}}) "\n"))
+          (is= 1 (get-in (next-line) [:result :protocolVersion]))
+          (release)
+          (ev/write (p :in) (string (json/encode {:jsonrpc "2.0" :id 2 :method "session/load" :params {:sessionId alpha}}) "\n"))
+          (is= {:jsonrpc "2.0" :id 2 :result :null} (next-line)))))))
+
 (deftest a-print-run-leaves-an-unchanged-agent-db-unread
   (def [home agent] (materialize))
   # sqlite3 as the runs find it on PATH: the real one, each run counted.
@@ -360,7 +448,15 @@
   # Nothing changed in agent.db since: the second run does not ask sqlite3.
   (spit script (json/encode [{:text "second"}]))
   (is= {:code 0 :out "second\n" :err ""} (run-cli args home (string home "/work") path))
-  (is= first-runs (count-runs)))
+  (is= first-runs (count-runs))
+  # A write within the same second that keeps its size (here only its
+  # time moves, within the second) changes the stamp: the next run reads it.
+  (def db (string agent "/agent.db"))
+  (def [sec ns] ((natives/function "fs" "modified") db))
+  (is= 0 (os/execute ["touch" "-d" (string/format "@%d.%09d" sec (mod (+ ns 1000) 1000000000)) db] :p))
+  (spit script (json/encode [{:text "third"}]))
+  (is= {:code 0 :out "third\n" :err ""} (run-cli args home (string home "/work") path))
+  (is (> (count-runs) first-runs) "a same-second, same-size write is read"))
 
 # The Rust print and json runs of the faux conversation in the fixture,
 # the Janet build's of the same conversation: equal but for what each run

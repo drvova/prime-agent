@@ -213,42 +213,39 @@
   # Spare kernels, built in the background from now on (src/kernel/spares.janet):
   # a session that opens takes one instead of waiting for a build.
   (put rt :spares (spares/fill (spares/make-pool agent/default-tool-modules)))
+  # A Rust install's transcripts, then its other state, come in once, on
+  # their own fiber (src/boot_import.janet): nothing the daemon serves waits
+  # on the copy but what needs it, at the gate (rt :boot-import): a due
+  # job's wake, a listing, and a client's open of a session the import
+  # brings in or revives, so that open answers once its revival settled.
+  # Its report arrives on (d :imported), the state's under :state, and
+  # reaches the daemon log, as the Rust daemon writes it.
+  (put rt :boot-import (boot-import/gate (rt :store)))
   # Scheduled jobs run before revival, so a revived session's jobs are served.
   # A due job waits for the boot import below (and the revival of what it
   # brought in): a wake that opened a session a Rust daemon died holding
   # would run before its interrupted turn was continued.
-  (put rt :boot-import (ev/chan))
   (put d :schedules (schedules/start rt :open-opts {:env (or launch-env {})}))
   (put d :revived (runtime/revive rt {:env (or launch-env {})}))
   # The boot's adoption event goes out now, on the worker: nothing waits on it.
   (tm/track (rt :telemetry) "daemon event" {:kind "worker_adoption" :boot "plain" :daemon_kind "runtime"
                                             :revived (length (d :revived))})
   (tm/flush-now (rt :telemetry))
-  # A Rust install's transcripts, then its other state, come in once, on
-  # their own fiber (src/boot_import.janet): nothing the daemon serves waits
-  # on the copy. Its report arrives on (d :imported), the state's under
-  # :state; the report reaches the daemon log, as the Rust daemon writes it.
   (put d :imported (ev/chan 1))
-  (put d :import
-       (ev/go (fn []
-                (def report
-                  (defer (do (ev/chan-close (rt :boot-import)) (put rt :boot-import nil))
-                    (def report
-                      (try (boot-import/run (rt :store) dir :env (or launch-env {})
-                                            :cron-store (get-in d [:schedules :store]) :registry (rt :events))
-                        ([err] {:error (string err)})))
-                    (when (report :error) (daemon-log/append dir (string "boot import stopped: " (report :error))))
-                    # The sessions a Rust daemon died holding with work unfinished
-                    # are revived as this daemon's own were at its boot.
-                    (def revive (get-in report [:state :revive] []))
-                    (unless (empty? revive)
-                      (def [ok revived] (protect (runtime/revive rt {:env (or launch-env {})} revive)))
-                      (if ok
-                        (array/concat (d :revived) revived)
-                        (daemon-log/append dir (string "revival of the Rust daemon's sessions stopped: " revived))))
-                    report))
-                (ev/give (d :imported) report))
-              nil (ev/chan 1)))
+  (boot-import/start (rt :boot-import) dir :env (or launch-env {})
+                     :cron-store (get-in d [:schedules :store]) :registry (rt :events)
+                     :after (fn [report]
+                              # The sessions a Rust daemon died holding with work unfinished
+                              # are revived as this daemon's own were at its boot.
+                              (def revive (get-in report [:state :revive] []))
+                              (unless (empty? revive)
+                                (def [ok revived] (protect (runtime/revive rt {:env (or launch-env {})} revive)))
+                                (if ok
+                                  (array/concat (d :revived) revived)
+                                  (daemon-log/append dir (string "revival of the Rust daemon's sessions stopped: " revived))))
+                              (ev/give (d :imported) report)
+                              report))
+  (put d :import (get-in rt [:boot-import :fiber]))
   (put d :stop
        (fn [&opt closing]
          (def closing (or closing {:reason "shutdown"}))
