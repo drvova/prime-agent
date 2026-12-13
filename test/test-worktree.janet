@@ -89,6 +89,21 @@
         (try (checkpoints/record dir (types/make-scope :cwd tmp :env (merge env {"HOME" home})) "t") ([e] e))
         (truthy? (os/stat (string dir "/checkpoints")))]))
 
+(deftest a-git-past-its-time-says-the-workspace-is-too-large
+  # pa-core kills a checkpoint's git after GIT_TIMEOUT (20 s); here a git
+  # that never finishes, under a one-second limit.
+  (def dir (string tmp "/slow-git")) (os/mkdir dir)
+  (def work (string tmp "/slow-git-work")) (os/mkdir work)
+  (def bin (string tmp "/slow-git-bin")) (os/mkdir bin)
+  (spit (string bin "/git") "#!/bin/sh\nexec sleep 30\n")
+  (os/chmod (string bin "/git") 8r755)
+  (def before checkpoints/git-timeout)
+  (set checkpoints/git-timeout 1)
+  (defer (set checkpoints/git-timeout before)
+    (is= "workspace is too large to checkpoint"
+         (try (checkpoints/record dir (types/make-scope :cwd work :env {"PATH" (string bin ":" (env "PATH"))}) "t")
+           ([e] e)))))
+
 (deftest a-rust-builds-checkpoints-carry-over-and-rewind-its-turns
   (def dir (string tmp "/rust-checkpoints"))
   (def work (string tmp "/rust-checkpoints-work"))

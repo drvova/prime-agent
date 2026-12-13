@@ -17,6 +17,10 @@
 (defn store-dir "Where `cwd`'s shadow repository lives." [agent-dir cwd]
   (string agent-dir "/checkpoints/" (dir-hash cwd)))
 
+(var git-timeout
+  "Seconds a checkpoint's git command may take (pa-core's GIT_TIMEOUT): past it the workspace is too large to checkpoint."
+  20)
+
 (defn- git [agent-dir scope & args]
   (def gd (store-dir agent-dir (scope :cwd)))
   (def r (shell/run scope (string/join (map shell/sh-quote ["git" "-c" "user.name=prime-agent"
@@ -25,7 +29,8 @@
                     :env {"GIT_DIR" gd "GIT_WORK_TREE" (scope :cwd) "GIT_CONFIG_GLOBAL" "/dev/null"
                           "GIT_CONFIG_NOSYSTEM" "1" "HOME" gd "GIT_TERMINAL_PROMPT" "0"
                           "PATH" (types/scope-getenv scope "PATH" "/usr/local/bin:/usr/bin:/bin")}
-                    :timeout 120))
+                    :timeout git-timeout))
+  (when (r :timed-out) (error "workspace is too large to checkpoint"))
   (unless (zero? (r :exit)) (errorf "checkpoint: git %s: %s" (first args) (string/trim (r :stderr))))
   (string/trim (r :stdout)))
 
