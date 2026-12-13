@@ -2632,7 +2632,14 @@ the handoff before any command is sent
 red without it). Still open beside the above: the shutdown is not re-checked
 against the prepared predecessor's identity (Rust reconnects and compares
 it), and the launch benchmark's one retake of an over-budget reading is
-close to the retry-to-green AGENTS.md rules out for tests.
+close to the retry-to-green AGENTS.md rules out for tests. The sessions
+picker's tmux test failed under load: it opened the picker on the "now in"
+the `/clone` command prints before the window follows the copy (so the
+picker's "this session" was the source), and relied on the clone sorting
+first while the two rows tie on their modified time and are ordered by
+their random ids. It now waits for the copy's own chat and reaches each row
+where the screen shows it. A picker opened while a switch is still pending
+keeps the old session as its current one (a TUI race, still open).
 
 Review (branch `port/r9-ui-release-review`): a prompt whose `@` mentions
 were read on a thread was sent after a prompt typed behind it (the session
