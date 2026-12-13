@@ -22,6 +22,7 @@
 
 (import ./std/websocket :as websocket)
 (import ./std/http :as http)
+(import ./std/socks_relay :as socks-relay)
 (import ./std/json :as json)
 (import ./types :as types)
 (import ./kernel/orphan_journal :as orphans)
@@ -141,7 +142,7 @@
   (def log |(types/scope-log scope :warn $0 $1))
   (when journal (orphans/record journal (proc :pid) true log))
   (def b @{:proc proc :pid (proc :pid) :profile profile :journal journal :log log
-           :next-id 0 :pending @{} :waiters @[] :listeners @[] :contexts @{}})
+           :next-id 0 :pending @{} :waiters @[] :listeners @[] :contexts @{} :relays @[]})
   (try
     (do
       (ev/close (proc :in))
@@ -182,7 +183,7 @@
       (ev/go (fn [] (dispatch b)) nil (ev/chan 1))
       b)
     ([err f]
-      (processes/signal-group (proc :pid) "KILL")
+      (processes/kill-group (proc :pid))
       (try (os/proc-wait proc) ([_] nil))
       (when journal (orphans/record journal (proc :pid) false log))
       (try (remove-tree profile) ([_] nil))
@@ -192,7 +193,10 @@
   "Close the connection, kill the browser's whole group and remove its profile."
   [b]
   (when (b :ws) (try (websocket/close (b :ws)) ([_] nil)))
-  (processes/signal-group (b :pid) "KILL")
+  (each relay (b :relays) ((relay :close)))
+  # The whole group is gone when this returns: the browser's renderers
+  # die after their leader, and a SIGKILL lands asynchronously.
+  (processes/kill-group (b :pid))
   (try (os/proc-wait (b :proc)) ([_] nil))
   (try (os/proc-close (b :proc)) ([_] nil))
   (when (b :journal) (orphans/record (b :journal) (b :pid) false (b :log)))
@@ -312,12 +316,20 @@
    "nr-data.net" "quantserve.com" "scorecardresearch.com" "chartbeat.com" "mc.yandex.ru" "bat.bing.com"
    "connect.facebook.net" "snap.licdn.com" "px.ads.linkedin.com" "t.co" "static.ads-twitter.com"])
 
-(def- ad-hosts
-  "Hosts of ad requests (`:block [\"ads\"]`), a short built-in filter list."
-  ["doubleclick.net" "googlesyndication.com" "googleadservices.com" "adservice.google.com" "adnxs.com"
-   "adsrvr.org" "amazon-adsystem.com" "criteo.com" "criteo.net" "taboola.com" "outbrain.com" "pubmatic.com"
-   "rubiconproject.com" "openx.net" "casalemedia.com" "moatads.com" "adform.net" "smartadserver.com"
-   "yieldmo.com" "media.net" "33across.com" "sharethrough.com" "advertising.com" "zedo.com"])
+(def- ad-patterns
+  ```What `:block ["ads"]` refuses: spider_network_blocker's ADBLOCK_PATTERNS,
+  each matched (as chromey's adblock engine reads a plain filter) anywhere
+  in the lowercased URL of a script, image, media, stylesheet, fetch or XHR
+  request.```
+  (map string/ascii-lower
+       ["-advertisement." "-advertisement-icon." "-advertisement-management/" "-advertisement/script."
+        "-ads." "-ads/script." "-ad." "ads.js" "gtm.js?" "googletagmanager.com" "ssl.google-analytics.com"
+        "-tracking." "-tracking/script." ".tracking" ".snowplowanalytics.snowplow" ".mountain.com" "tracking.js"
+        "track.js" "/upi/jslogger" "otBannerSdk.js" "analytics.js" "analytics.min.js" "ob.cityrobotflower.com"
+        "siteintercept.qualtrics.com" "iesnare.com" "iovation.com" "forter.com" "/first.iovation.com"
+        "/simpleads/impression" "googlesyndication.com" ".googlesyndication.com/safeframe/" "adsafeprotected.com"
+        "cxense.com/" ".sharethis.com" "amazon-adsystem.com" "g.doubleclick.net" "privacy-notice.js"
+        "insight.min.js"]))
 
 (defn- host-in? [url hosts]
   (def host (string/ascii-lower (or (get (peg/match '(* (some (range "az" "AZ")) "://" (? (* (to "@") "@")) (<- (some (if-not (set "/:?#") 1)))) url) 0) "")))
@@ -348,7 +360,8 @@
                     (and (kinds :stylesheets) (= kind "Stylesheet"))
                     (and (kinds :scripts) (= kind "Script"))
                     (and (kinds :analytics) (host-in? url analytics-hosts))
-                    (and (kinds :ads) (host-in? url ad-hosts))
+                    (and (kinds :ads) (index-of kind ["Script" "Image" "Media" "Stylesheet" "Fetch" "XHR"])
+                         (some |(string/find $ (string/ascii-lower url)) ad-patterns))
                     (some |(pattern-hit? $ url) (or (block :patterns) []))))))
 
 (defn- proxy-parts
@@ -375,11 +388,19 @@
   (def identity (or (setup :identity) {}))
   (def proxies (or (identity :proxies) []))
   (def proxy (unless (empty? proxies) (proxy-parts (proxies (% turn (length proxies))))))
+  # Chrome answers no SOCKS proxy's challenge: such a proxy is reached
+  # through a relay on loopback that answers it.
+  (def socks-auth (and proxy (proxy 1) (string/has-prefix? "socks5://" (proxy 0))))
   (def context
     (when proxy
       (def k (% turn (length proxies)))
       (or (get-in b [:contexts k])
-          (let [id ((command b "Target.createBrowserContext" {:proxyServer (proxy 0) :disposeOnDetach false}) :browserContextId)]
+          (let [server (if socks-auth
+                         (let [relay (socks-relay/start (proxies k) (b :log))]
+                           (array/push (b :relays) relay)
+                           (relay :url))
+                         (proxy 0))
+                id ((command b "Target.createBrowserContext" {:proxyServer server :disposeOnDetach false}) :browserContextId)]
             (put (b :contexts) k id)
             id))))
   (def target ((command b "Target.createTarget" (if context {:url "about:blank" :browserContextId context} {:url "about:blank"})) :targetId))
@@ -398,12 +419,15 @@
                                (when (< (ev/count (idle :ch)) 60) (ev/give (idle :ch) {:loader (p :loaderId)}))))})
     (call page "Page.setLifecycleEventsEnabled" {:enabled true}))
   (def ua (web-identity/browser-agent identity))
-  (when ua (call page "Network.setUserAgentOverride" {:userAgent ua}))
+  (when ua
+    (def override (stealth/user-agent-override ua))
+    (call page "Network.setUserAgentOverride" override)
+    (call page "Emulation.setUserAgentOverride" override))
   # A crawl renders as spider does: the stealth and fingerprint scripts
   # with the init script wrapped after them; a capture adds its init
   # script as it is.
   (def emulated (if (setup :emulate)
-                  (stealth/emulation ua {:stealth (identity :stealth) :fingerprint (identity :fingerprint)
+                  (stealth/emulation ua {:stealth (identity :stealth) :fingerprint (identity :fingerprint) :viewport (setup :viewport)
                                          :init-script (setup :init-script)})
                   {:script (setup :init-script)}))
   (when-let [n (emulated :concurrency)] (call page "Emulation.setHardwareConcurrencyOverride" {:hardwareConcurrency n}))
@@ -413,7 +437,7 @@
   # Requests are held for a verdict only when something is refused or a
   # proxy asks for credentials.
   (def block (setup :block))
-  (def credentials (when (and proxy (proxy 1)) proxy))
+  (def credentials (when (and proxy (proxy 1) (not socks-auth)) proxy))
   (when (or block credentials)
     (def continue |(command b "Fetch.continueRequest" {:requestId $} session))
     (array/push (b :listeners)

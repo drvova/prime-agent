@@ -13,6 +13,7 @@
 (import ../src/std/json :as json)
 (import ../src/kernel/processes :as processes)
 (import ../src/web_automate :as automate)
+(import ./socks_proxy :as socks-proxy)
 
 (def chromium "/opt/pw-browsers/chromium")
 (def key "sk-mock-0123456789abcdef")
@@ -288,6 +289,52 @@
     (is= [true true]
          [(truthy? (string/find "webdriver false, chrome object." plain))
           (truthy? (string/find "webdriver false, chrome undefined." hidden))])))
+
+# A rendered crawl through a `socks5://user:pass@` proxy (Chrome has no
+# SOCKS authentication: a regression, the page failed to load): the
+# browser goes through a relay on loopback, and the proxy hears the user's
+# credentials for the page as the browser named it.
+(deftest a-rendered-crawl-goes-through-a-socks-proxy-that-asks-for-a-password
+  (with-chromium
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Behind</title></head><body><p>Reached through the proxy.</p></body></html>`]}
+                         @[]))
+    (def port (in (net/localname s) 1))
+    (def socks (socks-proxy/serve))
+    (def dir (string tmp "/socks"))
+    (os/mkdir dir)
+    (spit (string dir "/settings.json") (json/encode {:web {:crawl {:proxies [(string "socks5://su:spw@127.0.0.1:" (socks :port))]}}}))
+    (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
+    (def ctx {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
+              :host-call (fn [_ payload] (web-identity/serve dir scope payload))})
+    (def result (defer (do (:close s) ((socks :close)))
+                  ((dsl/bind-tool web/web-crawl ctx) (string "http://behind.test:" port "/") :render true :max-pages 1)))
+    (is= [true true @[]]
+         [(truthy? (string/find "Reached through the proxy." (get-in result [:pages 0 :markdown] "")))
+          (truthy? (index-of ["su" "spw" "behind.test" port] (socks :heard)))
+          (browsers-left)])))
+
+# The browser gets the user agent's client hints over DevTools as chromey
+# sends them (a regression: the user agent alone, so a Windows user agent
+# read as Linux in navigator.userAgentData), and stealth with a viewport
+# spoofs the screen as spider_fingerprint does (a dock's worth of it
+# unavailable).
+(deftest a-rendered-page-sees-the-client-hints-and-with-stealth-a-persons-screen
+  (with-chromium
+    (def [s at] (serving {"/" ["text/html" `<!doctype html><html><head><title>Hints</title></head><body><p id="p"></p><script>document.getElementById('p').textContent='platform '+navigator.userAgentData.platform+', brand '+navigator.userAgentData.brands.map(b=>b.brand).join('+')+', dock '+(screen.height-screen.availHeight>=30)+'.'</script></body></html>`]}
+                         @[]))
+    (def ua "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    (defn probe [name crawl-settings]
+      (def dir (string tmp "/" name))
+      (os/mkdir dir)
+      (spit (string dir "/settings.json") (json/encode {:web {:crawl (merge {:userAgent ua} crawl-settings)}}))
+      (def scope (types/make-scope :cwd dir :env {"CHROME_PATH" chromium "PATH" "/usr/bin:/bin" "HOME" dir}))
+      (def ctx {:scope scope :kernel @{} :orphan-journal journal :policy (fn [_] true)
+                :host-call (fn [_ payload] (web-identity/serve dir scope payload))})
+      (def md (get-in ((dsl/bind-tool web/web-crawl ctx) at :render true :max-pages 1 :viewport [640 480]) [:pages 0 :markdown]))
+      (string/slice md (string/find "platform" md)))
+    (is= ["platform Windows, brand Chromium+Google Chrome+Not-A.Brand, dock false."
+          "platform Windows, brand Chromium+Google Chrome+Not-A.Brand, dock true."]
+         (defer (:close s) [(probe "hints" {}) (probe "hints-stealth" {:stealth true})]))))
 
 (defn- remove-tree [p]
   (when (= :directory (os/lstat p :mode))

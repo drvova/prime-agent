@@ -13,6 +13,7 @@
 (import ./web_read :as wr)
 (import ./web_select :as select)
 (import ./web_html2text :as html2text)
+(import ./web_readability :as readability)
 
 (def max-selector-chars "The longest selector a transform takes." 1000)
 (def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html2text" "html" "xml"])
@@ -64,17 +65,19 @@
 (def- void-tags ["area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "param" "source" "track" "wbr"])
 
 (defn to-html
-  "The HTML of `node` (./web_read's tree): text as it was read, attribute values escaped."
+  "The HTML of `node` (./web_read's tree): text as it was read, attributes in their order, values escaped."
   [node]
   (def out @"")
   (defn write [n]
-    (if (string? n)
-      (buffer/push out n)
+    (cond
+      (string? n) (buffer/push out n)
+      (= (n :tag) "#comment") (buffer/push out "<!--" (n :text) "-->")
       (let [tag (n :tag)]
         (unless (= tag "#root")
           (buffer/push out "<" tag)
-          (eachp [k v] (n :attrs)
-            (buffer/push out " " k "=\"" (string/replace-all "\"" "&quot;" (string/replace-all "&" "&amp;" v)) "\""))
+          (each k (or (n :attr-order) (sort (keys (n :attrs))))
+            (when-let [v (get-in n [:attrs k])]
+              (buffer/push out " " k "=\"" (string/replace-all "\"" "&quot;" (string/replace-all "&" "&amp;" v)) "\"")))
           (buffer/push out ">"))
         (each c (n :children) (write c))
         (unless (or (= tag "#root") (index-of tag void-tags)) (buffer/push out "</" tag ">")))))
@@ -95,49 +98,31 @@
          c))
   node)
 
-(defn- text-length [node]
-  (if (string? node) (length (string/trim node)) (sum (map text-length (node :children)))))
-
-(defn- elements-of [node tags out]
-  (each c (node :children)
-    (when (table? c)
-      (when (index-of (c :tag) tags) (array/push out c))
-      (elements-of c tags out)))
-  out)
-
-(defn- readable
-  ```The article of the page `root`: its title and the one element holding
-  the most paragraph text (an only article or a main first), without the
-  chrome inside it (Mozilla readability's choice, in short).```
-  [root]
-  (def title (first (elements-of root ["title"] @[])))
-  (def articles (elements-of root ["article"] @[]))
-  (def mains (elements-of root ["main"] @[]))
-  (def body (or (first (elements-of root ["body"] @[])) root))
-  (def chosen
-    (cond
-      (= 1 (length articles)) (first articles)
-      (not (empty? mains)) (first mains)
-      (do
-        (def candidates (elements-of body ["div" "section" "td"] @[body]))
-        (var best body)
-        (var score -1)
-        (each c candidates
-          (def s (sum (map text-length (filter |(and (table? $) (= ($ :tag) "p")) (c :children)))))
-          (when (> s score) (set best c) (set score s)))
-        best)))
-  (strip chosen |(index-of ($ :tag) ["nav" "aside" "footer" "header" "form" "script" "style" "noscript"]) false)
-  @{:tag "#root" :attrs @{} :nesting 0
-    :children @[@{:tag "html" :attrs @{}
-                  :children @[@{:tag "head" :attrs @{} :children (if title @[title] @[])}
-                              @{:tag "body" :attrs @{} :children @[chosen]}]}]})
+(defn- reader-page
+  ```spider's reader page of the page `root` read from `url`: the article
+  (./web_readability's) in its body, its title, language and `base` in its
+  head, parsed again.```
+  [root url resolve]
+  (def {:node node :title title :lang lang} (readability/article root resolve))
+  (wr/parse-html
+    (string "<html class=\"paper\"" (if (and lang (not (empty? lang))) (string " lang=\"" lang "\"") "") "><head>\n"
+            "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
+            "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
+            "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
+            # As the url crate writes it: an origin alone ends in `/`.
+            "<base href=\"" url (if (peg/match '(* (thru "://") (any (if-not (set "/?#") 1)) -1) url) "/" "") "\">\n"
+            (if (empty? title) "" (string "<title>" title "</title>")) "\n"
+            "<script>window.isReaderPage = true;</script>\n"
+            "</head><body>\n"
+            (string/join (map to-html (node :children))) "</body></html>")
+    :depth (inc select/max-nesting)))
 
 (defn- transformed
-  "The tree `root` after `transform` ({:filters :root :exclude}): a new tree."
-  [root transform]
+  "The tree `root` read from `url` after `transform` ({:filters :root :exclude}): a new tree."
+  [root url resolve transform]
   (def on |(get-in transform [:filters $]))
   (var tree root)
-  (when (on :readability) (set tree (readable tree)))
+  (when (on :readability) (set tree (reader-page tree url resolve)))
   (when (on :clean-html)
     (set tree (strip tree |(index-of ($ :tag) ["script" "style" "noscript" "template"]) true)))
   (when (on :main-content)
@@ -157,6 +142,68 @@
 
 # ------------------------------------------------------------------
 # Formats
+
+(def- foreign {"svg" "http://www.w3.org/2000/svg" "math" "http://www.w3.org/1998/Math/MathML"})
+(def- foreign-attributes
+  {"xlink" "http://www.w3.org/1999/xlink" "xml" "http://www.w3.org/XML/1998/namespace"})
+
+(defn- xml-escape [buf text]
+  (each c text
+    (case c
+      38 (buffer/push buf "&amp;") 60 (buffer/push buf "&lt;") 62 (buffer/push buf "&gt;")
+      34 (buffer/push buf "&quot;") 39 (buffer/push buf "&apos;")
+      (buffer/push-byte buf c))))
+
+(defn to-xml
+  ```The tree `root` as spider's XML (spider_transformations' html2xml over
+  html5ever's document): the DOCTYPE, then one `html` element in the XHTML
+  namespace holding a `head` and a `body` as HTML's tree construction
+  places the page's nodes (head elements before the body begins in the
+  head, whitespace between them in `html`, the rest in the body); an
+  element without children written `<name />`, a script's text in CDATA
+  (escaped all the same, as spider writes it), comments kept, an
+  attribute's name without its colons. An SVG or MathML element is named
+  by its namespace URI and local name, and a foreign xlink:, xml: or xmlns
+  attribute by its namespace's, as spider writes html5ever's names.```
+  [root]
+  (def [before html] (wr/html5-document root))
+  (def out @"")
+  (defn write [n ns raw]
+    (cond
+      (string? n) (xml-escape out (if raw n (wr/decode-entities n)))
+      (= (n :tag) "#comment") (do (buffer/push out "<!--") (xml-escape out (n :text)) (buffer/push out "-->"))
+      (let [tag (n :tag)
+            ns (or (foreign tag) ns)
+            name (if ns (string ns ":" tag) tag)
+            attrs (n :attrs)]
+        (buffer/push out "<" name)
+        (when (= n html) (buffer/push out " xmlns=\"http://www.w3.org/1999/xhtml\""))
+        (each k (or (n :attr-order) (sort (keys attrs)))
+          (when-let [v (attrs k)]
+            (def [prefix local] (let [at (string/find ":" k)] (if at [(string/slice k 0 at) (string/slice k (inc at))] [nil k])))
+            # html5ever's name in foreign content: xlink:, xml: and xmlns attributes namespaced.
+            (def qualified (cond (nil? ns) k
+                                 (= k "xmlns") "http://www.w3.org/2000/xmlns/:xmlns"
+                                 (= prefix "xmlns") (string "http://www.w3.org/2000/xmlns/:" local)
+                                 (foreign-attributes prefix) (string (foreign-attributes prefix) ":" local)
+                                 k))
+            (buffer/push out " " (string/replace-all ":" "" qualified) "=\"")
+            (xml-escape out v)
+            (buffer/push out "\"")))
+        (if (empty? (n :children))
+          (buffer/push out " />")
+          (let [cdata (= tag "script")]
+            (buffer/push out ">")
+            (when cdata (buffer/push out "<![CDATA["))
+            (each c (n :children) (write c ns (index-of tag ["script" "style" "xmp" "iframe" "noembed" "noframes"])))
+            (buffer/push out (if cdata "]]>" "") "</" name ">"))))))
+  # The DOCTYPE in its place among the comments before the document.
+  (eachp [i c] before
+    (when (= i (root :doctype-at)) (buffer/push out "<!DOCTYPE " (root :doctype) ">"))
+    (write c nil false))
+  (when (= (length before) (root :doctype-at)) (buffer/push out "<!DOCTYPE " (root :doctype) ">"))
+  (write html nil false)
+  (string out))
 
 (defn text-of
   ```The words of the tree under `node` (spider_transformations'
@@ -184,11 +231,12 @@
   ```Shape the HTML page `html` as `shaping` (`parse`'s, non-nil) asks:
   {:title :text}, :title the page's own, :text the page in the format
   (markdown and CommonMark with links resolved by `resolve`). Raises when
-  the page nests deeper than `web_select/max-nesting`.```
-  [html resolve shaping]
-  (def root (wr/parse-html html (inc select/max-nesting)))
+  the page nests deeper than `web_select/max-nesting`. `url` is the page's
+  (spider's example.net when it has none).```
+  [html resolve shaping &named url]
+  (def root (wr/parse-html html :depth (inc select/max-nesting) :comments (= (shaping :format) "xml")))
   (select/check-nesting root)
-  (def tree (if-let [t (shaping :transform)] (transformed root t) root))
+  (def tree (if-let [t (shaping :transform)] (transformed root (or url "https://example.net/") resolve t) root))
   (def page-html (if (shaping :transform) (to-html tree) html))
   (def title ((wr/html->markdown html resolve) :title))
   {:title title
@@ -196,6 +244,6 @@
            "markdown" ((wr/html->markdown page-html resolve) :markdown)
            "commonmark" (wr/commonmark ((wr/html->markdown page-html resolve) :markdown))
            "text" (text-of tree)
-           "html2text" (html2text/render tree)
+           "html2text" (html2text/render tree (length page-html))
            "html" page-html
-           "xml" (wr/to-xml page-html))})
+           "xml" (to-xml tree))})

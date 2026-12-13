@@ -762,19 +762,60 @@ Status (branch `port/w4-tools4`):
   rotation in the fake browser), `test/test-web-chromium.janet` (blocking,
   init script, locale and time zone, scripts, viewport, the DOM wait, a
   saved screenshot, JavaScript off, stealth in a real Chromium).
+- Done (branch `port/r12-shell-web`). `:format "xml"` is spider's
+  html2xml of html5ever's document (`web_shape/to-xml`: the DOCTYPE, one
+  `html` in the XHTML namespace with its head and body placed as HTML's
+  tree construction places them, `<x />`, CDATA scripts, comments, SVG and
+  MathML names by namespace URI). Readability is llm_readability's
+  (`src/web_readability.janet`: the unlikely-candidate sweep, the
+  paragraph scores carried to parents and grandparents, link density, the
+  cleaning of forms, tables, lists and divs) on spider's reader page.
+  html2text draws tables as spider's html2text: columns sized by its
+  estimate within the line (the HTML's length), cells wrapped, rows ruled
+  with `┬ ┴ ┼` joins, a too-narrow table listed cell under cell. Stealth
+  sends the user agent's client hints (`Network`/`Emulation.
+  setUserAgentOverride` with spider_fingerprint's brands, full versions
+  from its version table, platform and architecture, and
+  `navigator.userAgentData`'s high-entropy values) and spoofs the WebGPU
+  adapter (spider_fingerprint's GPU profiles and limits) and the screen.
+  `:block "ads"` is spider_network_blocker's ADBLOCK_PATTERNS as chromey's
+  adblock engine reads them (anywhere in the lowercased URL of a script,
+  image, media, stylesheet, fetch or XHR request). `:throttle :auto` is
+  spider's auto_throttle: a per-host latency average (alpha 0.15) keyed on
+  the start host, half of it between pages, from 250 ms to 10 s, never
+  under the polite delay. A rendered crawl through a `socks5://user:pass@`
+  proxy goes through a loopback relay (`src/std/socks_relay.janet`) that
+  answers the proxy's challenge, as Chrome has no SOCKS authentication.
+  Extraction bounds count characters. XPath reads every XPath 1.0 axis
+  (following, preceding, namespace) and core function (`id`, `lang`,
+  `namespace-uri`), `comment()` and `processing-instruction()`, over the
+  page as pa-core's `to_xml` writes it (a default `xmlns` names no
+  attribute and keeps unprefixed tests off its elements, as sxd-xpath).
+  The stopped-automation race in `test-web-chromium` is fixed:
+  `processes/kill-group` waits until no live member of the group is left
+  (a zombie is not live), so a stop returns with the browser gone.
 - Remains. `:format "commonmark"` is this reader's markdown made
-  CommonMark, not fast_html2md's output byte for byte, and `"xml"` has no
-  DOCTYPE or XHTML namespace; readability is a heuristic (the article or
-  main element, the densest block), not Mozilla's scoring; html2text lays
-  tables out as cells joined by `│` and wraps no line. Stealth sets no user
-  agent client hints and spoofs no WebGPU adapter or screen; `:block "ads"`
-  is a short built-in host list, not spider's ad-block engine; `:throttle
-  :auto` paces by the last page's response time, not per host. Chrome has
-  no SOCKS proxy authentication, so a `socks5://user:pass@` proxy's pages
-  fail to load in a rendered crawl. Extraction counts its bounds in bytes
-  (pa-core: chars). XPath in `:extract` does not read the following,
-  preceding and namespace axes, `comment()` and
-  `processing-instruction()`, or `id`, `lang` and `namespace-uri`.
+  CommonMark, not fast_html2md's lol_html rewriter and sifter byte for
+  byte. html2text measures text in characters, not terminal cells (wide
+  characters count one), and a table nested in a cell keeps its own rules
+  rather than merging them into the cell's border. Readability's candidate
+  paths do not count a DOCTYPE node, so two candidates of equal score past
+  the tenth child may be picked in a different order than html5ever's.
+  Fixed in review (`port/r12-shell-web-review`, each checked against
+  spider's own html2xml, html2text and llm_readability built from the
+  vendored crates): `:format "xml"` wrote the DOCTYPE first wherever it
+  stood and kept one after the document had begun, gave a table's rows no
+  `tbody`, and began the body with text's leading whitespace; the page
+  parser nested a row left open in the row before it (html2text lost that
+  row) and kept a block inside an open paragraph; the reader page's
+  `base` was the URL as given, not as the url crate writes it (an origin
+  ends in `/`). Still divergent from html5ever's tree, all in the page
+  parser: a comment after `</html>` stays in the body (html5ever puts it
+  beside the document), an end tag or new element closes only what is at
+  the top of the open elements (no scopes, no reconstructed formatting),
+  readability's page is read without its comments (they shift candidate
+  paths), and the character references decoded are a short named list
+  (`&eacute;` stays as written).
   Fixed in review (`port/r11-shell-web-review`): an `:actions`
   Screenshot step wrote its file without asking the call policy (`:warc`
   asks; a read-only web worker could write anywhere); the quiet wait after
@@ -782,8 +823,8 @@ Status (branch `port/w4-tools4`):
   went on past it; the browser's request and proxy-challenge listeners
   swallowed their failures (now logged); `:format "text"` left the page's
   character references undecoded; an extracted value cut at its bound
-  could end inside a UTF-8 character. Still untested: the 250 ms pause
-  between pages and `:throttle :auto`'s pacing.
+  could end inside a UTF-8 character. (The 250 ms pause between pages and
+  `:throttle :auto`'s pacing are tested since `port/r12-shell-web`.)
   Fixed in review (`port/r10-shell-web-review`): an extraction kept an
   empty value and an untrimmed XPath one, and gave a list's values in its
   order (pa-core trims, drops empties and puts a name's CSS matches before

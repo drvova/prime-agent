@@ -15,7 +15,7 @@
 
 (def max-names "The most names one extraction takes." 100)
 (def max-values "The most values kept for one name." 1000)
-(def max-value-chars "Characters one value is cut at." 10000)
+(def max-value-chars "Characters (not bytes) one value is cut at." 10000)
 (def max-selectors "The most selectors one name lists." 20)
 (def total-chars "Characters all values of one page hold together." 400000)
 (def max-nesting "The deepest element nesting a page may have to be shaped or extracted from." 2000)
@@ -154,6 +154,11 @@
                  [true tree] [:xpath tree]
                  _ (errorf "%s %s %j: %j is neither a CSS selector nor an XPath expression" who key (string name) s)))))))
 
+(defn- character-starts
+  "The byte offsets where each UTF-8 character of `s` starts."
+  [s]
+  (seq [i :range [0 (length s)] :unless (= 0x80 (band (s i) 0xC0))] i))
+
 (defn extract
   ```The values `spec` (`parse-spec`'s input) finds in `html`: {name
   [values]}: its CSS selectors' matches in turn, then its XPath
@@ -164,7 +169,7 @@
   `max-nesting`, and when the values pass `total-chars`.```
   [html spec &opt who key]
   (def parsed (parse-spec spec (or who "web.crawl") (or key "extract")))
-  (def root (wr/parse-html html (inc max-nesting)))
+  (def root (wr/parse-html html :depth (inc max-nesting)))
   (check-nesting root)
   (var chars 0)
   (table/to-struct
@@ -175,13 +180,12 @@
                                            ;(keep |(xpath/select ($ 1) root) (filter |(= :xpath ($ 0)) sels))]
                                     :let [t (string/trim v)]
                                     :unless (empty? t)]
-                                (if (> (length t) max-value-chars)
-                                  # Cut before a character, never inside one.
-                                  (do (var cut max-value-chars)
-                                    (while (= 0x80 (band (t cut) 0xC0)) (-- cut))
-                                    (string (string/slice t 0 cut) "…"))
+                                # Counted in characters, as pa-core counts them: the
+                                # byte where the character past the bound starts.
+                                (if-let [cut (get (character-starts t) max-value-chars)]
+                                  (string (string/slice t 0 cut) "…")
                                   t))))]
-             (+= chars (sum (map length kept)))
+             (+= chars (sum (map |(length (character-starts $)) kept)))
              (when (> chars total-chars)
                (errorf "the selectors found more than %d chars on the page; narrow them (at %j)" total-chars (string name)))
              kept))))

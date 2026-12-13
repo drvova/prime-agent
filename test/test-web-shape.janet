@@ -25,6 +25,20 @@
         page]
        [(shaped "text" nil) ((shaped "html2text" nil) :text) ((shaped "html" nil) :text)]))
 
+# A table in html2text is drawn as spider's html2text draws it: each
+# column as wide as its text, a cell that spans two shares their width,
+# the rows ruled and the rules joined at the columns.
+(deftest html2text-draws-a-table-with-ruled-rows-and-joined-columns
+  (def html "<table><tr><th>Name</th><th>Size of it</th></tr><tr><td>alpha</td><td>1</td></tr><tr><td colspan=\"2\">both cols here</td></tr></table>")
+  (is= (string "───────┬──────────\n"
+               "Name   │Size of it\n"
+               "───────┼──────────\n"
+               "alpha  │1         \n"
+               "───────┴──────────\n"
+               "both cols here    \n"
+               "──────────────────\n")
+       ((shape/shape html identity (shape/parse "web.read" "html2text" nil)) :text)))
+
 # Text is the words as the page shows them: its character references
 # decoded (a regression: they came back as written in the HTML).
 (deftest text-decodes-the-pages-character-references
@@ -37,6 +51,38 @@
   (is= [{:title "Shaped" :text "# The article\n\nIts **first** paragraph."}
         "Shaped\nThe article Its first paragraph."]
        [(shaped nil {:root "article" :exclude ".ad"}) ((shaped "text" {:readability true}) :text)]))
+
+# Readability is llm_readability's: the sidebar goes by its class, the
+# story's paragraphs outscore it, the share list of links is dropped, the
+# targets are resolved, and the page is spider's reader page around it.
+(deftest readability-scores-the-article-as-mozillas-readability
+  (def page (string "<html lang=\"en\"><head><title>Post</title></head><body>"
+                    "<div class=\"sidebar\"><p>Sidebar text that is long, longer, and longer still, with commas, many commas, and more.</p></div>"
+                    "<div id=\"story\"><p>First, the story begins here. It goes on, and on.</p>"
+                    "<p>Then it ends, with <a href=\"/more\">a link</a> and <img src=\"pic.png\" alt=\"pic\">.</p>"
+                    "<ul class=\"share\"><li><a href=\"https://x.test/\">Share</a></li></ul></div></body></html>"))
+  (is= (string "<html class=\"paper\" lang=\"en\"><head>\n"
+               "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
+               "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
+               "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
+               "<base href=\"https://example.org/post\">\n"
+               "<title>Post</title>\n"
+               "<script>window.isReaderPage = true;</script>\n"
+               "</head><body>\n"
+               "<p>First, the story begins here. It goes on, and on.</p>"
+               "<p>Then it ends, with <a href=\"https://example.org/more\">a link</a> and <img src=\"https://example.org/pic.png\" alt=\"pic\">.</p>"
+               "</body></html>")
+       ((shape/shape page |(web/resolve-url "https://example.org/post" $) (shape/parse "web.read" "html" {"readability" true})
+                     :url "https://example.org/post")
+         :text)))
+
+# The reader page's base is the page's URL as spider's url crate writes
+# it, an origin ending in `/` (a regression: it was written as given).
+(deftest the-reader-pages-base-is-the-url-as-spider-writes-it
+  (is= @["<base href=\"https://example.org/\">" "<base href=\"https://example.org/a?b\">"]
+       (seq [url :in ["https://example.org" "https://example.org/a?b"]]
+         (def text ((shape/shape "<p>Some text, here.</p>" identity (shape/parse "web.read" "html" {"readability" true}) :url url) :text))
+         (string/slice text (string/find "<base" text) (inc (string/find ">" text (string/find "<base" text)))))))
 
 # spider's parsers recurse with the nesting, so a deeper page is refused,
 # for shaping and for extraction alike.
@@ -108,10 +154,90 @@
         [false "the selectors found more than 400000 chars on the page; narrow them (at \"p\")"]]
        [((select/extract long {"p" "p"}) "p") (protect (select/extract many {"p" "p"}))]))
 
-# The cut never splits a character (a regression: a two-byte character
-# across the bound left half of it before the ellipsis).
-(deftest a-cut-value-ends-on-a-whole-character
-  (is= [(string "a" (string/repeat "é" (/ (- select/max-value-chars 2) 2)) "…")]
-       ((select/extract (string "<p>a" (string/repeat "é" select/max-value-chars) "</p>") {"p" "p"}) "p")))
+# The bounds count characters, as pa-core counts them (a regression: they
+# counted bytes, so a value of two-byte characters was cut at half its
+# bound, and the page's total passed at half of its own).
+(deftest a-values-bounds-count-characters-not-bytes
+  (def whole (string/repeat "é" select/max-value-chars))
+  (def many (string/repeat (string "<p>" (string/repeat "é" 9000) "</p>") 44))
+  (is= [[whole] [(string "a" (string/repeat "é" (dec select/max-value-chars)) "…")] 44]
+       [((select/extract (string "<p>" whole "</p>") {"p" "p"}) "p")
+        ((select/extract (string "<p>a" whole "</p>") {"p" "p"}) "p")
+        (length ((select/extract many {"p" "p"}) "p"))]))
+
+
+# XPath 1.0's rest, on the page as pa-core's to_xml makes it for spider:
+# the following and preceding axes in document order (preceding counted
+# nearest first), id by the `id` attribute, lang by the nearest `lang`,
+# the namespace axis and namespace-uri from an `xmlns` default declaration
+# (no attribute then, and an unprefixed name test does not match an
+# element in it), comment() and processing-instruction() reading nothing
+# (to_xml keeps none), script content dropped and a prefixed element left
+# out with its text kept.
+(deftest xpath-reads-every-axis-and-core-function-on-the-page-as-xml
+  (def html (string `<html><body><div id="a" lang="en-GB"><p>one</p><p id="b">two</p></div><section><p>three</p></section>`
+                    `<!-- a note --><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg><script>var x=1</script><x:y>kept</x:y></body></html>`))
+  (is= {"following" ["three"] "preceding" ["two"] "precount" ["3"] "folcount" ["7"] "id" ["onetwo"] "idn" ["2"]
+        "lang" ["2"] "langgb" ["0"] "ns" ["http://www.w3.org/2000/svg"] "nsplain" [] "nscount" ["2"]
+        "nsprefix" ["xml"] "svgname" ["0"] "svgany" ["1"] "xmlns" ["0"] "comment" ["0"] "pi" ["0"] "script" ["0"]
+        "prefixed" ["kept"]}
+       (select/extract html {"following" "string(//p[@id='b']/following::p)"
+                             "preceding" "string(//section/preceding::p[1])"
+                             "precount" "count(//section/preceding::*)"
+                             "folcount" "count(//div/following::node())"
+                             "id" "string(id('b a')[1])"
+                             "idn" "count(id('b  a nope'))"
+                             "lang" "count(//p[lang('en')])"
+                             "langgb" "count(//p[lang('en-US')])"
+                             "ns" "namespace-uri(//*[local-name()='svg'])"
+                             "nsplain" "namespace-uri(//div)"
+                             "nscount" "count(//*[local-name()='rect']/namespace::*)"
+                             "nsprefix" "name(//div/namespace::*)"
+                             "svgname" "count(//svg)"
+                             "svgany" "count(//*[local-name()='svg'])"
+                             "xmlns" "count(//*/@xmlns)"
+                             "comment" "count(//comment())"
+                             "pi" "count(//processing-instruction('x'))"
+                             "script" "string-length(//script)"
+                             "prefixed" "string(//body/text())"})))
+
+
+# :format "xml" is spider's html2xml over html5ever's document: spider's
+# own test_xml_transformations page byte for byte (the DOCTYPE, the XHTML
+# namespace, `<meta ... />`, the script's text in CDATA and escaped), and
+# a page without html, head or body tags given the head and body HTML's
+# tree construction gives it, a comment before it kept beside it, and
+# SVG's names written with their namespaces as spider writes html5ever's.
+(deftest xml-is-spiders-html2xml-of-the-html5-document
+  (defn xml [page] ((shape/shape page identity (shape/parse "web.read" "xml" nil)) :text))
+  (is= [`<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>Transform Test</title></head><body><h1>Fun is fun</h1><a href="https://spider.cloud">Spider Cloud</a><pre>The content is ready</pre><script><![CDATA[document.querySelector(&amp;quot;pre&amp;quot;)]]></script></body></html>`
+        (string `<!-- top --><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T &amp; t</title>` "\n"
+                `</head><body><p class="a" id="b">x<br />y</p><http://www.w3.org/2000/svg:svg http//www.w3.org/2000/xmlns/xmlns="http://www.w3.org/2000/svg">`
+                `<http://www.w3.org/2000/svg:use http//www.w3.org/1999/xlinkhref="#i" /></http://www.w3.org/2000/svg:svg></body></html>`)]
+       [(xml `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Transform Test</title></head><body><h1>Fun is fun</h1><a href="https://spider.cloud">Spider Cloud</a><pre>The content is ready</pre><script>document.querySelector(&quot;pre&quot;)</script></body></html>`)
+        (xml "<!-- top --><title>T &amp; t</title>\n<p class=\"a\" id=b>x<br>y</p><svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#i\"></use></svg>")]))
+
+
+# html5ever's tree construction, as spider's XML shows it (a regression:
+# a DOCTYPE was written first wherever it stood, and kept after the
+# document had begun, which HTML ignores; a table's rows had no tbody;
+# text's leading whitespace began the body).
+(deftest xml-places-the-doctype-the-tbody-and-leading-whitespace-as-html5ever
+  (defn xml [page] ((shape/shape page identity (shape/parse "web.read" "xml" nil)) :text))
+  (is= [`<!-- c --><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head /><body><p>x</p><!-- d --></body></html>`
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>  </head><body>a<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>x</td><td>y</td></tr><tr><td>z</td></tr></tbody></table></body></html>`]
+       [(xml "<!-- c --><!DOCTYPE html><p>x</p><!-- d --><!DOCTYPE html>")
+        (xml "<title>t</title>  a<table><thead><tr><th>h</th></tr></thead><td>x</td><td>y</td><tr><td>z</td></tr></table>")]))
+
+
+# A row closes the open cell and the open row, and a block the open
+# paragraph, as HTML's tree construction does (a regression: a row left
+# unclosed was nested in the one before, and html2text lost it; a div
+# stayed inside the paragraph). Both as spider's html2text and html2xml.
+(deftest a-row-closes-its-cell-and-row-and-a-block-its-paragraph
+  (defn shaped [format page] ((shape/shape page identity (shape/parse "web.read" format nil)) :text))
+  (is= ["─\na\n─\nb\n─\n"
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head /><body><p>one</p><div>two</div></body></html>`]
+       [(shaped "html2text" "<table><tr><td>a<tr><td>b</table>") (shaped "xml" "<p>one<div>two</div>")]))
 
 (report)

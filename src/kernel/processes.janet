@@ -47,9 +47,35 @@
   (zero? code))
 
 (defn group-alive?
-  "Whether any process of the group led by `pid` still runs."
+  ```Whether any process of the group led by `pid`, or `pid` itself, still
+  runs. On Linux a member that ended but is not yet reaped (a zombie, an orphan its new
+  parent has still to wait for) does not run; elsewhere the group answers
+  a signal 0.```
   [pid]
-  (signal-group pid "0"))
+  (if (os/stat "/proc/self/stat")
+    (do
+      (var found false)
+      (each entry (os/dir "/proc")
+        (when (and (not found) (scan-number entry))
+          (when-let [stat (try (slurp (string "/proc/" entry "/stat")) ([_] nil))]
+            # After the command's closing parenthesis: state, ppid, pgrp.
+            (def [state _ pgrp] (string/split " " (string/slice stat (+ 2 (last (string/find-all ")" stat))))))
+            # The leader counts before it has made its group (setsid not yet run).
+            (when (and (or (= (string pid) pgrp) (= (string pid) entry)) (not= state "Z") (not= state "X"))
+              (set found true)))))
+      found)
+    (signal-group pid "0")))
+
+(defn kill-group
+  ```Kill the process group led by `pid` and wait until none of it runs
+  (group-alive?), so a caller that returns after it leaves nothing of the
+  group behind; the wait gives up after 5 s (a process stuck in the
+  kernel cannot be hurried). True when the group is gone.```
+  [pid]
+  (signal-group pid "KILL")
+  (def deadline (+ (os/clock :monotonic) 5))
+  (while (and (group-alive? pid) (< (os/clock :monotonic) deadline)) (ev/sleep 0.01))
+  (not (group-alive? pid)))
 
 (defn signal-child
   ```Send `signal` (:term, :kill, :int, ...) to `proc`, a child this process

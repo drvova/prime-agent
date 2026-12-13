@@ -126,7 +126,7 @@
   (def html? (or (string/find "html" ct) (and (= ct "") (string/find "<html" (string/ascii-lower body)))))
   (def page (cond
               (and html? shaping)
-              (let [shaped (shape/shape body |(resolve-url (r :url) $) shaping)]
+              (let [shaped (shape/shape body |(resolve-url (r :url) $) shaping :url (r :url))]
                 (merge (html->page body) shaped
                        {:method "html-transformed" :language (shape/language (shaping :format))}))
               html? (let [md (wr/html->markdown body |(resolve-url (r :url) $))]

@@ -45,6 +45,8 @@
 (def max-wait "The longest any one browser wait may be, in seconds." 60)
 (def delay-ms "The polite pause between a crawl's pages, in milliseconds (pa-core's DELAY_MS)." 250)
 (def max-throttle-ms "The longest pause `:throttle :auto` makes between pages, in milliseconds." 10000)
+(def- throttle-alpha "How much each new latency moves a host's average (spider's auto_throttle alpha)." 0.15)
+(def- throttle-concurrency "The latency is divided by this for the pause (spider's target_concurrency)." 2)
 (def- max-sitemaps "The most sitemap files one crawl reads (an index and the sitemaps it lists)." 10)
 
 (defn patterns
@@ -342,7 +344,7 @@
     (def p (read-html html final-url))
     (def shape-notes @[])
     (def shaped (if-let [shaping (opts :shaping)]
-                  (match (protect (shape/shape html |((opts :resolve) final-url $) shaping))
+                  (match (protect (shape/shape html |((opts :resolve) final-url $) shaping :url final-url))
                     [true s] (s :text)
                     [false err] (do (array/push shape-notes (string "not shaped: " err)) (p :markdown)))
                   (p :markdown)))
@@ -464,14 +466,24 @@
            {:url u :identity id :jar (opts :jar) :timeout (+ timeout 5) :journal (opts :journal)
             :doing doing :quiet true :emulate true}))
   # A pause before each page but the first: the fixed polite one, or with
-  # :throttle :auto the last page's response time when that is longer (at
-  # most `max-throttle-ms`).
-  (var last-ms nil)
+  # :throttle :auto spider's auto_throttle when that is longer: each page's
+  # latency kept per host as an exponential moving average, and the pause
+  # the start host's average over the target concurrency, within
+  # [`delay-ms`, `max-throttle-ms`] (none until the host has a sample).
+  (def latency-ms @{})
   (var read-any false)
   (defn pause []
     (when read-any
-      (ev/sleep (/ (if (and (opts :auto-throttle) last-ms) (max delay-ms (min max-throttle-ms last-ms)) delay-ms) 1000)))
+      (def ema (latency-ms (start :host)))
+      (def adaptive (if (and (opts :auto-throttle) ema)
+                      (min max-throttle-ms (max delay-ms (math/floor (/ ema throttle-concurrency))))
+                      0))
+      (ev/sleep (/ (max delay-ms adaptive) 1000)))
     (set read-any true))
+  (defn record-latency [u ms]
+    (when-let [host ((http/parse-url u) :host)]
+      (def ema (latency-ms host))
+      (put latency-ms host (if ema (+ ema (* throttle-alpha (- ms ema))) ms))))
   (var smart-page nil)
   (var bfs nil)
   (set bfs (fn [page]
@@ -485,7 +497,7 @@
         (when entry (put taken (entry 0) (inc (get taken (entry 0) 0))))
         (unless first-load (pause))
         (def read-from (os/clock :monotonic))
-        (defer (set last-ms (* 1000 (- (os/clock :monotonic) read-from)))
+        (defer (record-latency u (* 1000 (- (os/clock :monotonic) read-from)))
         (cond
           page (do (read-rendered page u depth first-load) (set first-load false))
           (= mode :smart)
