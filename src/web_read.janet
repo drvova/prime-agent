@@ -81,13 +81,10 @@
                ,(fn [n a _] [:open (string/ascii-lower n) a]))
       :close (/ (* "</" :name (any (if-not ">" 1)) ">") ,|[:close (string/ascii-lower $)])
       :comment (/ (* "<!--" (<- (+ (to "-->") (any 1))) (? "-->")) ,|[:comment $])
-      :doctype (/ (* "<!" (set "dD") (set "oO") (set "cC") (set "tT") (set "yY") (set "pP") (set "eE")
-                     :ws (<- (any (if-not (set " \t\r\n\f>") 1))) (thru ">"))
-                  ,|[:doctype (string/ascii-lower $)])
-      # Any other <!...> or <?...> is a bogus comment, as HTML reads it.
+      # A DOCTYPE, any other <!...> and <?...> are dropped as comments are.
       :skip (/ (+ (* "<!" (<- (to ">")) ">") (* "<" (<- (* "?" (to ">"))) ">")) ,|[:comment $])
       :text (/ (<- (some (if-not "<" 1))) ,|[:text $])
-      :main (* (+ :comment :doctype :skip :close :open :text (/ (<- "<") ,|[:text $])) (position))}))
+      :main (* (+ :comment :skip :close :open :text (/ (<- "<") ,|[:text $])) (position))}))
 
 (defn- attrs-of [groups]
   (def t @{})
@@ -99,13 +96,11 @@
 (defn parse-html
   ```The tree of `html`: the root element @{:tag :attrs :children :nesting},
   children elements (each with :attr-order, its attributes' names as
-  written) and text strings; the root's :doctype is the name of the
-  page's DOCTYPE when one comes before the document begins, and
-  :doctype-at how many comments come before it. Elements nested deeper than `depth` (default
-  `max-depth`) are flattened into their parent; :nesting is how deep the
-  page nests, those included. With `comments`, a comment is a node
-  @{:tag "#comment" :text :attrs :children} too; otherwise it is dropped.```
-  [html &named depth comments]
+  written) and text strings as written; comments and the DOCTYPE are
+  dropped. Elements nested deeper than `depth` (default `max-depth`) are
+  flattened into their parent; :nesting is how deep the page nests, those
+  included.```
+  [html &named depth]
   (default depth max-depth)
   (def lower (string/ascii-lower html))
   (def root @{:tag "#root" :attrs @{} :children @[] :nesting 0})
@@ -123,15 +118,7 @@
     (when tok
       (case (tok 0)
         :text (array/push ((top) :children) (tok 1))
-        :comment (when comments (array/push ((top) :children) @{:tag "#comment" :text (tok 1) :attrs @{} :children @[]}))
-        # A DOCTYPE counts only before the document begins (HTML's initial
-        # mode: nothing but comments and whitespace before it); its place
-        # among those comments is :doctype-at.
-        :doctype (when (and (nil? (root :doctype)) (= 1 (length stack))
-                            (all |(if (string? $) (= "" (string/trim $ " \t\r\n\f")) (= ($ :tag) "#comment"))
-                                 (root :children)))
-                   (put root :doctype (tok 1))
-                   (put root :doctype-at (count table? (root :children))))
+        :comment nil
         :open
         (let [[_ tag groups] tok]
           (when-let [ends (implied-ends tag)]
@@ -372,90 +359,3 @@
               (when (fence? line) (set in-fence (not in-fence)))))))
       (when in-fence (array/push kept "```"))
       [(string/join kept "\n") true])))
-
-(def- head-tags "Elements HTML puts in the head while the body has not begun."
-  ["base" "basefont" "bgsound" "link" "meta" "noscript" "script" "style" "template" "title"])
-
-(defn html5-document
-  ```The page `root` as html5ever's tree construction builds its document:
-  [before html], the comments before the document's element and one `html`
-  element holding a `head` and a `body` (head elements before the body
-  begins in the head, whitespace between them in `html`, the rest in the
-  body), and the rows a table holds directly in a `tbody` (a cell outside
-  a row in a `tr`). The page's elements are moved, not copied.```
-  [root]
-  (def html-el (find |(and (table? $) (= ($ :tag) "html")) (root :children)))
-  (def head @{:tag "head" :attrs @{} :children @[]})
-  (def body @{:tag "body" :attrs @{} :children @[]})
-  (def html @{:tag "html" :attrs (if html-el (html-el :attrs) @{}) :attr-order (get html-el :attr-order)
-              :children @[]})
-  (def before @[])
-  (var mode :before-head)
-  (defn blank? [n] (and (string? n) (= "" (string/trim n " \t\r\n\f"))))
-  (defn take-attrs [from to]
-    (eachp [k v] (from :attrs) (unless (get-in to [:attrs k]) (put (to :attrs) k v)))
-    (put to :attr-order (distinct [;(or (to :attr-order) []) ;(or (from :attr-order) [])])))
-  (defn place [n]
-    (def tag (when (table? n) (n :tag)))
-    (cond
-      (= tag "html") (each c (n :children) (place c))
-      (= tag "head")
-      (if (= mode :before-head)
-        (do (set mode :in-head) (take-attrs n head)
-          (each c (n :children) (place c))
-          (when (= mode :in-head) (set mode :after-head)))
-        (each c (n :children) (place c)))
-      (= tag "body") (do (set mode :in-body) (take-attrs n body) (each c (n :children) (place c)))
-      (= mode :in-body) (array/push (body :children) n)
-      (blank? n) (case mode
-                   :in-head (array/push (head :children) n)
-                   :after-head (array/push (html :children) n))
-      (= tag "#comment") (array/push (if (= mode :in-head) (head :children) (html :children)) n)
-      (index-of tag head-tags) (do (when (= mode :before-head) (set mode :in-head)) (array/push (head :children) n))
-      # Text's leading whitespace stays where whitespace goes; the rest begins the body.
-      (and (string? n) (not= n (string/triml n " \t\r\n\f")))
-      (let [rest (string/triml n " \t\r\n\f")]
-        (place (string/slice n 0 (- (length n) (length rest))))
-        (place rest))
-      (do (set mode :in-body) (array/push (body :children) n))))
-  # html5ever's "in table" mode: a table's own rows (whitespace and comments
-  # among them) go in an implied tbody, and a cell outside a row in an
-  # implied tr there. Foreign (SVG, MathML) content has no tables.
-  (defn rows-in-tbody [n]
-    (when (and (table? n) (not (index-of (n :tag) ["svg" "math"])))
-      (each c (n :children) (rows-in-tbody c))
-      (when (= (n :tag) "table")
-        (var tbody nil)
-        (var row nil)
-        (def kept @[])
-        (each c (n :children)
-          (def tag (when (table? c) (c :tag)))
-          (cond
-            (index-of tag ["tr" "td" "th"])
-            (do
-              (unless tbody
-                (set tbody @{:tag "tbody" :attrs @{} :attr-order @[] :children @[]})
-                (array/push kept tbody))
-              (if (= tag "tr")
-                (do (set row nil) (array/push (tbody :children) c))
-                (do
-                  (unless row
-                    (set row @{:tag "tr" :attrs @{} :attr-order @[] :children @[]})
-                    (array/push (tbody :children) row))
-                  (array/push (row :children) c))))
-            (and tbody (or (= tag "#comment") (and (string? c) (= "" (string/trim c " \t\r\n\f")))))
-            (array/push ((or row tbody) :children) c)
-            (do (set tbody nil) (set row nil) (array/push kept c))))
-        (put n :children kept))))
-  # Before the document's element starts, a comment stays beside it and
-  # whitespace is dropped, as html5ever's "before html" mode does.
-  (var started false)
-  (each c (root :children)
-    (cond
-      (and (not started) (blank? c)) nil
-      (and (not started) (table? c) (= (c :tag) "#comment")) (array/push before c)
-      (do (set started true) (place c))))
-  (rows-in-tbody body)
-  (array/insert (html :children) 0 head)
-  (array/push (html :children) body)
-  [before html])

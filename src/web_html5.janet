@@ -1276,3 +1276,43 @@
                 (process tok)))
             |(let [el (adjusted-current)] (and el (el :ns) true)))
   (finish document))
+
+# ------------------------------------------------------------------
+# Serializing
+
+(def- void-elements
+  (set-of "area" "base" "basefont" "bgsound" "br" "col" "embed" "frame" "hr" "img" "input" "keygen" "link"
+          "meta" "param" "source" "track" "wbr"))
+(def- raw-text-elements (set-of "style" "script" "xmp" "iframe" "noembed" "noframes" "plaintext" "noscript"))
+
+(defn serialize
+  ```The children of `node` (a document's or an element's) as html5ever's
+  serializer writes them: text escaped (`&`, `<`, `>`, a no-break space as
+  `&nbsp;`) but under a raw-text element, attribute values escaped with
+  their `"` too, a void element without its end tag or children, comments
+  and DOCTYPEs as written.```
+  [node]
+  (def out @"")
+  (defn escaped [text attribute]
+    (def t (->> text (string/replace-all "&" "&amp;") (string/replace-all "\xC2\xA0" "&nbsp;")
+                (string/replace-all "<" "&lt;") (string/replace-all ">" "&gt;")))
+    (buffer/push out (if attribute (string/replace-all "\"" "&quot;" t) t)))
+  (defn children-of [n]
+    (def raw (and (nil? (n :ns)) (raw-text-elements (n :tag))))
+    (each c (n :children)
+      (cond
+        (string? c) (if raw (buffer/push out c) (escaped c false))
+        (= (c :tag) "#comment") (buffer/push out "<!--" (c :text) "-->")
+        (= (c :tag) "#doctype") (buffer/push out "<!DOCTYPE " (c :name) ">")
+        (do
+          (buffer/push out "<" (c :tag))
+          (each k (c :attr-order)
+            (buffer/push out " " k "=\"")
+            (escaped ((c :attrs) k) true)
+            (buffer/push out "\""))
+          (buffer/push out ">")
+          (unless (and (nil? (c :ns)) (void-elements (c :tag)))
+            (children-of c)
+            (buffer/push out "</" (c :tag) ">"))))))
+  (children-of node)
+  (string out))
