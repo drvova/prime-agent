@@ -76,6 +76,14 @@
                      :url "https://example.org/post")
          :text)))
 
+# The reader page's base is the page's URL as spider's url crate writes
+# it, an origin ending in `/` (a regression: it was written as given).
+(deftest the-reader-pages-base-is-the-url-as-spider-writes-it
+  (is= @["<base href=\"https://example.org/\">" "<base href=\"https://example.org/a?b\">"]
+       (seq [url :in ["https://example.org" "https://example.org/a?b"]]
+         (def text ((shape/shape "<p>Some text, here.</p>" identity (shape/parse "web.read" "html" {"readability" true}) :url url) :text))
+         (string/slice text (string/find "<base" text) (inc (string/find ">" text (string/find "<base" text)))))))
+
 # spider's parsers recurse with the nesting, so a deeper page is refused,
 # for shaping and for extraction alike.
 (deftest a-page-nested-past-the-bound-is-refused
@@ -220,5 +228,16 @@
         `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>  </head><body>a<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>x</td><td>y</td></tr><tr><td>z</td></tr></tbody></table></body></html>`]
        [(xml "<!-- c --><!DOCTYPE html><p>x</p><!-- d --><!DOCTYPE html>")
         (xml "<title>t</title>  a<table><thead><tr><th>h</th></tr></thead><td>x</td><td>y</td><tr><td>z</td></tr></table>")]))
+
+
+# A row closes the open cell and the open row, and a block the open
+# paragraph, as HTML's tree construction does (a regression: a row left
+# unclosed was nested in the one before, and html2text lost it; a div
+# stayed inside the paragraph). Both as spider's html2text and html2xml.
+(deftest a-row-closes-its-cell-and-row-and-a-block-its-paragraph
+  (defn shaped [format page] ((shape/shape page identity (shape/parse "web.read" format nil)) :text))
+  (is= ["─\na\n─\nb\n─\n"
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head /><body><p>one</p><div>two</div></body></html>`]
+       [(shaped "html2text" "<table><tr><td>a<tr><td>b</table>") (shaped "xml" "<p>one<div>two</div>")]))
 
 (report)

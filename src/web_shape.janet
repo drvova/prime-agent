@@ -109,7 +109,8 @@
             "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
             "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n"
             "<meta name=\"viewport\" content=\"initial-scale=1\">\n"
-            "<base href=\"" url "\">\n"
+            # As the url crate writes it: an origin alone ends in `/`.
+            "<base href=\"" url (if (peg/match '(* (thru "://") (any (if-not (set "/?#") 1)) -1) url) "/" "") "\">\n"
             (if (empty? title) "" (string "<title>" title "</title>")) "\n"
             "<script>window.isReaderPage = true;</script>\n"
             "</head><body>\n"

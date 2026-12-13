@@ -26,9 +26,18 @@
 (def- block-tags ["address" "article" "blockquote" "body" "dd" "details" "div" "dl" "dt" "fieldset"
                   "figcaption" "figure" "footer" "h1" "h2" "h3" "h4" "h5" "h6" "header" "hr" "html" "li"
                   "main" "ol" "p" "pre" "section" "summary" "table" "ul"])
-# An open element of the key's kind is closed by a new one of these.
-(def- implied-ends {"p" ["p"] "li" ["li"] "dt" ["dt" "dd"] "dd" ["dt" "dd"] "tr" ["tr" "td" "th"]
-                    "td" ["td" "th"] "th" ["td" "th"] "option" ["option"]})
+# A new element of the key's kind closes the open elements of these kinds
+# at the top of the stack, innermost first, as HTML's tree construction
+# does: a row closes the open cell and then the open row, and a block
+# (HTML's list, a table aside: quirks mode keeps that in its paragraph)
+# closes the open paragraph.
+(def- implied-ends
+  (merge (tabseq [t :in ["address" "article" "aside" "blockquote" "details" "dialog" "div" "dl" "fieldset"
+                         "figcaption" "figure" "footer" "form" "h1" "h2" "h3" "h4" "h5" "h6" "header" "hgroup"
+                         "hr" "main" "menu" "nav" "ol" "pre" "section" "ul"]]
+           t ["p"])
+         {"p" ["p"] "li" ["li"] "dt" ["dt" "dd"] "dd" ["dt" "dd"] "tr" ["td" "th" "tr"]
+          "td" ["td" "th"] "th" ["td" "th"] "option" ["option"]}))
 
 # ------------------------------------------------------------------
 # Entities
@@ -126,7 +135,7 @@
         :open
         (let [[_ tag groups] tok]
           (when-let [ends (implied-ends tag)]
-            (when (index-of ((top) :tag) ends) (array/pop stack)))
+            (while (index-of ((top) :tag) ends) (array/pop stack)))
           (def el @{:tag tag :attrs (attrs-of groups) :children @[]
                     :attr-order (distinct (map |(string/ascii-lower ($ 0)) groups))})
           (array/push ((top) :children) el)
