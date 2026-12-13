@@ -209,4 +209,16 @@
        [(xml `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Transform Test</title></head><body><h1>Fun is fun</h1><a href="https://spider.cloud">Spider Cloud</a><pre>The content is ready</pre><script>document.querySelector(&quot;pre&quot;)</script></body></html>`)
         (xml "<!-- top --><title>T &amp; t</title>\n<p class=\"a\" id=b>x<br>y</p><svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#i\"></use></svg>")]))
 
+
+# html5ever's tree construction, as spider's XML shows it (a regression:
+# a DOCTYPE was written first wherever it stood, and kept after the
+# document had begun, which HTML ignores; a table's rows had no tbody;
+# text's leading whitespace began the body).
+(deftest xml-places-the-doctype-the-tbody-and-leading-whitespace-as-html5ever
+  (defn xml [page] ((shape/shape page identity (shape/parse "web.read" "xml" nil)) :text))
+  (is= [`<!-- c --><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head /><body><p>x</p><!-- d --></body></html>`
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title>  </head><body>a<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>x</td><td>y</td></tr><tr><td>z</td></tr></tbody></table></body></html>`]
+       [(xml "<!-- c --><!DOCTYPE html><p>x</p><!-- d --><!DOCTYPE html>")
+        (xml "<title>t</title>  a<table><thead><tr><th>h</th></tr></thead><td>x</td><td>y</td><tr><td>z</td></tr></table>")]))
+
 (report)

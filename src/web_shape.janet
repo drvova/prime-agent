@@ -196,8 +196,11 @@
             (when cdata (buffer/push out "<![CDATA["))
             (each c (n :children) (write c ns (index-of tag ["script" "style" "xmp" "iframe" "noembed" "noframes"])))
             (buffer/push out (if cdata "]]>" "") "</" name ">"))))))
-  (when-let [d (root :doctype)] (buffer/push out "<!DOCTYPE " d ">"))
-  (each c before (write c nil false))
+  # The DOCTYPE in its place among the comments before the document.
+  (eachp [i c] before
+    (when (= i (root :doctype-at)) (buffer/push out "<!DOCTYPE " (root :doctype) ">"))
+    (write c nil false))
+  (when (= (length before) (root :doctype-at)) (buffer/push out "<!DOCTYPE " (root :doctype) ">"))
   (write html nil false)
   (string out))
 
