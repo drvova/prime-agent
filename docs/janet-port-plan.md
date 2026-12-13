@@ -582,6 +582,17 @@ that closes it. Sizes are the Rust non-test lines it covers.
   summary runs on the auxiliary model (`engine/auxiliary-model`: the fast
   model when configured and in the context window) and bills it.
   Remains: none of the above.
+- Review (`port/r13-context-ui-review`): an attach snapshot carries the
+  open session's settled reading as `contextUsage` (pa-runtime attach's
+  `state.contextUsage`), and the TUI's attach shows it in the tray, so a
+  window that attaches has its reading before the next row ends. Remains:
+  the streaming estimate grows from the settled reading only (pa-core's
+  `streaming_context_usage` prefers a partial reply's reported usage); a
+  user `!` command's row is counted by its text where pa-core's
+  `bashExecution` row counts none; the auth counters have no
+  static-descriptor (`api_key`) strategy, and the exchange, exchange-failure
+  and rejected-retry counts stay 0 (the Janet resolver does no token
+  exchange).
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -2364,6 +2375,13 @@ the same way when run from the same checkout. In copies of the tree
 elsewhere it passed in most runs, but it also failed once in a full-suite
 run from such a copy. A native shim on a daemon thread (tls, fs) is the
 likely place; not located yet.
+Review (`port/r13-context-ui-review`): the panel folds only the chat it
+holds, which an attach fills with the snapshot's newest page; as pa-tui's
+`LoadedHistory::Partial`, a whole-session scope (or a turn whose prompt is
+not loaded) then says "from loaded history" (`hasMore` on the snapshot).
+The half-block test's abort reproduced once more in this worktree (the
+same test passed when its steps were run from a script outside `test/`);
+still not located.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
