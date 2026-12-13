@@ -264,17 +264,18 @@
       (runtime/shutdown rt)
       0)
     "acp"
-    # --no-session: the editor's sessions live in a scratch store, removed
-    # after, and keep nothing (no transcript to load or revive), as the
-    # Rust ACP mode's ephemeral sessions.
-    (let [scratch (when (p :no-session) (scratch-dir env))
-          rt (runtime/make-runtime dir :launch-env env :execution-mode "acp"
-                                   :store-path (when scratch (string scratch "/agent.wal")) :kept-nowhere (truthy? scratch))
-          import (unless scratch (own-boot-import rt dir env :serving true))]
-      (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env)
-      (boot-import/await import :done)
-      (runtime/shutdown rt)
-      (when scratch (remove-scratch scratch))
+    # --no-session: the editor's new sessions live in a scratch runtime's
+    # store, removed after, and keep nothing, as the Rust ACP mode's
+    # ephemeral sessions; a session/load still opens a saved one.
+    (let [rt (runtime/make-runtime dir :launch-env env :execution-mode "acp")
+          import (own-boot-import rt dir env :serving true)
+          scratch (when (p :no-session) (scratch-dir env))
+          scratch-rt (when scratch (runtime/make-runtime dir :launch-env env :execution-mode "acp"
+                                                         :store-path (string scratch "/agent.wal") :kept-nowhere true))]
+      (defer (when scratch (runtime/shutdown scratch-rt) (remove-scratch scratch))
+        (rpc/run-acp rt (os/open "/dev/stdin" :r) (os/open "/dev/stdout" :w) :launch-env env :scratch scratch-rt)
+        (boot-import/await import :done)
+        (runtime/shutdown rt))
       0)
     "interactive"
     (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))

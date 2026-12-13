@@ -568,9 +568,13 @@
   # An editor's session under --no-session (runtime_daemon_e2e acp_calls.rs's
   # ephemeral session): created and prompted, then nothing of it is kept,
   # neither in the agent dir's store nor in the scratch store under TMPDIR.
+  # A saved session still loads (acp sessions.rs: a load is resident).
   (def dir (string tmp "/acp-no-session"))
   (def scratch-parent (string tmp "/acp-tmpdir"))
   (os/mkdir scratch-parent)
+  (def script (string tmp "/acp-saved.json"))
+  (spit script (json/encode [{:text "saved"}]))
+  (is= 0 ((run-cli ["-p" "--model" "faux" "--script" script "--session" "acp-saved" "hi"] dir) :code))
   (def p (os/spawn [(or (dyn *executable*) "janet") bin "--mode" "acp" "--no-session"] :pe
                    (merge (os/environ) {"PRIME_AGENT_DIR" dir "HOME" tmp "TMPDIR" scratch-parent} {:out :pipe :in :pipe})))
   (def buf @"")
@@ -595,9 +599,14 @@
   (def sid (get-in (answer 2) [:result :sessionId]))
   (send {:id 3 :method "session/prompt" :params {:sessionId sid :prompt [{:type "text" :text "hello"}]}})
   (answer 3)
+  (send {:id 4 :method "session/load" :params {:sessionId "acp-saved" :cwd tmp :mcpServers []}})
+  (def loaded (answer 4))
   (:close (p :in))
-  (is= [0 nil @[]] [(os/proc-wait p) (os/stat (string dir "/agent.wal")) (os/dir scratch-parent)]))
-
+  (def code (os/proc-wait p))
+  (def st (log/open (string dir "/agent.wal")))
+  (def ids (defer (log/close st) (map |($ :id) (session/list-sessions st))))
+  (is= [0 {:jsonrpc "2.0" :id 4 :result :null} @["acp-saved"] @[]]
+       [code loaded ids (os/dir scratch-parent)]))
 
 (deftest reuse-lists-and-prunes-skills-and-harness-entries
   (is= {:command :list :cwd "/p" :json true} (reuse-command/parse ["list" "--json" "--cwd" "/p"]))
