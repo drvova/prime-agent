@@ -2989,7 +2989,8 @@ here as release.yml builds them.
   transcript whose working directory is `/tmp` and ran a turn there, which
   recorded a workspace checkpoint of all of `/tmp` (2 GB left behind by an
   earlier failed run; on this shared machine the suite's later mkdirs failed
-  with ENOSPC and a tmux test after it with them); that agent dir now keeps
+  with ENOSPC, and `a-png-under-tmux-is-drawn-in-half-blocks` failed in the
+  same two runs and passed once it was fixed); that agent dir now keeps
   no checkpoints. Still open (product): a session whose working directory
   is a huge tree (`/tmp`, `$HOME`) checkpoints all of it on every turn.
 
