@@ -2746,6 +2746,10 @@ Done (branch `port/r15-tui-screens-b`):
   `test-tui-live-tmux` (a stalled stream shows `quiet`, then the summary;
   a click on a diff summary opens tinted rows; each checks `tui exit`'s
   counters in the telemetry mirror), `test-tui-input`'s exit counters.
+- Review (`port/r15-tui-screens-b-review`): a model cycle counted on the
+  key, before its answer; it now counts once the answer moved the model, as
+  pa-tui's does (a refused cycle counts nothing). The tmux diff click also
+  checks the exit's `tui blocks toggled` (`diff_toggle_count` 1).
 Remains (W10): `/logout` (pa-tui's `Log out` selector over the providers
 with a credential, `feature_logout_*`; `prime-agent logout` exists), and
 pa-tui's slash commands with no Janet screen (`/changelog`, `/export`,
