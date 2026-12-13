@@ -4,9 +4,11 @@
 #
 #   state   {:sessionId :cwd :model :thinkingLevel :name :open :isStreaming
 #            :queue :usage :todos :lastEventSequence :lastCrash
-#            :contextUsage}  an open session's settled context reading
+#            :contextUsage :modelFallbackMessage}  an open session's settled context reading
 #            (engine/boundary `settled-context-usage`, pa-runtime attach's
-#            `state.contextUsage`), which a window's tray shows on attach
+#            `state.contextUsage`), which a window's tray shows on attach;
+#            :modelFallbackMessage when a new session could not start on
+#            the settings' default model (src/session.janet `open`)
 #   attach  the state, plus the newest page of the display transcript
 #           (src/display_transcript.janet) as :messages [{:entryId
 #           :message}], image payloads elided, and :hasMore
@@ -50,6 +52,7 @@
    :queue (when entry (lanes/view (entry :lane)))
    :failed (truthy? (and entry (entry :failed)))
    :usage (when s (table/to-struct (s :usage)))
+   :modelFallbackMessage (when s (s :model-fallback-message))
    :todos (when s (tuple/slice (s :todos)))
    :contextUsage (when-let [s s
                             u (boundary/settled-context-usage
