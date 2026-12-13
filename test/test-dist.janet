@@ -1,6 +1,7 @@
 # The release archive (scripts/package-janet.sh over the binary and shims
 # `make janet-native` built): the field's layout and checksum file, a
-# deterministic archive, the binary running from its extracted payload with
+# deterministic archive, the release verification (an installed archive's
+# print turn and daemon), the binary running from its extracted payload with
 # no Janet of its own (from another working directory), and the whole path a
 # user takes: install.sh from a loopback channel, `prime-agent update` to a
 # newer release, and the installer's rollback.
@@ -66,25 +67,28 @@
     (is= [`{"version":1,"models":[]}` `{"services":[]}`]
          [(string (slurp (string x "/models.bundled.json"))) (string (slurp (string x "/mcp-services.bundled.json")))])))
 
+# What release.yml and janet.yml run on every built archive
+# (scripts/verify-janet-archive.sh): installed with install.sh into a
+# temporary HOME, its launcher's --version, --help, bootstrap flag, a faux
+# print turn with a kernel cell, and the daemon (started, a turn through it,
+# status at the release version, shutdown --force).
+(deftest the-release-verification-passes-on-the-archive
+  (is= {:code 0 :out (string "verified " archive-name " with install.sh\n") :err ""}
+       (rf/run ["sh" (string rf/root "/scripts/verify-janet-archive.sh") archive version "install.sh"])))
+
 (deftest the-binary-runs-from-its-payload-in-any-working-directory
   (def x (temp-dir "dist-run"))
   (rf/run ["tar" "-xzf" archive "-C" x])
   (def work (temp-dir "dist-work"))
-  (def script (string work "/script.json"))
-  (spit script (json/encode [{:code "(+ 40 2)"} {:text "answer 42"}]))
   (defn in-work [& args]
     (rf/run ["sh" "-c" "cd \"$0\" && exec \"$@\"" work (string x "/prime-agent") ;args]
             {"HOME" work "PRIME_AGENT_DIR" (string work "/agent") "PATH" "/usr/bin:/bin"}))
-  (is= {:code 0 :out (string version "\n") :err ""} (in-work "--version"))
   # The release binary sends to the product's analytics endpoint (Rust's
   # release profile; the harness keeps it offline); a checkout's run sends nowhere.
   (is= {:code 0 :err "" :out (string "Telemetry is off (forced off by PI_OFFLINE).\n"
                                      "Endpoint: https://api.primeintellect.ai/api/v1/agent-analytics/events\n"
                                      "Installation id: not created yet\n")}
        (in-work "telemetry" "status"))
-  (is= {:code 0 :out "kernel: built in, nothing to prepare\n" :err ""} (in-work "--prime-agent-bootstrap"))
-  # A turn: the kernel's threads load the payload's sources and its slice shim.
-  (is= {:code 0 :out "answer 42\n" :err ""} (in-work "-p" "--model" "faux" "--script" script "what?"))
   # HTTPS loads the payload's TLS shim, not one under the working directory:
   # against a plain-HTTP port the handshake is what fails.
   (def plain (rf/channel "0.0.1" @{"0.0.1" (rf/fake-archive work "0.0.1")}))
