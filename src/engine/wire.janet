@@ -147,7 +147,7 @@
                   (array/push out {:type "tool_execution_end" :toolCallId (e :id) :toolName "eval"
                                    :result (result-wire r) :isError (= (r :status) :error)}))
         :notify (array/push out {:type "notify" :text (e :text) :ping (e :ping)})
-        :compaction (array/push out {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced)})
+        :compaction (array/push out {:type "compaction" :phase (string (e :phase)) :replaced (e :replaced) :aborted (e :aborted)})
         :retry (array/push out {:type "retry" :attempt (e :attempt) :delay (e :delay) :error (e :error)})
         :retry-end (array/push out {:type "retry_end" :success (e :success) :attempt (e :attempt) :error (e :error)})
         :todo-update (array/push out {:type "todo_update" :items (e :items)})

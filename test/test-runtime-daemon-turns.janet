@@ -122,5 +122,30 @@
     (is (pos? (answer :replaced)) (string/format "%j" answer))
     (is (string/find "the summary" (get (first (call "session.messages" {:id sid})) :text "")))))
 
+(deftest an-aborted-compaction-is-cancelled-and-cuts-nothing
+  # queue_edit.rs's abort_compaction: the summary request waits, the abort
+  # ends it, the compaction answers "Compaction cancelled" and is recorded
+  # as cancelled (its end event :aborted), nothing is cut, and the lane goes on.
+  (with-daemon [c call dir "abort-compact"]
+    (spit (string dir "/settings.json") `{"compactionKeepTokens": 1}`)
+    (def work (fresh-dir "abort-compact-work"))
+    (def sid ((call "session.create" {:cwd work :model "faux"
+                                      :script [{:text "first reply"} {:text "second reply"}
+                                               {:text "a summary" :delayMs 600000} {:text "after the abort"}]}) :id))
+    (status-of call (publish call sid "one"))
+    (status-of call (publish call sid "two"))
+    (call "subscribe" {:topic (string "agent/" sid "/stream")})
+    (def compacted (ev/chan 1))
+    (ev/go (fn [] (ev/give compacted (try (call "session.compact" {:id sid}) ([e] e)))))
+    (frames-until c |(and (= "compaction" (stream-type $)) (= "start" (get-in $ [:data :phase]))))
+    (def aborted (call "session.abort_compaction" {:id sid}))
+    (def answer (ev/take compacted))
+    (def ended (last (frames-until c |(and (= "compaction" (stream-type $)) (= "end" (get-in $ [:data :phase]))))))
+    (is= [{:aborted true} true true]
+         [aborted (truthy? (string/find "Compaction cancelled" (string answer))) (get-in ended [:data :aborted])])
+    (is= "done" (status-of call (publish call sid "three")))
+    (is= @["one" "first reply" "two" "second reply" "three" "after the abort"] (map last (conversation call sid)))
+    (is= {:aborted false} (call "session.abort_compaction" {:id sid}))))
+
 (remove-root)
 (report)

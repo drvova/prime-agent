@@ -111,6 +111,8 @@
      :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
      :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
 
+(def compaction-cancelled "The error an aborted compaction ends with (abort-compaction)." "Compaction cancelled")
+
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
   (its telemetry's, default "daemon"); :telemetry-sinks (in place of the
@@ -489,7 +491,11 @@
         (def s (entry :session))
         # A compaction the client asked for runs in the lane, between turns.
         (when (= (task :kind) "compact")
-          (def r (agent/compact s :instructions (task :text)))
+          (def [ok r] (protect (agent/compact s :instructions (task :text))))
+          (unless ok
+            # An aborted compaction is recorded as cancelled, never as failed.
+            (when (= r compaction-cancelled) ((s :on-event) {:type :compaction :phase :end :aborted true}))
+            (error r))
           (session/save-new-messages store s)
           (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
@@ -808,6 +814,18 @@
   (def u (table/to-struct (s :usage)))
   (table/to-struct (merge u {:model (s :model-id) :cost (models/cost (models/find-model (s :model-id)) u)})))
 
+(defn abort-compaction
+  ```Abort the compaction session `id`'s lane is running (a client's
+  `session.compact`): its summary request ends, nothing is cut, the
+  compaction ends with compaction-cancelled and is recorded as cancelled
+  (its `compaction` end event says :aborted), and the lane goes on.
+  Returns whether one was running.```
+  [rt id]
+  (def [task f] (or (get-in (entry-of rt id) [:lane :running]) []))
+  (when (= "compact" (get task :kind))
+    (ev/cancel f compaction-cancelled)
+    true))
+
 (defn compact
   ```Compact a session's conversation (see agent/compact) as a task in its
   lane, after the running turn: {:replaced :kept}, {:replaced 0} when there
@@ -817,7 +835,10 @@
   (def lane ((entry-of rt id) :lane))
   (when (lane :parked) (errorf "session %s's queue is parked: resume it before compacting" id))
   (def t (wait-task rt ((lanes/submit lane "compact" focus) :id)))
-  (if (= (t :status) "done") (t :result) (errorf "compaction %s: %s" (t :status) (get t :error ""))))
+  (cond
+    (= (t :status) "done") (t :result)
+    (= (t :error) compaction-cancelled) (error compaction-cancelled)
+    (errorf "compaction %s: %s" (t :status) (get t :error ""))))
 
 (defn autonomous-command
   ```Apply `/autonomous <args>` (on with its budget flags, off, or status) to
