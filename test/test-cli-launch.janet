@@ -44,12 +44,15 @@
 
 (deftest a-daemon-socket-names-the-endpoint-files
   (def dir (string tmp "/ds"))
+  # The endpoint's directory does not exist yet (install-rust.sh's launcher
+  # names ${TMPDIR}/prime-agent-rust-<uid>/daemon.sock): the daemon makes it,
+  # its owner's only.
   (def endpoint (string tmp "/elsewhere/agent"))
-  (os/mkdir (string tmp "/elsewhere"))
   (def d (daemon/start dir :port 0 :endpoint endpoint))
   (defer ((d :stop))
-    (is= [true true false] [(truthy? (os/stat (string endpoint ".port"))) (truthy? (os/stat (string endpoint ".token")))
-                            (truthy? (os/stat (string dir "/daemon.port")))])
+    (is= [true true false "rwx------"]
+         [(truthy? (os/stat (string endpoint ".port"))) (truthy? (os/stat (string endpoint ".token")))
+          (truthy? (os/stat (string dir "/daemon.port"))) (os/stat (string tmp "/elsewhere") :permissions)])
     (def c (daemon/connect dir endpoint))
     (is= "prime-agent" (get-in c [:welcome :daemon]))
     ((c :close))
@@ -60,6 +63,9 @@
                s (run-cli ["sessions" "--json" "--socket" endpoint] dir)
                st (json/decode ((run-cli ["status" "--json" "--daemon-socket" endpoint] dir) :out))]
            [(l :code) (l :out) (s :code) (s :out) (get-in st [0 :socketPath]) (get-in st [0 :isDefault])]))
+    # The store's commands reach it there too, rather than taking its lease.
+    (is= {:code 0 :out (string "Exported 0 session file(s) to " tmp "/ds-export (0 already there, 0 failed).\n") :err ""}
+         (run-cli ["export-jsonl" "--all" "--out" (string tmp "/ds-export") "--daemon-socket" endpoint] dir))
     (is= 1 ((run-cli ["list"] dir) :code)))
   (is= [nil nil] [(os/stat (string endpoint ".port")) (os/stat (string endpoint ".token"))]))
 
