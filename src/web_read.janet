@@ -281,16 +281,6 @@
           [(or (first (find-all-tag root "body" @[])) root) true]))
   {:title (when (and title (not= title "")) title) :markdown (render body resolve drop-chrome)})
 
-(defn commonmark
-  "`markdown` (html->markdown's) as plain CommonMark: its headings' `{#id}` anchors dropped."
-  [markdown]
-  (string/join (seq [line :in (string/split "\n" markdown)]
-                 (if-let [[head] (and (string/has-prefix? "#" line)
-                                      (peg/match '(* (<- (to (* " {#" (some (if-not "}" 1)) "}" -1)))) line))]
-                   head
-                   line))
-               "\n"))
-
 # ------------------------------------------------------------------
 # Markdown: outline, sections, truncation
 

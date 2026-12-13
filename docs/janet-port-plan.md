@@ -794,13 +794,31 @@ Status (branch `port/w4-tools4`):
   The stopped-automation race in `test-web-chromium` is fixed:
   `processes/kill-group` waits until no live member of the group is left
   (a zombie is not live), so a stop returns with the browser gone.
-- Remains. `:format "commonmark"` is this reader's markdown made
-  CommonMark, not fast_html2md's lol_html rewriter and sifter byte for
-  byte. html2text measures text in characters, not terminal cells (wide
-  characters count one), and a table nested in a cell keeps its own rules
-  rather than merging them into the cell's border. Readability's candidate
-  paths do not count a DOCTYPE node, so two candidates of equal score past
-  the tenth child may be picked in a different order than html5ever's.
+- Done (branch `port/r13-html`). The page parser spider's transformations
+  read pages with is html5ever 0.39's tokenizer and tree construction
+  (`src/web_html5.janet`: insertion modes, scopes, the adoption agency,
+  reconstructed formatting, foster parenting, foreign content, quirks mode,
+  comments beside the document, the full named character reference table
+  in `src/web_entities.janet`), so readability's candidate paths count the
+  DOCTYPE and comments as html5ever's do. `:format "commonmark"` is
+  fast_html2md 0.0.66's (`src/web_html2md.janet`): lol_html 2.9's lexer
+  with its tree builder simulator and the ambiguity guard (a text tag in a
+  select or frameset gives ""), its element and text handlers, end-tag
+  mutations and removed content, then the sifter. html2text counts
+  terminal cells (unicode-width 0.2's tables) and merges a nested table's
+  rules into the containing border. Readability joins its targets as the
+  url crate 2.5 joins them (`src/web_url.janet`: percent-encode sets,
+  IPv4 and IPv6 hosts, punycode). Each is checked against outputs recorded
+  from the Rust build, committed as fixtures: `test/test-web-html5.janet`,
+  `test-web-html2md.janet`, `test-web-html2text.janet`,
+  `test-web-readability.janet`, `test-web-url.janet` and the xml cases of
+  `test-web-shape.janet`.
+- Remains. The transforms (root, exclude, main-content, the filters,
+  clean-html) and `:format "text"` still read the page with the reader's
+  own parser (`web_read/parse-html`), not html5ever's tree. The url
+  crate's host handling lowercases only Latin, Greek and Cyrillic before
+  punycode (no full IDNA mapping), and the html2md iframe patterns take
+  every non-ASCII byte as a word character (Rust's `\w` is Unicode's).
   Fixed in review (`port/r12-shell-web-review`, each checked against
   spider's own html2xml, html2text and llm_readability built from the
   vendored crates): `:format "xml"` wrote the DOCTYPE first wherever it
@@ -809,8 +827,8 @@ Status (branch `port/w4-tools4`):
   parser nested a row left open in the row before it (html2text lost that
   row) and kept a block inside an open paragraph; the reader page's
   `base` was the URL as given, not as the url crate writes it (an origin
-  ends in `/`). Still divergent from html5ever's tree, all in the page
-  parser: a comment after `</html>` stays in the body (html5ever puts it
+  ends in `/`). Divergent from html5ever's tree until `port/r13-html`, all
+  in the page parser: a comment after `</html>` stays in the body (html5ever puts it
   beside the document), an end tag or new element closes only what is at
   the top of the open elements (no scopes, no reconstructed formatting),
   readability's page is read without its comments (they shift candidate

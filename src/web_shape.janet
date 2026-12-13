@@ -16,6 +16,7 @@
 (import ./web_readability :as readability)
 (import ./web_html5 :as html5)
 (import ./web_url :as web-url)
+(import ./web_html2md :as html2md)
 
 (def max-selector-chars "The longest selector a transform takes." 1000)
 (def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html2text" "html" "xml"])
@@ -217,7 +218,8 @@
 (defn shape
   ```Shape the HTML page `html` as `shaping` (`parse`'s, non-nil) asks:
   {:title :text}, :title the page's own, :text the page in the format
-  (markdown and CommonMark with links resolved by `resolve`). Raises when
+  (markdown with links resolved by `resolve`, CommonMark as fast_html2md
+  writes it). Raises when
   the page nests deeper than `web_select/max-nesting`. `url` is the page's
   (spider's example.net when it has none).```
   [html resolve shaping &named url]
@@ -229,7 +231,7 @@
   {:title title
    :text (case (shaping :format)
            "markdown" ((wr/html->markdown page-html resolve) :markdown)
-           "commonmark" (wr/commonmark ((wr/html->markdown page-html resolve) :markdown))
+           "commonmark" (html2md/convert page-html (or url "https://example.net/"))
            "text" (text-of tree)
            "html2text" (html2text/render (html5/parse page-html) (length page-html))
            "html" page-html
