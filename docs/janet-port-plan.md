@@ -559,6 +559,29 @@ that closes it. Sizes are the Rust non-test lines it covers.
   reported usage as pa-core's `session_context_usage` is. Not taken in
   `port/r12-mcp-providers`: anchoring moves every recorded reading, so it
   re-blesses the daemon and TUI goldens the engine and UI lanes own.
+- Done (`port/r13-context-ui`): the settled reading is pa-core's
+  `settled_context_usage` (`engine/boundary` `settled-context-usage`): the
+  last valid reply's reported usage (input, cache reads and writes, its
+  output) plus the conversation rows after it at chars/4 (an image 4,800
+  characters), harness rows not counted; unknown tokens after a compaction
+  no reply has measured; none without a window. It rides every
+  conversation row's message_end as `contextUsage` (with `lastRequest`),
+  and a streaming reply's estimate grows from it. The faux provider
+  reports an estimated usage (the serialized request at chars/4, its reply
+  at chars/4) as pa-ai's faux does, so a scripted turn has a reading;
+  `:usage {}` in a script still reports none. The daemon and TUI goldens
+  did not move (each re-blessed with BLESS=1 and diffed: no line changed):
+  their frames mask the gauge's tenths (`3.#k/100k 3%`) and the reading's
+  thousands and percent are the same. Compaction: the `stub` strategy
+  (`compaction.strategy: "stub"`, `engine/compaction-stub`, pa-core
+  `compaction_stub.rs`: no model call, a head counting the removed
+  prompts, calls and replies and pointing at `history-read`, then the
+  previous summary and the removed rows' lines, 12,000 characters); idle
+  compaction (a background compaction's result adopted at the next prompt
+  once the prompt cache's horizon passed, `cache-warming/expired?`); the
+  summary runs on the auxiliary model (`engine/auxiliary-model`: the fast
+  model when configured and in the context window) and bills it.
+  Remains: none of the above.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -1140,7 +1163,8 @@ Status (branch `port/w6-mcp`):
   Rust writer to port; the eligibility rule is ported. The TUI's masked
   paste prompt for a token (pa-cli `mcp_login` `paste_inner`): the daemon
   method is there, the TUI does not offer it yet (a token typed on the
-  command line would show and land in history).
+  command line would show and land in history). Done in
+  `port/r13-context-ui`: `/mcp paste <name>` opens a masked prompt (see W10).
 - Review (`port/r12-mcp-providers-review`): the handshake probe checked
   by hand against a loopback server for each category (SSE reply, a
   rejected handshake, a 5xx, an unparseable body, an unreachable port, the
@@ -2287,6 +2311,49 @@ diffs and the evidence are pa-tui's ledger over each `eval` result's
 Janet engine's cell results carry neither yet (W4's to add), so the panel
 keeps reading the turn's files from the workspace checkpoints, and `tui
 session changes` reports `untested` 0.
+Done (branch `port/r13-context-ui`):
+- Per-cell diffs: a cell's result carries `details.diffs` (each
+  `fs-write`/`fs-edit` as its numbered rows, `src/cell_diff.janet`, pa-core
+  `kernel_cell/diff`: jsdiff's `diffLines`, four lines of context, 4,000
+  rows an edit and 8,000 a cell, a cut row counting the changed lines left
+  out) and `details.bashCommands` `{first count lines}` (the scheduler's
+  `record-diff`/`record-bash`), on the wire and on the transcript's
+  `toolResult` row (with the printed value, `result`), so an attach reads
+  them too.
+- The changes panel folds them (`src/tui/changes_ledger.janet`, pa-tui
+  `session_changes/ledger.rs`): each file's added and removed rows and
+  edits, its evidence (the latest test after its last edit, else the
+  latest build: a cell's `[tests: …]` line, a cell whose one `bash`
+  command is a check and whose value is its result, the user's `!`
+  command; `check-kind` as pa-tui's) shown as `tests ran after ✓`,
+  `built after ✓`, `no test after` (the edits column drops, then the
+  labels shorten, on a narrow pane); a file's diff view shows its cells'
+  diffs in order; `a` attaches them (`path: N edits, +A -R` and a diff
+  fence). The panel reads the chat it holds, never the daemon (the
+  daemon's `session.changes` over the checkpoints stays for its callers).
+  `tui session changes` reports `untested`.
+- The masked paste prompt (`/mcp paste <name>`, pa-cli `mcp_login`
+  `paste_inner`): the daemon's `session.mcp_paste_prompt` names what to
+  paste (`mcp_credential_field_prompt_label`, "Paste the GitHub personal
+  access token for github:"); what is typed or pasted shows as `•` per
+  character, stays out of the editor and its history, Enter saves it with
+  `session.mcp_paste_token` (the outcome's notice), Esc or an empty Enter
+  cancels. tmux test: the secret is never on screen and is in no file but
+  `auth.json`.
+- Selection inside screens: a press on an open screen's text starts a frame
+  selection over its rows (pa-tui `selection.rs` `SelectionMode::Frame`):
+  each row selects within its visible text, the drag's end clamps into it,
+  the release copies it; a press and release spanning nothing stays the
+  screen's click.
+- Tests: `test-cell-diff` (pa-core's two diff tests through a real kernel,
+  the bash summary), `test-tui-changes` (rewritten over the ledger),
+  `test-tui-screens-tmux` (the panel on a cell's write, `no test after`),
+  `test-tui-views-tmux` (the masked paste), `test-tui-rest` (a screen's
+  selection).
+Remains: a `[bash-done]` notice's command as a check (pa-tui reads its
+background-completion row; the Janet kernel prints the notice into the
+next cell's output, which the ledger does not parse); the cell card does
+not draw its diffs (pa-tui's card shows them under the code).
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
@@ -2577,6 +2644,18 @@ session changes` reports `untested` 0.
     counts; the cold launch's cost, which is compiling about 300 modules
     from source in each process (about 0.75 s of CPU; cold-ready's median
     2.65 s against its 3 s budget): a precompiled image would remove it.
+  - Done (branch `port/r13-context-ui`): `agent run completed` carries
+    `stub_compaction_count`, `idle_compaction_count` and
+    `fast_model_summary_count` (a summary the auxiliary model wrote on the
+    fast model), from the engine's compaction events
+    (`telemetry/run_metrics`); `agent session ended` carries pa-core's auth
+    strategy counts (`auth_strategy` `token_exchange` or `oauth`,
+    `auth_token_exchange_count`, `auth_refresh_failed_count`,
+    `auth_rejected_retry_count`, the process's counters since the session
+    started, `auth/auth-strategy-properties`; none when no credential was
+    resolved); `tui session changes` counts the untested files (W10).
+    Still open: the cold launch's cost above, and W1's table-fill
+    observation.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust
