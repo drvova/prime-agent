@@ -610,7 +610,13 @@ that closes it. Sizes are the Rust non-test lines it covers.
   turn's auth retry exchanges again once (`auth/refresh-rejected`, from
   `engine/turn` `request-with-retries`); the counters count the static
   descriptor (`api_key`), the exchanges, their failures and the rejected
-  retries (`test-token-exchange`, the 401 retry red-first). Remains: the
+  retries (`test-token-exchange`, the 401 retry red-first). Review
+  (`port/r14-context-ui-review`): only a model request exchanges and
+  counts (`auth/request-key`, from `auth/target`); `auth/api-key`, which
+  the model cycle's and catalog's provider probe reads, never does, as
+  pa-core's `get_available` only asks whether auth is configured. Remains:
+  that probe still lists a token-exchange provider only while its cached
+  token is fresh, and an expired sign-in's refresh still runs in it. Remains: the
   descriptor's `sessionHeader` is not sent; a pinned named credential is
   not refreshed on a rejection; the exchange's single flight is per
   process (pa-core's is too, but it also holds a lock on auth.json across
@@ -2772,8 +2778,8 @@ summary line does not expand it (pa-tui's does).
     Still open: the cold launch's cost above, and W1's table-fill
     observation.
   - Done (branch `port/r14-context-ui`): the cold launch's cost. The daemon
-    compiles the sources once, on a thread of its own after its spares
-    fill, into a launch image beside the binary (`build/launch.jimage`,
+    compiles the sources once, on a thread of its own beside its spares
+    builds, into a launch image beside the binary (`build/launch.jimage`,
     `src/launch_image.janet`: every module `src/main` loads, marshalled,
     about 5 MB) with a stamp naming the version, the root and every
     source's size and time; the binary's bootstrap (`csrc/standalone.c`)
