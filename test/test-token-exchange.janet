@@ -9,6 +9,7 @@
 (import ../src/ai/token_exchange :as token-exchange)
 (import ../src/std/http :as http)
 (import ../src/std/json :as json)
+(import ../src/runtime/switch_commands :as switch-commands)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-token-exchange-" (os/time) "-" (math/floor (* 1000 (os/clock)))))
 (os/mkdir tmp)
@@ -60,7 +61,7 @@
   dir)
 
 (defn resolve [dir]
-  (auth/api-key (types/make-scope :cwd dir :env {}) (auth/auth-path dir) "acme"))
+  (auth/request-key (types/make-scope :cwd dir :env {}) (auth/auth-path dir) "acme"))
 
 (defn served [token]
   {:key token :type "token_exchange" :headers {"Authorization" (string "Bearer " token)}})
@@ -133,6 +134,17 @@
            :auth_rejected_retry_count 1}]
          [first-key second-key (map |((json/decode ($ :body) :string) "refresh_token") log) ((stored dir) "refresh")
           (auth/auth-strategy-properties baseline)])))
+
+(deftest a-probe-of-the-configured-providers-exchanges-and-counts-nothing
+  # registry.rs `get_available` asks whether a provider has auth; only a
+  # request resolves it. Listing the models a cycle may land on reaches no
+  # token endpoint and reports no strategy for the session.
+  (def [s url log] (token-server (fn [i _] (issued i))))
+  (defer (:close s)
+    (def dir (agent-dir url "anthropic"))
+    (def baseline (auth/auth-metrics))
+    (switch-commands/available-models (types/make-scope :cwd dir :env {}) (auth/auth-path dir))
+    (is= [@[] {}] [log (auth/auth-strategy-properties baseline)])))
 
 (deftest a-malformed-descriptor-is-a-provider-named-load-error
   (def errors

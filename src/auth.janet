@@ -374,26 +374,18 @@
   "token_exchange" or "env". `refresh` replaces `default-refresh`; when a
   refresh fails the environment's key serves, and without one the failure
   is the error. A `pin` ({:provider :id :label}, see `new-session-pin`) of
-  this provider resolves through that named credential only. A provider
-  whose models.json `auth` block declares `token-exchange` resolves its
-  exchanged token (with :headers, the descriptor's header); one that
-  declares `api-key` (or another strategy a runtime override serves)
-  counts a static descriptor resolve.```
+  this provider resolves through that named credential only. It never
+  runs a models.json `token-exchange` descriptor's exchange: a model
+  request resolves through `request-key`.```
   [scope path provider &named overrides refresh pin]
   (def pid (string provider))
   (def env-key (models/env-key scope (keyword pid)))
-  (def agent-dir (if-let [i (last (string/find-all "/" path))] (string/slice path 0 i) "."))
-  (def declared (descriptor/declared-strategy agent-dir pid))
-  (when (or (= declared "api-key") (and declared (get overrides pid)))
-    (update metrics :static-descriptor-resolves inc))
   (def stored ((load path) pid))
   (cond
     (get overrides pid) {:key (get overrides pid) :type "api_key"}
     (and pin (= (pin :provider) pid))
-    (pinned-key (string agent-dir "/auth-accounts.json")
+    (pinned-key (string (string/slice path 0 (last (string/find-all "/" path))) "/auth-accounts.json")
                 pin (or refresh default-refresh) (scope :env))
-    (= declared "token-exchange")
-    (exchange-key path scope pid (token-exchange/spec agent-dir pid))
     (and (= pid "prime-inference") env-key) {:key env-key :type "env"}
     stored
     (case (stored "type")
@@ -410,6 +402,26 @@
                          {:key (stored "access") :type "token_exchange"})
       (errorf "auth: %s holds an unknown credential type %v for %s" path (stored "type") pid))
     env-key {:key env-key :type "env"}))
+
+(defn request-key
+  ```The credential a model request sends (pa-core ModelRegistry's request
+  auth, the one resolver seam): a provider whose models.json `auth` block
+  declares `token-exchange` resolves its exchanged token (with :headers,
+  the descriptor's header) unless a runtime override or a pinned named
+  credential serves; every other provider resolves as `api-key` does. A
+  declared descriptor that resolves a static key (`api-key`, or another
+  strategy an override serves) counts a static descriptor resolve. Only the
+  request path calls it: a probe of which providers have a key reads
+  `api-key`, which exchanges and counts nothing.```
+  [scope path provider &named overrides pin]
+  (def pid (string provider))
+  (def agent-dir (if-let [i (last (string/find-all "/" path))] (string/slice path 0 i) "."))
+  (def declared (descriptor/declared-strategy agent-dir pid))
+  (when (or (= declared "api-key") (and declared (get overrides pid)))
+    (update metrics :static-descriptor-resolves inc))
+  (if (and (= declared "token-exchange") (not (get overrides pid)) (not (and pin (= (pin :provider) pid))))
+    (exchange-key path scope pid (token-exchange/spec agent-dir pid))
+    (api-key scope path provider :overrides overrides :pin pin)))
 
 (defn login-anthropic
   ```Sign in to a Claude subscription (see oauth/login-anthropic for `ui`)
@@ -437,11 +449,11 @@
 
 (defn target
   ```How a scope reaches a model with its stored credentials: models/target
-  with the key `api-key` resolves (when one does). A Copilot sign-in's
+  with the key `request-key` resolves (when one does). A Copilot sign-in's
   token names the API host its requests go to.```
   [scope path model-id &named overrides pin]
   (def m (models/find-model model-id))
-  (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides :pin pin)))
+  (def resolved (unless (= (m :provider) :faux) (request-key scope path (m :provider) :overrides overrides :pin pin)))
   (def base (when (and (= (m :provider) :github-copilot) (= (get resolved :type) "oauth"))
               (oauth-copilot/base-url (resolved :key) (get ((load path) "github-copilot") "enterpriseUrl"))))
   (def t (let [t (models/target scope model-id :key (get resolved :key) :base base)]
