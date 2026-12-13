@@ -52,7 +52,9 @@
   (def marker (string "import/" locator))
   (if (log/get-key store marker)
     :skipped
-    (let [lines (transcript/split-lines (string bytes))
+    # An older format is migrated on the way in, as a Rust build's load
+    # rewrites its file (transcript/current-lines).
+    (let [lines (transcript/current-lines (transcript/split-lines (string bytes)))
           rows (transcript/rows lines)
           header (or (transcript/header rows) (errorf "%s does not start with a session header" locator))
           id (header :id)

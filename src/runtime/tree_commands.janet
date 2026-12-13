@@ -229,7 +229,7 @@
   (unless (= :file (os/stat input :mode))
     (error {:message (string "File not found: " input)
             :info {:code "session_import_file_not_found" :filePath input}}))
-  (def imported (transcript/split-lines (slurp input)))
+  (def imported (transcript/current-lines (transcript/split-lines (slurp input))))
   (def store (rt :store))
   (def rec (session/record store id))
   (def header (or (transcript/header (transcript/rows imported))
