@@ -1885,7 +1885,10 @@ sources); pa-cli's `tests/runtime_daemon_e2e/` holds the 114 scenarios
 below, each with its Janet test (file `test-<name>`, then the deftest),
 "gap" for behaviour the Janet build does not have yet, or "by design".
 `--no-session` in the acp mode is ported on this branch (the editor's
-sessions live in a scratch store, removed after:
+new sessions live in a scratch runtime's store, removed after, while a
+session/load still opens a saved session resident, as acp/sessions.rs
+does; review `port/r14-runtime-review` fixed the first cut, which put the
+whole run on the scratch store so a load answered "no saved session":
 `an-acp-run-with-no-session-keeps-nothing`, test-cli-commands).
 
 - acp_calls.rs: `an_input_hold_parks_the_lane_until_released_or_its_connection_ends`
