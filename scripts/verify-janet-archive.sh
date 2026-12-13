@@ -58,9 +58,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Nothing of the machine's own install is reached: the installers stop the
+# daemons at ${TMPDIR}'s pinned sockets and at PRIME_AGENT_DAEMON_SOCKET,
+# install-rust.sh's launcher names its daemon's endpoint under ${TMPDIR},
+# and the agent dir variables would name a real agent dir. Each run gets a
+# TMPDIR in its temporary HOME and none of those variables.
+unset PRIME_AGENT_DAEMON_SOCKET PRIME_AGENT_INTERNAL_DAEMON_SUPERVISOR_SOCKET \
+  PRIME_AGENT_INTERNAL_DAEMON_WORKER PRIME_AGENT_DIR PRIME_AGENT_SESSION_DIR \
+  PRIME_AGENT_CODING_AGENT_DIR PRIME_AGENT_CODING_AGENT_SESSION_DIR
+tmp_root="${TMPDIR:-/tmp}"
 for installer in "$@"; do
-  home="$(mktemp -d)"
-  export HOME="$home" PI_OFFLINE=1
+  home="$(mktemp -d "${tmp_root}/prime-agent-verify.XXXXXX")"
+  mkdir "$home/tmp"
+  export HOME="$home" PI_OFFLINE=1 TMPDIR="$home/tmp"
   HOME="$home" sh "${root}/${installer}" --archive "$archive" > "$home/install.log" 2>&1 \
     || { cat "$home/install.log" >&2; fail "${installer} --archive failed"; }
   pa="$home/.local/bin/prime-agent"

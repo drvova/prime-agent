@@ -71,10 +71,14 @@
 # (scripts/verify-janet-archive.sh): installed with install.sh into a
 # temporary HOME, its launcher's --version, --help, bootstrap flag, a faux
 # print turn with a kernel cell, and the daemon (started, a turn through it,
-# status at the release version, shutdown --force).
+# status at the release version, shutdown --force). A person runs it on
+# their own machine too: an agent dir their environment names is left alone.
 (deftest the-release-verification-passes-on-the-archive
-  (is= {:code 0 :out (string "verified " archive-name " with install.sh\n") :err ""}
-       (rf/run ["sh" (string rf/root "/scripts/verify-janet-archive.sh") archive version "install.sh"])))
+  (def own (temp-dir "dist-own-agent"))
+  (is= [{:code 0 :out (string "verified " archive-name " with install.sh\n") :err ""} []]
+       [(rf/run ["sh" (string rf/root "/scripts/verify-janet-archive.sh") archive version "install.sh"]
+                {"PRIME_AGENT_DIR" own})
+        (tuple/slice (os/dir own))]))
 
 (deftest the-binary-runs-from-its-payload-in-any-working-directory
   (def x (temp-dir "dist-run"))
