@@ -1006,6 +1006,16 @@ Status (branch `port/w5-state`):
   child store with no spawn ledger row is exported under its parent's
   tree, read from its transcript's location (the export test imports the
   child's transcript rather than a hand-made record).
+- Done (branch `port/r13-runtime`): the catalog's walk and
+  `sessions.summaries` (the sessions picker) list the most recently
+  written transcript first, its file name breaking ties, as pa-core's
+  `catalog/scan.rs` walk does: a stream append carries its write time
+  (`log/append`'s `at`, a `time` record through compaction), an imported
+  transcript the database's `modified_ns` or its file's mtime
+  (`session/newest-first`). Two sessions made in the same second no longer
+  order by their random ids
+  (`sessions-written-at-the-same-time-are-ordered-by-their-file-names`,
+  test-transcript).
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1664,6 +1674,15 @@ test-subagents). The tree's label test waits for the loaded selector, not
 its title, which the loading frame shows too (test-tui-rest-tmux). Test
 files remove their temporary directories (`harness/temp-dir`, removed by
 `report`).
+
+Done (branch `port/r13-runtime`): the passive-child gap: only a prompt,
+a job's run and the reads through `runtime/entry-of` opened a passive
+child; every other command that needs its live session (switches, tree
+moves, side questions, `!` commands, MCP, context, traces, questions,
+agent controls) refused it as not open. They now open it under its parent
+first (`runtime/entries`'s `live`), as family.rs's `open_passive` does on
+any first use (`a-client-command-on-a-passive-child-opens-it-first`,
+test-subagents; the kernel-activity reads still open nothing, as Rust's).
 
 Done (branch `port/r11-runtime`):
 - `a-daemon-stop-waits-the-stuck-cell-grace-once-for-all-its-sessions`
@@ -2745,7 +2764,8 @@ the `/clone` command prints before the window follows the copy (so the
 picker's "this session" was the source), and relied on the clone sorting
 first while the two rows tie on their modified time and are ordered by
 their random ids. It now waits for the copy's own chat and reaches each row
-where the screen shows it. A picker opened while a switch is still pending
+where the screen shows it. (The tie itself is closed on `port/r13-runtime`:
+the picker lists in Rust's order, see W5.) A picker opened while a switch is still pending
 keeps the old session as its current one (a TUI race, still open).
 `the-janet-daemon-opens-the-rust-agent-dir` failed once under load: its
 pass at a time past every job was a no-op while the daemon's own timer
@@ -2852,7 +2872,9 @@ by the Janet build.
     died holding before its revival answers the calls its interrupted
     turn left (`a-due-job-waits-for-the-boot-import-before-it-wakes-its-session`,
     test-cron-runtime). A client's open during the import is not gated
-    (paint latency): it would open such a session before its revival.
+    (paint latency): it would open such a session before its revival
+    (closed on `port/r13-runtime`: such an open waits at the import's
+    gate, off the paint path).
   - A Rust notice turn (`send`'s empty-prompt steer task) the dead daemon
     was running is imported and judged by the inbox row it starts with
     (`agent_message`): continued behind the notice when that row was
@@ -2872,7 +2894,8 @@ by the Janet build.
     killed under alpha's notice turn with a program running, which the
     Janet daemon revives from the fixture's own task, transcript and
     orphan journal, the due job running after the continuation.
-- Remains: the fixture covers one Rust release's `agent.db` (migration 4).
+- Remains: the fixture covers one Rust release's `agent.db` (migration 4);
+  closed on `port/r13-runtime`: no release shipped another (below).
 - Review (branch `port/r10-cutover-review`): a subagent's header depth
   (`rlmDepth` 1) now has its own check in test-subagents.
 - Review (branch `port/r11-runtime-review`): the revival of imported Rust
@@ -2885,12 +2908,45 @@ by the Janet build.
   sessions it brought tasks in for now: the boot revival already runs what
   the failed one stored, and a second revival queued it twice
   (`an-import-retried-after-a-failure-does-not-revive-what-it-brought-in-before`).
-  Remains: the rpc and acp modes run the boot import before they read
-  their first frame, so a first launch over a large Rust history answers
-  `initialize` only after the copy, and an import error ends the mode
-  (the daemon logs it and serves); the stamp has one-second resolution, so
-  a write that keeps agent.db's and its WAL's sizes within the second of
-  the last read is missed until the next change.
+  Remains (all closed on `port/r13-runtime`, below): the rpc and acp
+  modes run the boot import before they read their first frame, so a
+  first launch over a large Rust history answers `initialize` only after
+  the copy, and an import error ends the mode (the daemon logs it and
+  serves); the stamp has one-second resolution, so a write that keeps
+  agent.db's and its WAL's sizes within the second of the last read is
+  missed until the next change.
+- Done (branch `port/r13-runtime`), each red without its fix in
+  `test-rust-agent-dir`:
+  - The boot imports run behind a gate (`boot_import/gate`, `start`,
+    `await`): a listing waits for the transcripts, a due job for the end,
+    and a client's open (`session.open`, `session.create` with an id,
+    `session.fork`, `session.send`, ACP's `session/load`) for the end only
+    when the session is not in the store yet or the Rust daemon left
+    unfinished tasks for it (`agent_db/unfinished-sessions`, one sqlite3
+    query at the imports' start, none when the stamp is unchanged). The
+    daemon revives what the import brought in before the gate opens, so
+    such an open answers once its revival settled, as the Rust daemon's
+    open waits for its revival; nothing on a window's first frame waits
+    (it paints before it connects)
+    (`a-client-opening-a-rust-session-during-the-import-gets-it-revived-first`).
+  - The rpc and acp modes run the imports on a fiber while they read
+    frames, and wait for them before the store closes; an import error is
+    the daemon log's, not the mode's end
+    (`the-rpc-and-acp-modes-read-frames-while-the-import-runs`).
+  - agent.db's stamp reads the modification times to the nanosecond where
+    the file system keeps them (`csrc/fs.c`'s `modified`), so a same-size
+    write within the second is read (the unchanged-agent-db test).
+  - A second fixture from an older Rust release's `agent.db` migration:
+    none exists. The checkout is shallow, so pa-log's history was read
+    from GitHub: migrations 1-3 landed on 2026-11-24/25 and migration 4
+    on 2026-11-25, all before any release shipped pa-log. Release
+    `v0.10.3-drvova.81` has no `crates/pa-log` (it keeps JSONL session
+    files only, which the importer's JSONL path and test-session-files
+    cover); `.82`, the first with an `agent.db`, ships migration 4, and
+    the MIGRATIONS array is unchanged from `.82` to this checkout. A
+    database at migration 1 or 2 was only ever made by development
+    builds; the importer reads those by their tables (the one-off run in
+    W5's review and `an-older-databases-entries-table-is-imported`).
 
 Done (branch `port/r10-ui-release`): the telemetry launch guards no
 longer fail under load (see W12); a turn's checkpoint is noted by the
