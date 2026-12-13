@@ -648,7 +648,10 @@
                                    ((set ops (run-cli ["sessions"] dir)) :out))
               "the session idle in the sessions table")
     (def status (run-cli ["status"] dir))
-    (is (string/find (string "  " platform/version "  current  1  ") (status :out)) (status :out))
+    # The row's columns after the socket, its star and the pid: the version
+    # (padded to the column), the status and the session count.
+    (is= [platform/version "current" "1"]
+         (slice (filter |(not (empty? $)) (string/split " " ((string/split "\n" (status :out)) 1))) 3 6))
     (def out (string tmp "/exported"))
     (is= {:code 0 :out (string "Exported 1 session file(s) to " out " (0 already there, 0 failed).\n") :err ""}
          (run-cli ["export-jsonl" "--session" sid "--out" out] dir))
