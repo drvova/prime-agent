@@ -2703,6 +2703,60 @@ trailing whitespace marked `·`, `→`, `␍`) in the theme's
 the rows have no background tint or syntax highlighting, and a click on a
 summary line does not expand it (pa-tui's does).
 
+r15 split (two branches from the same base): the pa-tui client commands
+with no Janet screen, in the order pa-tui's `session_ui/commands.rs`
+dispatches them: `/list`, `/switch`, `/exit`, `/logout`, `/profile`,
+`/import`, `/telemetry`, `/plugins`, `/export`, `/share`, `/session` (the
+first half, `port/r15-tui-screens-a`); `/context tree`, `/system-prompt`,
+`/logs`, `/changelog`, `/hotkeys` as a document, `/name`, `/fast`, `/tier`,
+`/rlm-max-depth`, `/speed`, `/reload`, `/better` (the second half). Every
+keybinding id of pa-tui's keymap was already in the Janet table.
+Done (`port/r15-tui-screens-a`), the first half:
+- The read-only info panel (`src/tui/info_panel.janet`, pa-tui
+  `info_panel.rs`): rows of spans wrapped behind a one-column margin, a
+  rule, the title, a window with `(k/N)`, Up/Down, PageUp/PageDown,
+  Home/End; Esc, Left, the clear key and Ctrl+C close it.
+- `/list` (the daemon's open sessions in the panel, most recently active
+  first, numbered, the window's own `*`), `/switch <n|id>` (the n-th row of
+  the last /list, else the id; "already attached to that session"), `/exit`
+  (`src/tui/session_list.janet`).
+- `/session` (`src/tui/session_info.janet`): name, file (`In-memory` for a
+  session kept nowhere), id and message counts in the panel, over the
+  daemon's new `session.stats`.
+- `/logout` (`src/tui/logout_view.janet`): auth.json's default slots and
+  auth-accounts.json's named credentials as rows (web search keys and
+  `mcp:` servers by their names); Enter removes one with pa-cli's
+  outcome texts; an empty store says what /logout removes.
+- `/profile [<name>|default|new <name>]` (`src/tui/profile_command.janet`):
+  pa-tui's texts; `new` saves the window's model and the model picker's
+  account for new sessions; /new carries the pick (`launch {profile}`), and
+  `session.create` pins the credential the profile maps.
+- `/telemetry [status|on|off]` (`src/tui/telemetry_command.janet`): the
+  CLI's text (`telemetry_switch/answer`, split out of `run`).
+- `/plugins [search]`: the /mcp page with a typed filter (typing filters
+  the page too).
+- `/export [path]`, `/import <path.jsonl>` (a yes/no confirm, the
+  missing-cwd confirm, the daemon's `session.import_jsonl`), `/share` (`gh
+  auth status`, the HTML export in a folder of its own under TMPDIR, `gh
+  gist create --public=false` with an Esc-cancellable loader that stops
+  `gh` through `processes/signal-child`, the viewer URL from
+  `PI_SHARE_VIEWER_URL`) in `src/tui/session_file_commands.janet`, over
+  the daemon's new `session.export_html` and `session.export_jsonl`
+  (`src/runtime/session_exports.janet`: the current branch re-chained
+  under a fresh header, pa-core `branch_export`).
+- A screen's own off-paint work: `screens/work` (the run loop's `[:work f
+  then]` effect) runs a file read or write, or a program, on a fiber.
+- Tests: `test/test-tui-session-commands.janet` (pure and over a runtime)
+  and `test/test-tui-session-commands-tmux.janet` (one tmux test per
+  screen; `/share` against a stand-in `gh`). pa-tui has no golden frames
+  for these screens.
+Remains (first half): `/logout` lists a provider's default slot and its
+named credentials but not the MCP OAuth rows pa-cli adds; a relative
+`/export` path resolves against the session's directory (pa-tui's daemon
+resolves the HTML one against its own); the panel has no line filter (only
+pa-tui's markdown documents, in the second half, carry one); `/profile` is
+not shown in the tray.
+
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
   send, schedule, mcp, package, config, login flows, export/import, prompt,
