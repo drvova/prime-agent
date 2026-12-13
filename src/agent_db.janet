@@ -64,8 +64,9 @@
   (tabseq [row :in (query program db tables-query)] (row :name) true))
 
 (def locators-query
-  "The query that names every transcript the transcripts table holds (migration 2)."
-  "SELECT locator FROM transcripts ORDER BY locator;")
+  ```The query that names every transcript the transcripts table holds
+  (migration 2), with when it was last written (microseconds).```
+  "SELECT locator, modified_ns / 1000 AS us FROM transcripts ORDER BY locator;")
 
 (def sessions-query
   ```The query that names the sessions migration 1 kept as `entries` rows,
@@ -129,13 +130,17 @@
   reads no lines. Those of the transcripts table by their locator; a
   session only the entries table holds (migration 1) as its lines joined by
   newlines, with its file's final newline when it had one, under the file it
-  was imported from, else <agent-dir>/sessions/<id>.jsonl.```
-  [program db agent-dir &named wanted?]
+  was imported from, else <agent-dir>/sessions/<id>.jsonl. `times`, when
+  given, gets each transcripts-table transcript's last write (microseconds
+  since the epoch) by locator.```
+  [program db agent-dir &named wanted? times]
   (def wanted? (or wanted? (fn [_] true)))
   (def have (tables program db))
   (def found @{})
   (when (have "transcript_lines")
-    (def chosen (filter wanted? (map |($ :locator) (query program db locators-query))))
+    (def listed (query program db locators-query))
+    (when times (each row listed (put times (row :locator) (row :us))))
+    (def chosen (filter wanted? (map |($ :locator) listed)))
     (each batch (batches chosen)
       (each row (query program db (transcripts-query batch))
         (unless (found (row :locator)) (put found (row :locator) @""))

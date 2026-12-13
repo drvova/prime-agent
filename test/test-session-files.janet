@@ -44,7 +44,7 @@
   (def locator (string dir "/sessions/--tmp--/db-session.jsonl"))
   (standin/install (string dir "/bin")
                    [[agent-db/tables-query (standin/json-output ["name"] [["sessions"] ["transcript_lines"] ["transcripts"]])]
-                    [agent-db/locators-query (standin/json-output ["locator"] [[locator]])]
+                    [agent-db/locators-query (standin/json-output ["locator" "us"] [[locator 1790931601000000]])]
                     [(agent-db/transcripts-query [locator])
                      (standin/json-output ["locator" "hex"] (map |[locator (hex $)] lines))]])
   dir)
@@ -112,10 +112,11 @@
   (def st (log/open (string dir "/agent.wal")))
   (files/import-all st dir :env {"PATH" (string dir "/bin")})
   (def file (string dir "/sessions/--tmp--/" fixture-id ".jsonl"))
-  # Listed: the catalog folds the imported rows.
+  # Listed: the catalog folds the imported rows, the most recently written
+  # first (the file, written now, after the database's transcript).
   (def rows ((catalog/page st) :rows))
-  (is= @["db-session" fixture-id] (map |($ :id) rows))
-  (def row (last rows))
+  (is= @[fixture-id "db-session"] (map |($ :id) rows))
+  (def row (first rows))
   (is= {:path file :id fixture-id :cwd "/tmp" :rlmDepth 0 :created "2026-10-01T10:00:00.000Z"
         :modified "2026-10-01T10:00:05.000Z" :messageCount 4 :firstMessage "What does deploy.rs export?"
         :state :null :name "deploy question" :model {:provider "anthropic" :modelId "claude-x"}

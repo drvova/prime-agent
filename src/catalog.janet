@@ -4,8 +4,8 @@
 #
 # The fold of each session is cached on the store: a transcript that grew
 # folds only its appended lines, an unchanged one answers from the cache. A
-# listing's first page takes a snapshot of the order (newest activity first,
-# the id breaking ties) and its cursor ("snapshot:<n>:<offset>") resumes that
+# listing's first page takes a snapshot of the order (the most recently
+# written transcript first, its file name breaking ties: session/newest-first) and its cursor ("snapshot:<n>:<offset>") resumes that
 # walk, so sessions that change between pages neither repeat nor go
 # missing; a cursor whose snapshot is gone restarts the walk.
 
@@ -126,12 +126,9 @@
                                                      (<- (some (range "09"))) -1) cursor))
              order ((cache :snapshots) sid)]
       [sid order (scan-number offset)]
-      (let [sid (string (cache :next-snapshot))
-            rows (map |(info store ($ :id)) (session/list-sessions store))]
+      (let [sid (string (cache :next-snapshot))]
         (update cache :next-snapshot inc)
-        (put (cache :snapshots) sid
-             (map |($ :id) (sort rows (fn [a b] (or (> (a :modified) (b :modified))
-                                                    (and (= (a :modified) (b :modified)) (< (a :id) (b :id))))))))
+        (put (cache :snapshots) sid (map |($ :id) (session/newest-first store (session/list-sessions store))))
         (put (cache :snapshots) (string (- (cache :next-snapshot) kept-snapshots 1)) nil)
         [sid ((cache :snapshots) sid) 0])))
   (def rest (slice order (min start (length order))))

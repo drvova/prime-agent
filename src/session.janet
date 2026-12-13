@@ -71,7 +71,8 @@
   [store id line]
   (def before (last (lines store id)))
   (log/append store (string "jsonl/" id)
-              (if (and before (not (string/has-suffix? "\n" before))) (string "\n" line) line)))
+              (if (and before (not (string/has-suffix? "\n" before))) (string "\n" line) line)
+              (math/floor (* 1e6 (os/clock :realtime)))))
 
 (defn create
   ```Record a new session and write its transcript header; returns its
@@ -92,6 +93,24 @@
                 :locator (or locator (string (agent-dir store) "/sessions/" id ".jsonl"))}))
 
 (defn record "A session's record, or nil." [store id] (log/get-key store (string "session/" id)))
+
+(defn modified-us
+  ```When session `id`'s transcript was last written, in microseconds since
+  the epoch (its file's mtime, in the Rust store's terms): its stream's
+  time, else (a stream written before writes kept one) its creation.```
+  [store id]
+  (or (log/stream-modified store (string "jsonl/" id)) (* 1e6 (get (record store id) :created 0))))
+
+(defn newest-first
+  ```Session records `recs` most recently written first, their transcript
+  files' names breaking ties: the order pa-core's catalog walks and the
+  sessions picker lists (`catalog/scan.rs`).```
+  [store recs]
+  (def name |(last (string/split "/" (get $ :locator ""))))
+  (sort (array/slice recs)
+        (fn [a b]
+          (def [ma mb] [(modified-us store (a :id)) (modified-us store (b :id))])
+          (or (> ma mb) (and (= ma mb) (< (name a) (name b)))))))
 
 (defn list-sessions
   ```Every session record, newest first. A sub-agent's session (one with

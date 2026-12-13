@@ -94,7 +94,8 @@
     "sessions.summaries"
     (fn [rt conn p]
       (boot-import/await (rt :boot-import) :transcripts)
-      (def rows (map |(summary rt $) (session/list-sessions (rt :store))))
+      # In the catalog's order (session/newest-first), as the Rust picker lists them.
+      (def rows (map |(summary rt $) (session/newest-first (rt :store) (session/list-sessions (rt :store)))))
       {:sessions (if (p :open) (filter |($ :open) rows) rows)})
     "session.rename"
     (fn [rt conn p]

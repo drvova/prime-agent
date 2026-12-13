@@ -7,6 +7,9 @@
 # values by sequence never sees one renumbered.
 #
 # Record framing:  "R" <8 hex length> <8 hex CRC-32> <JSON payload> "\n"
+# An append may carry the time it was written (`:t`, microseconds since
+# the epoch): the stream's modification time (`stream-modified`), as a
+# file's mtime is, kept through compaction as a `time` record.
 # Every write is appended through an O_SYNC descriptor, so a write that
 # returned is on disk. Opening scans the log; a torn or corrupt record (a
 # crash mid-write) ends the scan and the file is cut back to the last good
@@ -79,10 +82,12 @@
   (case (rec :op)
     "append" (do
                (unless (get-in st [:streams (rec :s)]) (put (st :streams) (rec :s) @[]))
-               (array/push (get-in st [:streams (rec :s)]) (rec :v)))
+               (array/push (get-in st [:streams (rec :s)]) (rec :v))
+               (when-let [t (rec :t)] (put (st :times) (rec :s) t)))
+    "time" (put (st :times) (rec :s) (rec :t))
     "put" (put (st :keys) (rec :k) (rec :v))
     "del" (put (st :keys) (rec :k) nil)
-    "drop" (do (put (st :streams) (rec :s) nil) (put (st :bases) (rec :s) nil))
+    "drop" (do (put (st :streams) (rec :s) nil) (put (st :bases) (rec :s) nil) (put (st :times) (rec :s) nil))
     # The oldest n values go; `base` (written by compact) restores the count.
     "trim" (let [xs (get-in st [:streams (rec :s)] @[])
                  n (min (rec :n) (length xs))]
@@ -107,7 +112,7 @@
     (ev/close f)
     (spit (string path ".torn") (string/slice text good))
     (os/rename tmp path))
-  (def st @{:path path :streams @{} :bases @{} :keys @{} :records 0 :repaired (- (length text) good)})
+  (def st @{:path path :streams @{} :bases @{} :times @{} :keys @{} :records 0 :repaired (- (length text) good)})
   (each p payloads
     (apply-record st (json/decode p))
     (update st :records inc))
@@ -131,9 +136,11 @@
   (+ (stream-base st s) (length (get-in st [:streams s] []))))
 
 (defn append
-  "Append `value` (JSON data) to stream `s`; returns its sequence number (0-based)."
-  [st s value]
-  (write-record st {:op "append" :s s :v value})
+  ```Append `value` (JSON data) to stream `s`; returns its sequence number
+  (0-based). With `at` (microseconds since the epoch), the stream's
+  modification time becomes it.```
+  [st s value &opt at]
+  (write-record st (if at {:op "append" :s s :v value :t at} {:op "append" :s s :v value}))
   (dec (stream-length st s)))
 
 (defn read-stream
@@ -145,6 +152,11 @@
   (def base (stream-base st s))
   (def start (min (length xs) (max 0 (- (or from 0) base))))
   (array/slice xs start (max start (min (length xs) (- (or to (+ base (length xs))) base)))))
+
+(defn stream-modified
+  "When stream `s` was last appended to with a time (microseconds since the epoch), or nil."
+  [st s]
+  (get-in st [:times s]))
 
 (defn trim-stream
   "Drop the oldest `n` values of stream `s`; later values keep their sequence numbers."
@@ -175,7 +187,7 @@
 (defn live-records
   "The records a compacted log would hold (its `:records` counts every record written)."
   [st]
-  (+ (sum (map length (values (st :streams)))) (length (st :keys)) (count pos? (values (st :bases)))))
+  (+ (sum (map length (values (st :streams)))) (length (st :keys)) (count pos? (values (st :bases))) (length (st :times))))
 
 (defn compact
   "Rewrite the log with only live records, atomically."
@@ -186,7 +198,8 @@
     (def base (stream-base st s))
     (when (pos? base) (buffer/push buf (frame (json/encode-string {:op "base" :s s :n base}))))
     (each v (get-in st [:streams s])
-      (buffer/push buf (frame (json/encode-string {:op "append" :s s :v v})))))
+      (buffer/push buf (frame (json/encode-string {:op "append" :s s :v v}))))
+    (when-let [t (get-in st [:times s])] (buffer/push buf (frame (json/encode-string {:op "time" :s s :t t})))))
   (each k (sort (keys (st :keys)))
     (buffer/push buf (frame (json/encode-string {:op "put" :k k :v (get-in st [:keys k])}))))
   (def f (os/open tmp :wctx))

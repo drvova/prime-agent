@@ -231,14 +231,31 @@
         :modified (transcript/iso-time 2000) :messageCount 1 :firstMessage "first words" :state :null
         :name "named" :model {:provider "openai" :modelId "gpt-x"}}
        info)
+  # The most recently written transcript first (catalog/scan.rs's walk).
   (def p1 (catalog/page st :limit 2))
-  (is= [["new" "mid"] 1] [(tuple/slice (map |($ :id) (p1 :rows))) (p1 :remaining)])
+  (is= [["mid" "new"] 1] [(tuple/slice (map |($ :id) (p1 :rows))) (p1 :remaining)])
   # A session that changes between pages keeps its place in the walk.
   (session/append-line st "old" (transcript/line {:type "message" :id "u2" :parentId "u" :message {:role "user" :content "again" :timestamp 9000}}))
   (def p2 (catalog/page st :cursor (p1 :next-cursor)))
   (is= [["old"] 0 nil 2] [(tuple/slice (map |($ :id) (p2 :rows))) (p2 :remaining) (p2 :next-cursor) ((first (p2 :rows)) :messageCount)])
   # A fresh walk sees the new order; an unknown cursor starts one.
-  (is= @["old" "new" "mid"] (map |($ :id) ((catalog/page st :cursor "snapshot:99:1") :rows)))
+  (is= @["old" "mid" "new"] (map |($ :id) ((catalog/page st :cursor "snapshot:99:1") :rows)))
+  (log/close st))
+
+(deftest sessions-written-at-the-same-time-are-ordered-by-their-file-names
+  # Two sessions made in the same second (records kept without a write
+  # time, as an earlier build's store holds them) tie: their transcript
+  # files' names order them, as the Rust catalog's walk does, never their
+  # random ids. A store reopened keeps each transcript's write time.
+  (def path (string tmp "/tie.wal"))
+  (def st (log/open path))
+  (each [id file] [["s-b" "a.jsonl"] ["s-a" "b.jsonl"]]
+    (log/put-key st (string "session/" id) {:id id :cwd "/w" :created 1700000000 :locator (string "/x/" file)}))
+  (session/create st :cwd "/w" :model "faux" :id "s-new")
+  (log/compact st)
+  (log/close st)
+  (def st (log/open path))
+  (is= @["s-new" "s-b" "s-a"] (map |($ :id) ((catalog/page st) :rows)))
   (log/close st))
 
 (os/execute ["rm" "-rf" tmp] :p)

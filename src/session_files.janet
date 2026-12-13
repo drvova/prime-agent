@@ -17,6 +17,7 @@
 (import ./ai/models :as models)
 (import ./agent_db :as agent-db)
 (import ./agent_state :as agent-state)
+(import ./std/natives :as natives)
 
 (defn- jsonl-files [dir]
   (def out @[])
@@ -32,8 +33,9 @@
   ```Copy one transcript (its locator and bytes) into the store under the
   session id its header names. Returns :imported, or :skipped when it was
   imported before or a session of its id is already held; raises when it is
-  not a transcript.```
-  [store locator bytes]
+  not a transcript. `at` (microseconds since the epoch) is when it was
+  last written, which the catalog orders by (session/newest-first).```
+  [store locator bytes &opt at]
   (def marker (string "import/" locator))
   (if (log/get-key store marker)
     :skipped
@@ -62,7 +64,8 @@
       (if (session/record store id)
         :skipped
         (do
-          (each l lines (log/append store (string "jsonl/" id) l))
+          (each l (slice lines 0 -2) (log/append store (string "jsonl/" id) l))
+          (log/append store (string "jsonl/" id) (last lines) at)
           (log/put-key store (string "session/" id)
                        {:id id :cwd (header :cwd) :model model :locator locator
                         :created (math/floor (/ (or (transcript/iso-ms (header :timestamp)) 0) 1000))})
@@ -87,16 +90,20 @@
       true))
   (def db (string agent-dir "/agent.db"))
   (def program (agent-db/sqlite3-program (or env {})))
+  # When each was last written: the database's record, else the file's mtime.
+  (def times @{})
   (def from-db
     (if (and program (not skip-db) (os/stat db))
-      (try (agent-db/transcripts program db agent-dir :wanted? wanted?)
+      (try (agent-db/transcripts program db agent-dir :wanted? wanted? :times times)
         ([err] (array/push (report :failed) [db (string err)]) @{}))
       @{}))
   (def sources (merge from-db (tabseq [f :in (jsonl-files (string agent-dir "/sessions"))
                                        :unless (or (from-db f) (skipped f) (not (wanted? f)))]
                                 f (slurp f))))
   (each locator (sort (keys sources))
-    (def [ok r] (protect (import-transcript store locator (sources locator))))
+    (def at (or (times locator)
+                (when-let [[sec ns] ((natives/function "fs" "modified") locator)] (+ (* sec 1000000) (div ns 1000)))))
+    (def [ok r] (protect (import-transcript store locator (sources locator) at)))
     (cond
       (not ok) (array/push (report :failed) [locator (string r)])
       (= r :imported) (do (array/push (report :imported) locator)
