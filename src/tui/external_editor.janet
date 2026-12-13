@@ -3,8 +3,10 @@
 # on a temp file seeded with the draft and takes the saved text back.
 
 # This process's drafts: a random tag and a counter, so two drafts (of this
-# process or another) never share a name.
-(def- tag (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))
+# process or another) never share a name. The tag is drawn at the first
+# draft, never as the module loads: a module's top level is the launch
+# image's (src/launch_image.janet), shared by every process that loads it.
+(var- tag nil)
 (var- drafts 0)
 
 (defn command
@@ -21,6 +23,7 @@
   or nil when the editor exits non-zero (the draft is kept). The temp file
   is created exclusively, never over an existing path, and removed after.```
   [cmd text &named tmpdir env]
+  (unless tag (set tag (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
   (++ drafts)
   (def path (string (or tmpdir (os/getenv "TMPDIR") "/tmp") "/prime-agent-editor-" tag "-" drafts ".md"))
   (def f (os/open path :wce 8r600))

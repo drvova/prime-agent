@@ -9,10 +9,12 @@
  * The payload is the directory this executable resolves into (Linux's
  * /proc/self/exe, macOS's _NSGetExecutablePath): its sources
  * under src/ and the shims (tls, slice, tty) under build/, where
- * src/kernel/worker.janet looks for them. The sources stay files, not a
- * compiled image, because the kernel's threads load their modules by path
- * when they start, and several modules find their data files (prompt layers)
- * beside their own source.
+ * src/kernel/worker.janet looks for them. The sources stay files, because
+ * the kernel's threads load their modules by path when they start, and
+ * several modules find their data files (prompt layers) beside their own
+ * source; the modules the program itself loads come from the launch image
+ * beside them when it was made for this tree (src/launch_image.janet: the
+ * daemon makes it), else they compile from source.
  *
  * The dynamic binding :prime-agent-standalone tells the composition root
  * that this executable alone starts the program again (src/main.janet's
@@ -31,6 +33,8 @@
 static const char bootstrap[] =
     "(fn [root args]\n"
     "  (array/insert module/paths 0 [\":all:.janet\" :source |(string/has-prefix? \"/\" $)])\n"
+    "  (def image (require (string root \"/src/launch_image\")))\n"
+    "  ((get-in image ['load :value]) root)\n"
     "  (def main-env (require (string root \"/src/main\")))\n"
     "  (os/exit ((get-in main-env ['run :value]) args)))\n";
 

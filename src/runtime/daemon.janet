@@ -32,6 +32,7 @@
 (import ../kernel/processes :as processes)
 (import ../kernel/worker :as worker)
 (import ../kernel/spares :as spares)
+(import ../launch_image :as launch-image)
 (import ../agent :as agent)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
@@ -221,6 +222,16 @@
   # Spare kernels, built in the background from now on (src/kernel/spares.janet):
   # a session that opens takes one instead of waiting for a build.
   (put rt :spares (spares/fill (spares/make-pool agent/default-tool-modules)))
+  # The release binary's launch image (src/launch_image.janet), made again
+  # on a thread of its own when it does not match the tree it serves; nothing
+  # waits on it, and a failure is the daemon log's.
+  (when (dyn :prime-agent-standalone)
+    (def exe (dyn :executable))
+    (when-let [done (launch-image/refresh (string/slice exe 0 (last (string/find-all "/" exe))))]
+      (ev/go (fn []
+               (match (ev/take done)
+                 [:error reason] (daemon-log/append dir (string "the launch image was not made: " reason))
+                 [:ok] nil)))))
   # A Rust install's transcripts, then its other state, come in once, on
   # their own fiber (src/boot_import.janet): nothing the daemon serves waits
   # on the copy but what needs it, at the gate (rt :boot-import): a due
