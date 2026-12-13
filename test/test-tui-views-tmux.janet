@@ -3,9 +3,10 @@
 # Each test runs its own tmux server (its own -S socket) on a fresh agent
 # dir: the todo tray, the question panel, `/btw`, `!` commands, the bash
 # view, the context window, the agents view, the /mcp page, the /login list,
-# and /autonomous and /traces.
+# /autonomous and /traces, and the masked MCP token prompt.
 (use ./harness)
 (import ../src/std/json :as json)
+(import ../src/mcp_catalog :as mcp-catalog)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-tmux-views-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -224,7 +225,51 @@
         (type-in t "/autonomous status" "Enter")
         ((t :wait-for) "[autonomous-status: off]")
         (type-in t "/traces" "Enter")
-        (has ((t :wait-for) "Trace Sharing") "Automatic uploads: Disabled")))))
+        (has ((t :wait-for) "Trace Sharing") "Automatic uploads: Disabled")))
+
+    (deftest an-mcp-token-is-pasted-masked-and-kept-out-of-the-screen-and-history
+      # A catalog service that collects one key (its endpoint answers
+      # nothing, so the token is saved with its verification pending).
+      (def base (string tmp "/paste"))
+      (os/mkdir base)
+      (def agent (string base "/agent"))
+      (os/mkdir agent)
+      (def url "https://acme.invalid/mcp")
+      (def service {:server "acme" :service "acme" :label "Acme" :url url :aliases [] :transport {:type "http" :url url}
+                    :auth {:strategy "api_key" :clientRegistration "unknown"}
+                    :setup {:status "requires-setup" :reason "paste a key"
+                            :fields [{:id "ACME_API_KEY" :label "ACME_API_KEY" :required true :kind "api-key"}]}
+                    :verification {:status "unverified"} :legacyBuiltin false :provenance [{:source "prime"}]})
+      (mcp-catalog/refresh (mcp-catalog/make-refresher agent :fetcher (fn [&] {:body (json/encode {:version 2 :counts {} :entries [service]})}))
+                           {"PI_OFFLINE" "0"})
+      (def secret "sk-acme-SECRET-4242")
+      (def t (launch "paste" [{:text "ready"}] :env ["PI_OFFLINE=1"]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "/mcp paste acme" "Enter")
+        ((t :wait-for) "Paste the Acme API key for acme:")
+        (type-in t "-l" secret)
+        (def masked ((t :wait-for) (string/repeat "•" (length secret))))
+        (is (not (string/find secret masked)) masked)
+        (type-in t "Enter")
+        (def done ((t :wait-for) "Saved the token for acme; verification pending"))
+        (is (not (string/find secret done)) done)
+        # The credential holds it; the editor's history recalls the command only.
+        (is= secret (get-in (json/decode (slurp (string agent "/auth.json")) :string) ["mcp:acme" "bearer"]))
+        (type-in t "Up")
+        (def recalled ((t :wait-for) "> /mcp paste acme"))
+        (is (not (string/find secret recalled)) recalled)
+        # Nothing else the agent dir keeps (transcripts, logs, the store) holds it.
+        (def holders (string/trim (let [p (os/spawn ["grep" "-rl" secret agent] :p {:out :pipe})]
+                                    (def out (ev/read (p :out) :all))
+                                    (os/proc-wait p)
+                                    (string (or out "")))))
+        (is= (string agent "/auth.json") holders)
+        # Esc cancels a prompt.
+        (type-in t "C-u" "/mcp paste acme" "Enter")
+        ((t :wait-for) "Paste the Acme API key")
+        (type-in t "Escape")
+        ((t :wait-for) "Paste cancelled")))))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

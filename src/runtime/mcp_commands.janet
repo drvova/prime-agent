@@ -11,6 +11,9 @@
 #                                         user pasted, for a login waiting
 #   session.mcp_logout {id server}        forget the stored credential and
 #                                         the connection's record
+#   session.mcp_paste_prompt {id server}  what the TUI's masked paste
+#                                         prompt asks for a catalog service
+#                                         that collects one token
 #   session.mcp_paste_token {id server token}  install a token pasted for a
 #                                         catalog service that collects one:
 #                                         {endpoint verified toolCount error}
@@ -57,5 +60,6 @@
     "session.mcp_login_paste"
     (fn [rt conn p] (mcp/paste-login (client-of rt p) (server-of p) (or (p :text) (error "missing parameter text"))))
     "session.mcp_logout" (fn [rt conn p] {:removed (mcp/logout (client-of rt p) (server-of p))})
+    "session.mcp_paste_prompt" (fn [rt conn p] {:prompt (mcp/paste-prompt (client-of rt p) (server-of p))})
     "session.mcp_paste_token"
     (fn [rt conn p] (mcp/install-token (client-of rt p) (server-of p) (or (p :token) (error "missing parameter token"))))})

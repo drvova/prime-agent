@@ -166,6 +166,42 @@
   (unless (or (empty? fields) (> (length (distinct (map |(or ($ :credentialSet) ($ :id)) fields))) 1))
     {:field (first fields) :field-ids (map |($ :id) fields)}))
 
+(def- field-label-acronyms
+  # Tokens that stay uppercase in a derived label: real acronyms, not shouty
+  # ids ("DD" is deliberately absent: a branding abbreviation).
+  ["api" "aws" "ci" "sdk" "cli" "id"])
+
+(defn field-prompt-label
+  ```The human prompt label for credential `field` of service `e`
+  (catalog_views.rs `mcp_credential_field_prompt_label`): the service's
+  label, then the field id's words without the service's own words, "mcp",
+  a leading branding prefix of the service id or a short shouty one; PAT
+  reads as personal access token, an acronym upper case, the rest lower
+  case (the field's label when no word is left). Display copy only.```
+  [e field]
+  (defn words [text] (filter |(not (empty? $)) (map string/ascii-lower (string/split " " (peg/replace-all ~(if-not (+ (range "az" "AZ" "09")) 1) " " text)))))
+  (def strip @{"mcp" true})
+  (each w [;(words (e :server)) ;(words (get e :label ""))] (put strip w true))
+  (def service (string/ascii-lower (e :server)))
+  (def kept @[])
+  (each token (filter |(not (empty? $)) (string/split " " (peg/replace-all ~(set "_-") " " (field :id))))
+    (def lower (string/ascii-lower token))
+    (unless (or (strip lower)
+                (and (empty? kept)
+                     (or (string/has-prefix? lower service)
+                         (and (<= (length token) 3) (= token (string/ascii-upper token)) (peg/match ~(* (some (range "AZ")) -1) token)
+                              (not (index-of lower field-label-acronyms))
+                              (string/has-prefix? (string/slice lower 0 1) service)))))
+      (array/push kept token)))
+  (def noun (if (empty? kept)
+              (get field :label "")
+              (string/replace-all "token token" "token"
+                                  (string/join (map |(cond (= $ "PAT") "personal access token"
+                                                           (index-of (string/ascii-lower $) field-label-acronyms) (string/ascii-upper $)
+                                                           (string/ascii-lower $))
+                                                    kept) " "))))
+  (string (get e :label "") " " (string/trim noun)))
+
 (defn pasteable?
   "Whether service `e` takes a pasted token: an endpoint, setup required, exactly one credential."
   [e]

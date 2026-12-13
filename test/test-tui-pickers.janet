@@ -322,11 +322,12 @@
   (is= @[{:screen "mcp" :name "mcp"}
         {:method "session.mcp_login" :params {:server "web"} :name "mcp"}
         {:method "session.mcp_login_paste" :params {:server "web" :text "http://x/cb?code=c"} :name "mcp"}
+        {:screen "mcp-paste" :arg {:server "github"} :name "mcp"}
         {:method "session.mcp_logout" :params {:server "web"} :name "mcp"}
         {:error "Usage: /mcp login <name>"}
         {:error mcp-view/usage}]
-       (map commands/parse ["/mcp" "/mcp login web" "/mcp paste web http://x/cb?code=c" "/mcp logout web"
-                            "/mcp login" "/mcp add x"])))
+       (map commands/parse ["/mcp" "/mcp login web" "/mcp paste web http://x/cb?code=c" "/mcp paste github"
+                            "/mcp logout web" "/mcp login" "/mcp add x"])))
 
 (def settings-answer
   {:autoCompaction true :autoRetry true :steeringMode "all" :followUpMode "one-at-a-time" :transport "web-socket"

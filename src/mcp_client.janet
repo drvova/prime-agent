@@ -1219,6 +1219,18 @@
   (close-server m server)
   stored)
 
+(defn paste-prompt
+  ```What the paste prompt for catalog service `server` asks (pa-cli
+  mcp_login `paste_inner`): "Paste the <credential> for <server>:"; raises
+  for a service the catalog does not resolve or one that does not collect
+  exactly one credential.```
+  [m server]
+  (def e (or (find |(= ($ :server) server) (get-in (catalog m) [:resolved :services]))
+             (errorf "%s is not a resolved MCP service." server)))
+  (def pasted (or (connections/paste-credential e)
+                  (errorf "%s does not collect a single credential; it is not pasteable." server)))
+  (string "Paste the " (connections/field-prompt-label e (pasted :field)) " for " server ":"))
+
 (defn install-token
   ```Install `token`, pasted for the catalog service `server` that collects
   one (mcp_connections `install-static-token`): stored bound to the
