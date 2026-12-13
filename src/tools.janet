@@ -45,6 +45,7 @@
   shell-tail, end it with shell-kill.```
   {:effect :exec}
   [command :string &named timeout [:maybe :number] stdin [:maybe :string] persistent [:boolean false]]
+  (scheduler/record-bash command)
   (commands/run ctx command :timeout timeout :stdin stdin :persistent persistent))
 
 # ------------------------------------------------------------------
@@ -123,7 +124,9 @@
   (unless force (when-let [why (generated-refusal "fs-write" full path)] (error why)))
   (ensure-parent full)
   (command-cache/invalidate (commands/command-cache ctx))
+  (def before (or (try (slurp full) ([_] nil)) ""))
   (write-atomically full content)
+  (scheduler/record-diff full (string before) content 1)
   (seen/written (seen-of ctx) full (length (string/split "\n" content)))
   (notify ctx "fs.write" full)
   (when-let [check (edit-checks/after-edit ctx full)] (print check))
@@ -148,12 +151,15 @@
   (if all
     (let [n (length (string/find-all old text))]
       (when (zero? n) (errorf "fs-edit: old text not found in %s" path))
-      (write-atomically full (string/replace-all old new text))
+      (def after (string/replace-all old new text))
+      (write-atomically full after)
+      (scheduler/record-diff full text after 1)
       (when-let [check (edit-checks/after-edit ctx full)] (print check))
       n)
     (let [r (try (edit/replace-once path text old new) ([err] (error (string "fs-edit: " err))))
           before (seen/stamp full)]
       (write-atomically full (r :content))
+      (scheduler/record-diff full text (string (r :content)) 1)
       (def nlines |(length (string/split "\n" $)))
       (def first-line (r :start-line))
       (def added (nlines (r :new)))

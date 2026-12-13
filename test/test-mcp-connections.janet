@@ -181,6 +181,14 @@
                                    :fields [{:id "A_KEY" :required true :kind "bearer-token" :credentialSet "cred-a"}
                                             {:id "B_KEY" :required true :kind "api-key" :credentialSet "cred-b"}]}}))))
 
+(deftest the-real-github-entry-is-pasteable-with-one-aliased-credential
+  # manager_catalog tests: the GitHub alias pair of the real catalog is one
+  # credential, and the paste prompt names it as a person reads it.
+  (def github (find |(= ($ :server) "github") ((json/decode (slurp "test/fixtures/mcp/plugins-catalog.v2.json")) :entries)))
+  (def pasted (connections/paste-credential github))
+  (is= [true ["GITHUB_PAT_TOKEN" "GITHUB_PERSONAL_ACCESS_TOKEN"] "GitHub personal access token"]
+       [(connections/pasteable? github) (tuple/slice (pasted :field-ids)) (connections/field-prompt-label github (pasted :field))]))
+
 (deftest an-unauthorized-paste-is-kept-as-an-error
   (def dir (fresh-dir))
   (def url "https://paste-service.example/mcp")
@@ -228,6 +236,10 @@
   (defn call [m p] (get (rpc/dispatch rt conn {:id 1 :method m :params p}) :result))
   (runtime/open-session rt "w1" {:create true :cwd tmp :model "faux" :env {"PATH" ""} :mcp-open (server :open)})
   (defer (do (call "session.stop" {:id "w1"}) ((server :close)))
+    (is= [{:prompt "Paste the paste-service token for paste-service:"}
+          "nowhere is not a resolved MCP service."]
+         [(call "session.mcp_paste_prompt" {:id "w1" :server "paste-service"})
+          ((rpc/dispatch rt conn {:id 1 :method "session.mcp_paste_prompt" :params {:id "w1" :server "nowhere"}}) :error)])
     (is= {:endpoint url :verified true :toolCount 1}
          (call "session.mcp_paste_token" {:id "w1" :server "paste-service" :token "pasted"}))
     (is= {:connectionId "paste-service" :serviceId "paste-service" :label "paste-service" :status "connected"

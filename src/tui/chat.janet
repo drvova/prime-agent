@@ -7,8 +7,11 @@
 #   :user       {:text}                    a prompt
 #   :assistant  {:text :streaming}         a reply's text, markdown
 #   :call       {:id :code :result :open}  an eval cell and its result (its
-#                                          images, src/tui/images.janet; :open
-#                                          when a click expanded it)
+#                                          images, src/tui/images.janet; the
+#                                          :diffs, :bash-commands and the
+#                                          printed value (:returned) the changes
+#                                          panel folds; :open when a click
+#                                          expanded it)
 #   :notice     {:text :role}              a status row (turn end, retry, crash...)
 #   :bash       {:command :excluded :running :output :exit-code :cancelled
 #                :truncated}               a user's `!` command (bash_card)
@@ -125,7 +128,8 @@
     "tool_execution_end"
     (let [details (get-in d [:result :details] {})
           r {:status (details :status) :value (details :result) :error (details :error) :output (details :stdout)
-             :images (map |(table ;(kvs $)) (or (details :images) [])) :image-protocol (chat :image-protocol)}]
+             :images (map |(table ;(kvs $)) (or (details :images) [])) :image-protocol (chat :image-protocol)
+             :returned (details :result) :diffs (details :diffs) :bash-commands (details :bashCommands)}]
       (if-let [e (find-call chat (d :toolCallId))]
         (do (put e :result r) (touch e))
         (add chat @{:kind :call :id (d :toolCallId) :code "" :result r})))
@@ -177,7 +181,10 @@
                           (def code (get-in b [:arguments :code]))
                           (add chat @{:kind :call :id (b :id) :code (if (string? code) code "")})))))
       "toolResult" (when-let [e (find-call chat (m :toolCallId))]
+                     (def details (if (dictionary? (m :details)) (m :details) {}))
                      (put e :result {:status (if (m :isError) "error" "ok") :output (content-text (m :content))
+                                     :returned (details :result)
+                                     :diffs (details :diffs) :bash-commands (details :bashCommands)
                                      :images (if (indexed? (m :content))
                                                (seq [b :in (m :content) :when (= (b :type) "image")] (table ;(kvs b)))
                                                [])

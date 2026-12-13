@@ -140,7 +140,9 @@
       :tool {:role "toolResult" :toolCallId (m :id) :toolName "eval"
              :content [{:type "text" :text (m :text)}
                        ;(map |{:type "image" :data ($ :data) :mimeType ($ :mime)} (get m :images []))]
-             :isError (truthy? (m :error)) :timestamp ms}
+             :isError (truthy? (m :error)) :timestamp ms
+             # Only a cell that wrote a file or ran a command keeps details.
+             :details (m :details)}
       nil))
   (cond
     # A harness row (:custom) is a custom_message, as the Rust release keeps its
@@ -182,6 +184,7 @@
            :usage {:input (get usage :input 0) :output (get usage :output 0)}})
         "toolResult" {:role :tool :id (m :toolCallId) :text (content-text (m :content)) :entry-id id
                       :error (when (= true (m :isError)) true)
+                      :details (when (dictionary? (m :details)) (m :details))
                       :images (when (indexed? (m :content))
                                 (let [xs (keep |(when (= ($ :type) "image") {:data ($ :data) :mime ($ :mimeType)})
                                                (m :content))]

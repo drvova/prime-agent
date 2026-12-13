@@ -15,8 +15,10 @@
 #      the session's sub-agents in tree order (depth 1 for a child): the
 #      tokens of an open one's context, the window of its model, its spend
 #
-# Tokens are the engine's estimate (compaction/estimate-tokens, bytes / 4),
-# the same reading the stream's contextUsage carries.
+# Tokens are the engine's estimate (compaction/estimate-tokens, bytes / 4)
+# over every row and the system prompt, by category; the stream's
+# contextUsage is the settled reading anchored on the last reply's reported
+# usage (engine/boundary `settled-context-usage`).
 
 (import ../compaction :as compaction)
 (import ../ai/models :as models)

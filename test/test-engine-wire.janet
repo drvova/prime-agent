@@ -2,6 +2,7 @@
 # turn's events build, compared as one sequence.
 (use ./harness)
 (import ../src/engine/wire :as wire)
+(import ../src/engine/boundary :as boundary)
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/runtime/bus :as bus)
@@ -20,7 +21,7 @@
   # rides the updates once a request measured it.
   (def out @[])
   (var s nil)
-  (def build (wire/make-builder |(s :messages) |nil))
+  (def build (wire/make-builder |(s :messages) |{:id "faux" :api "faux" :provider :faux :context 100000}))
   (set s (agent/open-session
            {:scope (types/make-scope :cwd tmp)
             :on-event |(array/concat out ((build :event) $))
@@ -35,13 +36,34 @@
            "text_delta" "text_end" "message_end" "turn_end" "agent_end"]
          (map |(if (= "message_update" ($ :type)) (get-in $ [:assistantMessageEvent :type]) ($ :type)) out))
     (is= "done" (get-in (find |(= "todo_update" ($ :type)) out) [:items 0 :status]))
-    # The second reply's update carries the first reply's reading grown by
-    # what it streamed ("done": one token), marked as an estimate.
-    (def reading ((find |(= "message_end" ($ :type)) (filter |(get $ :contextUsage) out)) :contextUsage))
+    # Every conversation row's message_end carries the settled reading; the
+    # second reply's update carries the reading its cell's result settled
+    # grown by what it streamed ("done": one token), marked as an estimate.
+    (is= @["user" "assistant" "toolResult" "assistant"]
+         (map |(get-in $ [:message :role]) (filter |(and (= "message_end" ($ :type)) ($ :contextUsage)) out)))
+    (def reading ((find |(= "toolResult" (get-in $ [:message :role])) (filter |(= "message_end" ($ :type)) out)) :contextUsage))
     (def tokens (+ (reading :tokens) 1))
-    (is= {:tokens tokens :contextWindow (reading :contextWindow) :percent (* 100 (/ tokens (reading :contextWindow))) :estimated true}
+    (is= {:tokens tokens :contextWindow (reading :contextWindow) :percent (* 100 (/ tokens (reading :contextWindow)))
+          :estimated true :lastRequest (reading :lastRequest)}
          ((find |(= "text_delta" (get-in $ [:assistantMessageEvent :type])) (reverse out)) :contextUsage))
     (is= ["answered" "done"] [((last out) :stop) (get-in (last out) [:messages 3 :content 0 :text])])))
+
+(deftest the-settled-reading-anchors-on-the-last-reply-and-skips-custom-rows
+  # wire_events tests: the last reply's usage anchors the reading, the
+  # conversation rows after it are estimated (a custom row, as the harness
+  # digest, is none); right after a compaction no reply has measured, the
+  # tokens are unknown; an unknown window gives no reading.
+  (def question {:role :user :text "and what about the next part of it?"})
+  (def after (math/ceil (/ (length (question :text)) 4)))
+  (def reply {:role :assistant :text "ok" :calls [] :usage {:input 100 :output 10 :cache-read 0 :cache-write 0}})
+  (def digest {:role :user :custom "harness_digest" :text (string/repeat "x" 4000)})
+  (is= [{:tokens (+ 110 after) :context-window 1000 :percent (* 100 (/ (+ 110 after) 1000))
+         :last-request {:input 100 :cacheRead 0 :cacheWrite 0}}
+        {:context-window 1000}
+        nil]
+       [(boundary/settled-context-usage [digest {:role :user :text "hi"} reply question] 1000)
+        (boundary/settled-context-usage [{:role :user :text "earlier" :compaction true} question] 1000)
+        (boundary/settled-context-usage [question] 0)]))
 
 (deftest the-coalescer-sends-the-leading-edge-and-merges-the-rest
   # wire_events tests: the leading edge at once, the rest merged until a

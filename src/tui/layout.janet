@@ -94,7 +94,7 @@
         (put cells c [((cells c) 0) (theme/style :selected)]))))
   # Where things are, for a click (src/tui/mouse.janet).
   (put app :regions @{:chat-top 1 :chat-bottom (length (window :lines)) :chat-width cols :owners (window :owners) :chat-lines (window :lines)
-                     :over-top over-top :over-rows (length over-lines)
+                     :over-top over-top :over-rows (length over-lines) :over-lines over-lines
                      :editor-top ed-top :editor-rows ed-h :editor-first ed-first :editor-width (max 1 (- cols 2))})
   # A decoded image's half-block cells paint its reserved rows (a sixel
   # draws over them); one not decoded yet is wanted by the run loop, one
@@ -123,6 +123,12 @@
   (put app :image-wanted wanted)
   (eachp [i l] todo-lines (screen/put-line scr (+ (- over-top (length todo-lines)) i) l))
   (eachp [i l] over-lines (screen/fill-row scr (+ over-top i) 0 nil) (screen/put-line scr (+ over-top i) l))
+  # The screen's text a drag selects (src/tui/mouse.janet), highlighted.
+  (when-let [sel (app :screen-selection)]
+    (eachp [i _] over-lines
+      (each [from to] (mouse/screen-selection-spans sel i)
+        (def cells ((scr :cells) (+ over-top i)))
+        (for c from (min cols to) (put cells c [((cells c) 0) (theme/style :selected)])))))
   # The editor's rule, the editor, the tray.
   (screen/put-line scr rule-row [[(string/repeat "─" cols) :border]])
   (cond

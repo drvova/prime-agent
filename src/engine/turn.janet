@@ -20,6 +20,7 @@
 (import ./context-edits :as context-edits)
 (import ./context-thinning :as context-thinning)
 (import ./auxiliary-model :as auxiliary)
+(import ./compaction-stub :as compaction-stub)
 (import ./better :as better)
 (import ./image-budget :as image-budget)
 (import ./boundary :as boundary)
@@ -221,7 +222,8 @@
   [s]
   {:enabled (s :auto-compact) :threshold-percent (* 100 (s :compact-threshold))
    :keep-recent-tokens (s :compact-keep-tokens) :reserve-tokens (s :compact-reserve-tokens)
-   :background-percent (s :compact-background-percent)})
+   # The stub strategy makes no model call worth starting early.
+   :background-percent (unless (= (s :compact-strategy) "stub") (s :compact-background-percent))})
 
 (defn- deliver-digest
   ```Deliver the harness digest (when its state changed) ahead of the prompt
@@ -248,13 +250,22 @@
    (get model :context 0)
    (min (get model :max-output 32000) 32000)])
 
+(defn- summarizer
+  ```The model a compaction summary of `msgs` up to `cut` runs on in session
+  `s` (pa-core compact_session): the auxiliary model when its window fits
+  the summary's request (engine/auxiliary-model; unset, the cheapest model
+  on the session's provider), else the session model. {:target :choice}.```
+  [s msgs cut]
+  (auxiliary/resolve s "compaction summary" (session-target s)
+                     (+ (compaction/estimate-tokens (slice msgs 0 cut)) compaction/summary-max-tokens)))
+
 (defn- drop-background
   "Discard the session's background summary: a run still going is cancelled; one that finished bills the session."
   [s]
   (when-let [b (s :background-compaction)]
     (put s :background-compaction nil)
     (if-let [r (b :result)]
-      (when (r :ok) (cost/record (s :meter) (models/cost (models/find-model (s :model-id)) (get-in r [:value :usage] {}))))
+      (when (r :ok) (cost/record (s :meter) (models/cost (b :model) (get-in r [:value :usage] {}))))
       (ev/cancel (b :fiber) "background compaction discarded"))
     ((s :on-event) {:type :compaction :phase :background-discarded})))
 
@@ -269,10 +280,10 @@
     (def msgs (s :messages))
     (def cut (compaction/cut-point msgs (s :compact-keep-tokens)))
     (when (pos? cut)
-      (def b @{:cut cut :head (msgs 0) :done (ev/chan 1)})
-      (def target (session-target s))
+      (def routed (summarizer s msgs cut))
+      (def b @{:cut cut :head (msgs 0) :done (ev/chan 1) :choice (routed :choice) :model ((routed :target) :model)})
       (put b :fiber (ev/go (fn []
-                             (def r (protect (compaction/summarize target (slice msgs 0 cut) :script (s :script))))
+                             (def r (protect (compaction/summarize (routed :target) (slice msgs 0 cut) :script (s :script))))
                              (put b :result {:ok (r 0) :value (r 1)})
                              (ev/give (b :done) true))
                            nil (ev/chan 1)))
@@ -296,7 +307,8 @@
                     window max-output (compaction-settings s))))
       (do (put s :background-compaction nil)
         ((s :on-event) {:type :compaction :phase :background-used})
-        {:cut (b :cut) :text (get-in r [:value :text]) :usage (get-in r [:value :usage] {})})
+        {:cut (b :cut) :text (get-in r [:value :text]) :usage (get-in r [:value :usage] {})
+         :choice (b :choice) :model (b :model)})
       (do (drop-background s) nil))))
 
 (defn compact
@@ -305,11 +317,15 @@
   view of the files the cut-away cells used last (engine/compaction-files).
   Without instructions it adopts a background summary when one fits.
   Returns {:replaced n :kept n :summary text}, or nil when there is nothing
-  to cut.```
-  [s &named instructions]
+  to cut. With :adopt-only it only commits a finished background summary
+  (idle compaction), never summarizing itself.```
+  [s &named instructions adopt-only]
   (def msgs (s :messages))
+  # The stub strategy stands the removed rows in for themselves, with no
+  # request; instructions ask for a summary.
+  (def stub (and (nil? instructions) (= (s :compact-strategy) "stub")))
   (def adopted (if instructions (do (drop-background s) nil) (adopt-background s)))
-  (def cut (if adopted (adopted :cut) (compaction/cut-point msgs (s :compact-keep-tokens))))
+  (def cut (cond adopted (adopted :cut) adopt-only 0 (compaction/cut-point msgs (s :compact-keep-tokens))))
   (when (pos? cut)
     # A refinement's commit waits until the conversation is replaced.
     (refine-flight/busy s)
@@ -320,15 +336,23 @@
     # summary; its opaque items replay to this model in the summary's place.
     (def target (session-target s))
     (def native
-      (when (and (not= false (s :compact-native)) (providers/native-compaction? (target :model)))
+      (when (and (not stub) (not= false (s :compact-native)) (providers/native-compaction? (target :model)))
         (def ch (ev/chan 1))
         (ev/go (fn [] (ev/give ch (protect (providers/compact-native target (s :system) (slice msgs 0 cut)
                                                                      {:session-id (get-in s [:scope :session-id])}))))
                nil (ev/chan 1))
         ch))
     (def r (or adopted
-               (compaction/summarize target (slice msgs 0 cut)
-                                     :instructions instructions :script (s :script))))
+               (when stub
+                 {:text (compaction-stub/stub-summary (slice msgs 0 cut)
+                                                      (when (get (msgs 0) :compaction)
+                                                        (string/slice ((msgs 0) :text) (length compaction/summary-prefix)))
+                                                      (get-in s [:scope :session-id]))
+                  :usage {} :model (target :model)})
+               (let [routed (summarizer s msgs cut)]
+                 (merge (compaction/summarize (routed :target) (slice msgs 0 cut)
+                                              :instructions instructions :script (s :script))
+                        {:choice (routed :choice) :model ((routed :target) :model)}))))
     (def native-result
       (when native
         (def [ok v] (ev/take native))
@@ -338,7 +362,7 @@
     (update (s :usage) :input + (get-in r [:usage :input] 0))
     (update (s :usage) :output + (get-in r [:usage :output] 0))
     (def model (models/find-model (s :model-id)))
-    (cost/record (s :meter) (models/cost model (get r :usage {})))
+    (cost/record (s :meter) (models/cost (r :model) (get r :usage {})))
     (def carried (compaction-carry/carry (s :carried) (slice msgs 0 cut) (s :goal) (s :todos) (model :context)))
     (def text (string (r :text) (compaction-carry/render carried)))
     (put s :carried carried)
@@ -355,7 +379,8 @@
     # A digest the summary took away is delivered again at the new head.
     (deliver-digest s nil)
     (when-let [st (s :auto-refine-state)] (auto-refine/note-compaction st))
-    ((s :on-event) {:type :compaction :phase :end :replaced cut :native (truthy? native-row)})
+    ((s :on-event) {:type :compaction :phase :end :replaced cut :native (truthy? native-row) :summarizer (r :choice)
+                    :strategy (if stub :stub :summary)})
     {:replaced cut :kept (- (length msgs) cut) :summary text})))
 
 (defn- compaction-due? [s]
@@ -390,7 +415,11 @@
                                # A failed cell is marked, for what a compaction carries.
                                :error (when (= (r :status) :error) true)
                                # What attach-image loaded rides the cell's result.
-                               :images (r :images)})
+                               :images (r :images)
+                               # The files it wrote and the commands it ran, as its
+                               # card and the changes panel read them.
+                               :details (when (or (r :diffs) (r :bash-commands))
+                                          {:diffs (r :diffs) :bashCommands (r :bash-commands) :result (r :value)})})
     (when-let [list (r :todo)]
       (unless (deep= list (s :todos))
         (put s :todos list)
@@ -416,6 +445,13 @@
   [s user-text &opt images]
   (def bind (worker/kernel-eval (s :kernel) (string "(def prompt " (string/format "%j" user-text) ") nil")))
   (unless (= (bind :status) :ok) (errorf "agent: could not bind the prompt: %s" (bind :error)))
+  # Idle compaction (pa-core compaction_background): a background summary
+  # written while the last turn's prompt cache was warm commits before a
+  # prompt that finds that cache expired, so the prompt writes the smaller
+  # context; a summary still running is left alone.
+  (when (and (get-in s [:background-compaction :result]) (cache-warming/expired? (s :cache-warmer))
+             (compact s :adopt-only true))
+    ((s :on-event) {:type :compaction :phase :idle}))
   (deliver-digest s user-text)
   # Rows owed since the last turn (an acceptance round's record) come first.
   (when-let [owed (s :owed-rows)]
@@ -491,7 +527,7 @@
                        :usage (if billed (merge (get turn :usage {}) {:billing billed}) (turn :usage))))
       (array/push (s :messages) msg)
       (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
-      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s (target :model))))
+      ((s :on-event) (merge {:type :context-usage} (or (boundary/context-usage s (target :model)) {})))
       (if (empty? (msg :calls))
         (if budget-note
           (push-context budget-note "goal_context")

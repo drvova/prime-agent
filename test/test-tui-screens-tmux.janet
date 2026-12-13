@@ -42,7 +42,7 @@
       (def work (string tmp "/changes-work"))
       (os/mkdir work)
       (spit (string work "/kept.txt") "kept\n")
-      (def t (launch "changes" [{:code "(bash \"echo hi > new.txt\")"} {:text "wrote it"}] :cwd work))
+      (def t (launch "changes" [{:code "(fs-write \"new.txt\" \"hi\\n\")"} {:text "wrote it"}] :cwd work))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "write" "Enter")
@@ -52,6 +52,8 @@
         (is (string/find "1 file · +1 -0" s) s)
         (is (string/find "Changes · this turn" s) s)
         (is (string/find "› new.txt" s) s)
+        # The cell's diff: no check ran after it.
+        (is (string/find "1 edit  no test after" s) s)
         (type-in t "a")
         (is (string/find "Attached the diff of new.txt" ((t :wait-for) "Attached the diff of new.txt")))))
 

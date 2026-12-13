@@ -63,7 +63,8 @@
   :compact-threshold (share of the context window; compaction/threshold
   floors and caps it), :compact-keep-tokens, :compact-reserve-tokens,
   :compact-native (`compaction.native`: false keeps the provider's own
-  compaction off),
+  compaction off), :compact-strategy (`compaction.strategy`: "stub" stands
+  the removed rows in for a summary, engine/compaction-stub),
   :compact-background-percent (the background summary's start, off when nil)
   and :on-compact (fn [cut summary carried native], called before the conversation
   is replaced; carried is engine/compaction-carry's state, native the
@@ -134,6 +135,7 @@
            :compact-keep-tokens (get opts :compact-keep-tokens 20000)
            :on-compact (get opts :on-compact (fn [_ _ _ _] nil))
            :compact-reserve-tokens (opts :compact-reserve-tokens) :compact-native (opts :compact-native)
+           :compact-strategy (opts :compact-strategy)
            :compact-background-percent (opts :compact-background-percent)
            :spill-dir spill-dir :transcript-cap (get opts :transcript-cap spill/transcript-cap)
            :max-retries (get opts :max-retries 3) :retry-base (get opts :retry-base 1)

@@ -102,6 +102,8 @@ concise; use headings and bullets. Do not invent anything.```)
          messages)
     "\n\n"))
 
+(def summary-max-tokens "The output budget of a summary request." 4096)
+
 (defn summarize
   "Ask the model for a summary of `messages`; returns {:text :usage}."
   [target messages &named instructions script]
@@ -109,7 +111,7 @@ concise; use headings and bullets. Do not invent anything.```)
                    (if instructions (string "Focus: " instructions "\n") "")
                    "\n" (render messages)))
   # A helper call: the turn the user waits on is admitted first.
-  (def turn (providers/stream-turn target {:system summarizer-system :max-tokens 4096 :priority :helper
+  (def turn (providers/stream-turn target {:system summarizer-system :max-tokens summary-max-tokens :priority :helper
                                            :messages [{:role :user :text ask}] :script script}))
   {:text (get-in turn [:message :text] "") :usage (turn :usage)})
 

@@ -644,8 +644,10 @@
     (is= {:code 0 :out "No scheduled prompts.\n" :err ""} (run-cli ["schedule" "list"] dir))
     # The reply's row is saved while its turn still ends: wait for the session to settle.
     (var ops nil)
-    (wait-for |(string/has-prefix? "name    status  activity  last heard  error  usage\nworker  idle"
-                                   ((set ops (run-cli ["sessions"] dir)) :out))
+    # The usage column is padded to the reply's usage, so the header row ends in spaces.
+    (wait-for |(let [lines (string/split "\n" ((set ops (run-cli ["sessions"] dir)) :out))]
+                 (and (string/has-prefix? "name    status  activity  last heard  error  usage" (lines 0))
+                      (string/has-prefix? "worker  idle" (get lines 1 ""))))
               "the session idle in the sessions table")
     (def status (run-cli ["status"] dir))
     (is (string/find (string "  " platform/version "  current  1  ") (status :out)) (status :out))

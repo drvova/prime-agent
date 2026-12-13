@@ -139,7 +139,7 @@
   (defn call [m p] (table/to-struct (rpc/dispatch rt conn {:id 1 :method m :params p})))
   (def work (fresh-dir "cmds-work"))
   (defer (runtime/shutdown rt)
-    (def id ((call "session.create" {:cwd work :model "faux" :script [{:text "hello"} {:text "again"}]}) :result))
+    (def id ((call "session.create" {:cwd work :model "faux" :script [{:text "hello" :usage {}} {:text "again" :usage {}}]}) :result))
     (def sid (id :id))
     (runtime/wait-task rt (((call "session.prompt" {:id sid :text "hi"}) :result) :id) 10)
     (def sm (call "session.set_model" {:id sid :model "claude-haiku-5-5"}))

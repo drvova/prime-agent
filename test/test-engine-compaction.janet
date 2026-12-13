@@ -9,6 +9,8 @@
 (import ../src/agent :as agent)
 (import ../src/types :as types)
 (import ../src/ai/models :as models)
+(import ../src/engine/compaction-stub :as compaction-stub)
+(import ../src/telemetry/run_metrics :as run-metrics)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-compaction-" (os/time) (math/floor (* 1e6 (os/clock)))))
 (os/mkdir tmp)
@@ -154,6 +156,95 @@
     (is= {:text "second answer" :steps 1 :stop :answered} (agent/run-turn s (string/repeat "y" 800)))
     (is= @[:background-start :background-used :start :end] events)
     (is (string/has-prefix? (string compaction/summary-prefix "BACKGROUND-SUMMARY") (get-in s [:messages 0 :text])))))
+
+(defn- compaction-counts [m]
+  (def r (run-metrics/finish m :outcome "success" :stop :answered :final-text "ok"))
+  (table/to-struct (tabseq [k :in [:compaction_count :stub_compaction_count :idle_compaction_count
+                                   :fast_model_summary_count :background_compaction_used_count]]
+                     k (r k))))
+
+(deftest a-background-summary-commits-before-a-prompt-that-finds-the-cache-expired
+  # Idle compaction: the summary written at the last turn's end commits
+  # before a prompt below the threshold once the prompt cache expired, with
+  # no request of its own; while the cache lives it is left alone.
+  (def events @[])
+  (def m (run-metrics/start (os/clock :monotonic)))
+  (def big (string/repeat "x" 4000))
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :model small :compact-keep-tokens 50
+            :compact-reserve-tokens 0 :compact-threshold 0.01 :compact-background-percent 85
+            :on-event (fn [e] (run-metrics/note m e (os/clock :monotonic))
+                        (when (= (e :type) :compaction) (array/push events (e :phase))))
+            :script @[{:text "first answer"} {:text "BACKGROUND-SUMMARY"} {:text "second answer"} {:text "third answer"}]}))
+  (defer (agent/close-session s)
+    (put s :system "")
+    # The long rows are replies, so the summary carries none of them.
+    (array/concat (s :messages) [(user "one") {:role :assistant :text big :calls []}
+                                 (user "two") {:role :assistant :text big :calls []}])
+    (agent/run-turn s "hi")
+    (ev/take (get-in s [:background-compaction :done]))
+    (put (s :cache-warmer) :horizon (+ (os/clock :monotonic) 3600))
+    (def second (agent/run-turn s "a"))
+    (is= [@[:background-start] "second answer"] [events (second :text)])
+    (put (s :cache-warmer) :horizon 0)
+    (is= "third answer" ((agent/run-turn s "b") :text))
+    (is= @[:background-start :background-used :start :end :idle] events)
+    (is (string/has-prefix? (string compaction/summary-prefix "BACKGROUND-SUMMARY") (get-in s [:messages 0 :text])))
+    (is= {:compaction_count 1 :stub_compaction_count 0 :idle_compaction_count 1 :fast_model_summary_count 0
+          :background_compaction_used_count 1}
+         (compaction-counts m))))
+
+(deftest a-stub-compaction-makes-no-request-and-names-the-removed-rows
+  # compaction.strategy "stub": the removed turns stand in for a summary;
+  # instructions still ask for one.
+  (def m (run-metrics/start (os/clock :monotonic)))
+  (def script @[{:text "SUMMARY"}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp :session-id "st1") :model small :compact-keep-tokens 1
+            :compact-strategy "stub" :on-event |(run-metrics/note m $ (os/clock :monotonic)) :script script}))
+  (defer (agent/close-session s)
+    (array/concat (s :messages) [(user "Fix the lexer\nplease") (cell "c1" "# read the lexer first\n(slurp \"lexer.janet\")")
+                                 (result "c1") {:role :assistant :text "Done: the lexer is fixed." :calls []}
+                                 (user "now the parser")])
+    (agent/compact s)
+    (is (string/has-prefix? (string compaction/summary-prefix
+                 "[compacted without a summary: 1 user prompt, 1 tool call and 1 reply were removed from the context. "
+                 "Their full rows stay in this session's transcript: read them with `(history-read :session \"st1\" :limit 50)`; "
+                 "a call's id below names its cell there.]\n\n## Removed turns\n"
+                 "\n- user: Fix the lexer\n  - eval c1: read the lexer first\n  - reply: Done: the lexer is fixed.\n\n<user-messages>")
+         (get-in s [:messages 0 :text])) (get-in s [:messages 0 :text]))
+    (is= 1 (length script))
+    (agent/compact s :instructions "keep the parser")
+    (is= 0 (length script))
+    (is= {:compaction_count 2 :stub_compaction_count 1 :idle_compaction_count 0 :fast_model_summary_count 0
+          :background_compaction_used_count 0}
+         (compaction-counts m))))
+
+(deftest the-oldest-removed-lines-go-first-past-the-stubs-cap
+  (def removed (seq [i :range [0 400]] (user (string "prompt " i " " (string/repeat "w" 60)))))
+  (def stub (compaction-stub/stub-summary removed (string/repeat "p" 7000) "s"))
+  (is= [true true false true]
+       [(<= (length stub) compaction-stub/max-chars) (truthy? (string/find "older lines omitted)" stub))
+        (truthy? (string/find "- user: prompt 0 " stub)) (truthy? (string/find "- user: prompt 399 " stub))]))
+
+(deftest a-summary-runs-on-the-sessions-fast-model-when-the-setting-is-unset
+  # The summary's request goes to the cheapest priced model of the
+  # session's provider (engine/auxiliary-model), counted on the run.
+  (models/register {:id "fx-session" :provider :faux :context 100000 :max-output 100 :input-price 3 :output-price 15})
+  (models/register {:id "fx-fast" :provider :faux :context 100000 :max-output 100 :input-price 0.25 :output-price 1.25})
+  (def m (run-metrics/start (os/clock :monotonic)))
+  (def seen @[])
+  (def script @[@{:text "FAST-SUMMARY"}])
+  (def s (agent/open-session
+           {:scope (types/make-scope :cwd tmp) :model "fx-session" :compact-keep-tokens 1
+            :on-event |(run-metrics/note m $ (os/clock :monotonic)) :script script}))
+  (defer (agent/close-session s)
+    (array/concat (s :messages) [(user "one") {:role :assistant :text "ok" :calls []} (user "two")])
+    (agent/compact s)
+    (is (string/has-prefix? (string compaction/summary-prefix "FAST-SUMMARY") (get-in s [:messages 0 :text])))
+    (is= {:compaction_count 1 :stub_compaction_count 0 :idle_compaction_count 0 :fast_model_summary_count 1
+          :background_compaction_used_count 0}
+         (compaction-counts m))))
 
 # ------------------------------------------------------------------
 # The refill guard (compaction_refill.rs)

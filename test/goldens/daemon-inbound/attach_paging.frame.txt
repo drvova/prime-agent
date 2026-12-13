@@ -27,4 +27,4 @@ answer 005
 answer 006
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 >
-scrolled back · Ctrl+Shift+Down to follow                                                 ○ faux:off
+scrolled back · Ctrl+Shift+Down to follow ─────────────────────────────────── 2/100k 0% · ○ faux:off

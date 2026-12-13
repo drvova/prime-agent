@@ -297,7 +297,8 @@
       (runtime/wait-task rt ((runtime/prompt rt "k1" "first") :id) 10)
       (runtime/wait-task rt ((runtime/prompt rt "k1" "second") :id) 10)
       (def row (find |(= ($ :role) :tool) (reverse (get-in rt [:sessions "k1" :session :messages]))))
-      (is= `(1 "synthetic")` (row :text))
+      # The first reply's scripted usage and the faux estimate of the cell's own request.
+      (is= `(2 "synthetic")` (row :text))
       (is= @["/v2/quotas"] seen))))
 
 (os/execute ["rm" "-rf" tmp] :p)

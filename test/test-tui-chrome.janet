@@ -29,6 +29,13 @@
   (app/take-effects a)
   a)
 
+(deftest an-attach-shows-the-snapshots-context-reading
+  # pa-tui snapshot: the tray reads `state.contextUsage` as it attaches,
+  # before the session's next row ends.
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :messages [] :contextUsage {:tokens 3100 :contextWindow 100000 :percent 3.1}})
+  (is= {:tokens 3100 :window 100000 :estimated false} (get-in a [:status :context])))
+
 (deftest each-session-fault-event-is-its-row
   (is= @[["Session crashed (kernel): boom — the session is being rebuilt from its transcript." :error]
          ["Session recovered — it was rebuilt from its transcript and is ready; the kernel's definitions are gone." :success]

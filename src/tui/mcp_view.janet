@@ -6,13 +6,21 @@
 # (`session.mcp_login`): the authorization URL and the outcome arrive as
 # notices in the chat, and `/mcp paste <name> <url>` finishes a login whose
 # browser is on another machine.
+#
+# `/mcp paste <name>` installs a token for a catalog service that collects
+# one (pa-cli mcp_login `paste_inner`): a masked prompt asks for it ("Paste
+# the GitHub personal access token for github:", each character shown as
+# •), Enter sends it to the daemon (`session.mcp_paste_token`, which binds
+# it to the service's endpoint and verifies it), Esc or an empty Enter
+# cancels. The token is never drawn, never enters the editor or its
+# history, and the screen forgets it once sent.
 
 (import ./width :as width)
 (import ./keybindings :as kb)
 (import ./commands :as commands)
 (import ./screens :as screens)
 
-(def usage "Usage: /mcp login <name> | /mcp paste <name> <url> | /mcp logout <name>")
+(def usage "Usage: /mcp login <name> | /mcp paste <name> [<url>] | /mcp logout <name>")
 
 (defn make "A view over the page's rows." [rows] @{:rows (sort-by |($ :connectionId) (array ;rows)) :selected 0})
 
@@ -103,12 +111,62 @@
   (cond
     (zero? n) {:screen "mcp"}
     (and (= verb "login") (= n 2)) {:method "session.mcp_login" :params {:server server}}
+    (and (= verb "paste") (= n 2)) {:screen "mcp-paste" :arg {:server server}}
     (and (= verb "paste") (= n 3)) {:method "session.mcp_login_paste" :params {:server server :text url}}
     (and (= verb "logout") (= n 2)) {:method "session.mcp_logout" :params {:server server}}
     (= verb "login") {:error "Usage: /mcp login <name>"}
-    (= verb "paste") {:error "Usage: /mcp paste <name> <url>"}
+    (= verb "paste") {:error "Usage: /mcp paste <name> [<url>]"}
     (= verb "logout") {:error "Usage: /mcp logout <name>"}
     {:error usage}))
+
+(defn- paste-done
+  # The paste screen's outcome: the screen closes and the chat says it.
+  [app text]
+  (screens/close-named app "mcp-paste")
+  (screens/notice app text))
+
+(screens/register "mcp-paste"
+  (fn [app arg]
+    (def server (arg :server))
+    (def self @{:server server :mode :loading :input @""})
+    (screens/call app "session.mcp_paste_prompt" {:server server}
+                  (fn [app ok r]
+                    (if ok
+                      (do (put self :prompt (r :prompt)) (put self :mode :input))
+                      (paste-done app (string r)))))
+    (merge-into self
+      {:render (fn [self app w h]
+                 @[@[["MCP token" :accent-bold] [(string "  " (width/clean server)) :text]]
+                   ;(case (self :mode)
+                      :loading [@[["  reading the service…" :dim]]]
+                      :saving [@[["  verifying the token…" :dim]]]
+                      [;(map |@[["  " nil] ;$] (width/wrap-line [[(self :prompt) :text]] (- w 2)))
+                       (width/truncate-line @[["  " nil] [(string/repeat "•" (length (width/graphemes (self :input)))) :text] ["▏" :accent]] w)])
+                   (screens/footer app w [["save" "tui.select.confirm"] ["cancel" "tui.select.cancel"]])])
+       :key (fn [self app k]
+              (def km (app :keymap))
+              (cond
+                (kb/bound? km "tui.select.cancel" k) (do (buffer/clear (self :input)) (paste-done app "Paste cancelled"))
+                (not= (self :mode) :input) nil
+                (kb/bound? km "tui.select.confirm" k)
+                (let [token (string/trim (self :input))]
+                  # The token leaves the screen with the call.
+                  (buffer/clear (self :input))
+                  (if (empty? token)
+                    (paste-done app "Paste cancelled")
+                    (do (put self :mode :saving)
+                      (screens/call app "session.mcp_paste_token" {:server server :token token}
+                                    (fn [app ok r]
+                                      (paste-done app (cond (not ok) (string r)
+                                                            (r :verified) (string "Connected " server ".")
+                                                            (string "Saved the token for " server "; verification pending"
+                                                                    (if-let [e (r :error)] (string " (" e ")") "") "."))))))))
+                (= k "backspace") (let [gs (width/graphemes (self :input))]
+                                    (buffer/clear (self :input))
+                                    (buffer/push (self :input) ;(map first (array/slice gs 0 (max 0 (dec (length gs)))))))
+                (and (string? k) (= 1 (length (width/graphemes k)))) (buffer/push (self :input) k)
+                (and (dictionary? k) (k :paste)) (buffer/push (self :input) (string/trim (k :paste)))
+                nil))})))
 
 (commands/define "mcp" {:usage "/mcp [login|paste|logout <name>]"
                         :doc "MCP servers: their state, and logging in or out of one"

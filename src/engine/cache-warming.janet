@@ -143,7 +143,7 @@
   @{:mode (or mode "off") :retention retention :role (or role :root)
     :pending-work (or pending-work (fn [] false)) :send send :on-event (or on-event (fn [_] nil))
     :clock (or clock |(os/clock :monotonic)) :sleep (or sleep ev/sleep)
-    :generation 0 :armed nil})
+    :generation 0 :armed nil :horizon nil})
 
 (defn hinted
   ```The request with the session's cache retention, unless it names one
@@ -164,6 +164,14 @@
     (unless (= :dead (fiber/status f)) (ev/cancel f "a real request started")))
   (put w :generation (inc (w :generation)))
   (w :generation))
+
+(defn expired?
+  ```Whether warmer `w`'s prompt-cache entry is known to have expired (pa-core
+  `CacheHorizon::has_expired`): the start of the last request that read it
+  (a real round or a refresh) plus the lifetime its markers asked for has
+  passed. False until a round with cache markers settled.```
+  [w]
+  (if-let [h (w :horizon)] (>= ((w :clock)) h) false))
 
 (defn- run-warmer [w round]
   (def started (round :started))
@@ -186,6 +194,7 @@
             [ok r] (protect ((w :send) (round :target) (round :request)))]
         (if (and ok (not= (get r :stop) :error))
           (do (note {:type :cache-warm :sent true :cost (get-in r [:cost :total] 0)})
+            (put w :horizon (+ refresh-start (round :ttl)))
             (set last-read refresh-start)
             (++ refreshes))
           # A refresh that fails is not retried: the next real round arms
@@ -205,6 +214,8 @@
   (when (pos? (+ (get usage :cache-read 0) (get usage :cache-write 0)))
     ((w :on-event) {:type :cache-savings :usd (request-savings p usage)}))
   (def tokens (+ (get usage :input 0) (get usage :cache-read 0) (get usage :cache-write 0)))
+  # The entry this round read (or wrote) lives `ttl` from its start.
+  (when (and ttl (= generation (w :generation))) (put w :horizon (+ started ttl)))
   (when (and ttl (pos? tokens) (not= (w :mode) "off") (= generation (w :generation))
              (index-of (result :stop) [:tool-use :stop :length]))
     (def refresh (merge request {:max-tokens 1 :loop-guard :off}))

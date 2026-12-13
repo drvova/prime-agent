@@ -14,9 +14,11 @@
 # tool_execution_end as it settles (its
 # result's own fields in `result.details`: status, result, stdout, error); turn_end {message toolResults};
 # agent_end {messages} at the run's end, with the run's :stop (and :error
-# when it failed). The live context-usage estimate rides each message_update
-# (the last reading grown by the reply streamed so far, `estimated`) and the
-# reply's message_end (its settled reading) as `contextUsage`. A snapshot's text blocks are the stream's buffers until
+# when it failed). The context reading rides every conversation row's
+# message_end as `contextUsage`: the settled reading (engine/boundary
+# `settled-context-usage`, anchored on the last reply's reported usage), and
+# each message_update carries the live estimate (that reading grown by the
+# reply streamed so far, `estimated`). A snapshot's text blocks are the stream's buffers until
 # `settled` turns them into strings as the frame is sent, so a delta costs
 # nothing in proportion to the reply.
 #
@@ -33,16 +35,25 @@
 
 (import ../ai/control :as control)
 (import ./agent_events :as agent-events)
+(import ./boundary :as boundary)
+
+(defn context-usage-wire
+  "A context reading {:tokens :context-window :percent :last-request} as the wire's `contextUsage`."
+  [u]
+  {:tokens (u :tokens) :contextWindow (u :context-window) :percent (u :percent) :lastRequest (u :last-request)})
 
 (defn- result-wire
   # A cell's result as a tool execution's result, as the Rust daemon sends
   # it: its text (what it printed, then its value or error), and its own
   # fields in the details (status, result, stdout, error, the images
-  # attach-image loaded).
+  # attach-image loaded, the diffs of the files it wrote and its bash
+  # commands).
   [r]
   {:content [{:type "text" :text (string/join (filter |(and $ (not= $ "")) [(r :output) (or (r :error) (r :value))]) "\n")}]
    :details {:status (string (r :status)) :result (r :value) :stdout (r :output) :error (r :error)
-             :images (when-let [xs (r :images)] (map |{:mimeType ($ :mime) :data ($ :data)} xs))}})
+             :images (when-let [xs (r :images)] (map |{:mimeType ($ :mime) :data ($ :data)} xs))
+             # pa-core kernel_cell: the files the cell wrote, the commands it ran.
+             :diffs (r :diffs) :bashCommands (r :bash-commands)}})
 
 (defn make-builder
   ```A session's builder over `messages` (fn: the session's conversation)
@@ -52,7 +63,11 @@
   :stop and :error ride its agent_end); an event outside a run opens the
   stream it needs without an agent_start.```
   [messages model]
+  # The last settled reading, which a streaming reply's estimate grows from,
+  # and the window the last :context-usage event named (for a builder
+  # without a model).
   (var usage nil)
+  (var window nil)
   # The characters of the streaming reply so far (its text, thinking, and
   # calls' names and arguments), which its updates' estimate grows by.
   (var streamed 0)
@@ -69,10 +84,8 @@
       "message_start" (array/push out (if (= (get-in f [:message :role]) "assistant")
                                         (do (set streamed 0) (merge f {:assistantMessageEvent {:type "start"}}))
                                         f))
-      "message_end" (if (= (get-in f [:message :role]) "assistant")
-                      (do (array/push out (if usage (merge f {:contextUsage {:tokens (usage :tokens) :contextWindow (usage :context-window) :percent (usage :percent)}}) f))
-                        (started))
-                      (array/push out f))
+      "message_end" (do (array/push out f)
+                      (when (= (get-in f [:message :role]) "assistant") (started)))
       "message_update" (let [ae (f :assistantMessageEvent)]
                          # A call's name counts once its block starts; a delta by its UTF-8 characters.
                          (when (= (ae :type) "toolcall_start") (+= streamed (length "eval")))
@@ -80,14 +93,19 @@
                          # The live estimate (wire_events `streaming_context_usage`): the
                          # last reading plus the reply so far by the chars/4 heuristic
                          # (pa-types `estimate_tokens`), counted as each delta arrives.
-                         (def estimate (when usage (+ (usage :tokens) (math/ceil (/ streamed 4)))))
+                         (def estimate (when-let [t (get usage :tokens)] (+ t (math/ceil (/ streamed 4)))))
                          (array/push out (merge f {:assistantMessageEvent (if (ae :delta) {:type (ae :type) :delta (ae :delta)} {:type (ae :type)})}
-                                                (if usage {:contextUsage {:tokens estimate :contextWindow (usage :context-window)
-                                                                          :percent (* 100 (/ estimate (usage :context-window)))
-                                                                          :estimated true}} {}))))
+                                                (if estimate {:contextUsage {:tokens estimate :contextWindow (usage :context-window)
+                                                                             :percent (* 100 (/ estimate (usage :context-window)))
+                                                                             :estimated true :lastRequest (usage :last-request)}} {}))))
       (array/push out f)))
   (defn open []
-    (set stream (agent-events/make-stream |(or (messages) @[]) (model) emit))
+    (set stream (agent-events/make-stream |(or (messages) @[]) (model) emit
+                                          (fn [upto]
+                                            (if-let [u (boundary/settled-context-usage (array/slice (or (messages) @[]) 0 upto)
+                                                                                      (or (get (model) :context) window))]
+                                              (do (set usage u) {:contextUsage (context-usage-wire u)})
+                                              {}))))
     stream)
   (defn taken [] (def frames (array/slice out)) (array/clear out) frames)
   @{:begin (fn [] (open) ((stream :begin)) (taken))
@@ -108,7 +126,7 @@
         :call (do (((or stream (open)) :event) e)
                 (array/push starts {:type "tool_execution_start" :toolCallId (e :id) :toolName "eval"
                                     :args {:code (e :code)}}))
-        :context-usage (do (set usage e) (when stream ((stream :event) e)))
+        :context-usage (do (set window (e :context-window)) (when stream ((stream :event) e)))
         :result (let [r (e :result)]
                   (started)
                   (array/push out {:type "tool_execution_end" :toolCallId (e :id) :toolName "eval"
