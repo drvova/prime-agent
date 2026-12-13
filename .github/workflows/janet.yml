@@ -102,11 +102,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Compare the tag with src/cli/registry.janet's version
+      - name: Compare the tag with src/version.janet's version
         run: |
           set -euo pipefail
           tag_ver="${GITHUB_REF_NAME#v}"
-          port_ver="$(sed -n 's/^(def version "[^"]*" "\([^"]*\)")$/\1/p' src/cli/registry.janet)"
+          port_ver="$(sed -n 's/^(def version "[^"]*" "\([^"]*\)")$/\1/p' src/version.janet)"
           [[ "${tag_ver}" == "${port_ver}" ]] \
             || { echo "tag v${tag_ver} does not match the port's version ${port_ver}"; exit 1; }
 
