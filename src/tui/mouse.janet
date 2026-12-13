@@ -22,6 +22,14 @@
 # `selection_gesture.rs`). The release copies it as it copies a drag's, and
 # `tui mouse selection` reports each kind the first time in the run.
 #
+# A press on an open screen's text (a picker, a page, the changes panel)
+# starts a frame selection over the screen's rows (pa-tui `selection.rs`
+# `SelectionMode::Frame`): each row selects within its visible text (from
+# its first to its last non-blank cell), a drag's end is clamped into those
+# spans (outside one, to its nearest edge), and the selection reads the rows
+# as the press saw them. Its release copies the text it spans and ends it;
+# a press and release that span nothing is the screen's click.
+#
 # The wheel scrolls the chat (src/tui/app.janet). Mouse reports arrive only
 # while `terminal.fullscreenMouse` is on (src/tui.janet asks for them).
 # Where things are comes from the last frame's layout (app :regions).
@@ -108,6 +116,37 @@
 
 (defn- in-span? [x span] (and span (<= (span 0) x) (< x (span 1))))
 
+(defn screen-selection-spans
+  ```The column spans [from to) frame selection `sel` (the app's
+  :screen-selection) covers on row `line` of the open screen (its first row
+  0), each within the row's visible text; [] when nothing there is
+  selected.```
+  [sel line]
+  (if-let [{:from a :to b :rows rows} sel
+           [[l0 c0] [l1 c1]] (if (< (compare a b) 1) [a b] [b a])
+           _ (<= l0 line l1)
+           span (line-span (get rows line ""))]
+    (let [from (max (if (= line l0) c0 0) (span 0))
+          to (min (if (= line l1) c1 math/inf) (span 1))]
+      (if (> to from) [[from to]] []))
+    []))
+
+(defn- screen-selected-text
+  # The text a frame selection spans: each row's covered cells, trailing
+  # spaces dropped, rows joined by newlines; nil when only blanks are.
+  [sel]
+  (def {:from a :to b :rows rows} sel)
+  (def text
+    (string/join
+      (seq [line :range-to [(min (a 0) (b 0)) (max (a 0) (b 0))]
+            :let [spans (screen-selection-spans sel line)] :when (not (empty? spans))]
+        (def [[from to]] spans)
+        (string/trimr (string/join (seq [[start _ g] :in (cells (get rows line ""))
+                                         :when (and (>= start from) (< start to))]
+                                     g))))
+      "\n"))
+  (unless (empty? (string/trim text)) text))
+
 (defn click
   ```A press, drag or release report `k` ({:mouse :press|:drag|:release :x :y
   :button ...}): a plain left press is remembered; a drag from one in the
@@ -126,6 +165,15 @@
                  :drag)
           text (string/join (map first (get-in app [:regions :chat-lines (- (k :y) (get-in app [:regions :chat-top] 1))] [])))
           span (when (in-chat? (k :y)) (case kind :word (word-span text (k :x)) :line (line-span text)))]
+      # A press on an open screen's text starts a frame selection there.
+      (put app :screen-selection
+           (when-let [_ plain
+                      _ (screens/top app)
+                      line (- (k :y) (get reg :over-top math/inf))
+                      _ (<= 0 line)
+                      rows (map |(string/join (map first $)) (get reg :over-lines []))
+                      _ (in-span? (k :x) (line-span (get rows line "")))]
+             {:rows rows :from [line (k :x)] :to [line (k :x)]}))
       (put app :last-press (when plain [now (k :y) (k :x) kind]))
       (put app :pressed (when plain [(k :x) (k :y)]))
       (put app :selection-kind (if span kind :drag))
@@ -135,7 +183,18 @@
              {:from [(span 0) d] :to [(dec (span 1)) d]})))
     # A drag from elsewhere leaves the press to the terminal's own selection.
     :drag (when-let [p (app :pressed)]
-            (if (in-chat? (p 1))
+            (cond
+              # A frame selection's end is clamped into the row's text; a
+              # row without any keeps the end where it was.
+              (app :screen-selection)
+              (let [sel (app :screen-selection)
+                    line (min (- (k :y) (get reg :over-top 0)) (dec (length (sel :rows))))]
+                (when-let [span (line-span (get (sel :rows) line ""))]
+                  (def x (cond (<= (span 0) (k :x) (span 1)) (k :x)
+                               (< (k :x) (span 0)) (span 0)
+                               (span 1)))
+                  (put app :screen-selection (merge sel {:to [line x]}))))
+              (in-chat? (p 1))
               (let [top (get reg :chat-top 1)
                     bottom (get reg :chat-bottom top)
                     y (k :y)
@@ -153,9 +212,11 @@
           owner (get (get reg :owners []) chat-row)
           ed-row (- y (get reg :editor-top math/inf))]
       (put app :pressed nil)
+      # A frame selection ends with its release.
+      (def framed (when-let [sel (app :screen-selection)] (put app :screen-selection nil) (screen-selected-text sel)))
       (cond
-        (app :mouse-selection)
-        (let [t (selected-text app)]
+        (or framed (app :mouse-selection))
+        (let [t (or framed (selected-text app))]
           (unless (empty? t)
             (clipboard/copy app t)
             (update-in app [:counters :tui_selection_count] |(inc (or $ 0)))

@@ -309,6 +309,35 @@
   (def again (app/take-effects a))
   (is= [1 @[]] [(length (osc52-of again)) (filter |(= :track ($ 0)) again)]))
 
+(deftest a-drag-on-an-open-screen-selects-its-rows-text
+  # A screen's rows select within their text (pa-tui's frame selection):
+  # the blank row and the cells past a row's text are left out.
+  (def clicks @[])
+  (screens/register "selectable"
+    (fn [_ _] @{:render (fn [_ _ w _] @[@[["  Title" :accent-bold]] @[["  alpha beta" :text]] @[]
+                                         @[["  gamma   delta" :text]]])
+                :click (fn [_ _ row x] (array/push clicks [row x]) nil)}))
+  (def a (attached))
+  (screens/open a "selectable")
+  (def lines (string/split "\n" (frame-text a 40 14)))
+  (def r1 (find-index |(string/find "alpha" $) lines))
+  (def r2 (find-index |(string/find "gamma" $) lines))
+  # From `beta` to past the end of `gamma   delta`: the end clamps to the text.
+  (app/key a {:mouse :press :x 8 :y r1 :button 0})
+  (app/key a {:mouse :drag :x 30 :y r2 :button 32})
+  (is= (theme/style :selected) (get-in (layout/frame a 40 14) [:cells r2 14 1]))
+  (is= (theme/style :selected) (get-in (layout/frame a 40 14) [:cells r1 8 1]))
+  (app/key a {:mouse :release :x 30 :y r2 :button 0})
+  (def effects (app/take-effects a))
+  (is= @[(clipboard/osc52 "beta\ngamma   delta")] (osc52-of effects))
+  (is= nil (a :screen-selection))
+  # A press off the text starts none; a press and release on it is the screen's click.
+  (app/key a {:mouse :press :x 30 :y r1 :button 0})
+  (is= nil (a :screen-selection))
+  (app/key a {:mouse :press :x 4 :y r1 :button 0})
+  (app/key a {:mouse :release :x 4 :y r1 :button 0})
+  (is= [@[] @[[(- r1 (get-in a [:regions :over-top])) 4]]] [(osc52-of (app/take-effects a)) clicks]))
+
 (deftest a-drag-past-the-chats-top-scrolls-it-and-the-selection-follows
   (def a (attached))
   (each i (range 30) (chat/add (a :chat) @{:kind :notice :text (string "line " i) :role :text}))
