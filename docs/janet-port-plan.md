@@ -3323,6 +3323,57 @@ Verifiers that still stand between the port and retiring `crates/`:
    scripts/verify-janet-archive.sh build/dist/prime-agent-<v>-linux-arm64.tar.gz
    <v> install.sh install-rust.sh` inside `ubuntu:22.04`.
 
+### port/r14-native: the native shims and the daemon's heap corruption
+
+Done:
+- The daemon's "corrupted double-linked list" aborts (W10/W12/W13 notes
+  above: `test-tui-chrome-tmux`'s half-block and click tests) are Janet
+  1.37's `net/connect`, unfixed upstream as of this writing:
+  `net_callback_connect` does not return on `JANET_ASYNC_EVENT_MARK`, so a
+  collection while a connect is pending finishes the connect inside the
+  mark phase. A refused connect (the half-block test's unreachable
+  `catalogUrl`, a daemon port nothing listens on yet) cancels its fiber
+  with an error string allocated mid-collection; the sweep frees it while
+  the scheduler's queue holds it, and the next collection or the error's
+  reader uses freed memory. Found with Janet and the shims built with
+  `-fsanitize=address` (heap-use-after-free in `janet_ev_mark`, the string
+  allocated in `net_callback_connect` under `janet_mark_fiber`), in both
+  failing runs of the test file; with the fix the file ran clean under
+  ASan. `csrc/socket.c` (`socket.so`, built, packaged and checked by
+  `test-dist` beside the others) connects the same non-blocking way and
+  finishes only on a readiness event; `natives/connect` is the one connect
+  every caller uses (http, the SOCKS relay, the daemon client, the
+  legacy-daemon probe, the webhook port probe). Test: `test-natives`
+  `a-collection-during-a-refused-connect-keeps-its-error` (with
+  `net/connect` the errors read as the strings allocated after the
+  collection).
+- `natives/module` loads a shim once per thread (`natives/function` read
+  it again with `native` on every call); self-update, the TUI's tty and
+  launch's stdin read go through it. Test: `test-natives`.
+- `boot_import/db-stamp` treats a file gone between its size and its time
+  (the WAL a Rust daemon's close removes) as absent instead of failing the
+  import. Test: `test-boot-import`.
+- A checkpoint's git runs at most `checkpoints/git-timeout` (20 s,
+  pa-core's `GIT_TIMEOUT`) and then fails with "workspace is too large to
+  checkpoint" (the W13 note's open item). Test: `test-worktree`
+  `a-git-past-its-time-says-the-workspace-is-too-large`.
+- Audit of `csrc/`: `tty.c` (the resize stream is a GC root while
+  registered), `fs.c` (no Janet values held), `tls.c` (the pending
+  operation marks its buffer, data and stream; the state is `janet_malloc`
+  and freed by `janet_async_end`) and Janet's other async callbacks the
+  sources use (read, write, accept, filewatch: each handles the mark event)
+  hold nothing unrooted.
+Remains (found by the audit, no failure seen):
+- `slice.c`: a kernel thread that dies (`thread-main`'s catch) keeps its
+  slot registered; a slot whose cell was slicing when its thread ended
+  would be interrupted after the VM is gone. Every path seen ends its cells
+  (stopping the slicing) first; unregistering in the worker's `on-crash`
+  hooks would close it.
+- `tls.c`: the two `SSL_CTX`s are created lazily without a lock, so two
+  threads' first TLS connects can each make one (one leaks); `tls/write`
+  of a buffer reads it in place while it waits, so a caller must not change
+  the buffer until the write returns (none does).
+
 ### port/incident: the daemon's log and what reads it
 
 Ported (pa_types::incident, pa-cli `incident/`, pa-tui `incident_notices.rs`,
