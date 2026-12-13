@@ -259,6 +259,8 @@
   (tm/flush-now (rt :telemetry))
   (put d :imported (ev/chan 1))
   (boot-import/start (rt :boot-import) dir :env (or launch-env {})
+                     # A test build's seam: the import held before each file while this file exists.
+                     :hold (when worker/test-build (get (or launch-env {}) "PRIME_AGENT_TEST_IMPORT_HOLD"))
                      :cron-store (get-in d [:schedules :store]) :registry (rt :events)
                      :after (fn [report]
                               # The sessions a Rust daemon died holding with work unfinished

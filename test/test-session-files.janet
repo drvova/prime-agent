@@ -308,5 +308,25 @@
          (map |(string/slice $ 25) (filter |(string/find "transcript import" $)
                                            (string/split "\n" (slurp (daemon-log/path dir))))))))
 
+(deftest a-stop-ends-a-held-boot-import
+  # history_import.rs a_stop_ends_a_held_boot_import: a daemon's stop ends
+  # its boot import at the next file, and no transcript lands.
+  (def dir (string tmp "/held-import"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/sessions"))
+  (spit (string dir "/sessions/" fixture-id ".jsonl") fixture)
+  (def hold (string dir "/hold"))
+  (spit hold "")
+  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_IMPORT_HOLD" hold}))
+  (def stopped (protect
+                 (ev/with-deadline 30 (while (not (os/stat (string hold ".held"))) (ev/sleep 0.02)))
+                 (ev/with-deadline 30 ((d :stop)))))
+  (os/rm hold)
+  (is= [true true] [(first stopped) (truthy? (d :stopped))])
+  (def st (log/open (string dir "/agent.wal")))
+  (defer (log/close st)
+    (is= [nil nil] [(log/get-key st (string "session/" fixture-id))
+                    (log/get-key st (string "import/" dir "/sessions/" fixture-id ".jsonl"))])))
+
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -62,7 +62,7 @@
   imports bring in and those the Rust daemon left work for) are known
   (:held-ids, :all when they cannot be), and :transcripts once the
   transcripts came in.```
-  [store agent-dir &named env cron-store registry gate]
+  [store agent-dir &named env cron-store registry gate hold]
   (def env (or env {}))
   (def stamp (db-stamp agent-dir))
   (def unchanged (truthy? (and stamp (= stamp (log/get-key store stamp-key)))))
@@ -73,20 +73,28 @@
     # header names) and those the Rust daemon left unfinished work for. An
     # id named nowhere (a fresh client-chosen one) waits for nothing.
     (def held @{})
-    (defn hold [id] (unless (log/get-key store (string "session/" id)) (put held id true)))
-    (each id (session-files/pending-ids store agent-dir) (hold id))
+    (defn wait-on [id] (unless (log/get-key store (string "session/" id)) (put held id true)))
+    (each id (session-files/pending-ids store agent-dir) (wait-on id))
     (put gate :held-ids
          (if (and stamp program (not unchanged))
            (let [[ok ids] (protect (agent-db/session-ids program (string agent-dir "/agent.db")))]
              # Unknown (the state import reports why): every open waits for the end.
              (if ok
-               (do (each id (ids :stored) (hold id))
+               (do (each id (ids :stored) (wait-on id))
                  (each id (ids :unfinished) (put held id true))
                  held)
                :all))
            held))
     (ev/chan-close (gate :held)))
-  (def transcripts (session-files/import-all store agent-dir :env env :skip-db unchanged))
+  # Each file yields first, so a daemon's stop (which cancels the import's
+  # fiber) ends it at the next file; a test build's :hold holds it there
+  # while that file exists, its `.held` marker written.
+  (def transcripts (session-files/import-all store agent-dir :env env :skip-db unchanged
+                                             :before-file (fn []
+                                                            (ev/sleep 0)
+                                                            (when (and hold (os/stat hold))
+                                                              (spit (string hold ".held") "")
+                                                              (while (os/stat hold) (ev/sleep 0.02))))))
   (when gate (ev/chan-close (gate :transcripts)))
   (def report (merge transcripts
                      {:unchanged unchanged
@@ -124,12 +132,13 @@
   daemon revives what they brought in there), before :done opens; the
   report it returns is the gate's :report then, {:error} when the imports
   stopped (written to the daemon log). A cancelled fiber opens every gate.
+  :hold is a test build's seam (see `run`).
   Returns the gate.```
-  [gate agent-dir &named env cron-store registry after]
+  [gate agent-dir &named env cron-store registry after hold]
   (put gate :fiber
        (ev/go (fn []
                 (defer (each k [:held :transcripts :done] (ev/chan-close (gate k)))
-                  (def report (try (run (gate :store) agent-dir :env env :cron-store cron-store :registry registry :gate gate)
+                  (def report (try (run (gate :store) agent-dir :env env :cron-store cron-store :registry registry :gate gate :hold hold)
                                 ([err] {:error (string err)})))
                   (when (report :error) (daemon-log/append agent-dir (string "boot import stopped: " (report :error))))
                   (put gate :report (if after (after report) report))))

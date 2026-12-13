@@ -93,10 +93,12 @@
   when both are there, then the JSONL files under sessions/ the database did
   not hold. A transcript already marked is skipped by its locator alone: its
   lines are never read again. :skip-db leaves the database unread (every
-  transcript it holds came in before: src/boot_import.janet). Returns {:imported [locators] :skipped [...]
+  transcript it holds came in before: src/boot_import.janet). :before-file
+  (fn []) runs before each transcript is written (the boot import's yield,
+  where a stop ends it). Returns {:imported [locators] :skipped [...]
   :failed [[locator reason] ...] :bytes n}, :bytes the imported transcripts'
   size.```
-  [store agent-dir &named env skip-db]
+  [store agent-dir &named env skip-db before-file]
   (def report @{:imported @[] :skipped @[] :failed @[] :bytes 0})
   (def skipped @{})
   (defn wanted? [locator]
@@ -116,6 +118,7 @@
                                        :unless (or (from-db f) (skipped f) (not (wanted? f)))]
                                 f (slurp f))))
   (each locator (sort (keys sources))
+    (when before-file (before-file))
     (def at (or (times locator)
                 (when-let [[sec ns] ((natives/function "fs" "modified") locator)] (+ (* sec 1000000) (div ns 1000)))))
     (def [ok r] (protect (import-transcript store locator (sources locator) at)))
