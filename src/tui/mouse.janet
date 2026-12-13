@@ -35,6 +35,7 @@
 # Where things are comes from the last frame's layout (app :regions).
 
 (import ./chat :as chat)
+(import ./cell_diffs :as cell-diffs)
 (import ./editor :as editor)
 (import ./screens :as screens)
 (import ./width :as width)
@@ -245,6 +246,11 @@
             # The gauge and the context label open the context view.
             (and (app :connected) (= y (get reg :tray-row)) (in-span? x (get reg :tray-context)))
             (screens/open app "context" {:source "click"})
+            # A cell's diffs summary toggles its diffs; elsewhere the click
+            # toggles the card's result rows.
+            (and owner (= (owner :kind) :call) (>= chat-row 0)
+                 (index-of cell-diffs/fold-mark (get (get reg :chat-lines []) chat-row [])))
+            (do (chat/toggle-diffs owner) (update app :diff-toggles |(inc (or $ 0))))
             (and owner (= (owner :kind) :call) (>= chat-row 0))
             (do (chat/toggle-open owner) (update app :card-toggles |(inc (or $ 0))))
             (and (app :connected) (>= ed-row 0) (< ed-row (get reg :editor-rows 0)))

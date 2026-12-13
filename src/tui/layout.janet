@@ -28,6 +28,7 @@
 (import ./mouse :as mouse)
 (import ./theme :as theme)
 (import ./images :as images)
+(import ./loader :as loader)
 
 (def editor-rows "The most rows the editor takes before it scrolls." 8)
 (def suggestion-rows "The most suggestions shown at once." 8)
@@ -71,7 +72,8 @@
   (def todo (todo-panel/render (app :todos) (app :todos-expanded) (kb/hint (app :keymap) "app.todos.toggle") cols rows))
   (def todo-lines (array/slice todo 0 (min (length todo) (max 0 (- over-top 2)))))
   # The queued messages dock above the todo tray, in what is left.
-  (def queued (queue-strip/render (app :queue) cols (queue-browse/selected app) (queue-browse/header app)))
+  (def queued (queue-strip/render (app :queue) cols (queue-browse/selected app) (queue-browse/header app)
+                                   (when (app :running) (kb/hint (app :keymap) "app.input.clear"))))
   (def queue-lines (array/slice queued 0 (min (length queued) (max 0 (- over-top (length todo-lines) 2)))))
   (def queue-top (- over-top (length todo-lines) (length queue-lines)))
   (eachp [i l] queue-lines (screen/put-line scr (+ queue-top i) l))
@@ -80,10 +82,13 @@
   (screen/put-line scr 0 (status/top-bar (merge (app :status) {:name (or (get-in app [:status :name])
                                                                          (status/display-name (get-in app [:info :cwd])))})
                                          cols))
-  (def chat-h (max 0 (- dock-top 1)))
+  # The live line of a working run follows the chat's last row (src/tui/loader.janet).
+  (def live (let [l (loader/render app cols)] (array/slice l 0 (min (length l) (max 0 (- dock-top 2))))))
+  (def chat-h (max 0 (- dock-top 1 (length live))))
   (put app :rows rows)
   (def window (chat/view (app :chat) cols chat-h))
   (eachp [i l] (window :lines) (screen/put-line scr (+ 1 i) l))
+  (eachp [i l] live (screen/put-line scr (+ 1 (length (window :lines)) i) l))
   # An open transcript search lights its matches (src/tui/transcript_search.janet).
   (transcript-search/paint app scr 1 (window :lines))
   # The chat text a drag selected (src/tui/mouse.janet), highlighted.

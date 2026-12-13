@@ -119,7 +119,8 @@
   (def a (app/make (merge info {:cell-pixels (when raw? ((tty-lib "cell-pixels") 1))}) km))
   # The theme the `theme` setting names, read before the first paint.
   (theme/use! ((theme/load (info :theme) (info :agent-dir) (or (info :env) {})
-                           :paths (info :theme-paths) :no-discovery (info :no-themes)) 0))
+                           :paths (info :theme-paths) :no-discovery (info :no-themes)) 0)
+              (theme/color-mode (or (info :env) {})))
   (array/concat (a :pending) (get info :initial-prompts []))
   # The @file images ride the first prompt sent.
   (var images (unless (empty? (get info :initial-images [])) (info :initial-images)))
@@ -289,8 +290,11 @@
                (unless ok (break))
                (ev/sleep incident-notices/poll-seconds)))
            nil tasks))
-  # A second's tick while a question counts down: its frame changes with the clock.
-  (ev/go (fn [] (forever (ev/sleep 1) (when (get-in a [:question :timeout]) (ev/give inbox [:tick])))) nil tasks)
+  # A tick while a question counts down or a run's live line shows its
+  # spinner and elapsed time (src/tui/loader.janet): the frame changes with the clock.
+  (ev/go (fn [] (forever (ev/sleep 0.25) (when (or (get-in a [:question :timeout]) (and (a :running) (a :working)))
+                                           (ev/give inbox [:tick]))))
+         nil tasks)
   # Resizes.
   (when (and tty-lib raw?)
     (def [rd wr] (os/pipe))
@@ -476,6 +480,8 @@
            nil tasks))
   (defn show [[text role]] (chat/notice (a :chat) text role))
   (defn handle [msg]
+    # The wall clock what the message changes is stamped with (a run's live line).
+    (put a :now-ms (math/floor (* 1000 (os/clock :realtime))))
     (match msg
       [:keys ks] (each k ks (app/key a k))
       [:event e] (do (when (= (e :event) "system/closing")
@@ -580,8 +586,9 @@
     (track "tui rewinds used"
            (table/to-struct (merge {:code_and_conversation_count 0 :conversation_only_count 0 :code_only_count 0
                                     :files_restored_count 0 :no_checkpoint_count 0 :failed_count 0} c))))
-  (when-let [n (a :card-toggles)]
-    (track "tui blocks toggled" {:card_toggle_count n :thinking_toggle_count 0 :diff_toggle_count 0}))
+  (when (or (a :card-toggles) (a :diff-toggles))
+    (track "tui blocks toggled" {:card_toggle_count (get a :card-toggles 0) :thinking_toggle_count 0
+                                 :diff_toggle_count (get a :diff-toggles 0)}))
   # The screen is already left: the last delivery is bounded, never a hang.
   (when telemetry (tm/shutdown telemetry 1))
   (if (a :connected) 0 1))

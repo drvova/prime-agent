@@ -8,11 +8,15 @@ First answer, long enough to be worth compacting later on.
 
 — stop
 
+Worked for 0s · 0 tool calls · 18k tokens
+
 › and again
 
 Second answer, so the history has an older turn to summarize.
 
 — stop
+
+Worked for 0s · 0 tool calls · 9.1k tokens · 94% cached
 
 › /compact
 
@@ -20,11 +24,7 @@ Second answer, so the history has an older turn to summarize.
 
 — stop
 
-
-
-
-
-
+Worked for 0s · 0 tool calls · 0 tokens
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 >
  ━━━━━────────────────────────────────────────────────────────────────── 9.1k/128k 7% · ○ faux-1:off
