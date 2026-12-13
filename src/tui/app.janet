@@ -316,6 +316,9 @@
   (put app :queue (snap :queue))
   (put app :todos (snap :todos))
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
+  # Older rows than the snapshot's page exist: the chat holds part of the
+  # session (pa-tui `LoadedHistory::Partial`), which the changes panel says.
+  (put app :history-partial (truthy? (snap :hasMore)))
   (when switched
     (when moved (chat/notice (app :chat) (string "now in " sid) :text))
     # What the move that asked for the switch has to tell (a tree move's files).

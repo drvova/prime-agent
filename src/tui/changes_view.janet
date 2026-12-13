@@ -9,7 +9,9 @@
 #
 # Everything comes from the chat the view holds (each cell's
 # `details.diffs` and the checks changes_ledger reads), never from the
-# daemon: the panel paints from what is already on screen. `tui session
+# daemon: the panel paints from what is already on screen. A chat attached
+# from a snapshot with older rows holds part of the session, and a scope
+# that reaches past it says "from loaded history". `tui session
 # changes` reports each action once a run, with the scope's file count and
 # the files no check ran after.
 
@@ -66,9 +68,17 @@
 
 (defn- list-lines [self app rows w h]
   (def cwd (get-in app [:info :cwd]))
+  # The scope reaches back past the loaded rows (pa-tui `render_list`): the
+  # session always, the turn when its prompt is not loaded.
+  (def partial (and (app :history-partial)
+                    (or (= (self :scope) :session)
+                        (not (some |(= :user ($ :kind)) (get-in app [:chat :entries] []))))))
+  (def from-loaded (if partial " · from loaded history" ""))
   (def out @[@[[(if (= (self :scope) :turn) "Changes · this turn" "Changes · whole session") :accent-bold]]])
   (if (empty? rows)
-    (array/push out @[[(if (= (self :scope) :turn) "  No file edits in this turn" "  No file edits in this session") :dim]])
+    (array/push out @[[(cond (= (self :scope) :turn) "  No file edits in this turn"
+                             partial "  No file edits in the loaded history"
+                             "  No file edits in this session") :dim]])
     (let [sel (selected-row self rows)
           at (index-of sel rows)
           widest |(max 0 ;(map $ rows))
@@ -88,7 +98,7 @@
           room-rows (max 1 (- h 4))
           first-row (screens/window-start (length rows) at room-rows)]
       (array/push out @[[(string "  " (plural (length rows) "file") " · +" (sum (map |($ :added) rows))
-                                 " -" (sum (map |($ :removed) rows)))
+                                 " -" (sum (map |($ :removed) rows)) from-loaded)
                          :dim]])
       (for i first-row (min (length rows) (+ first-row room-rows))
         (def r (rows i))

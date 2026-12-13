@@ -70,6 +70,20 @@
        (seq [e :in (app/take-effects a) :when (= (e 1) "tui session changes")]
          [(get-in e [2 :action]) (get-in e [2 :files]) (get-in e [2 :untested])])))
 
+(deftest a-scope-that-reaches-past-the-loaded-rows-says-so
+  # pa-tui session_changes: a snapshot with older rows (`hasMore`) loads part
+  # of the session, so the whole session's files are the loaded history's;
+  # the turn's prompt is loaded, so the turn's are whole.
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux" :hasMore true
+                      :messages (map |{:message $} [{:role "user" :content "go"}
+                                                    ;(cell "c1" {:diffs [{:path (string tmp "/b.txt") :diff b-diff}]})])})
+  (press a "alt+g")
+  (def s (screens/top a))
+  (is= @["Changes · this turn" "  1 file · +1 -0"] (array/slice (texts ((s :render) s a 70 20)) 0 2))
+  (press a "t")
+  (is= @["Changes · whole session" "  1 file · +1 -0 · from loaded history"] (array/slice (texts ((s :render) s a 70 20)) 0 2)))
+
 (deftest a-file-no-check-ran-after-is-untested
   (def a (app/make {:cwd tmp :model "faux" :env {}}))
   # The kernel's test summary line passed before the edit; nothing after it.
