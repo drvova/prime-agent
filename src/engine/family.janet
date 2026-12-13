@@ -225,12 +225,26 @@
   first (see better). The fan-out names each child and starts it in its
   checkout on this session's model, so :name, :model, :agent, :reach,
   :domains, :cwd and :background are refused with :approaches, and :check,
-  :timeout-ms and :better without it.```
+  :timeout-ms and :better without it.
+
+  :root true (a root session's, in a daemon) instead creates a session of
+  its own beside this one, in this session's directory, which runs `task`
+  as its first prompt: no child of this session (agent-list does not list
+  it, and it outlives this session), its transcript naming this one's as
+  its parent. It takes :name (the new session's name) and :model only, and
+  returns its handle at once: {:session_id :active_session_id :name
+  :session_file :model}.```
   {:effect :spawn}
   [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
    domains [:maybe [:array :string]] cwd [:maybe :string]
    max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]
-   approaches [:maybe [:array :string]] check [:maybe :any] timeout-ms [:maybe :integer] better [:maybe :boolean]]
+   approaches [:maybe [:array :string]] check [:maybe :any] timeout-ms [:maybe :integer] better [:maybe :boolean]
+   root [:maybe :boolean]]
+  (when root
+    (when (or agent reach domains cwd max-turns background approaches)
+      (error "rlm-spawn: :root creates a session of its own: it takes :name and :model only"))
+    (when (pos? (get ctx :depth 0)) (error "rlm-spawn: only a root session creates a root session"))
+    (break ((ctx :host-call) "session.create-root" {:task task :name name :model (or model (ctx :model) "faux")})))
   (when (and (nil? approaches) (or check timeout-ms better))
     (error "rlm-spawn: :check, :timeout-ms and :better go with :approaches"))
   (when approaches

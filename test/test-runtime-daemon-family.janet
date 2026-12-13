@@ -80,5 +80,31 @@
     (def kid ((first (call "session.children" {:id sid})) :id))
     (is= {:session kid} (call "session.wait_idle" {:id kid :timeout 20}))))
 
+(deftest a-root-session-creates-a-sibling-root-that-runs-its-task-and-outlives-its-crash
+  # root_sessions.rs: `(rlm-spawn task :root true)` creates a session of its
+  # own (its transcript names its creator's, no child of the creator's, no
+  # ledger row) that runs its task, and keeps running when its creator
+  # crashes.
+  (with-daemon [c call dir "root" :launch-env {"PRIME_AGENT_TEST_SEAMS" "1"}]
+    (def work (fresh-dir "root-work"))
+    (def creator ((call "session.create"
+                        {:cwd work :model "faux"
+                         :script [{:code `(rlm-spawn "root session task" :name "rootkid" :root true)`} {:text "created"}
+                                  {:code `(test-crash) (agent-receive :timeout 30)`} {:text "after the rebuild"}]
+                         :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "root done"}])}}) :id))
+    (is= "done" (settled call (publish call creator "create a root")))
+    (defn rows [] ((call "sessions.summaries" {}) :sessions))
+    (def root (wait-for |(find |(= "rootkid" ($ :sessionName)) (rows)) "the created root"))
+    (call "session.wait_idle" {:id (root :id) :timeout 20})
+    (def creator-row (find |(= creator ($ :id)) (rows)))
+    (is= [(creator-row :path) @[["user" "root session task"] ["assistant" "root done"]] [] @[creator]]
+         [(get (find |(= (root :id) ($ :id)) (rows)) :parentSessionPath) (conversation call (root :id))
+          (call "session.children" {:id creator}) (map |($ :id) (call "runtime.roster" {:root creator}))])
+    (call "subscribe" {:topic (string "agent/" creator "/recovered")})
+    (is= "failed" (settled call (publish call creator "crash now")))
+    (frames-until c |(string/has-suffix? "/recovered" ($ :event)))
+    (is= [true []] [(get (call "session.snapshot" {:id (root :id) :shape "state"}) :open)
+                     (call "session.children" {:id creator})])))
+
 (remove-root)
 (report)

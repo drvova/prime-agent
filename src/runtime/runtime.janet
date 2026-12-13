@@ -36,6 +36,7 @@
 (import ../ai/endpoint-discovery :as endpoint-discovery)
 (import ../auth :as auth)
 (import ../std/http :as http)
+(import ../std/json :as json)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
 (import ../ai/responses-websocket :as responses-websocket)
@@ -64,6 +65,7 @@
 
 (var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
 (var- open-passive "A passive child's open at its first use (set below, once open-session exists; runtime/entries)." nil)
+(var- create-root "A kernel's `(rlm-spawn task :root true)` (set below, once prompt exists)." nil)
 
 (defn arm-catalog
   ```The model catalog's background refresh for a session scope and its
@@ -457,6 +459,7 @@
                                                  (def r (cond
                                                           (not= child-r :unhandled) child-r
                                                           (= call "user.ask") (interaction/ask rt id payload)
+                                                          (= call "session.create-root") (create-root rt id payload)
                                                           # The kernel's usage reads (session-info "usage").
                                                           (= call "usage.session") (usage-report/session-spend store id)
                                                           # The quotas of the sign-ins the calling session sees (its scope's environment).
@@ -636,6 +639,24 @@
            (open-session rt id {})
            (prompt rt id text (if (= mode "steer") "steer" "follow-up") :trust trust :source source))
          :gone)))
+
+(set create-root
+     (fn [rt creator p]
+       # A session of its own beside `creator` (root_sessions.rs): in its
+       # directory and environment, its header naming the creator's
+       # transcript, named, running the task as its first prompt; a faux
+       # creator's answers from its children's script.
+       (def scope (get-in rt [:sessions creator :session :scope]))
+       (def id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))
+       (open-session rt id {:create true :cwd (scope :cwd) :model (p :model) :env (scope :env)
+                            :parent-session ((session/record (rt :store) creator) :locator)
+                            :script (when (= (p :model) "faux")
+                                      (when-let [s (types/scope-getenv scope "PRIME_AGENT_FAUX_CHILD_SCRIPT")]
+                                        (array ;(json/decode s))))})
+       (when-let [name (p :name)] (session/rename (rt :store) id name (get-in rt [:sessions id :session])))
+       (prompt rt id (p :task))
+       {:session_id id :active_session_id id :name (p :name)
+        :session_file ((session/record (rt :store) id) :locator) :model (p :model)}))
 
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
 
