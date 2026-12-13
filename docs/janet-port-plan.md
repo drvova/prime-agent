@@ -2,28 +2,48 @@
 
 ## Where we are
 
-The Janet port (`src/`, about 7,500 lines with tests) covers the product's
-core loop end to end. The Rust workspace it replaces is about 570,000
-lines of non-test Rust. Measured honestly, the port holds roughly 1–2% of
-the code: a working skeleton of every layer, not parity. This plan names
-what remains, in the order it can land, and how each step is checked.
+Counted on `port/r15-cutover` (December 2026): the Janet port holds about
+82,000 lines of sources (`src/`), 30,000 lines of tests in 176 test files
+(`test/`, all run by `make janet-test`), 1,000 lines of C shims at the OS
+boundary (`csrc/`) and 300 lines of benchmarks (`perf/`). The Rust workspace
+it replaces is about 570,000 lines of non-test Rust. The Janet sources are
+denser (no type declarations, serde derives or wire structs, one daemon
+instead of two), so the line ratio understates coverage: every workstream
+below has landed its main behaviour with its tests, and what is left is
+each section's latest Remains plus the cutover walk under W13.
 
-| Rust crate | Non-test lines | Janet today | Remaining |
+| Rust crate | Non-test lines | Janet today (lines) | What stands open |
 | --- | ---: | --- | --- |
-| `pa-core` | 201,070 | kernel, tools, session, compaction, MCP, web, worktrees, checkpoints, history (≈4k) | most of it, see W3–W8 |
-| `pa-tui` | 127,726 | a line editor, an event renderer and slash commands (≈400) | almost all, see W10 |
-| `pa-ai` | 53,630 | Anthropic, OpenAI Chat, faux (≈250) | providers, OAuth, quotas, billing, see W2 |
-| `pa-runtime` | 42,916 | bus, lanes, runtime, RPC/ACP, daemon (≈800) | the Janet wire, trust gate, subagent ledger, sources, see W9 |
-| `pa-cli` | 29,079 | modes and options (≈110) | commands, login, update, see W11 |
-| `pa-types` | 18,458 | scope and ids | grows with each workstream |
-| `pa-shell` | 7,020 | none (commands run on `/bin/sh`) | built-in shell, see W4 |
-| `pa-telemetry` | 6,791 | emitter (≈70) | schema and sinks, see W12 |
-| `pa-agent` | 5,958 | folded into `agent.janet` | loop guards, see W3 |
-| `pa-models` | 3,890 | catalog refresh (≈20) | live catalog transport, see W2 |
-| `pa-log` | 2,251 | WAL store (≈160) | importer for existing `agent.db`, see W5 |
-| `pa-sources` | 1,543 | timers, watches, webhooks (≈170) | heartbeats, catch-up, see W9 |
-| `pa-chez` | 1,676 | replaced by the Janet kernel | nothing (by design) |
-| `pa-perf` | 6,497 | none | benchmarks, see W12 |
+| `pa-core` | 201,070 | ≈36,200: kernel (3,300), engine (4,900), cron (1,100), web tools (11,200), MCP (3,100), session, tools, settings, skills, checkpoints, worktrees, history and the rest of `src/*.janet` | W1–W8 Remains |
+| `pa-tui` | 127,726 | ≈11,500: `src/tui/`, `src/tui.janet`, the width tables | the screens and keybindings W10 lists as not ported |
+| `pa-ai`, `pa-models` | 57,520 | ≈9,800: `src/ai/` (every provider the release streams, OAuth, quotas, catalog) | W2 Remains; live runs per provider (W13 item 8) |
+| `pa-runtime` | 42,916 | ≈4,600: `src/runtime/` | W9's tier-preference row, keeper scenarios, the scenarios its map lists without a test |
+| `pa-cli` | 29,079 | ≈4,600: `src/cli/`, `src/main.janet`, `src/incident/` | W11's review Remains (the Prime Inference fallback template, a profile's credential choice); help matches all 41 command paths |
+| `pa-types` | 18,458 | ≈2,600: `src/std/`, `src/types.janet` | grows with the rest |
+| `pa-shell` | 7,020 | ≈8,700: `src/shell/` (the built-in shell, its utilities, jq) | W4b Remains |
+| `pa-telemetry`, `pa-perf` | 13,288 | ≈3,700: `src/telemetry/`, usage, `perf/` | W12's TUI events |
+| `pa-agent` | 5,958 | folded into `src/agent.janet` and `src/engine/` | — |
+| `pa-log` | 2,251 | ≈440: the WAL store, the `agent.db` importer | — |
+| `pa-sources` | 1,543 | ≈450: timers, watches, webhooks, the schedule grammar | — |
+| `pa-chez` | 1,676 | replaced by the Janet kernel and `csrc/slice.c` | nothing (by design) |
+
+The launch path compiles nothing once the daemon has made the launch image
+(`src/launch_image.janet`): `make janet-bench` on a quiet 4-CPU machine
+reads cold-start 0.05 s, cold-ready 0.38 s, warm-ready 0.60 s and
+kernel-first-eval 0.09 s (they were 0.87, 2.65, 1.01 and 0.28 while every
+process compiled its ~330 modules).
+
+What stands between the port and retiring `crates/` is W13's verifier walk
+(its numbered list): (1) every workstream's latest Remains closed with its
+test; (2) the long-used-install run of the importer on a real
+`~/.prime/agent` copy; (3) the W9 scenarios still without a Janet test;
+(4) the W10 screens without a tmux test; (6) the telemetry guard against a
+black-holed route and a silent resolver; (7) the TypeScript and npm legacy
+upgrade gates; (8) live runs per provider with real keys; (9) a Janet
+release candidate published and used as the daily driver; (10) a macOS
+archive (the sources read `/proc`), with Windows staying on Rust. Item
+(5) is closed, and (2), (6) and (7) are closed but for what is named
+here. Nothing in `crates/` is changed until they are.
 
 ## Principles
 
@@ -3526,10 +3546,11 @@ being released; `<v>` is the release version.
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
    Open: the latest Remains of each workstream section above (the W10
-   screens and keybindings, W12's TUI events and the cold launch's
-   compile cost, W9's tier-preference row and keeper scenarios, W13's lost
-   prepare reply and `runtimeMetadata`/`config` restore). Each closes in
-   its workstream with its own test; nothing here closes them.
+   screens and keybindings, W12's TUI events, W9's tier-preference row
+   and keeper scenarios). Each closes in its workstream with its own test;
+   nothing here closes them. Closed on `port/r15-cutover` (below): W12's
+   cold launch compile cost, W13's lost prepare reply and the roster's
+   `runtimeMetadata`/`config`, and the native audit's open items.
 2. W5: the importer against a real Rust `agent.db` with the real
    `sqlite3`, and the first launch after an upgrade importing the Rust
    agent dir. Done for migration 4 (`test-rust-agent-dir`) and for a
@@ -3642,6 +3663,72 @@ Verifiers that still stand between the port and retiring `crates/`:
    scripts/verify-janet-archive.sh build/dist/prime-agent-<v>-linux-arm64.tar.gz
    <v> install.sh install-rust.sh` inside `ubuntu:22.04`.
 
+Done (branch `port/r15-cutover`), each with its test, red without its fix:
+- The TypeScript handoff's lost prepare reply (pa-cli `legacy_restart.rs`):
+  before the prepare the coordinator records the attempt
+  (`<agent dir>/legacy-update-recovery/<key>.attempt.json`, `key` the
+  socket path's SHA-256: the predecessor's pid, start id and generation,
+  the digest of the manifest file the old daemon writes,
+  `daemon-update-restarts/<key>.json`, and the time); a reply that never
+  comes is recovered from a manifest written since (one older than the
+  attempt is stale, one equal to the recorded digest is not the attempt's),
+  and the rows go on as the checkpoint `<key>.json` until every row is
+  restored. A coordinator run again with no daemon answering restores a
+  kept checkpoint once its predecessor is gone, and refuses one for another
+  socket or release, or a pending attempt with no manifest; a refused
+  prepare removes its attempt and stops nothing. The shutdown goes only to
+  the prepared predecessor (`legacy_daemon/request :predecessor`, the
+  identity re-checked on its own connection), in its own envelope.
+  `test-legacy-restart`: `a-lost-prepare-reply-goes-on-with-the-manifest-the-old-daemon-wrote`,
+  `a-checkpoint-for-another-release-fails-the-handoff-and-is-kept`,
+  `an-attempt-whose-manifest-was-not-written-since-is-not-adopted`,
+  `a-refused-prepare-stops-nothing-and-leaves-no-attempt`.
+- The roster's `runtimeMetadata` and `config` (legacy_roster.rs convert,
+  pa-runtime `handlers/restore.rs`): the checkpoint refuses an empty
+  identity, a session or active id listed twice, an unknown session kind
+  and cyclic parents, and orders the rows parents first (a subagent's
+  parent by `parentSessionId`, `parentActiveSessionId` or
+  `parentSessionFile`); a row opens in its own `cwd`
+  (`the-checkpoint-restores-parents-before-their-subagents`,
+  `a-restored-session-runs-in-the-rows-working-directory`). The row's
+  `config` is not applied, as the Rust runtime daemon does not apply it
+  either (it opens a row as `session.create {path, cwd}`); a subagent row
+  opens as a session of its own there too.
+- The native audit (port/r14-native below): a kernel thread that dies
+  unregisters its slice slot in its crash hooks, which now run before the
+  host hears `:failed` (`test-natives`
+  `a-kernel-thread-that-dies-unregisters-its-slice`); `tls.c` makes its
+  two `SSL_CTX`s under a lock (no failure is observable: the race leaked
+  a context); `socket.c` uses `strerror_r` and an immediate connect failure
+  says `could not connect socket: ...` as net/connect did
+  (`an-immediate-connect-failure-names-the-connect`).
+- The cold launch's compile cost. Measured: every process compiled about
+  330 modules (0.83 s of CPU for `src/main`; the TUI alone pulls 308, so
+  lazy loading in `main` would not cut it without untangling `src/tui`),
+  and each kernel thread 147 (0.4 s). Now a checkout's launches
+  (`bin/prime-agent`) load the launch image as the release binary does,
+  the stamp naming the kind of launch (the release binary's modules carry
+  its mark, a checkout's test seams), and a kernel thread loads the
+  image's kernel part (`build/kernel.jimage`, only the modules it
+  compiles: `worker/layout-modules` and `worker/default-tool-modules`).
+  Making the image found two bugs, each with its regression in
+  `test-launch-image`: a new thread's module cache and root environment
+  start as copies of the making process's, so the image held the daemon's
+  live module envs instead of modules compiled afresh (the cache is
+  emptied first), and a value equal to a binding of that copied root
+  environment was marshalled as a reference the launch could not resolve
+  (it loaded as nil: the daemon failed to boot from such an image); the
+  image now names core values by core's own `make-image-dict`. `make
+  janet-bench` (quiet 4-CPU machine): cold-start 0.05 s, cold-ready
+  0.38 s, warm-start 0.04 s, warm-ready 0.60 s, first-eval 0.15 s,
+  warm-first-eval 0.47 s; kernel-first-eval 0.09 s (was 0.28 s); every
+  budget kept, none changed.
+- "Where we are" at the top is rewritten from a line count of this branch.
+
+Remains (port/r15-cutover): the walk's open items above. An edited source
+makes a checkout's image stale until a daemon runs again (its launches
+compile meanwhile, as before).
+
 ### port/r14-native: the native shims and the daemon's heap corruption
 
 Done:
@@ -3684,7 +3771,8 @@ Done:
   and freed by `janet_async_end`) and Janet's other async callbacks the
   sources use (read, write, accept, filewatch: each handles the mark event)
   hold nothing unrooted.
-Remains (found by the audit, no failure seen):
+Remains (found by the audit, no failure seen; all closed on
+`port/r15-cutover`, under W13):
 - `slice.c`: a kernel thread that dies (`thread-main`'s catch) keeps its
   slot registered; a slot whose cell was slicing when its thread ended
   would be interrupted after the VM is gone. Every path seen ends its cells
