@@ -279,41 +279,72 @@
     (set id (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
   id)
 
+(def- modelled-rows
+  ``The row types pa-types' FileEntry models, each with the fields its
+  payload requires and a check of each: a row of another type, or one
+  missing a field or holding the wrong kind of value there, is the
+  FileEntry::Unknown a Rust load keeps verbatim.``
+  (let [str |(string? $) num |(number? $) obj |(dictionary? $) any |(not= nil $)]
+    {"message" {:message |(and (dictionary? $)
+                               (index-of ($ :role) ["user" "assistant" "toolResult" "bashExecution"
+                                                    "custom" "branchSummary" "compactionSummary"]))}
+     "tool_started" {:toolCallId str :toolName str :args any}
+     "tool_progress" {:toolCallId str :toolName str :elapsedMs num}
+     "thinking_level_change" {:thinkingLevel str}
+     "service_tier_change" {}
+     "model_change" {:provider str :modelId str}
+     "compaction" {:summary str :firstKeptEntryId str :tokensBefore num}
+     "branch_summary" {:fromId str :summary str}
+     "custom" {:customType str}
+     "child_usage_attributed" {:targetId str :childUsage obj :aggregateUsage obj}
+     "label" {:targetId str}
+     "session_info" {}
+     "session_state" {:state obj}
+     "git_state" {:git obj}
+     "custom_message" {:customType str :content any :display boolean?}}))
+
 (defn current-lines
   ```Transcript `lines` in the current format (format-version), as a Rust
   build migrates and rewrites a file it loads (pa-core session
   `migrate_to_current_version`): unchanged when the header names version 3
   or later (or there is no header). Version 2's header says 3 (v3 only
   renamed a role neither build reads). Version 1 (a header without a
-  version) has entries without ids: each row gets one (new-entry-id) whose
-  parent is the row before, and a compaction's `firstKeptEntryIndex` (an
-  index into the rows, the header 0; top-level as the TypeScript build wrote
-  it, or under `details`) becomes the `firstKeptEntryId` of the entry there.
+  version) has entries without ids, migrated as pa-core's `migrate_v1_to_v2`:
+  every row after the header takes an id (new-entry-id) in file order, and a
+  modelled row (modelled-rows) gets it with the row before's id as its
+  parent; a row Rust does not model keeps its line as it was, though its id
+  is still taken (the next row's parent names it). A compaction's
+  `details.firstKeptEntryIndex` (an index into the rows, the header 0) then
+  becomes its `firstKeptEntryId`: the id of the row there (the header's is
+  the session's id; one that has none leaves it as it was).
   A migrated transcript is written whole, its unreadable lines dropped.```
   [lines]
-  (def all (rows lines))
-  (def version (get (header all) :version 1))
-  (if (or (nil? (header all)) (>= version format-version))
+  (def parsed (rows lines))
+  (def version (get (header parsed) :version 1))
+  (if (or (nil? (header parsed)) (>= version format-version))
     lines
     (let [taken @{}
-          out (map |(merge $) all)]
+          out (map |(merge $) parsed)
+          modelled? (fn [r]
+                      (when-let [fields (modelled-rows (r :type))]
+                        (all |((fields $) (r $)) (keys fields))))]
       (var prev :null)
       (each r out
-        (if (= (r :type) "session")
-          (put r :version format-version)
-          (when (< version 2)
-            (def id (new-entry-id taken))
-            (put taken id true)
-            (put r :id id)
-            (put r :parentId prev)
-            (set prev id))))
+        (cond
+          (= (r :type) "session") (put r :version format-version)
+          (< version 2) (let [id (new-entry-id taken)]
+                          (put taken id true)
+                          (when (modelled? r)
+                            (put r :id id)
+                            (put r :parentId prev))
+                          (set prev id))))
       (when (< version 2)
         (each r out
-          (when (= (r :type) "compaction")
-            (def index (or (r :firstKeptEntryIndex) (get-in r [:details :firstKeptEntryIndex])))
-            (put r :firstKeptEntryIndex nil)
-            (when-let [target (and (int? index) (get out index))]
-              (unless (= (target :type) "session") (put r :firstKeptEntryId (target :id)))))))
+          (when (and (= (r :type) "compaction") (modelled? r))
+            (def index (get-in r [:details :firstKeptEntryIndex]))
+            (when-let [target (and (nat? index) (get out index))
+                       id (target :id)]
+              (put r :firstKeptEntryId id)))))
       (def migrated (map line out))
       # The file's final newline stays as it was.
       (unless (string/has-suffix? "\n" (last lines))
