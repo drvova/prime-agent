@@ -2990,9 +2990,22 @@ here as release.yml builds them.
   recorded a workspace checkpoint of all of `/tmp` (2 GB left behind by an
   earlier failed run; on this shared machine the suite's later mkdirs failed
   with ENOSPC, and `a-png-under-tmux-is-drawn-in-half-blocks` failed in the
-  same two runs and passed once it was fixed); that agent dir now keeps
-  no checkpoints. Still open (product): a session whose working directory
-  is a huge tree (`/tmp`, `$HOME`) checkpoints all of it on every turn.
+  same two runs and passed once it was fixed). That was a port divergence:
+  pa-core's `CheckpointStore::open` never records the root, a top-level
+  directory, the temp directory, or the home directory or its parent;
+  `src/checkpoints.janet` now refuses them too (review,
+  `a-home-directory-is-no-project-workspace`), so the test needs no
+  settings file. Still open: Rust kills a checkpoint's git after 20 s
+  ("workspace is too large to checkpoint"); the Janet store's git runs
+  up to 120 s.
+- Review (`port/r13-release-review`): `verify-janet-archive.sh` reached the
+  machine's own install: the installers stop the daemons at `${TMPDIR}`'s
+  pinned sockets and at `PRIME_AGENT_DAEMON_SOCKET`, install-rust.sh's
+  launcher puts its daemon's endpoint under `${TMPDIR}`, and
+  `PRIME_AGENT_DIR` named the agent dir the runs wrote. Each run now has
+  a TMPDIR inside its temporary HOME and none of those variables
+  (`the-release-verification-passes-on-the-archive` runs it with
+  `PRIME_AGENT_DIR` set and checks that dir is left empty).
 
 The walk over the verifiers below, each item's state after
 `port/r13-release` and, where this container cannot close it, what a
