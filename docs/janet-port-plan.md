@@ -3008,8 +3008,16 @@ here as release.yml builds them.
   `test-tui-chrome-tmux`'s `a-png-under-tmux-is-drawn-in-half-blocks` (and
   once `a-click-expands-a-cell-and-an-image-shows-its-placeholder`) fails
   about one run in four, alone in a namespace, on this branch and on its
-  base alike (the screen it reads holds only the status line): a W10
-  flake, not the disk; open there.
+  base alike, and in both of this review's full runs: not the disk. The
+  daemon the window started dies of glibc heap corruption ("corrupted
+  double-linked list", SIGABRT, `daemon-deaths.jsonl` exit 134) about
+  0.1 s after it listens, and the window exits 1 (its pane is dead). Seen
+  with the daemon's stderr sent to a file (`2>` on the tmux command in
+  `test/tui_tmux.janet`) and tmux's `remain-on-exit`. That test alone
+  clears `PI_OFFLINE`, so telemetry and the catalog fetch run; the
+  natives in play are `csrc/` `tls.c` and `slice.c`. Open: a memory bug
+  in a C shim or in how one is used across threads (W12/W1), to be found
+  under ASan or valgrind.
 
 The walk over the verifiers below, each item's state after
 `port/r13-release` and, where this container cannot close it, what a
