@@ -24,16 +24,16 @@
 (defn- send-raw "Send `bytes` to the TUI as terminal input." [t bytes]
   ((t :tmux) "send-keys" "-t" "pa:0" "-H" ;(map |(string/format "%02x" $) bytes)))
 
-(defn- exit-event
-  "Leave the TUI with /quit and read its `tui exit` event from the agent dir's telemetry mirror."
+(defn- exit-events
+  "Leave the TUI with /quit and read its exit's events (by name) from the agent dir's telemetry mirror."
   [t]
   (type-in t "/quit" "Enter")
   (def deadline (+ (os/clock :monotonic) 10))
   (while (and ((t :alive?)) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
-  (find |(= ($ :name) "tui exit")
-        (seq [line :in (string/split "\n" (slurp (string (t :dir) "/telemetry.jsonl")))
-              :when (not (empty? line))]
-          (json/decode line))))
+  (tabseq [line :in (string/split "\n" (slurp (string (t :dir) "/telemetry.jsonl")))
+          :when (not (empty? line))
+          :let [e (json/decode line)]]
+    (e :name) (e :properties)))
 
 (if (tmux-missing?)
   (print "  skip tui-live-in-tmux: tmux is not installed")
@@ -50,7 +50,7 @@
         (is (string/find "late reply" done) done)
         (is (peg/match ~(thru (* "Worked for " (some (range "09")) "s · 0 tool calls · " (some (+ (range "09") (set ".kM"))) " tokens")) done) done)
         (is (not (string/find "Waiting on the model" done)) done)
-        (def props ((exit-event t) :properties))
+        (def props ((exit-events t) "tui exit"))
         (is= [1 1] [(props :tui_stall_shown_count) (props :feature_summary_completed_count)])))
 
     (deftest a-click-on-a-diffs-summary-opens-the-cells-tinted-rows
@@ -71,8 +71,12 @@
         (def colored ((t :tmux) "capture-pane" "-p" "-e" "-t" "pa"))
         (def row (find |(string/find "1 + " $) (string/split "\n" colored)))
         (is (and row (string/find "48;2;1;95;0" row)) row)
-        (def props ((exit-event t) :properties))
-        (is= [1 1] [(props :tui_live_tool_timer_count) (props :tui_click_count)])))))
+        (def events (exit-events t))
+        (def props (events "tui exit"))
+        (is= [1 1] [(props :tui_live_tool_timer_count) (props :tui_click_count)])
+        # The click on the summary is a diff toggle, not the card's.
+        (def toggled (events "tui blocks toggled"))
+        (is= [0 0 1] [(toggled :card_toggle_count) (toggled :thinking_toggle_count) (toggled :diff_toggle_count)])))))
 
 (:close catalog-server)
 (os/execute ["rm" "-rf" tmp] :p)
