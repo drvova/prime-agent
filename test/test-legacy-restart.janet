@@ -9,6 +9,7 @@
 (import ../src/runtime/daemon :as daemon)
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/legacy_restore :as legacy-restore)
+(import ../src/cli/registry :as registry)
 (import ./fake_ts_daemon :as fake-daemon)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-legacy-restart-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
@@ -97,7 +98,8 @@
       # The earlier daemon's kernel is gone: the restored session is told so.
       (def reset "[harness] This session was restored from its transcript with a fresh kernel: definitions from earlier cells are gone; define again what you still need.")
       (is= @["first question" reset
-             "[update-complete]\n\nPrime Agent updated to v0.10.3. This daemon session was restored after the update."
+             (string "[update-complete]\n\nPrime Agent updated to v" registry/version
+                     ". This daemon session was restored after the update.")
              "carried over" runtime/continuation-prompt]
            (array/slice (texts origin) 0 5))
       (wait-for |(index-of "queued follow-up" (texts idle)) "the restored follow-up")

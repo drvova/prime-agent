@@ -11,7 +11,10 @@
 
 (def flag (os/getenv "PRIME_AGENT_LIVE_PROVIDERS"))
 (def env (os/environ))
-(def spoken ["anthropic-messages" "openai-completions" "openai-responses"])
+# Every API src/ai/providers.janet streams but the faux one.
+(def spoken ["anthropic-messages" "openai-completions" "openai-responses" "openai-codex-responses"
+             "azure-openai-responses" "google-generative-ai" "google-vertex" "mistral-conversations"
+             "bedrock-converse-stream"])
 
 (defn- model-var [provider]
   (string "PRIME_AGENT_LIVE_MODEL_" (string/replace-all "-" "_" (string/ascii-upper (string provider)))))
