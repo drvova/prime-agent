@@ -75,14 +75,15 @@
       (def parent-session (when-let [pid (p :parent)]
                             (get (or (session/record (rt :store) pid) (errorf "no session %s" pid)) :locator)))
       # `credential` (a named credential's id or label, the model picker's
-      # account for new sessions) pins the new session to it.
-      # A launch that names a profile (the TUI's /profile) pins what the profile maps.
-      (def launch (cond
-                    (p :credential) (merge (or (p :launch) {}) {:credential-pin (auth/select-credential (rt :dir) (p :credential))})
-                    (get-in p [:launch :profile])
-                    (merge (p :launch) {:credential-pin (auth/new-session-pin (rt :dir) :profile (get-in p [:launch :profile])
-                                                                              :provider (when-let [m (try (models/find-model (p :model)) ([_] nil))]
-                                                                                          (string (m :provider))))})
+      # account for new sessions) and a launch's `profile` (the TUI's
+      # /profile) pin the new session: the profile's mapping for the model's
+      # provider, else the credential (pa-core `new_session_pin`).
+      (def profile (get-in p [:launch :profile]))
+      (def launch (if (or profile (p :credential))
+                    (merge (or (p :launch) {})
+                           {:credential-pin (auth/new-session-pin (rt :dir) :profile profile :credential (p :credential)
+                                                                  :provider (when-let [m (try (models/find-model (p :model)) ([_] nil))]
+                                                                              (string (m :provider))))})
                     (p :launch)))
       (runtime/open-session rt id {:create true :cwd (need p :cwd) :model (p :model) :launch launch
                                    :parent-session parent-session

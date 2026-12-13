@@ -132,11 +132,19 @@
   (def dir (rt :dir))
   (spit (string dir "/auth-accounts.json")
         (json/encode {"version" 1 "providers" {"faux" [{"id" "c_9" "label" "team" "addedAt" 1
-                                                         "credential" {"type" "api_key" "key" "x"}}]}}))
+                                                         "credential" {"type" "api_key" "key" "x"}}
+                                                        {"id" "c_8" "label" "solo" "addedAt" 2
+                                                         "credential" {"type" "api_key" "key" "y"}}]}}))
   (profiles/save-profile dir "team" {:credentials {"faux" "c_9"} :settings {}})
-  (def id ((call rt "session.create" {:cwd tmp :model "faux" :launch {:profile "team"}}) :id))
-  (def launch (get (session/record (rt :store) id) :launch))
-  (is= ["team" {:provider "faux" :id "c_9" :label "team"}] [(launch :profile) (struct ;(kvs (launch :credential-pin)))])
+  (defn pin-of [params]
+    (def launch (get (session/record (rt :store) ((call rt "session.create" params) :id)) :launch))
+    [(launch :profile) (struct ;(kvs (launch :credential-pin)))])
+  (is= ["team" {:provider "faux" :id "c_9" :label "team"}] (pin-of {:cwd tmp :model "faux" :launch {:profile "team"}}))
+  # The profile's mapping wins over the model picker's account (pa-core
+  # `new_session_pin`), which pins only where the profile maps nothing.
+  (is= ["team" {:provider "faux" :id "c_9" :label "team"}]
+       (pin-of {:cwd tmp :model "faux" :credential "solo" :launch {:profile "team"}}))
+  (is= [nil {:provider "faux" :id "c_8" :label "solo"}] (pin-of {:cwd tmp :model "faux" :credential "solo"}))
   (runtime/shutdown rt))
 
 (deftest plugins-filters-the-mcp-page
