@@ -10,6 +10,9 @@
 (import ../src/runtime/runtime :as runtime)
 (import ../src/runtime/legacy_restore :as legacy-restore)
 (import ../src/cli/registry :as registry)
+(import ../src/cli/legacy_restart :as legacy-restart)
+(import ../src/std/sha256 :as sha256)
+(import ../src/session :as session)
 (import ./fake_ts_daemon :as fake-daemon)
 
 (def tmp (string (os/getenv "TMPDIR" "/tmp") "/pa-legacy-restart-" (os/time) "-" (math/floor (* 1e6 (os/clock)))))
@@ -139,6 +142,105 @@
     (is= "Session action a2 carries a custom message, which the runtime daemon does not restore"
          (try (legacy-restore/restore rt row false "1") ([err] err)))
     (is= nil (get-in rt [:sessions id]))))
+
+(defn- row
+  "A manifest row of session `id`'s TypeScript file under `files`, idle."
+  [files id work &opt meta]
+  {:activeSessionId (string "active-" id) :sessionId id :sessionFile (transcript-file files id work) :cwd work
+   :config {} :shouldResume false :runtimeMetadata meta :queue {:nextTurn []}})
+
+(deftest a-lost-prepare-reply-goes-on-with-the-manifest-the-old-daemon-wrote
+  # pa-cli legacy_restart.rs lost_prepare_reply_adopts_durable_manifest_before_shutdown:
+  # the old daemon commits its manifest to disk, then the answer is lost.
+  (def dir (fresh-dir "lost"))
+  (def work (fresh-dir "work-lost"))
+  (def id "0199a000-0000-7000-8000-0000000000b1")
+  (def socket (string tmp "/lost/daemon.sock"))
+  (def key (sha256/digest socket))
+  (def manifest {:formatVersion 1 :createdAt "2026-11-02T00:00:00.000Z"
+                 :sessions [(row (fresh-dir "files-lost") id work)]})
+  (def ts (fake-daemon/serve socket ts-schema :manifest manifest
+                             :lose-reply (string dir "/daemon-update-restarts/" key ".json")))
+  (def status (string dir "/update-restarts/r3.json"))
+  (os/mkdir (string dir "/update-restarts"))
+  (spit status (json/encode {:requestId "r3" :phase "starting"}))
+  (defer (do ((ts :close)) (run-cli ["shutdown" "--force"] dir))
+    (def r (coordinate dir socket status))
+    (is= [0 "Restored 1 of 1 sessions of the earlier daemon on this build.\n"] [(r :code) (r :out)])
+    # The stop is its own envelope, so the old daemon does not replay the prepare.
+    (is= @["daemon_r3-prepare" "daemon_r3-shutdown"] (map |($ "id") (ts :requests)))
+    (is= @[] (os/dir (string dir "/legacy-update-recovery")))))
+
+(deftest a-checkpoint-for-another-release-fails-the-handoff-and-is-kept
+  # absent_daemon_does_not_skip_an_incompatible_recovery_checkpoint
+  (def dir (fresh-dir "other-release"))
+  (def socket (string tmp "/absent/daemon.sock"))
+  (def checkpoint (string dir "/legacy-update-recovery/" (sha256/digest socket) ".json"))
+  (os/execute ["mkdir" "-p" (string dir "/legacy-update-recovery")] :p)
+  (spit checkpoint (json/encode (merge (legacy-restart/roster {:formatVersion 1 :sessions []} {:pid 42} socket "r4" nil)
+                                       {:version "a-different-release"})))
+  (def status (string dir "/update-restarts/r4.json"))
+  (is= [1 "failed" "legacy recovery checkpoint does not match this socket and installed release" true]
+       (let [r (coordinate dir socket status) kept (json/decode (slurp status))]
+         [(r :code) (kept :phase) (kept :message) (truthy? (os/stat checkpoint))])))
+
+(deftest an-attempt-whose-manifest-was-not-written-since-is-not-adopted
+  # persisted_manifest_must_be_new_for_the_recorded_attempt: the manifest on
+  # disk is the one from before the attempt, so the attempt stays pending.
+  (def dir (fresh-dir "pending"))
+  (def socket (string tmp "/pending/daemon.sock"))
+  (def key (sha256/digest socket))
+  (def source (string dir "/daemon-update-restarts/" key ".json"))
+  (os/execute ["mkdir" "-p" (string dir "/daemon-update-restarts") (string dir "/legacy-update-recovery")] :p)
+  (spit source (json/encode {:formatVersion 1 :createdAt "old" :sessions []}))
+  (spit (string dir "/legacy-update-recovery/" key ".attempt.json")
+        (json/encode {:socket socket :version registry/version :startedAt 0 :requestId "old-attempt"
+                      :predecessor {:pid 42 :start "start" :generation "generation"}
+                      :previousDigest (sha256/digest (slurp source))}))
+  (def status (string dir "/update-restarts/r5.json"))
+  (is= [1 "preparation attempt is pending; retain it until its manifest is available" false]
+       (let [r (coordinate dir socket status)]
+         [(r :code) ((json/decode (slurp status)) :message)
+          (truthy? (os/stat (string dir "/legacy-update-recovery/" key ".json")))])))
+
+(deftest a-refused-prepare-stops-nothing-and-leaves-no-attempt
+  # preparation_refusal_reports_failure_without_stopping_the_old_daemon
+  (def dir (fresh-dir "refused"))
+  (def socket (string tmp "/refused/daemon.sock"))
+  (def ts (fake-daemon/serve socket ts-schema))
+  (def status (string dir "/update-restarts/r6.json"))
+  (defer ((ts :close))
+    (def r (coordinate dir socket status))
+    (is= [1 "failed" "The earlier daemon did not prepare its restart: preparation refused"
+          @["prepare_update_restart"] @[]]
+         [(r :code) ((json/decode (slurp status)) :phase) ((json/decode (slurp status)) :message)
+          (map |($ "type") (ts :requests)) (os/dir (string dir "/legacy-update-recovery"))])))
+
+(deftest the-checkpoint-restores-parents-before-their-subagents
+  # legacy_roster.rs convert: a subagent's parent by session id, active id or
+  # file; rows of one depth keep their order; a cycle is refused.
+  (def rows [{:sessionId "c" :activeSessionId "ac" :sessionFile "/c" :runtimeMetadata {:kind "subagent" :parentActiveSessionId "ab"}}
+             {:sessionId "b" :activeSessionId "ab" :sessionFile "/b" :runtimeMetadata {:kind "subagent" :parentSessionFile "/a"}}
+             {:sessionId "a" :activeSessionId "aa" :sessionFile "/a"}
+             {:sessionId "d" :activeSessionId "ad" :sessionFile "/d" :runtimeMetadata {:kind "top-level"}}])
+  (is= @["a" "d" "b" "c"]
+       (map |($ :sessionId) ((legacy-restart/roster {:formatVersion 1 :sessions rows} {:pid 1} "/s" "r" nil) :sessions)))
+  (is= "TypeScript checkpoint contains cyclic session parents"
+       (try (legacy-restart/roster {:formatVersion 1
+                                    :sessions [{:sessionId "x" :activeSessionId "ax" :sessionFile "/x" :runtimeMetadata {:kind "subagent" :parentSessionId "y"}}
+                                               {:sessionId "y" :activeSessionId "ay" :sessionFile "/y" :runtimeMetadata {:kind "subagent" :parentSessionId "x"}}]}
+                                   {:pid 1} "/s" "r" nil)
+         ([err] err))))
+
+(deftest a-restored-session-runs-in-the-rows-working-directory
+  # The runtime daemon's restore opens a row as `session.create {path, cwd}`:
+  # the row's cwd over its transcript header's.
+  (def rt (runtime/make-runtime (fresh-dir "rt-cwd")))
+  (def moved (fresh-dir "moved"))
+  (def id "0199a000-0000-7000-8000-0000000000b2")
+  (defer (runtime/shutdown rt)
+    (legacy-restore/restore rt (merge (row (fresh-dir "files-cwd") id (fresh-dir "header-cwd")) {:cwd moved}) false "1")
+    (is= [moved moved] [(get-in rt [:sessions id :session :scope :cwd]) ((session/record (rt :store) id) :cwd)])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

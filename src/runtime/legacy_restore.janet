@@ -6,7 +6,10 @@
 #
 # The row's transcript file is brought into the store (imported once, or
 # the lines the old daemon appended since its import added); the session
-# is opened; the origin row gets the update-complete notice; the row's
+# is opened in the row's working directory (the runtime daemon's restore
+# opens it as `session.create {path, cwd}`; the row's `config` and
+# `runtimeMetadata` are not applied there either, so a subagent row opens
+# as a session of its own); the origin row gets the update-complete notice; the row's
 # next-turn messages are saved as custom rows the next turn reads; its
 # queued actions are validated as a whole, before anything is queued, and
 # queued in their order (a "next_turn_boundary" delivery as a steer, else a
@@ -85,6 +88,11 @@
   (def id (bring-in rt (or (row :sessionFile) (error "The manifest row has no sessionFile"))))
   (when (and (row :sessionId) (not= id (row :sessionId)))
     (errorf "%s holds session %s, not %s" (row :sessionFile) id (row :sessionId)))
+  (when-let [cwd (row :cwd)]
+    (unless (get-in rt [:sessions id])
+      (def store (rt :store))
+      (log/put-key store (string "session/" id) (merge (session/record store id) {:cwd cwd}))
+      (when-let [c (store :catalog)] (put (c :folds) id nil))))
   (def e (runtime/open-session rt id {}))
   (def s (e :session))
   (when origin

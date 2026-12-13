@@ -82,6 +82,13 @@
     (= schema rust-schema-id) "rust"
     (and (string? schema) (string/has-prefix? ts-schema-family schema)) "ts"))
 
+(defn identity
+  ```The process identity `hello` names: its supervisor's pid, start id and
+  generation (an update's handoff checks a daemon it meets again against it).```
+  [hello]
+  {:pid (hello "supervisorPid") :start (hello "supervisorProcessStartId")
+   :generation (hello "supervisorGeneration")})
+
 (defn hello
   "The hello of the daemon on socket `path`: :stale when nothing listens, :no-hello when it does not greet."
   [path]
@@ -98,8 +105,9 @@
   ```Send command `body` (a table with "type") as envelope `request-id` from
   `client-id` on a fresh connection to `path`, and return the daemon's
   `response`, or nil when none came within `secs`. With `owner`, a daemon
-  whose hello classifies otherwise is not sent the command: :replaced.```
-  [path body request-id &named client-id owner secs]
+  whose hello classifies otherwise is not sent the command: :replaced; so is
+  one whose `identity` is not `predecessor`.```
+  [path body request-id &named client-id owner predecessor secs]
   (def conn (open path))
   (if (nil? conn)
     nil
@@ -108,6 +116,7 @@
       (cond
         (nil? h) nil
         (and owner (not= owner (classify h))) :replaced
+        (and predecessor (not= predecessor (identity h))) :replaced
         (do
           (ev/write (conn :stream)
                     (string (json/encode {:type "command" :id request-id

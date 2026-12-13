@@ -17,10 +17,12 @@
   `list` answers), :manifest (what `prepare_update_restart` answers; nil
   refuses it), :stops (false: a shutdown is answered but the daemon keeps
   serving), :anonymous (true: the hello names no supervisor pid), :silent
-  (true: it greets no connection). Returns @{:requests [command ...] :pid n
+  (true: it greets no connection), :lose-reply (a path: the manifest is
+  written there, as the old daemon commits it, and the prepare's connection
+  closed unanswered). Returns @{:requests [command ...] :pid n
   :close f}; :close stops it if it still serves and waits for its
   supervisor.```
-  [path schema &named build sessions manifest stops anonymous silent]
+  [path schema &named build sessions manifest stops anonymous silent lose-reply]
   (def dir (string/slice path 0 (last (string/find-all "/" path))))
   (os/execute ["mkdir" "-p" dir] :p)
   (def supervisor (os/spawn ["sh" "-c" "read x"] :p {:in :pipe}))
@@ -49,7 +51,8 @@
                                                         :protocol {:name "prime-agent.daemon" :version 7}})
                                           "\n")))
                  (def buf @"")
-                 (while (def chunk (ev/read conn 4096))
+                 (var lost false)
+                 (while (def chunk (unless lost (ev/read conn 4096)))
                    (buffer/push buf chunk)
                    (while (def i (string/find "\n" buf))
                      (def m (json/decode (string/slice buf 0 i) :string))
@@ -61,7 +64,12 @@
                      (case (c "type")
                        "list" (reply conn (m "id") {:success true :data {:sessions (or sessions [])}})
                        "prepare_update_restart"
-                       (if manifest
+                       (cond
+                         lose-reply (do (os/execute ["mkdir" "-p" (string/slice lose-reply 0 (last (string/find-all "/" lose-reply)))] :p)
+                                      (spit lose-reply (string (json/encode manifest) "\n"))
+                                      (set lost true)
+                                      (:close conn))
+                         manifest
                          (reply conn (m "id") {:success true :data manifest})
                          (reply conn (m "id") {:success false :error "preparation refused"}))
                        "shutdown" (do (reply conn (m "id") {:success true :data {:stopping true}})
