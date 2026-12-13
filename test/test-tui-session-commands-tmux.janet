@@ -40,8 +40,9 @@
         (type-in t "Escape")
         ((t :wait-gone) "switch with /switch")
         (type-in t (string "/switch " first-id) "Enter")
-        (is (string/find (string "switched to session " first-id) ((t :wait-for) "switched to session")))
+        # The note is in the switched-to session's chat, under its rows.
         ((t :wait-for) "one")
+        (is (string/find (string "switched to session " first-id) ((t :wait-for) "switched to session")))
         (type-in t "/exit" "Enter")
         (def deadline (+ (os/clock :monotonic) 20))
         (while (and ((t :alive?)) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
@@ -164,6 +165,40 @@
         (def s ((t :wait-for) "Gist: https://gist.github.com/testuser/abc123"))
         (is (string/find "Share URL: https://pi.dev/session/#abc123" s) (string "screen: " s))
         # The export it uploaded is gone.
-        (is= @[] (filter |(string/has-prefix? "prime-agent-share-" $) (os/dir tmpdir)))))))
+        (is= @[] (filter |(string/has-prefix? "prime-agent-share-" $) (os/dir tmpdir)))))
+
+    (deftest share-cancelled-with-escape-stops-the-github-cli
+      (def stub (string tmp "/gh-hang"))
+      (os/mkdir stub)
+      (def started (string tmp "/gh-hang/started"))
+      # The upload never finishes: it records its pid, then becomes a long sleep.
+      (spit (string stub "/gh")
+            (string "#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  auth) exit 0 ;;\n"
+                    "  gist) echo $$ > " started "; exec sleep 600 ;;\n"
+                    "esac\n"))
+      (os/chmod (string stub "/gh") 8r755)
+      (def tmpdir (string tmp "/share-hang-tmp"))
+      (os/mkdir tmpdir)
+      (def t (launch "share-hang" [{:text "ok"}] :env [(string "PATH=" stub ":" (os/getenv "PATH")) (string "TMPDIR=" tmpdir)]))
+      (defer ((t :stop))
+        ((t :wait-for) "> ")
+        (type-in t "/share" "Enter")
+        ((t :wait-for) "Creating gist")
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (not (os/stat started)) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
+        (def pid (string/trim (slurp started)))
+        (type-in t "Escape")
+        ((t :wait-for) "Share cancelled")
+        # gh is stopped, and the export it was given is removed once it has gone.
+        (def deadline (+ (os/clock :monotonic) 20))
+        (while (and (or (os/stat (string "/proc/" pid))
+                        (not (empty? (filter |(string/has-prefix? "prime-agent-share-" $) (os/dir tmpdir)))))
+                    (< (os/clock :monotonic) deadline))
+          (ev/sleep 0.05))
+        (is (nil? (os/stat (string "/proc/" pid))) "gh still runs")
+        (is= @[] (filter |(string/has-prefix? "prime-agent-share-" $) (os/dir tmpdir)))
+        (is (not (string/find "Share URL" ((t :wait-gone) "Creating gist"))))))))
 
 (report)

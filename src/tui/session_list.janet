@@ -58,8 +58,9 @@
                      (def id (target (get app :list-rows []) (first args)))
                      (if (= id (app :sid))
                        (screens/notice app "already attached to that session")
-                       (do (screens/switch-to app id)
-                         (screens/notice app (string "switched to session " id)))))}
+                       # Said in the switched-to session's chat, which the attach starts over.
+                       (do (put app :switch-notices @[[(string "switched to session " id) :text]])
+                         (screens/switch-to app id))))}
            {:error "usage: /switch <n|id> (run /list first)"}))})
 
 (commands/define "exit" {:usage "/exit" :doc "detach and exit (the session keeps running in the daemon)"
