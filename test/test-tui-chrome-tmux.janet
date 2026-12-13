@@ -122,9 +122,10 @@
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "go" "Enter")
-        (def s1 ((t :wait-for) "— answered"))
-        # Under tmux the image is its placeholder (a multiplexer owns the grid).
-        (is (string/find "[image image/png 160×64]" s1) s1)
+        # Under tmux the image is its placeholder (a multiplexer owns the
+        # grid), once its decode on a thread of its own has failed.
+        (def s1 ((t :wait-for) "[image image/png 160×64]"))
+        (is (string/find "— answered" s1) s1)
         (is (string/find "more lines" s1) s1)
         # A plain click on the card shows every row of its result.
         (def card (find-index |(string/find "▸ eval" $) (string/split "\n" s1)))

@@ -3332,7 +3332,7 @@ Done:
   `net_callback_connect` does not return on `JANET_ASYNC_EVENT_MARK`, so a
   collection while a connect is pending finishes the connect inside the
   mark phase. A refused connect (the half-block test's unreachable
-  `catalogUrl`, a daemon port nothing listens on yet) cancels its fiber
+  `catalogUrl`, or any other refused one) cancels its fiber
   with an error string allocated mid-collection; the sweep frees it while
   the scheduler's queue holds it, and the next collection or the error's
   reader uses freed memory. Found with Janet and the shims built with
@@ -3346,7 +3346,9 @@ Done:
   legacy-daemon probe, the webhook port probe). Test: `test-natives`
   `a-collection-during-a-refused-connect-keeps-its-error` (with
   `net/connect` the errors read as the strings allocated after the
-  collection).
+  collection). Under ASan (slower) the click test also read its screen
+  before the broken PNG's decode thread had failed and put the placeholder
+  in its reserved rows: it now waits for the placeholder.
 - `natives/module` loads a shim once per thread (`natives/function` read
   it again with `native` on every call); self-update, the TUI's tty and
   launch's stdin read go through it. Test: `test-natives`.
