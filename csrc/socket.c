@@ -19,10 +19,23 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+
+/* `err`'s text in `buf` (strerror's buffer is shared between threads; the
+ * daemon connects from several). glibc's GNU strerror_r returns its text,
+ * the POSIX one fills the buffer. */
+static const char *error_text(int err, char *buf, size_t len) {
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+    return strerror_r(err, buf, len);
+#else
+    if (strerror_r(err, buf, len) != 0) snprintf(buf, len, "error %d", err);
+    return buf;
+#endif
+}
 
 /* Completes a pending connect on its socket's write readiness (or error). */
 static void connect_callback(JanetFiber *fiber, JanetAsyncEvent event) {
@@ -53,7 +66,8 @@ static void connect_callback(JanetFiber *fiber, JanetAsyncEvent event) {
         janet_async_end(fiber);
         return;
     }
-    janet_cancel(fiber, janet_cstringv(strerror(err)));
+    char text[256];
+    janet_cancel(fiber, janet_cstringv(error_text(err, text, sizeof text)));
     janet_async_end(fiber);
     janet_stream_close(stream);
 }
@@ -62,7 +76,8 @@ static void connect_callback(JanetFiber *fiber, JanetAsyncEvent event) {
  * suspends the calling fiber until the connect is done. */
 static Janet connect_to(int family, const struct sockaddr *addr, socklen_t len) {
     int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) janet_panicf("could not create socket: %s", strerror(errno));
+    char text[256];
+    if (fd < 0) janet_panicf("could not create socket: %s", error_text(errno, text, sizeof text));
     int status;
     do {
         status = connect(fd, addr, len);
@@ -70,7 +85,7 @@ static Janet connect_to(int family, const struct sockaddr *addr, socklen_t len) 
     if (status != 0 && errno != EINPROGRESS) {
         int err = errno;
         close(fd);
-        janet_panicf("%s", strerror(err));
+        janet_panicf("could not connect socket: %s", error_text(err, text, sizeof text));
     }
     JanetStream *stream = janet_stream(fd, JANET_STREAM_SOCKET | JANET_STREAM_READABLE | JANET_STREAM_WRITABLE, NULL);
     if (status == 0) return janet_wrap_abstract(stream);

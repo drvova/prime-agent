@@ -25,4 +25,10 @@
     (ev/sleep 0.001))
   (is= @["Connection refused"] (keys errors)))
 
+(deftest an-immediate-connect-failure-names-the-connect
+  # A unix socket's missing path fails at connect itself, before any wait;
+  # its error carries net/connect's prefix.
+  (is= "could not connect socket: No such file or directory"
+       (try (natives/connect :unix (string (temp-dir "connect") "/absent.sock")) ([e] e))))
+
 (report)
