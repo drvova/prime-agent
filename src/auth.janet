@@ -20,6 +20,7 @@
 (import ./ai/oauth-xai :as oauth-xai)
 (import ./ai/admission :as admission)
 (import ./ai/descriptor_oauth :as descriptor)
+(import ./ai/token_exchange :as token-exchange)
 
 (defn auth-path "The credentials file of an agent dir." [agent-dir]
   (string agent-dir "/auth.json"))
@@ -225,23 +226,26 @@
 
 (def- metrics
   # The resolver's counters, process-wide (pa-core auth/resolver
-  # `AuthMetrics`): a models.json descriptor's resolves and refreshes, and
-  # the token-exchange credentials served. Counts only.
-  @{:token-exchange-resolves 0 :exchanges 0 :exchange-failures 0 :rejected-retries 0
-    :oauth-resolves 0 :oauth-refreshes 0 :oauth-refresh-failures 0})
+  # `AuthMetrics`): a models.json descriptor's resolves (a static key's, an
+  # exchanged token's, a sign-in's), its exchanges and refreshes and their
+  # failures, and the rejected tokens dropped for a retry. Counts only.
+  @{:static-descriptor-resolves 0 :token-exchange-resolves 0 :exchanges 0 :exchange-failures 0
+    :rejected-retries 0 :oauth-resolves 0 :oauth-refreshes 0 :oauth-refresh-failures 0})
 
 (defn auth-metrics "The resolver's counters now (a session's baseline)." [] (table/to-struct metrics))
 
 (defn auth-strategy-properties
   ```The `agent session ended` auth properties for what the resolver counted
   since `baseline` (pa-core session_engine/telemetry): the strategy the
-  session's credentials took (token_exchange over oauth) with the exchange,
-  refresh-failure and rejected-retry counts; nothing when no descriptor
-  resolved a credential.```
+  session's credentials took (token_exchange over oauth over api_key) with
+  the exchange, refresh-failure and rejected-retry counts; nothing when no
+  descriptor resolved a credential.```
   [baseline]
   (def d (tabseq [[k v] :pairs metrics] k (max 0 (- v (get baseline k 0)))))
-  (if (pos? (+ (d :token-exchange-resolves) (d :oauth-resolves)))
-    {:auth_strategy (if (pos? (d :token-exchange-resolves)) "token_exchange" "oauth")
+  (if (pos? (+ (d :static-descriptor-resolves) (d :token-exchange-resolves) (d :oauth-resolves)))
+    {:auth_strategy (cond (pos? (d :token-exchange-resolves)) "token_exchange"
+                          (pos? (d :oauth-resolves)) "oauth"
+                          "api_key")
      :auth_token_exchange_count (d :exchanges)
      :auth_refresh_failed_count (+ (d :exchange-failures) (d :oauth-refresh-failures))
      :auth_rejected_retry_count (d :rejected-retries)}
@@ -287,6 +291,80 @@
                                     data))
                 {:key (updated "access") :type "oauth"}))))))
 
+(def- exchange-flights "Each (provider, account)'s exchange lock: concurrent requests share one exchange." @{})
+
+(def- exchange-margin-ms "A cached exchanged token this close to its expiry is exchanged again." 60000)
+
+(defn- exchange-key
+  # A models.json `token-exchange` descriptor's token (pa-core
+  # auth/token_exchange.rs's resolver), on the request path only: the token
+  # cached in the provider's auth.json `token_exchange` entry while it is
+  # more than a minute from its expiry, else exchanged at the descriptor's
+  # endpoint, once for every request waiting on it (a waiter re-reads and
+  # takes the winner's token), the token and a rotated refresh written
+  # back only while the stored entry is still the one exchanged. The token
+  # rides the provider's key slot and the descriptor's header. A failed
+  # exchange is the request's error, never a fallback to another key.
+  [path scope provider s]
+  (update metrics :token-exchange-resolves inc)
+  (defn stored []
+    (def c ((load path) provider))
+    (unless (and c (= (c "type") "token_exchange"))
+      (errorf "Provider \"%s\" authenticates by token exchange, but auth.json holds no token_exchange credential for it." provider))
+    c)
+  (defn served [access]
+    {:key access :type "token_exchange" :headers {(s :header-name) (string (s :header-prefix) access)}})
+  (defn cached [c]
+    (def access (c "access"))
+    (when (and (string? access) (not (empty? access))
+               (let [expires (c "expires")] (or (nil? expires) (< (+ (now-ms) exchange-margin-ms) expires))))
+      (served access)))
+  (def first-read (stored))
+  (or (cached first-read)
+      (let [key (string provider "\x1f" (get first-read "accountId" ""))
+            flight (or (exchange-flights key) (let [l (ev/chan 1)] (put exchange-flights key l) l))]
+        (ev/give flight true)
+        (defer (ev/take flight)
+          (def c (stored))
+          (or (cached c)
+              (match (token-exchange/exchange s c (get scope :env {}))
+                [:ok token]
+                (do (update metrics :exchanges inc)
+                  (def fresh (merge c {"access" (token :access) "refresh" (or (token :refresh) (c "refresh"))}))
+                  # A token without an expiry serves until it is rejected.
+                  (put fresh "expires" (token :expires))
+                  (update-file path (fn [data]
+                                      (when (deep= (get data provider) c) (put data provider fresh))
+                                      data))
+                  (served (token :access)))
+                [:error reason]
+                (do (update metrics :exchange-failures inc)
+                  (errorf "Authentication failed for \"%s\": the token exchange failed (%s).\n\nUpdate the provider's token_exchange credential in auth.json."
+                          provider reason))))))))
+
+(defn refresh-rejected
+  ```Drop the credential `provider`'s requests were rejected with (a 401),
+  so the retry's resolution refreshes it once (pa-core
+  `refresh_rejected_oauth`): an exchanged token is forgotten and a sign-in's
+  access token expired, only while the stored entry is still the one served
+  (a token a peer already refreshed stays). A descriptor's credential counts
+  a rejected retry. A runtime override, a pinned named credential and a
+  static key are left as they are.```
+  [path provider &named overrides pin]
+  (def pid (string provider))
+  (unless (or (get overrides pid) (and pin (= (pin :provider) pid)))
+    (def served ((load path) pid))
+    (def invalidated
+      (case (get served "type")
+        "token_exchange" (when (served "access") (put (put (merge served) "access" nil) "expires" nil))
+        "oauth" (merge served {"expires" 0})))
+    (when invalidated
+      (when (or (= (served "type") "token_exchange") (served "tokenEndpoint"))
+        (update metrics :rejected-retries inc))
+      (update-file path (fn [data]
+                          (when (deep= (get data pid) served) (put data pid invalidated))
+                          data)))))
+
 (defn api-key
   ```The key a provider's requests use, or nil, in the Rust release's order:
   a runtime override (`overrides`, e.g. `--api-key`); for prime-inference
@@ -296,16 +374,26 @@
   "token_exchange" or "env". `refresh` replaces `default-refresh`; when a
   refresh fails the environment's key serves, and without one the failure
   is the error. A `pin` ({:provider :id :label}, see `new-session-pin`) of
-  this provider resolves through that named credential only.```
+  this provider resolves through that named credential only. A provider
+  whose models.json `auth` block declares `token-exchange` resolves its
+  exchanged token (with :headers, the descriptor's header); one that
+  declares `api-key` (or another strategy a runtime override serves)
+  counts a static descriptor resolve.```
   [scope path provider &named overrides refresh pin]
   (def pid (string provider))
   (def env-key (models/env-key scope (keyword pid)))
+  (def agent-dir (if-let [i (last (string/find-all "/" path))] (string/slice path 0 i) "."))
+  (def declared (descriptor/declared-strategy agent-dir pid))
+  (when (or (= declared "api-key") (and declared (get overrides pid)))
+    (update metrics :static-descriptor-resolves inc))
   (def stored ((load path) pid))
   (cond
     (get overrides pid) {:key (get overrides pid) :type "api_key"}
     (and pin (= (pin :provider) pid))
-    (pinned-key (string (string/slice path 0 (last (string/find-all "/" path))) "/auth-accounts.json")
+    (pinned-key (string agent-dir "/auth-accounts.json")
                 pin (or refresh default-refresh) (scope :env))
+    (= declared "token-exchange")
+    (exchange-key path scope pid (token-exchange/spec agent-dir pid))
     (and (= pid "prime-inference") env-key) {:key env-key :type "env"}
     stored
     (case (stored "type")
@@ -317,9 +405,9 @@
                 (refresh-oauth path scope pid stored (or refresh default-refresh)
                                (when env-key {:key env-key :type "env"})))
       "mcp_static_token" {:key (stored "bearer") :type "mcp_static_token"}
-      "token_exchange" (do (update metrics :token-exchange-resolves inc)
-                         (when (and (stored "access") (or (nil? (stored "expires")) (< (now-ms) (stored "expires"))))
-                           {:key (stored "access") :type "token_exchange"}))
+      # Without its descriptor, a stored exchanged token serves as it is until it expires.
+      "token_exchange" (when (and (stored "access") (or (nil? (stored "expires")) (< (now-ms) (stored "expires"))))
+                         {:key (stored "access") :type "token_exchange"})
       (errorf "auth: %s holds an unknown credential type %v for %s" path (stored "type") pid))
     env-key {:key env-key :type "env"}))
 
@@ -356,7 +444,11 @@
   (def resolved (unless (= (m :provider) :faux) (api-key scope path (m :provider) :overrides overrides :pin pin)))
   (def base (when (and (= (m :provider) :github-copilot) (= (get resolved :type) "oauth"))
               (oauth-copilot/base-url (resolved :key) (get ((load path) "github-copilot") "enterpriseUrl"))))
-  (def t (models/target scope model-id :key (get resolved :key) :base base))
+  (def t (let [t (models/target scope model-id :key (get resolved :key) :base base)]
+            # An exchanged token also rides its descriptor's header.
+            (if-let [h (get resolved :headers)]
+              (table/to-struct (merge t {:model (table/to-struct (merge (t :model) {:headers (merge (get-in t [:model :headers] {}) h)}))}))
+              t)))
   # A pinned named credential is its own admission identity: an OAuth
   # refresh that rotates its token keeps its learned limits.
   (if (and pin (= (pin :provider) (string (m :provider))))

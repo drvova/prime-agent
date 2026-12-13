@@ -38,7 +38,9 @@
 # ------------------------------------------------------------------
 # The descriptor
 
-(defn- endpoint-url [field raw]
+(defn endpoint-url
+  "`raw` when it is an https URL (plain http only for a loopback host), else the error naming `field`."
+  [field raw]
   (def u (try (http/parse-url raw) ([_] (errorf "\"%s\" is not a valid URL" field))))
   (def host (string/ascii-lower (u :host)))
   (def loopback (or (= host "localhost") (= host "[::1]") (string/has-prefix? "127." host)))
@@ -46,7 +48,9 @@
     (errorf "\"%s\" must use https (plain http only for loopback hosts)" field))
   raw)
 
-(defn- json-pointer [field p]
+(defn json-pointer
+  "`p` when it is a JSON pointer, else the error naming `field`."
+  [field p]
   (unless (string/has-prefix? "/" p)
     (errorf "\"%s\" must be a JSON pointer starting with \"/\"" field))
   p)
@@ -99,7 +103,9 @@
    :header-prefix (if header (get header "prefix" "") "Bearer ")
    :timeout (/ timeout-ms 1000)})
 
-(defn- models-config [agent-dir]
+(defn models-config
+  "The `providers` object of `agent-dir`'s models.json; an error naming why it cannot be read."
+  [agent-dir]
   (def file (string agent-dir "/models.json"))
   (def text (try (slurp file) ([_] (errorf "%s could not be read" file))))
   (def d (try (json/decode text :string) ([err] (errorf "models.json does not parse: %s" err))))
@@ -118,6 +124,18 @@
   (try (validate block)
     ([err] (errorf "Provider %s: invalid \"auth\": %s" provider err))))
 
+(defn declared-strategy
+  ```The strategy `provider`'s models.json `auth` block declares under
+  `agent-dir` ("api-key", "token-exchange" or "oauth"), unvalidated; nil
+  without a readable models.json or an auth block.```
+  [agent-dir provider]
+  (def [ok providers] (protect (models-config agent-dir)))
+  (when (and ok (dictionary? providers))
+    (def block (get-in providers [provider "auth"]))
+    (when (dictionary? block)
+      (def strategy (block "strategy"))
+      (when (string? strategy) strategy))))
+
 (defn oauth-providers
   ```The models.json providers under `agent-dir` whose `auth` block declares a
   valid `oauth` strategy, sorted. A missing or invalid models.json lists none.```
@@ -133,7 +151,9 @@
 # ------------------------------------------------------------------
 # Token requests
 
-(defn- form-encode [fields]
+(defn form-encode
+  "Form fields ([name value] pairs) as an urlencoded body."
+  [fields]
   (string/join (map (fn [[k v]] (string (oauth/url-encode k) "=" (oauth/url-encode v))) fields) "&"))
 
 (defn- pointer [value p]
@@ -176,7 +196,12 @@
     [:oauth status code] (string/format "the token endpoint answered HTTP %d (%s)" status code)
     [:other sentence] sentence))
 
-(defn- token-answer [s body]
+(defn token-answer
+  ```A token response `body` read through a token-endpoint descriptor `s`'s
+  pointers (:token-path, :refresh-path when it declares one, :expiry):
+  {:access :expires :refresh}, the expiry epoch ms or nil and the rotated
+  refresh token or nil. Errors name only the pointer, never a value.```
+  [s body]
   (def access (pointer body (s :token-path)))
   (unless (and (string? access) (not (empty? access)))
     (errorf "the token response has no token at %s" (s :token-path)))
@@ -190,8 +215,9 @@
     (match (s :expiry)
       [:at p] (let [at (required p)] (math/floor (if (>= at epoch-ms-threshold) at (* at 1000))))
       [:in p] (+ now (math/floor (* 1000 (required p))))
-      [:optional-in p] (when-let [n (number-at p)] (+ now (math/floor (* 1000 n))))))
-  (def refresh (pointer body (s :refresh-path)))
+      [:optional-in p] (when-let [n (number-at p)] (+ now (math/floor (* 1000 n))))
+      [:unknown] nil))
+  (def refresh (when (s :refresh-path) (pointer body (s :refresh-path))))
   {:access access :expires expires :refresh (when (and (string? refresh) (not (empty? refresh))) refresh)})
 
 (defn- token-grant

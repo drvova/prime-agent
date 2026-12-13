@@ -125,7 +125,9 @@
 (defn- request-with-retries
   ```One model request under the session's retry policy. The reply that ends
   it is returned when it succeeded; a failure raises its error.```
-  [s target request]
+  [s resolved request]
+  # A rejected credential's retry resolves the session's target again.
+  (var target resolved)
   (put (s :retry-abort) :aborted false)
   (def policy (merge retry/default-policy {:max-retries (s :max-retries) :base-delay (s :retry-base)}
                      (if (= false (s :retry-enabled)) {:enabled false} {})))
@@ -151,6 +153,14 @@
                                             :text retry/stream-drop-continuation})))
              (when-let [refusal (cost/admit (s :meter) |((s :on-event) {:type :notify :text $}))]
                (error refusal))
+             # The provider rejected the credential (a 401): its retry drops
+             # the token it was sent so the resolution refreshes it once
+             # (pa-core session_engine/auto_retry's auth recovery); a second
+             # rejection is permanent (engine/retry).
+             (when (and (= "auth" (get-in previous [:failure :kind])) (s :auth-file))
+               (auth/refresh-rejected (s :auth-file) (get-in target [:model :provider])
+                                      :overrides (s :key-overrides) :pin (s :credential-pin))
+               (set target (session-target s)))
              (def edited (request-view s))
              # The retry of a stream the loop guard cut carries the nudge, on
              # that one request only: it joins the last user or tool row.
