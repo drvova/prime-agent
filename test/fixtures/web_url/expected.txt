@@ -1285,3 +1285,39 @@ ERR invalid IPv4 address
 https://example.com/docs/-#
 #####
 ERR invalid international domain name
+#####
+file:///tmp/x
+#####
+file:///x
+#####
+file:///x
+#####
+file:///x
+#####
+file:///y
+#####
+ERR invalid international domain name
+#####
+ERR invalid international domain name
+#####
+http://[1::2:0:0:3:0]/
+#####
+http://[::]/
+#####
+ERR invalid IPv6 address
+#####
+ERR invalid IPv6 address
+#####
+http://[ffff::102:304]:81/
+#####
+ERR invalid IPv6 address
+#####
+http://[::]/
+#####
+http://[::1:0:0:1:0:0]/
+#####
+file:///x
+#####
+file:///C:/x
+#####
+file:///c:/x

@@ -6,11 +6,14 @@
 # and of every tab and newline; a scheme makes it absolute, else it is read
 # against the base (a path, a query, a fragment, or `//` and a host). Hosts
 # are lowercased, percent-decoded, an IPv4 address in any of its forms
-# written dotted, a non-ASCII label in punycode; paths lose their
-# dot segments; each part is percent-encoded with its own set. Not as the
-# crate: UTS #46's mapping is only the Latin, Greek and Cyrillic letters
-# lowercased, a label already in punycode (`xn--`) must be one punycode
-# writes, and an IPv6 host is kept as written, lowercased.
+# written dotted, an IPv6 address compressed, a non-ASCII label in
+# punycode; a file URL's host takes no user or port (`localhost` is none)
+# and its path no leading empty segments; paths lose their dot segments;
+# each part is percent-encoded with its own set. Not as the crate: UTS
+# #46's mapping is only the Latin, Greek and Cyrillic letters lowercased,
+# a label already in punycode (`xn--`) must be one punycode writes (UTS
+# #46's validity of what it spells is not checked), and a Windows drive
+# letter in a file path is not treated apart.
 
 (def- special-ports {"http" 80 "https" 443 "ws" 80 "wss" 443 "ftp" 21 "file" :none})
 
@@ -201,11 +204,78 @@
         (eachp [i x] (slice nums 0 -2) (+= v (* x (math/pow 256 (- 3 i)))))
         (string/join (seq [i :range [0 4]] (string (% (math/floor (/ v (math/pow 256 (- 3 i)))) 256))) ".")))))
 
+(defn- ipv6
+  ```The IPv6 address `s` (between its brackets) as the crate writes it,
+  `[...]` with the longest run of zero pieces compressed; nil when it is
+  no address.```
+  [s]
+  (def pieces (array/new-filled 8 0))
+  (def len (length s))
+  (var at 0) (var i 0) (var compress nil) (var ok (>= len 2)) (var v4 false)
+  (defn hex [c] (cond (<= 48 c 57) (- c 48) (<= 97 c 102) (- c 87) (<= 65 c 70) (- c 55)))
+  (when (and ok (= (s 0) 58))
+    (if (= (s 1) 58) (do (set i 2) (set at 1) (set compress 1)) (set ok false)))
+  (while (and ok (not v4) (< i len))
+    (cond
+      (= at 8) (set ok false)
+      (= (s i) 58) (if compress (set ok false) (do (++ i) (++ at) (set compress at)))
+      (let [start i]
+        (var value 0)
+        (while (and (< i (min len (+ start 4))) (hex (s i))) (set value (+ (* value 16) (hex (s i)))) (++ i))
+        (when (< i len)
+          (case (s i)
+            46 (if (or (= i start) (> at 6)) (set ok false) (do (set i start) (set v4 true)))
+            58 (do (++ i) (when (= i len) (set ok false)))
+            (set ok false)))
+        (when (and ok (not v4)) (put pieces at value) (++ at)))))
+  (when (and ok v4)
+    (var seen 0)
+    (while (and ok (< i len))
+      (when (pos? seen)
+        (if (and (< seen 4) (= (s i) 46)) (++ i) (set ok false)))
+      (var piece nil)
+      (while (and ok (< i len) (<= 48 (s i) 57))
+        (def d (- (s i) 48))
+        (cond (nil? piece) (set piece d)
+              (zero? piece) (set ok false)
+              (do (set piece (+ (* piece 10) d)) (when (> piece 255) (set ok false))))
+        (++ i))
+      (when ok
+        (if (nil? piece) (set ok false) (put pieces at (+ (* (pieces at) 0x100) piece)))
+        (++ seen)
+        (when (or (= seen 2) (= seen 4)) (++ at))))
+    (when (not= seen 4) (set ok false)))
+  (when (< i len) (set ok false))
+  (cond
+    (not ok) nil
+    compress (do (var swaps (- at compress)) (var p 7)
+               (while (> swaps 0)
+                 (def tmp (pieces p))
+                 (put pieces p (pieces (+ compress swaps -1)))
+                 (put pieces (+ compress swaps -1) tmp)
+                 (-- swaps) (-- p)))
+    (not= at 8) (set ok false))
+  (when ok
+    # The longest run of zero pieces (the first of equal runs), when it is two or more.
+    (var best-start -1) (var best-len 1) (var run-start nil)
+    (for k 0 9
+      (if (and (< k 8) (zero? (pieces k)))
+        (unless run-start (set run-start k))
+        (when run-start
+          (when (> (- k run-start) best-len) (set best-start run-start) (set best-len (- k run-start)))
+          (set run-start nil))))
+    (def out @"[")
+    (var k 0)
+    (while (< k 8)
+      (if (= k best-start)
+        (do (buffer/push out (if (zero? k) "::" ":")) (+= k best-len))
+        (do (buffer/push out (string/format "%x" (pieces k)) (if (< k 7) ":" "")) (++ k))))
+    (string (buffer/push out "]"))))
+
 (defn- parse-host [s special]
   (cond
     (string/has-prefix? "[" s)
-    (when (peg/match '(* "[" (some (+ (range "09" "af" "AF") (set ":."))) "]" -1) s)
-      (when (string/find ":" s) (string/ascii-lower s)))
+    (when (string/has-suffix? "]" s) (ipv6 (string/slice s 1 -2)))
     (not special)
     (unless (peg/match '(to (set "\0\t\n\r #/:<>?@[\\]^|")) s)
       (c0-set @"" s))
@@ -259,16 +329,23 @@
     path)
   (defn authority [s special]
     (def [auth after] (split-at s (if special ["/" "\\" "?" "#"] ["/" "?" "#"])))
-    (def at (last (string/find-all "@" auth)))
+    # A file URL's host is all of its authority: no user, no port.
+    (def file (= (url :scheme) "file"))
+    (def at (unless file (last (string/find-all "@" auth))))
     (def userinfo (when at (string/slice auth 0 at)))
     (def hostport (if at (string/slice auth (inc at)) auth))
-    (def colon (if (string/has-prefix? "[" hostport)
+    (def colon (cond
+                 file nil
+                 (string/has-prefix? "[" hostport)
                  (when-let [close (string/find "]" hostport)] (string/find ":" hostport close))
                  (string/find ":" hostport)))
     (def host-text (if colon (string/slice hostport 0 colon) hostport))
     (def port-text (when colon (string/slice hostport (inc colon))))
-    (def host (if (and (empty? host-text) (= (url :scheme) "file")) "" (parse-host host-text special)))
-    (when (and host (or (not special) (= (url :scheme) "file") (not (empty? host)))
+    (def host (cond
+                 (not file) (parse-host host-text special)
+                 (empty? host-text) ""
+                 (let [h (parse-host host-text special)] (if (= h "localhost") "" h))))
+    (when (and host (or (not special) file (not (empty? host)))
                (or (nil? port-text) (peg/match '(* (any (range "09")) -1) port-text)))
       (def port (when (and port-text (not (empty? port-text))) (scan-number port-text)))
       (when (or (nil? port) (<= port 65535))
@@ -293,6 +370,12 @@
         (parse-url after base :relative)
         (and (= scheme "file") (peg/match '(* (set "/\\") (set "/\\")) after))
         (authority (string/slice after 2) special)
+        # A file URL without `//` has an empty host and the rest as its path.
+        (= scheme "file")
+        (let [p (tail after true)]
+          (put url :host "")
+          (put url :segs (push-path @[] (if (peg/match '(set "/\\") p) (string/slice p 1) p) true))
+          url)
         special
         (authority (string/slice after (length (first (peg/match '(capture (any (set "/\\"))) after)))) special)
         (string/has-prefix? "//" after) (authority (string/slice after 2) false)
@@ -332,6 +415,9 @@
               url)))))))
 
 (defn- serialize [u]
+  # A file path loses its leading empty segments while more than one is left.
+  (when (= (u :scheme) "file")
+    (while (and (> (length (u :segs)) 1) (empty? (first (u :segs)))) (array/remove (u :segs) 0)))
   (def path (cond
               (u :opaque) (u :opaque)
               (and (empty? (u :segs)) (nil? (special-ports (u :scheme)))) ""

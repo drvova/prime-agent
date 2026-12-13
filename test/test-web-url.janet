@@ -4,7 +4,10 @@
 # holds the Rust build's joins of the same cases (`ERR ...` where the crate
 # refuses one): relative paths and dot segments, queries, fragments, hosts
 # (case, percent-decoding, IPv4 forms, punycode, ports, user info), other
-# schemes, the characters each part encodes, and 400 random references.
+# schemes, the characters each part encodes, 400 random references, then
+# IPv6 addresses compressed and file URLs (no port or user, `localhost`
+# none, `file:` without `//`; a regression: an IPv6 address was kept as
+# written and a file URL's authority read as an http one's).
 
 (use ./harness)
 (import ../src/web_url :as url)
