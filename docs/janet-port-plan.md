@@ -819,6 +819,16 @@ Status (branch `port/w4-tools4`):
   crate's host handling lowercases only Latin, Greek and Cyrillic before
   punycode (no full IDNA mapping), and the html2md iframe patterns take
   every non-ASCII byte as a word character (Rust's `\w` is Unicode's).
+  A punycode label UTS #46 refuses (`xn--abc`) joins where the url crate
+  refuses it, and a Windows drive letter in a file path is not treated
+  apart. Fixed in review (`port/r13-html-review`, checked against
+  html5ever 0.39, fast_html2md 0.0.66 and the url crate 2.5.9 built from
+  the registry: the three fixtures reproduce, and 1,200 new random pages
+  each give the same trees and CommonMark): a join kept an IPv6 address
+  as written (the crate compresses it and writes an embedded IPv4 in hex)
+  and read a file URL's authority as an http one's (a user and port, a
+  `localhost` host, leading empty path segments, `file:/x` read with `x`
+  as its host).
   Fixed in review (`port/r12-shell-web-review`, each checked against
   spider's own html2xml, html2text and llm_readability built from the
   vendored crates): `:format "xml"` wrote the DOCTYPE first wherever it
