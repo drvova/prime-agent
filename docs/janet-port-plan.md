@@ -2755,7 +2755,14 @@ named credentials but not the MCP OAuth rows pa-cli adds; a relative
 `/export` path resolves against the session's directory (pa-tui's daemon
 resolves the HTML one against its own); the panel has no line filter (only
 pa-tui's markdown documents, in the second half, carry one); `/profile` is
-not shown in the tray.
+not shown in the tray; a `screens/work` job runs on a fiber of the run loop,
+so a synchronous file read or write in it (the settings, auth.json) still
+holds the loop while it runs (a program's wait does not).
+Review (`port/r15-tui-screens-a-review`): `session.create` with both a launch
+profile and the picker's account pinned the account; the profile's mapping
+now wins, as pa-core's `new_session_pin`. `/switch`'s note rides
+`:switch-notices`, so it stays in the switched-to chat. `/share`'s Esc
+cancel has its own tmux test.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
