@@ -64,6 +64,9 @@
   (def msg (if adopted (merge launch (adopted :config)) launch))
   (def slice (load-native (msg :native-dir) "slice"))
   (def slice-id ((slice "register")))
+  # A thread that dies leaves no slot behind: the ticker would interrupt a
+  # VM that is gone.
+  (array/push (msg :on-crash) (fn [] ((slice "unregister") slice-id)))
   (def slicer {:start (fn [] ((slice "start") slice-id (S scheduler "slice-ms")))
                :stop (fn [] ((slice "stop") slice-id))})
   (def scope (merge (msg :scope)
@@ -246,8 +249,9 @@
       (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
       ((get-in (require (msg :worker)) ['run :value]) (merge msg {:on-crash on-crash})))
     ([err f]
-      (ev/give (msg :out) {:op :failed :error (string err)})
-      (each hook on-crash (hook)))))
+      # The hooks first, so a host that saw :failed sees what they undo.
+      (each hook on-crash (hook))
+      (ev/give (msg :out) {:op :failed :error (string err)}))))
 
 (defn- kernel-launch
   "What a kernel thread is started with, before any session's part."

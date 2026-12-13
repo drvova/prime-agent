@@ -28,6 +28,7 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
+#include <pthread.h>
 #include <string.h>
 
 typedef struct {
@@ -36,8 +37,12 @@ typedef struct {
     int closed;
 } Tls;
 
+/* Made on the first wrap of each kind, under ctx_lock: the daemon's
+ * session threads load this shim into one process, so two first connects
+ * could each make one (and leak it). */
 static SSL_CTX *ctx_verify = NULL;
 static SSL_CTX *ctx_noverify = NULL;
+static pthread_mutex_t ctx_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int tls_gc(void *p, size_t len) {
     (void) len;
@@ -60,18 +65,25 @@ static const JanetAbstractType tls_type = {
 
 static SSL_CTX *get_ctx(int verify) {
     SSL_CTX **slot = verify ? &ctx_verify : &ctx_noverify;
-    if (*slot) return *slot;
-    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    if (!ctx) janet_panic("tls: SSL_CTX_new failed");
-    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-    if (verify) {
-        /* Honors SSL_CERT_FILE / SSL_CERT_DIR (process-wide by design). */
-        SSL_CTX_set_default_verify_paths(ctx);
-        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    } else {
-        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    pthread_mutex_lock(&ctx_lock);
+    if (!*slot) {
+        SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+        if (ctx) {
+            SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+            if (verify) {
+                /* Honors SSL_CERT_FILE / SSL_CERT_DIR (process-wide by design). */
+                SSL_CTX_set_default_verify_paths(ctx);
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+            } else {
+                SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+            }
+        }
+        *slot = ctx;
     }
-    *slot = ctx;
+    SSL_CTX *ctx = *slot;
+    pthread_mutex_unlock(&ctx_lock);
+    /* Panics only once the lock is released (a panic longjmps). */
+    if (!ctx) janet_panic("tls: SSL_CTX_new failed");
     return ctx;
 }
 

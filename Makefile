@@ -245,7 +245,7 @@ janet-native: $(NATIVE_OUT)/tls.so $(NATIVE_OUT)/slice.so $(NATIVE_OUT)/tty.so $
 
 $(NATIVE_OUT)/tls.so: csrc/tls.c
 	mkdir -p $(NATIVE_OUT)
-	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lssl -lcrypto
+	$(CC) $(JANET_CFLAGS) -I$(JANET_INCLUDE) $< -o $@ -lssl -lcrypto -lpthread
 
 $(NATIVE_OUT)/slice.so: csrc/slice.c
 	mkdir -p $(NATIVE_OUT)
