@@ -2353,7 +2353,17 @@ Done (branch `port/r13-context-ui`):
 Remains: a `[bash-done]` notice's command as a check (pa-tui reads its
 background-completion row; the Janet kernel prints the notice into the
 next cell's output, which the ledger does not parse); the cell card does
-not draw its diffs (pa-tui's card shows them under the code).
+not draw its diffs (pa-tui's card shows them under the code). Found while
+running the suite, not caused by this branch:
+`test-tui-chrome-tmux` `a-png-under-tmux-is-drawn-in-half-blocks` fails
+often because its daemon aborts as it starts the session, before the turn
+("corrupted double-linked list", signal 6, recorded in
+`daemon-deaths.jsonl`). That test is the only one in the file with
+telemetry on and an unreachable `catalogUrl`. The base commit's `src` aborts
+the same way when run from the same checkout. In copies of the tree
+elsewhere it passed in most runs, but it also failed once in a full-suite
+run from such a copy. A native shim on a daemon thread (tls, fs) is the
+likely place; not located yet.
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
