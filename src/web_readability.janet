@@ -108,7 +108,7 @@
                                    (element? c) (do (if (= (c :tag) "br") (++ brs) (set brs 0)) false)
                                    (and (string? c) (>= brs 2) (not= "" (string/trim c))) (do (set brs 0) true))]
                  :unless useless]
-             (if paragraph @{:tag "p" :attrs @{} :children @[c]} c)))
+             (if paragraph @{:tag "p" :attrs @{} :attr-order @[] :children @[c]} c)))
       false)
     false))
 

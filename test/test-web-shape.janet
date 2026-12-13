@@ -218,6 +218,17 @@
         (xml "<!-- top --><title>T &amp; t</title>\n<p class=\"a\" id=b>x<br>y</p><svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#i\"></use></svg>")]))
 
 
+# Every case of the page parser's corpus (fixtures/web_html5/trees.html)
+# is written as spider's html2xml writes html5ever's document of it;
+# fixtures/web_shape/xml.txt holds the Rust build's XML of the same cases.
+(def- dir (string/slice (dyn :current-file) 0 (- (length (dyn :current-file)) (length "/test-web-shape.janet"))))
+(deftest every-parser-case-writes-spiders-xml
+  (def cases (string/split "\n#####\n" (slurp (string dir "/fixtures/web_html5/trees.html"))))
+  (def expected (string/split "\n#####\n" (slurp (string dir "/fixtures/web_shape/xml.txt"))))
+  (is= (length expected) (length cases))
+  (is= @[] (seq [[i c] :pairs cases :unless (= (expected i) (shape/to-xml c))] [i c])))
+
+
 # html5ever's tree construction, as spider's XML shows it (a regression:
 # a DOCTYPE was written first wherever it stood, and kept after the
 # document had begun, which HTML ignores; a table's rows had no tbody;

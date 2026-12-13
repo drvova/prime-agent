@@ -15,6 +15,7 @@
 (import ./web_html2text :as html2text)
 (import ./web_readability :as readability)
 (import ./web_html5 :as html5)
+(import ./web_url :as web-url)
 
 (def max-selector-chars "The longest selector a transform takes." 1000)
 (def formats "The renderings `:format` takes." ["markdown" "commonmark" "text" "html2text" "html" "xml"])
@@ -101,9 +102,10 @@
 (defn- reader-page
   ```spider's reader page of the page `html` read from `url`: the article
   (./web_readability's, on html5ever's document) in its body, its title,
-  language and `base` in its head, parsed again.```
-  [html url resolve]
-  (def {:node node :title title :lang lang} (readability/article (html5/parse html) resolve))
+  language and `base` in its head, parsed again; its relative targets
+  joined to `url` as the url crate joins them.```
+  [html url]
+  (def {:node node :title title :lang lang} (readability/article (html5/parse html) |(web-url/join url $)))
   (wr/parse-html
     (string "<html class=\"paper\"" (if (and lang (not (empty? lang))) (string " lang=\"" lang "\"") "") "><head>\n"
             "<meta name=\"disabled-adaptations\" content=\"watch\">\n"
@@ -119,10 +121,10 @@
 
 (defn- transformed
   "The tree `root` of the page `html` read from `url` after `transform` ({:filters :root :exclude}): a new tree."
-  [root html url resolve transform]
+  [root html url transform]
   (def on |(get-in transform [:filters $]))
   (var tree root)
-  (when (on :readability) (set tree (reader-page html url resolve)))
+  (when (on :readability) (set tree (reader-page html url)))
   (when (on :clean-html)
     (set tree (strip tree |(index-of ($ :tag) ["script" "style" "noscript" "template"]) true)))
   (when (on :main-content)
@@ -221,7 +223,7 @@
   [html resolve shaping &named url]
   (def root (wr/parse-html html :depth (inc select/max-nesting)))
   (select/check-nesting root)
-  (def tree (if-let [t (shaping :transform)] (transformed root html (or url "https://example.net/") resolve t) root))
+  (def tree (if-let [t (shaping :transform)] (transformed root html (or url "https://example.net/") t) root))
   (def page-html (if (shaping :transform) (to-html tree) html))
   (def title ((wr/html->markdown html resolve) :title))
   {:title title
