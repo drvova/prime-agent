@@ -500,13 +500,14 @@
 
 (defn- cycle [app direction]
   (when (app :connected)
-    (screens/count-use app :tui_scoped_models_count)
     (screens/call app "session.cycle_model" {:direction direction}
                   (fn [app ok r]
                     (cond
                       (not ok) (screens/notice app (string "error: " r) :error)
                       (nil? r) (screens/notice app "only one model to cycle through")
-                      (do (put-in app [:status :model] (get-in r [:model :id]))
+                      # A cycle counts once it moved the model (pa-tui counts the answer, not the key).
+                      (do (screens/count-use app :tui_scoped_models_count)
+                        (put-in app [:status :model] (get-in r [:model :id]))
                         (put-in app [:status :effort] (r :thinkingLevel)))))))
   true)
 

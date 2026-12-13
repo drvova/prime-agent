@@ -126,8 +126,11 @@
   (is= @["⌎ Steering: later — Esc dispatches now"]
        (texts (queue-strip/render (a :queue) 60 nil nil (kb/hint (a :keymap) "app.input.clear"))))
   (press a "escape")
-  # Alt+M cycles the scoped models.
-  (press a "alt+m")
+  # Alt+M cycles the scoped models: a cycle counts once its answer moved the model.
+  (press a "alt+m" "alt+m")
+  (def cycles (filter |(= (get $ 1) "session.cycle_model") (app/take-effects a)))
+  (app/reply a (last (cycles 0)) false "no scoped models")
+  (app/reply a (last (cycles 1)) true {:model {:provider "anthropic" :id "claude-haiku"} :thinkingLevel "low"})
   (tree-selector/count-rewind a {:restoreFiles true} {:restored 2 :removed []})
   (tree-selector/count-rewind a {:restoreFiles true} {:error "dirty"})
   (is= @{:tui_bash_shortcut_count 1 :tui_bash_bang_count 1 :tui_queue_dispatch_count 1 :tui_scoped_models_count 1
