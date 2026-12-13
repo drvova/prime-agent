@@ -191,7 +191,7 @@
                                   (unless (empty? xs) (tuple/slice xs))))}
         # A `!!` command's row stays out of the model's context.
         "bashExecution" (unless (m :excludeFromContext)
-                          {:role :user :entry-id id
+                          {:role :user :entry-id id :bash true
                            :text (bash-context-text (get m :command "") (get m :output ""))})
         nil))
     # A display-only notice (a broken rule map, an MCP login's outcome) is

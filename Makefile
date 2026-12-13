@@ -281,7 +281,7 @@ $(NATIVE_OUT)/prime-agent: csrc/standalone.c $(NATIVE_OUT)/janet-vm.o
 # against it, then assembled by scripts/package-janet.sh and checked
 # against what installers already in the field require.
 JANET_SRC ?= build/janet-src
-JANET_DIST_VERSION ?= $(shell sed -n 's/^(def version "[^"]*" "\([^"]*\)")$$/\1/p' src/cli/registry.janet)
+JANET_DIST_VERSION ?= $(shell sed -n 's/^(def version "[^"]*" "\([^"]*\)")$$/\1/p' src/version.janet)
 
 janet-dist:
 	sh scripts/fetch-janet.sh $(JANET_SRC)

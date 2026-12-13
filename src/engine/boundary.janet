@@ -27,12 +27,15 @@
 (defn- row-tokens
   # A conversation row's chars/4 estimate as pa-types' `estimate_tokens`
   # sizes its wire row: text, thinking and each call's name and JSON
-  # arguments by characters, an image as 4,800.
+  # arguments by characters, an image as 4,800. A user's `!` command (:bash,
+  # a `bashExecution` row) has no content there, so it counts nothing.
   [m]
-  (def text (+ (chars (get m :text ""))
-               (* 4800 (length (get m :images [])))
-               (sum (map |(chars (get $ :text "")) (get m :thinking [])))
-               (sum (map |(+ (length "eval") (chars (json/encode {:code ($ :code)}))) (get m :calls [])))))
+  (def text (if (m :bash)
+              0
+              (+ (chars (get m :text ""))
+                 (* 4800 (length (get m :images [])))
+                 (sum (map |(chars (get $ :text "")) (get m :thinking [])))
+                 (sum (map |(+ (length "eval") (chars (json/encode {:code ($ :code)}))) (get m :calls []))))))
   (math/ceil (/ text 4)))
 
 (defn- reply-usage
@@ -48,7 +51,7 @@
   `settled_context_usage`), over conversation `messages` (oldest first) on a
   `window`-token model: {:tokens :context-window :percent :last-request}.
   It reads the conversation rows only (prompts, replies, cell results, `!`
-  commands; never the harness's custom rows): the last valid reply's
+  commands, which count nothing; never the harness's custom rows): the last valid reply's
   reported usage anchors it and the rows after that anchor are estimated
   by chars/4, with :last-request that reply's prompt split. Right after a
   compaction that no usable reply has measured since, the tokens (and

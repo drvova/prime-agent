@@ -71,6 +71,10 @@
   # The characters of the streaming reply so far (its text, thinking, and
   # calls' names and arguments), which its updates' estimate grows by.
   (var streamed 0)
+  # The prompt the streaming reply's request reported ({:input :cache-read
+  # :cache-write}, a :prompt-usage event), which its estimate grows from in
+  # place of the last reading; nil until the provider reports one.
+  (var reported nil)
   (var stream nil)
   (def out @[])
   # The executions the reply's calls start, sent behind its message_end.
@@ -85,19 +89,28 @@
                                         (do (set streamed 0) (merge f {:assistantMessageEvent {:type "start"}}))
                                         f))
       "message_end" (do (array/push out f)
-                      (when (= (get-in f [:message :role]) "assistant") (started)))
+                      (when (= (get-in f [:message :role]) "assistant") (set reported nil) (started)))
       "message_update" (let [ae (f :assistantMessageEvent)]
                          # A call's name counts once its block starts; a delta by its UTF-8 characters.
                          (when (= (ae :type) "toolcall_start") (+= streamed (length "eval")))
                          (when-let [d (ae :delta)] (+= streamed (count |(not= 0x80 (band $ 0xC0)) d)))
                          # The live estimate (wire_events `streaming_context_usage`): the
-                         # last reading plus the reply so far by the chars/4 heuristic
-                         # (pa-types `estimate_tokens`), counted as each delta arrives.
-                         (def estimate (when-let [t (get usage :tokens)] (+ t (math/ceil (/ streamed 4)))))
+                         # prompt this request reported, else the last reading, plus the
+                         # reply so far by the chars/4 heuristic (pa-types
+                         # `estimate_tokens`), counted as each delta arrives. A reported
+                         # prompt is also the request's cache split.
+                         (def prompt (if reported
+                                       (+ (reported :input) (reported :cache-read) (reported :cache-write))
+                                       (get usage :tokens)))
+                         (def estimate (when (and usage prompt) (+ prompt (math/ceil (/ streamed 4)))))
                          (array/push out (merge f {:assistantMessageEvent (if (ae :delta) {:type (ae :type) :delta (ae :delta)} {:type (ae :type)})}
                                                 (if estimate {:contextUsage {:tokens estimate :contextWindow (usage :context-window)
                                                                              :percent (* 100 (/ estimate (usage :context-window)))
-                                                                             :estimated true :lastRequest (usage :last-request)}} {}))))
+                                                                             :estimated true
+                                                                             :lastRequest (if reported
+                                                                                            {:input (reported :input) :cacheRead (reported :cache-read)
+                                                                                             :cacheWrite (reported :cache-write)}
+                                                                                            (usage :last-request))}} {}))))
       (array/push out f)))
   (defn open []
     (set stream (agent-events/make-stream |(or (messages) @[]) (model) emit
@@ -110,6 +123,7 @@
   (defn taken [] (def frames (array/slice out)) (array/clear out) frames)
   @{:begin (fn [] (open) ((stream :begin)) (taken))
     :finish (fn [run-end]
+              (set reported nil)
               (when stream
                 ((stream :finish))
                 (set stream nil)
@@ -127,6 +141,7 @@
                 (array/push starts {:type "tool_execution_start" :toolCallId (e :id) :toolName "eval"
                                     :args {:code (e :code)}}))
         :context-usage (do (set window (e :context-window)) (when stream ((stream :event) e)))
+        :prompt-usage (set reported e)
         :result (let [r (e :result)]
                   (started)
                   (array/push out {:type "tool_execution_end" :toolCallId (e :id) :toolName "eval"

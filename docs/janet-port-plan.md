@@ -606,6 +606,34 @@ that closes it. Sizes are the Rust non-test lines it covers.
   static-descriptor (`api_key`) strategy, and the exchange, exchange-failure
   and rejected-retry counts stay 0 (the Janet resolver does no token
   exchange).
+- Done (`port/r14-context-ui`): the streaming estimate grows from the
+  prompt a partial reply reported (`:prompt-usage`, sent by the Anthropic
+  provider at `message_start`: input, cache reads and writes), its split
+  the `lastRequest`, and from the settled reading only when none was
+  reported (pa-core `streaming_context_usage`); a user `!` command's
+  `bashExecution` row counts nothing in the settled reading
+  (`engine/boundary` `row-tokens`, pa-types `estimate_tokens`). The auth
+  resolver exchanges tokens (`src/ai/token_exchange.janet`, pa-core
+  `auth_descriptor` `TokenExchange`: a models.json `auth`
+  `"token-exchange"` descriptor's templates, JSON pointers, method, body,
+  headers and timeout, validated as pa-core's; one exchange in flight per
+  provider and account, the answer cached to 60 s before its expiry and
+  written back only while auth.json still holds what was read, a rotated
+  refresh token kept); a rejected request drops the served token and the
+  turn's auth retry exchanges again once (`auth/refresh-rejected`, from
+  `engine/turn` `request-with-retries`); the counters count the static
+  descriptor (`api_key`), the exchanges, their failures and the rejected
+  retries (`test-token-exchange`, the 401 retry red-first). Review
+  (`port/r14-context-ui-review`): only a model request exchanges and
+  counts (`auth/request-key`, from `auth/target`); `auth/api-key`, which
+  the model cycle's and catalog's provider probe reads, never does, as
+  pa-core's `get_available` only asks whether auth is configured. Remains:
+  that probe still lists a token-exchange provider only while its cached
+  token is fresh, and an expired sign-in's refresh still runs in it. Remains: the
+  descriptor's `sessionHeader` is not sent; a pinned named credential is
+  not refreshed on a rejection; the exchange's single flight is per
+  process (pa-core's is too, but it also holds a lock on auth.json across
+  processes); an `oauth` descriptor's `header`/`prefix` are not attached.
 - Review (`port/w3-compaction-review`): a side question's transient
   retry now runs (a local named `delay` was Janet's macro) and withdraws the
   failed attempt's text; a call no result answered (the loop guard's cut
@@ -2640,6 +2668,18 @@ imported Rust session) copied all of `/tmp` into a shadow repository and
 filled the disk; the store now refuses the root, a top-level directory, the
 temp directory, the home directory and its parent, as pa-core's
 `CheckpointStore::open` does.
+Done (`port/r14-context-ui`): a `[bash-done pid:N exit:M]` notice in a
+cell's output, with its `Command: "<json>"` line, is a check of that
+command at the cell (pa-tui reads the background-completion row), and the
+evidence for the edits before it (`changes_ledger` `notice-checks`). The
+cell card draws its diffs as pa-tui's `tool_card/ipython/diffs.rs`: one
+`▸ path +N -M` line per file under the code, expanded by the diffs level
+(`▾`) to numbered rows (` 12 + text`, a ` ⋮` between a file's edits, the
+trailing whitespace marked `·`, `→`, `␍`) in the theme's
+`toolDiffAdded`/`Removed`/`Context` colors (`src/tui/cell_diffs.janet`);
+`subagent_roster.frame.txt` was re-blessed for the summary line. Remains:
+the rows have no background tint or syntax highlighting, and a click on a
+summary line does not expand it (pa-tui's does).
 
 ### W11 — CLI commands (pa-cli 29k, update 7k)
 - Every `prime-agent` command and flag kept: sessions, list, stop, rename,
@@ -2942,6 +2982,30 @@ temp directory, the home directory and its parent, as pa-core's
     resolved); `tui session changes` counts the untested files (W10).
     Still open: the cold launch's cost above, and W1's table-fill
     observation.
+  - Done (branch `port/r14-context-ui`): the cold launch's cost. The daemon
+    compiles the sources once, on a thread of its own beside its spares
+    builds, into a launch image beside the binary (`build/launch.jimage`,
+    `src/launch_image.janet`: every module `src/main` loads, marshalled,
+    about 5 MB) with a stamp naming the version, the root and every
+    source's size and time; the binary's bootstrap (`csrc/standalone.c`)
+    loads it when the stamp names its tree, so `prime-agent --version`
+    goes from 0.7 s to 0.05-0.09 s cold, and an update or an edited source
+    compiles from source until the daemon makes it again
+    (`test-launch-image`). A module's top level reads nothing of a process
+    (the external editor's draft tag is drawn at its first draft). The
+    version moved to `src/version.janet`, which `src/cli/registry.janet`
+    and `src/telemetry/platform.janet` both read (telemetry imported the
+    CLI's registry before; the Makefile and the release workflow read it
+    too). W1's table-fill observation is Janet 1.37.1's number hash: small
+    consecutive integer keys hash into clusters, so filling a table with
+    them is quadratic under its linear probing (plain `janet`, outside the
+    kernel: 40k keys 0.06 s, 100k about 6 s, 200k 57 s; 200k string keys
+    0.13 s); it is not the kernel's step tick, and a cell that needs such a
+    table keys it by strings or uses an array. Still open: the kernel's
+    spare engines still compile their own modules on their threads (the
+    image serves the main thread's loads); W13's note that
+    `src/cli/registry.janet` holds the version now means
+    `src/version.janet`.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust

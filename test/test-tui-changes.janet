@@ -70,6 +70,21 @@
        (seq [e :in (app/take-effects a) :when (= (e 1) "tui session changes")]
          [(get-in e [2 :action]) (get-in e [2 :files]) (get-in e [2 :untested])])))
 
+(deftest a-late-checks-notice-is-the-evidence-for-the-edit-before-it
+  # pa-tui ledger: a `[bash-done]` row's command is a check by its exit
+  # code; the Janet kernel prints a late edit check's notice first in the
+  # next cell's output, so that cell reports it.
+  (def notice (string "[bash-done exit:1]\n\nCommand: "
+                      `"cargo check -p a  # check after editing src/a.rs"` "\n\nOutput:\nerror[E0425]\n\n(nothing)"))
+  (def a (app/make {:cwd tmp :model "faux" :env {}}))
+  (app/attach a "s1" {:model "faux"
+                      :messages (map |{:message $} [{:role "user" :content "go"}
+                                                    ;(cell "c1" {:diffs [{:path (string tmp "/src/a.rs") :diff b-diff}]})
+                                                    ;(cell "c2" {} notice)])})
+  (is= @[{:path (string tmp "/src/a.rs") :added 1 :removed 0 :edits 1 :entries [2]
+          :evidence {:kind :build :passed false}}]
+       (ledger/summary (get-in a [:chat :entries]) :session)))
+
 (deftest a-scope-that-reaches-past-the-loaded-rows-says-so
   # pa-tui session_changes: a snapshot with older rows (`hasMore`) loads part
   # of the session, so the whole session's files are the loaded history's;

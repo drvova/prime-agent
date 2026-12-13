@@ -5,15 +5,15 @@
 # once per process, from the delivery worker, never from a caller's path.
 
 (import ./catalog :as catalog)
-(import ../cli/registry :as registry)
+(import ../version :as product)
 
 (def version
   ```The product version stamped on every event, on the analytics request's
   user agent and on the daemon's welcome: the release version `--version`
-  prints (src/cli/registry.janet, which the release archive is named after),
+  prints (src/version.janet, which the release archive is named after),
   so `status` and a reconnected window name the version the installer put in
   place.```
-  registry/version)
+  product/version)
 
 (def schema-revision "The schema's revision within its version." 3)
 

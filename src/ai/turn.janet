@@ -8,7 +8,9 @@
 # (:images, :thinking, :model, :api and :error are optional.) The model has
 # one tool, `eval`, whose input is Janet code for the kernel. A provider's
 # turn emits events ({:type :text :delta s}, {:type :thinking :delta s},
-# {:type :call :id :code}) and returns
+# {:type :call :id :code}, and {:type :prompt-usage :input :cache-read
+# :cache-write} when the provider reports the prompt before the reply
+# streams, as Anthropic's message_start does) and returns
 #   {:message assistant-message :usage usage :stop stop}
 # where usage is {:input :output :cache-read :cache-write} (token counts)
 # and stop is :stop, :length or :tool-use.

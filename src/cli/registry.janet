@@ -7,9 +7,11 @@
 # a fact of the Rust build: the kernel's language, export-jsonl's store,
 # import-sessions' source and update's mechanism.
 
+(import ../version :as product)
+
 (def command-name "The command users type." "prime-agent")
 
-(def version "The product version this port tracks." "0.10.3")
+(def version "The product version (src/version.janet)." product/version)
 
 (defn- spec [path usage summary &named description options examples]
   {:path path :usage usage :summary summary :description description

@@ -75,7 +75,8 @@ data: {"type":"message_stop"}`
         :usage {:input 1 :output 5 :cache-read 0 :cache-write 0} :stop :tool-use
         :cost {:input 0 :output 0 :cache-read 0 :cache-write 0 :total 0}}
        r)
-  (is= @[{:type :thinking :delta "think"} {:type :call :id "t1" :code "(+ 1 2)"}] events))
+  (is= @[{:type :prompt-usage :input 1 :cache-read 0 :cache-write 0}
+         {:type :thinking :delta "think"} {:type :call :id "t1" :code "(+ 1 2)"}] events))
 
 (deftest anthropic-message-start-usage-bills-input-and-cache-tokens
   (def stream

@@ -11,13 +11,18 @@
 #   value is that command's result: passed on exit 0, failed on another code
 #   or a timeout;
 # - the user's own `!` command matching `check-kind`, once it ended with an
-#   exit code.
+#   exit code;
+# - a `[bash-done exit:N]` notice (a late edit check's, which the kernel
+#   prints first in the next cell's output) whose `Command: "<JSON>"` line
+#   matches `check-kind`, by its exit code: the cell's earlier check, run
+#   before the cell's own edits.
 # A file's evidence is the latest test run in a later entry than the file's
 # last edit, else the latest build there: a cell that edits and tests in one
 # go does not say which came first, and a build after a failed test does not
 # hide the failure.
 
 (import ../cell_diff :as cell-diff)
+(import ../std/json :as json)
 
 (def- wrappers ["time" "env" "command" "exec" "nice" "npx" "bunx"])
 
@@ -79,11 +84,28 @@
   (def v (when (string? printed) (try (parse printed) ([_] nil))))
   (when (and (dictionary? v) (has-key? v :exit)) {:exit (v :exit) :timed-out (v :timed-out)}))
 
+(defn- notice-checks
+  # The checks the `[bash-done exit:N]` notices in a cell's printed output
+  # report: each notice's command is its first `Command: ` line, JSON-encoded.
+  [output]
+  (def checks @[])
+  (var exit nil)
+  (each line (string/split "\n" output)
+    (if-let [m (peg/match ~(* "[bash-done" (thru "exit:") (number (* (? "-") (some (range "09")))) "]") line)]
+      (set exit (first m))
+      (when-let [_ exit
+                 encoded (when (string/has-prefix? "Command: " line) (string/slice line (length "Command: ")))
+                 command (let [[ok c] (protect (json/decode encoded))] (when (and ok (string? c)) c))]
+        (when-let [kind (check-kind command)] (array/push checks {:kind kind :passed (= 0 exit)}))
+        (set exit nil))))
+  checks)
+
 (defn facts
   ```What chat entry `e` says: :prompt for a prompt; {:edits [{:path :added
-  :removed}] :check} for a settled cell that edited a file or ran a check;
-  {:check} for the user's finished `!` command; nil for anything else. A
-  check is {:kind :test|:build :passed}.```
+  :removed}] :check :earlier} for a settled cell that edited a file or ran a
+  check (:earlier, the checks its `[bash-done]` notices report, ran before
+  it); {:check} for the user's finished `!` command; nil for anything else.
+  A check is {:kind :test|:build :passed}.```
   [e]
   (case (e :kind)
     :user :prompt
@@ -106,7 +128,9 @@
           {:kind kind :passed (and (not (o :timed-out)) (= 0 (o :exit)))}))
       (def check (cond (and tests returned) {:kind :test :passed (and (tests :passed) (returned :passed))}
                        (or tests returned)))
-      (when (or check (not (empty? edits))) {:edits edits :check check}))
+      (def earlier (notice-checks (or (r :output) "")))
+      (when (or check (not (empty? edits)) (not (empty? earlier)))
+        {:edits edits :check check :earlier (tuple/slice earlier)}))
     :bash
     (when (and (not (e :running)) (not (e :cancelled)) (number? (e :exit-code)))
       (when-let [kind (check-kind (or (e :command) ""))]
@@ -147,8 +171,11 @@
             (update file :edits inc)
             (put file :last-edit index)
             (unless (= index (last (file :entries))) (array/push (file :entries) index)))
-          (when-let [c (f :check)]
-            (put s (if (= (c :kind) :test) :last-test :last-build) [index c]))))))
+          # A notice's check ran before the cell's edits, so it is evidence
+          # only for earlier edits (a check counts after a strictly earlier
+          # edit); the cell's own check is the newer one.
+          (each c [;(or (f :earlier) []) (f :check)]
+            (when c (put s (if (= (c :kind) :test) :last-test :last-build) [index c])))))))
   (def s (if (= scope :turn) turn session))
   # The newest edit first; files last edited in one cell keep their order.
   (seq [file :in (sort-by |[(- ($ :last-edit)) (index-of $ (s :files))] (array/slice (s :files)))]
