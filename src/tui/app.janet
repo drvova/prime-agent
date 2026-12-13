@@ -215,6 +215,12 @@
 # ------------------------------------------------------------------
 # The daemon side
 
+(defn- fold-context
+  "Show the `contextUsage` that wire payload `d` (a stream event, an attach snapshot) carries in status `st`."
+  [st d]
+  (when-let [u (d :contextUsage)]
+    (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated (truthy? (u :estimated))})))
+
 (defn event
   "Fold one stream event's wire payload into the app."
   [app d]
@@ -222,10 +228,9 @@
   (if (d :transient) (side-question/fold-bash app d) (chat/apply-event (app :chat) d))
   (attention/on-event app d)
   (def st (app :status))
-  # The context reading rides a reply's updates (an estimate) and its end
-  # (its settled reading).
-  (when-let [u (d :contextUsage)]
-    (put st :context {:tokens (u :tokens) :window (u :contextWindow) :estimated (truthy? (u :estimated))}))
+  # The context reading rides a reply's updates (an estimate) and every
+  # conversation row's end (its settled reading).
+  (fold-context st d)
   (case (d :type)
     "agent_end" (do (put app :running false) (effect app :call "session.usage" {} :usage))
     "model_changed" (do (put st :model (d :model)) (put st :effort (d :thinkingLevel)))
@@ -304,6 +309,9 @@
   (put st :name (or (get snap :name) (get-in app [:info :name])))
   (when (snap :model) (put st :model (snap :model)))
   (when (snap :thinkingLevel) (put st :effort (snap :thinkingLevel)))
+  # The settled reading of the session's context (pa-tui snapshot's
+  # `state.contextUsage`), so the tray shows it before the next row ends.
+  (fold-context st snap)
   (put app :running (truthy? (snap :isStreaming)))
   (put app :queue (snap :queue))
   (put app :todos (snap :todos))

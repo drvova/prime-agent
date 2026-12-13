@@ -38,9 +38,13 @@
          (map stream-type frames))
     (def result (find |(= "tool_execution_end" (stream-type $)) frames))
     (is= ["ok" "42"] [(get-in result [:data :result :details :status]) (get-in result [:data :result :details :result])])
-    # The snapshot's sequence is the newest the stream sent.
+    # The snapshot's sequence is the newest the stream sent, and its context
+    # reading is the one the last row's end settled (pa-runtime attach's
+    # `state.contextUsage`), what a window attaching now shows.
     (def snap (call "session.snapshot" {:id sid :shape "state"}))
-    (is (>= (snap :lastEventSequence) (last numbers)))))
+    (is (>= (snap :lastEventSequence) (last numbers)))
+    (is= (get-in (last (filter |(= "message_end" (stream-type $)) frames)) [:data :contextUsage])
+         (snap :contextUsage))))
 
 (deftest a-prompt-queued-behind-a-turn-streams-the-queue-view-through-its-phases
   (with-daemon [c call dir "phases"]
