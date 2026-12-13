@@ -795,6 +795,21 @@ Status (branch `port/w4-tools4`):
   rather than merging them into the cell's border. Readability's candidate
   paths do not count a DOCTYPE node, so two candidates of equal score past
   the tenth child may be picked in a different order than html5ever's.
+  Fixed in review (`port/r12-shell-web-review`, each checked against
+  spider's own html2xml, html2text and llm_readability built from the
+  vendored crates): `:format "xml"` wrote the DOCTYPE first wherever it
+  stood and kept one after the document had begun, gave a table's rows no
+  `tbody`, and began the body with text's leading whitespace; the page
+  parser nested a row left open in the row before it (html2text lost that
+  row) and kept a block inside an open paragraph; the reader page's
+  `base` was the URL as given, not as the url crate writes it (an origin
+  ends in `/`). Still divergent from html5ever's tree, all in the page
+  parser: a comment after `</html>` stays in the body (html5ever puts it
+  beside the document), an end tag or new element closes only what is at
+  the top of the open elements (no scopes, no reconstructed formatting),
+  readability's page is read without its comments (they shift candidate
+  paths), and the character references decoded are a short named list
+  (`&eacute;` stays as written).
   Fixed in review (`port/r11-shell-web-review`): an `:actions`
   Screenshot step wrote its file without asking the call policy (`:warc`
   asks; a read-only web worker could write anywhere); the quiet wait after
@@ -802,8 +817,8 @@ Status (branch `port/w4-tools4`):
   went on past it; the browser's request and proxy-challenge listeners
   swallowed their failures (now logged); `:format "text"` left the page's
   character references undecoded; an extracted value cut at its bound
-  could end inside a UTF-8 character. Still untested: the 250 ms pause
-  between pages and `:throttle :auto`'s pacing.
+  could end inside a UTF-8 character. (The 250 ms pause between pages and
+  `:throttle :auto`'s pacing are tested since `port/r12-shell-web`.)
   Fixed in review (`port/r10-shell-web-review`): an extraction kept an
   empty value and an untrimmed XPath one, and gave a list's values in its
   order (pa-core trims, drops empties and puts a name's CSS matches before
