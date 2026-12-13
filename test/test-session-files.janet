@@ -26,6 +26,12 @@
   (string `{"type":"session","id":"db-session","timestamp":"2026-10-02T09:00:00.000Z","cwd":"/tmp","version":3}` "\n"
           `{"type":"message","id":"d1","parentId":null,"timestamp":"2026-10-02T09:00:01.000Z","message":{"role":"user","content":"kept in the database","timestamp":1790931601000}}` "\n"))
 
+(defn- no-checkpoints
+  ```The fixture's sessions run in /tmp: with workspace checkpoints on, each
+  turn would copy all of /tmp into the agent dir.```
+  [dir]
+  (spit (string dir "/settings.json") `{"checkpoints": false}`))
+
 (defn- hex [bytes] (string/join (map |(string/format "%02X" $) bytes)))
 
 (defn- agent-dir-with-install
@@ -36,6 +42,7 @@
   [name]
   (def dir (string tmp "/" name))
   (os/mkdir dir)
+  (no-checkpoints dir)
   (os/mkdir (string dir "/sessions"))
   (os/mkdir (string dir "/sessions/--tmp--"))
   (spit (string dir "/sessions/--tmp--/" fixture-id ".jsonl") fixture)
@@ -216,6 +223,7 @@
 (deftest a-navigation-moves-the-leaf-and-new-rows-branch-from-it
   (def dir (string tmp "/navigate"))
   (os/mkdir dir)
+  (no-checkpoints dir)
   (def st (log/open (string dir "/agent.wal")))
   (files/import-transcript st (string dir "/sessions/n.jsonl") fixture)
   (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Again."}]}))
