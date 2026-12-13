@@ -1,9 +1,9 @@
                                               project
-  (if (not (= 0 (hash-ref (bash (string-append "test -e '" marker "'")) 'exit-code)))
-  (begin
   (fs-write marker "")
   (rlm-collect (rlm-spawn "say hello" #:name "alpha") #:timeout-ms 30000))
   "child")
+
+    ▸ /tmp/pa-golden/subagent_roster.marker +0 -0
   (#<hashmap {
   'tool_use_count: 1,
   'answer_preview: "alpha reported back.",

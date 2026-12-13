@@ -24,6 +24,9 @@
     :code "33"
     :result-ok "2;32"
     :result-error "2;31"
+    :diff-added "32"
+    :diff-removed "31"
+    :diff-context "90"
     :md-heading "1;36"
     :md-heading-1 "1;4;36"
     :md-heading-4 "1;3;36"
@@ -86,6 +89,7 @@
    :error [nil "error"] :error-bold ["1" "error"] :notice ["1" "customMessageLabel"] :border [nil "border"]
    :selected [nil "selectedBg"] :user ["1" "userMessageText"] :user-edge [nil "accent"]
    :call-title [nil "toolTitle"] :code [nil "mdCode"] :result-ok [nil "toolOutput"] :result-error [nil "error"]
+   :diff-added [nil "toolDiffAdded"] :diff-removed [nil "toolDiffRemoved"] :diff-context [nil "toolDiffContext"]
    :md-heading ["1" "mdHeading"] :md-heading-1 ["1;4" "mdHeading"] :md-heading-4 ["1;3" "mdHeading"]
    :md-heading-5 ["3" "mdHeading"] :md-code [nil "mdCode"] :md-code-block [nil "mdCodeBlock"]
    :md-code-border [nil "mdCodeBlockBorder"] :md-link ["4" "mdLink"] :md-link-url [nil "mdLinkUrl"]

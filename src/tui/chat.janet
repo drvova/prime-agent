@@ -10,8 +10,8 @@
 #                                          images, src/tui/images.janet; the
 #                                          :diffs, :bash-commands and the
 #                                          printed value (:returned) the changes
-#                                          panel folds; :open when a click
-#                                          expanded it)
+#                                          panel folds and the card draws;
+#                                          :open when a click expanded it)
 #   :notice     {:text :role}              a status row (turn end, retry, crash...)
 #   :bash       {:command :excluded :running :output :exit-code :cancelled
 #                :truncated}               a user's `!` command (bash_card)
@@ -24,6 +24,7 @@
 (import ./bash_card :as bash-card)
 (import ./notices :as notices)
 (import ./images :as images)
+(import ./cell_diffs :as cell-diffs)
 
 (def collapsed-result-lines "A cell result's rows shown while the view is collapsed." 12)
 
@@ -211,6 +212,8 @@
     :user (indent-lines (width/wrap-text (width/clean (entry :text)) (- w 2) :user) "› ")
     :assistant (markdown/render (entry :text) w)
     :call (let [code (string/trimr (width/clean (or (entry :code) "")))
+                # The edit diffs follow the view's expansion, never a click on the card.
+                diffs (cell-diffs/lines (get-in entry [:result :diffs]) w expanded)
                 expanded (or expanded (entry :open))
                 code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
             # A cell of mostly `bash` calls is titled by its first command.
@@ -220,6 +223,8 @@
                 ;(if (> (b :count) 1) [[(string "  +" (dec (b :count)) " more") :dim]] [])]
                [["▸ eval" :call-title]])
              ;(indent-lines (if (empty? code) [] code-lines) "  ")
+             # The files the cell edited, after a spacer row behind its code.
+             ;(if (or (empty? diffs) (empty? code)) diffs [[[" " nil]] ;diffs])
              ;(if-let [r (entry :result)]
                 # The printed output, then the value or the error on a line of
                 # its own, in the result's tone.

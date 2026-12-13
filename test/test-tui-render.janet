@@ -95,6 +95,19 @@
   (is= @[[:track "tui ipython bash rendered" {:bash_lines 3 :cell_lines 4 :count 2}]]
        (filter |(= :track ($ 0)) (app/take-effects a))))
 
+(deftest a-cells-edit-diffs-show-as-a-summary-and-expand-to-numbered-rows
+  # pa-tui tool_card/ipython tests: collapsed, one summary line per file;
+  # expanded, each edit's numbered rows (a skip row's number column blank).
+  (def entry @{:kind :call :id "c1" :code "(fs-edit \"src/app.py\" \"x = 1\" \"x = 2\")" :version 0
+               :result {:status "ok" :value "ok"
+                        :diffs [{:path "src/app.py" :diff "-10 x = 1\n+10 x = 2\n 11 y = 3\n    ..."}]}})
+  (defn diff-rows [expanded]
+    (def rows (map string/trimr (texts (chat/render-entry entry 40 expanded))))
+    (array/slice rows 2 (- (length rows) 1)))
+  (is= [@["" "    ▸ src/app.py +1 -1"]
+        @["" "    ▾ src/app.py +1 -1" "  10 - x = 1" "  10 + x = 2" "  11   y = 3" "       ..."]]
+       [(diff-rows false) (diff-rows true)]))
+
 (deftest the-chat-folds-wire-events-and-snapshot-rows
   (def c (chat/make))
   (chat/apply-event c (frames/text "Hel"))
