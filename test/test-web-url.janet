@@ -7,7 +7,10 @@
 # schemes, the characters each part encodes, 400 random references, then
 # IPv6 addresses compressed and file URLs (no port or user, `localhost`
 # none, `file:` without `//`; a regression: an IPv6 address was kept as
-# written and a file URL's authority read as an http one's).
+# written and a file URL's authority read as an http one's), then 2,095
+# international hosts as idna writes them (UTS #46's mapping and NFC,
+# labels already in punycode, joiners, the bidi rule; a regression: only
+# Latin, Greek and Cyrillic letters were mapped and no label was checked).
 
 (use ./harness)
 (import ../src/web_url :as url)
