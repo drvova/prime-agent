@@ -491,7 +491,7 @@
                        :usage (if billed (merge (get turn :usage {}) {:billing billed}) (turn :usage))))
       (array/push (s :messages) msg)
       (when-let [run (s :autonomous)] (autonomous/account run (turn :usage)))
-      ((s :on-event) (merge {:type :context-usage} (boundary/context-usage s (target :model))))
+      ((s :on-event) (merge {:type :context-usage} (or (boundary/context-usage s (target :model)) {})))
       (if (empty? (msg :calls))
         (if budget-note
           (push-context budget-note "goal_context")

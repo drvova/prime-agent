@@ -50,8 +50,14 @@
   the session's conversation (an array the engine appends to); `model` is
   the session's catalog entry. Returns @{:begin (fn []) :event (fn [engine-event])
   :finish (fn [])}: begin before the run's first step, event for each engine
-  event, finish after the run settled.```
-  [messages model emit]
+  event, finish after the run settled. `reading` (optional) gives the
+  fields a conversation row's message_end carries beside its message, from
+  the length of the conversation up to that row (the daemon's settled
+  context reading).```
+  [messages model emit &opt reading]
+  (defn row-end [json upto]
+    (merge {:type "message_end" :message json}
+           (if (and reading (not= (json :role) "custom")) (reading upto) {})))
   (var seen (length (messages)))
   # The streamed model message: its content blocks and the open block's kind.
   (var partial nil)
@@ -96,7 +102,7 @@
           (when turn (array/push (turn :results) (table/to-struct (put (merge json) :role nil)))))
         (array/push run json)
         (emit {:type "message_start" :message json})
-        (emit {:type "message_end" :message json})))
+        (emit (row-end json (inc i)))))
     (set seen (max seen upto)))
   (defn open-step
     # A model step's first event: the last turn's results end it, then the
@@ -147,7 +153,7 @@
           (def m (last msgs))
           (def json (message-json m model))
           (array/push run json)
-          (emit {:type "message_end" :message json})
+          (emit (row-end json (length msgs)))
           (set seen (length msgs))
           (set partial nil)
           (set turn @{:message json :calls (get m :calls []) :results @[]}))

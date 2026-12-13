@@ -15,7 +15,7 @@
 
 (deftest context-edits-and-the-goal-survive-a-revival
   (def s (session/open st "r1" {:dir dir :create true :cwd tmp :model "faux"
-                                :script @[{:code `(goal :start "ship it" :token-budget 1000)`}
+                                :script @[{:code `(goal :start "ship it" :token-budget 100000)`}
                                           {:code `(+ 40 2)`}
                                           {:code `(end-turn :message "paused")`}]}))
   (session/turn st s "go")
@@ -29,7 +29,7 @@
     (def h (context-edits/handle id))
     (is= {:enabled true :dropped @[h] :notes {h "a dead end"}}
          (context-edits/status (s2 :context-edits) (s2 :messages)))
-    (is= ["active" "ship it" 1000] [(get-in s2 [:goal :status]) (get-in s2 [:goal :objective])
+    (is= ["active" "ship it" 100000] [(get-in s2 [:goal :status]) (get-in s2 [:goal :objective])
                                     (get-in s2 [:goal :token-budget])])
     (is= goal-before (goals/persisted (s2 :goal)))
     # Nothing changed, so saving again writes no new goal row.
