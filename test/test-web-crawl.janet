@@ -129,7 +129,7 @@
     (def shaped (defer (:close s)
                   (seq [f :in ["markdown" "commonmark" "xml"]]
                     ((first ((crawl (string base "/") :format f) :pages)) :markdown))))
-    (is= @["# Top {#top}\n\nx < y\nz" "# Top\n\nx < y\nz"
+    (is= @["# Top {#top}\n\nx < y\nz" "T# Top\nx \\< y\nz"
            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>T</title></head><body><h1 id=\"top\">Top</h1><p class=\"a\">x &lt; y<br />z</p></body></html>"]
          shaped))
 

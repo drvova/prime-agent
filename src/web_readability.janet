@@ -17,7 +17,6 @@
 # text, empty blocks and anchors and images without a target, and its
 # relative targets resolved.
 
-(import ./web_read :as wr)
 
 (def- unlikely-candidates
   ["combx" "comment" "community" "disqus" "extra" "foot" "header" "menu" "remark" "rss" "shoutbox"
@@ -55,13 +54,13 @@
   "The characters of `n`'s text, each text trimmed."
   [n]
   (sum (seq [c :in (n :children)]
-         (cond (string? c) (chars (string/trim (wr/decode-entities c)))
+         (cond (string? c) (chars (string/trim c))
                (element? c) (text-len c)
                0))))
 
 (defn- all-text [n buf]
   (each c (n :children)
-    (cond (string? c) (buffer/push buf (wr/decode-entities c))
+    (cond (string? c) (buffer/push buf c)
           (element? c) (all-text c buf)))
   buf)
 
@@ -99,7 +98,7 @@
                   (and (mentions? unlikely-candidates v) (not (mentions? likely-candidates v))))
                ["id" "class"]))
     true
-    (table? n)
+    (and (table? n) (n :children))
     (do
       (var brs 0)
       (put n :children
@@ -109,7 +108,7 @@
                                    (element? c) (do (if (= (c :tag) "br") (++ brs) (set brs 0)) false)
                                    (and (string? c) (>= brs 2) (not= "" (string/trim c))) (do (set brs 0) true))]
                  :unless useless]
-             (if paragraph @{:tag "p" :attrs @{} :children @[c]} c)))
+             (if paragraph @{:tag "p" :attrs @{} :attr-order @[] :children @[c]} c)))
       false)
     false))
 
@@ -141,7 +140,7 @@
   [path n candidates]
   (def weight (class-weight n))
   (def score (or (get-in candidates [path :score]) 0))
-  (def texts (count |(and (string? $) (>= (length (string/trim (wr/decode-entities $))) 20)) (n :children)))
+  (def texts (count |(and (string? $) (>= (length (string/trim $)) 20)) (n :children)))
   (def counts (frequencies (map |($ :tag) (descendants n ["p" "img" "li" "input" "embed"] @[]))))
   (def tally |(get counts $ 0))
   (def paragraphs (+ texts (tally "p")))
@@ -188,18 +187,16 @@
         (when (n :attr-order) (put n :attr-order (filter |(not (index-of $ ["id" "class" "style"])) (n :attr-order))))
         verdict)
       false))
-  (when (table? n)
+  (when (and (table? n) (n :children))
     (put n :children (seq [[i c] :pairs (n :children) :unless (clean (child-path path i) c resolve candidates)] c)))
   (or useless (empty-block? n)))
 
 (defn article
-  ```llm_readability's article of the page `root` (./web_read's tree, changed
-  in place): {:node :title :lang}, the element (or the document) whose
-  contents are the article, the page's title text and its language.
-  `resolve` joins a relative target to the page's URL.```
-  [root resolve]
-  (def [before html] (wr/html5-document root))
-  (def document @{:tag "#document" :children @[;before html]})
+  ```llm_readability's article of the page `document` (./web_html5's
+  document, changed in place): {:node :title :lang}, the element (or the
+  document) whose contents are the article, the page's title text and its
+  language. `resolve` joins a relative target to the page's URL.```
+  [document resolve]
   (def page @{:title @"" :lang ""})
   (preprocess document page)
   (def nodes @{})
@@ -220,7 +217,7 @@
       (add (candidates path) s)
       (add (when parent (candidates parent)) s)
       (add (when grandparent (candidates grandparent)) s))
-    (when (table? n) (eachp [i c] (n :children) (score (child-path path i) c))))
+    (when (and (table? n) (n :children)) (eachp [i c] (n :children) (score (child-path path i) c))))
   (score "/" document)
   (var top-path "/")
   (var top document)
