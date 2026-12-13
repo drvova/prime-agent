@@ -25,6 +25,7 @@
 (import ../transcript :as transcript)
 (import ../usage_scan :as usage-scan)
 (import ./subagents :as subagents)
+(import ./entries :as entries)
 
 (defn- window-of [model] (get (try (models/find-model model) ([_] nil)) :context))
 
@@ -40,7 +41,7 @@
   @{"session.context_breakdown"
     (fn [rt conn p]
       (def id (or (p :id) (error "missing parameter id")))
-      (def s (or (get-in rt [:sessions id :session]) (errorf "no open session %s" id)))
+      (def s (or (get (entries/live rt id) :session) (errorf "no open session %s" id)))
       (def store (rt :store))
       (def msgs (s :messages))
       (defn of-role [role] (compaction/estimate-tokens (filter |(= ($ :role) role) msgs)))

@@ -21,10 +21,11 @@
 
 (import ../mcp_client :as mcp)
 (import ./session_stream :as session-stream)
+(import ./entries :as entries)
 
 (defn- client-of [rt p]
   (def id (or (p :id) (error "missing parameter id")))
-  (or (get-in rt [:sessions id :session :mcp]) (errorf "no open session %s" id)))
+  (or (get-in (entries/live rt id) [:session :mcp]) (errorf "no open session %s" id)))
 
 (defn- server-of [p]
   (def server (p :server))

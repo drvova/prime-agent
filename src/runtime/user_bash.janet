@@ -28,6 +28,7 @@
 (import ../types :as types)
 (import ./runtime :as runtime)
 (import ./lanes :as lanes)
+(import ./entries :as entries)
 
 (def max-output "Bytes of a command's output kept in its row." (* 64 1024))
 (def max-streamed
@@ -37,7 +38,7 @@
 
 (defn- entry-of [rt p]
   (def id (or (p :id) (error "missing parameter id")))
-  (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
+  (or (entries/live rt id) (errorf "no open session %s" id)))
 
 (def methods
   "The user bash methods."

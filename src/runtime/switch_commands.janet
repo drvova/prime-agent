@@ -65,6 +65,7 @@
 (import ../usage_report :as usage-report)
 (import ./runtime :as runtime)
 (import ./session_stream :as session-stream)
+(import ./entries :as entries)
 
 (defn supported-levels
   ```The thinking levels `model` takes: none for a model that does not
@@ -89,7 +90,7 @@
       (or (last (filter |(< (index-of $ settings/thinking-levels) i) levels)) (first levels)))))
 
 (defn- entry-of [rt id]
-  (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (or (entries/live rt id) (errorf "session %s is not open" id)))
 
 (defn- level-of [s] (if-let [l (s :thinking-level)] (string l) "off"))
 

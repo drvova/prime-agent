@@ -24,9 +24,10 @@
 
 (import ./session_stream :as session-stream)
 (import ../question_form :as form)
+(import ./entries :as entries)
 
 (defn- hub-of [rt id]
-  (def entry (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
+  (def entry (or (entries/live rt id) (errorf "no open session %s" id)))
   (or (entry :hub) (put entry :hub @{:attached @{} :clients @{} :question nil :seq 0}))
   (entry :hub))
 

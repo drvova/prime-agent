@@ -29,6 +29,7 @@
 (import ./interaction :as interaction)
 (import ./side_runs :as side-runs)
 (import ./subagents :as subagents)
+(import ./entries :as entries)
 (import ../kernel/worker :as worker)
 (import ../ai/models :as models)
 (import ../ai/live-catalog :as live-catalog)
@@ -62,6 +63,7 @@
   20)
 
 (var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
+(var- open-passive "A passive child's open at its first use (set below, once open-session exists; runtime/entries)." nil)
 
 (defn arm-catalog
   ```The model catalog's background refresh for a session scope and its
@@ -141,6 +143,7 @@
             # The stdio MCP servers its sessions share (mcp_client's pool).
             :mcp-pool @{}
             :telemetry (tm/build-client dir env (or execution-mode "daemon") :sinks telemetry-sinks)})
+  (put rt :open-passive |(open-passive rt $))
   # Event sources and subscriptions: kept timers and watches run again.
   # A print run keeps nothing, so it listens for no webhook (no :dir).
   (put rt :events (events/make-registry store (rt :bus)
@@ -562,12 +565,12 @@
     (bus/publish (rt :bus) "runtime/sessions" {:event "opened" :id id} :durable true)
     entry))
 
+(set open-passive (fn [rt id] (open-session rt id {})))
+
 (defn- entry-of
   "Open session `id`'s entry; a passive child (reopen-children) is opened for it."
   [rt id]
-  (or (get-in rt [:sessions id])
-      (when (get-in rt [:passive id]) (open-session rt id {}))
-      (errorf "no open session %s" id)))
+  (or (entries/live rt id) (errorf "no open session %s" id)))
 
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the

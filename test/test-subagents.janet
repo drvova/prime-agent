@@ -137,6 +137,25 @@
   (is= [nil nil] [(get-in rt [:sessions cid]) (get-in rt [:passive cid])])
   (runtime/shutdown rt))
 
+(deftest a-client-command-on-a-passive-child-opens-it-first
+  # Any command that needs the child's live session is a first use
+  # (`open_passive`: a read of its live state, a switch, a tree move), not
+  # a refusal that it is not open.
+  (def dir (string tmp "/passive-command")) (os/mkdir dir)
+  (def rt (runtime/make-runtime dir))
+  (runtime/open-session rt "p1" {:create true :cwd tmp :model "faux"
+                                 :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:text "child done"}])}
+                                 :script @[{:code `(rlm-spawn "help" :name "helper")`} {:text "ok"}]})
+  (is= "done" ((runtime/wait-task rt ((runtime/prompt rt "p1" "go") :id) 10) :status))
+  (def cid ((first (subagents/ledger-rows (rt :store) "p1")) :id))
+  (runtime/stop-session rt "p1")
+  (runtime/open-session rt "p1" {})
+  (is= "p1" (get-in rt [:passive cid]))
+  (def r (rpc/dispatch rt (rpc/make-conn (fn [_])) {:id 1 :method "session.commands" :params {:id cid}}))
+  (is= [nil true] [(r :error) (indexed? (get-in r [:result :commands]))])
+  (is= ["p1" nil] [(get-in rt [:sessions cid :parent]) (get-in rt [:passive cid])])
+  (runtime/shutdown rt))
+
 (deftest a-childs-spend-is-attributed-in-its-parents-transcript
   # pa-core's rlm_usage: each child turn's spend is a child_usage_attributed
   # row on the parent's assistant row that spawned it.

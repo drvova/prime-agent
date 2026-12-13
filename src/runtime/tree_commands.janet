@@ -74,6 +74,7 @@
 (import ../checkpoints :as checkpoints)
 (import ../settings :as settings)
 (import ./runtime :as runtime)
+(import ./entries :as entries)
 
 (def summary-chars "The most characters a node's summary keeps." 200)
 
@@ -155,7 +156,7 @@
 (defn navigate
   "session.navigate_tree (see above)."
   [rt id target p]
-  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (def entry (or (entries/live rt id) (errorf "session %s is not open" id)))
   (def s (entry :session))
   (def files-only (and (p :restoreFiles) (p :filesOnly)))
   (def running (truthy? (get-in entry [:lane :running])))
@@ -201,7 +202,7 @@
 (defn fork-entry
   "session.fork_entry (see above)."
   [rt id target position]
-  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (def entry (or (entries/live rt id) (errorf "session %s is not open" id)))
   (def lane (entry :lane))
   (def was-parked (lane :parked))
   (runtime/abort rt id)
@@ -224,7 +225,7 @@
 (defn import-jsonl
   "session.import_jsonl (see above)."
   [rt id input cwd-override]
-  (def entry (or (get-in rt [:sessions id]) (errorf "session %s is not open" id)))
+  (def entry (or (entries/live rt id) (errorf "session %s is not open" id)))
   (unless (= :file (os/stat input :mode))
     (error {:message (string "File not found: " input)
             :info {:code "session_import_file_not_found" :filePath input}}))
@@ -275,7 +276,7 @@
     "session.changes"
     (fn [rt conn p]
       (def id (need p :id))
-      (def s (or (get-in rt [:sessions id :session]) (errorf "session %s is not open" id)))
+      (def s (or (get (entries/live rt id) :session) (errorf "session %s is not open" id)))
       (def dir (or (s :checkpoints) (error "workspace checkpoints are off for this session (the checkpoints setting)")))
       (checkpoints/changes dir (s :scope) id (get p :scope "turn") (p :path)))
     "session.last_assistant_text"

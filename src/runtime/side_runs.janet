@@ -33,6 +33,7 @@
 (import ../ai/models :as models)
 (import ../engine/better :as better)
 (import ../engine/retry :as retry)
+(import ./entries :as entries)
 
 (defn- runs-of [rt id]
   (def entry (or (get-in rt [:sessions id]) (errorf "Active session %s is closing" id)))
@@ -183,7 +184,7 @@
     "session.record_better_outcome"
     (fn [rt conn p]
       (def id (or (p :id) (error "missing parameter id")))
-      (def s (or (get-in rt [:sessions id :session]) (errorf "no open session %s" id)))
+      (def s (or (get (entries/live rt id) :session) (errorf "no open session %s" id)))
       (unless (get better/outcomes (p :outcome)) (error "outcome must be sent_as_is, edited, or discarded"))
       (better/note-fact s (p :outcome))
       (when-let [dir (s :agent-dir)]

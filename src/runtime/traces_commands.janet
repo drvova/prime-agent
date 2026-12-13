@@ -26,6 +26,7 @@
 (import ../settings :as settings)
 (import ./bus :as bus)
 (import ./session_stream :as session-stream)
+(import ./entries :as entries)
 
 (def usage "The family's usage line."
   "Usage: /traces [status|on|off|preview|upload|upload-current|upload-all|cancel|login [key]]")
@@ -37,7 +38,7 @@
                  :require-enabled false :agent-dir (rt :dir) :http-put (rt :traces-http-put)))
 
 (defn- command [rt id text]
-  (def s (or (get-in rt [:sessions id :session]) (errorf "no open session %s" id)))
+  (def s (or (get (entries/live rt id) :session) (errorf "no open session %s" id)))
   (def scope (s :scope))
   (def words (filter |(not (empty? $)) (string/split " " (string/trim (or text "")))))
   (def word (string/ascii-lower (get words 0 "")))

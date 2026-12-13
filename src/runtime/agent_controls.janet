@@ -20,12 +20,13 @@
 # unpaused.
 
 (import ../engine/family :as family)
+(import ./entries :as entries)
 
 (def paused-refusal "The refusal a paused session's deliveries get." "Agent messaging is paused")
 
 (defn- entry-of [rt p]
   (def id (or (p :id) (error "missing parameter id")))
-  (or (get-in rt [:sessions id]) (errorf "no open session %s" id)))
+  (or (entries/live rt id) (errorf "no open session %s" id)))
 
 (defn paused?
   "Whether agent messages to open session `id` are paused."
