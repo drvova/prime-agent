@@ -211,8 +211,15 @@
   "The query that names the sessions the Rust runtime daemon's unfinished tasks belong to."
   "SELECT DISTINCT session FROM tasks WHERE state IN ('queued','running') ORDER BY session;")
 
-(defn unfinished-sessions
-  ```The ids of the sessions `db`'s unfinished tasks belong to (a superset of
-  those its import revives), none for a database without the table.```
+(defn session-ids
+  ```The sessions `db` names, as {:unfinished [ids] :stored [ids]}: those its
+  unfinished tasks belong to (a superset of those its import revives) and
+  those it keeps a transcript of (the transcripts table's, by the id its
+  header names, and migration 1's sessions table's). Each list is empty for
+  a database without its tables.```
   [program db]
-  (if ((tables program db) "tasks") (map |($ :session) (query program db unfinished-sessions-query)) @[]))
+  (def have (tables program db))
+  (def stored (array/concat (if (have "transcripts") @["SELECT session FROM transcripts WHERE session IS NOT NULL"] @[])
+                            (if (have "sessions") @["SELECT id AS session FROM sessions"] @[])))
+  {:unfinished (if (have "tasks") (map |($ :session) (query program db unfinished-sessions-query)) [])
+   :stored (if (empty? stored) [] (map |($ :session) (query program db (string (string/join stored " UNION ") " ORDER BY 1;"))))})
