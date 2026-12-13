@@ -291,7 +291,7 @@
       "reuse" (reuse-command/run rest dir cwd env :endpoint endpoint)
       "incident" (incident/run rest dir (math/floor (* 1000 (os/clock :realtime))) env)
       "config" (config-command/run rest dir cwd (get env "HOME" "")
-                                   (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
+                                   (when-let [t (try (natives/module "tty") ([_] nil))]
                                      (fn [name] (get-in t [(symbol name) :value]))))
       # Only the release binary (csrc/standalone.c) is an installed one.
       # A TypeScript release's handoff of its daemon's sessions

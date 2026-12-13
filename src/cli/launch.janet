@@ -225,7 +225,7 @@
       (cond
         (= kind :file) (string (file/read stdin :all))
         (index-of kind [:fifo :socket])
-        (let [read-stdin (get-in (native (string (natives/native-dir) "/fs.so")) ['read-stdin :value])
+        (let [read-stdin (natives/function "fs" "read-stdin")
               [buf closed] (read-stdin idle)]
           (unless closed
             (eprint "stdin did not close within " idle "ms; continuing without waiting for more piped input"))

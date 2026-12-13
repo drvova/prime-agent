@@ -38,16 +38,16 @@
   WAL is no WAL, since sqlite3's own read-only open leaves one behind. The
   time is to the nanosecond where the file system keeps it, so a write
   that keeps the sizes within the second of the last read still changes
-  the stamp.```
+  the stamp. A file gone between its size and its time (the WAL a Rust
+  daemon's close removes) is absent.```
   [agent-dir]
   (def db (string agent-dir "/agent.db"))
   (when (os/stat db)
     (def modified (natives/function "fs" "modified"))
     (string/join (seq [f :in [db (string db "-wal")]
-                       :let [st (os/stat f)]]
-                   (if (and st (pos? (st :size)))
-                     (let [[sec ns] (modified f)] (string/format "%d:%d.%09d" (st :size) sec ns))
-                     "-"))
+                       :let [st (os/stat f)
+                             at (when (and st (pos? (st :size))) (modified f))]]
+                   (if-let [[sec ns] at] (string/format "%d:%d.%09d" (st :size) sec ns) "-"))
                  " ")))
 
 (defn run

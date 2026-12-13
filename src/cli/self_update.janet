@@ -47,9 +47,6 @@
 (def- not-owned
   "This compiled application is not owned by the Prime Agent installer. Update it using its original installer.")
 
-(defn- native-fn [module name]
-  (get-in (native (string (natives/native-dir) "/" module ".so")) [(symbol name) :value]))
-
 (defn platform
   ```This machine's release platform alias (linux-x64, linux-arm64, and
   their -musl builds where the system's loader is musl's), or nil.```
@@ -263,7 +260,7 @@
 (defn- exchange
   "Swap directories `a` and `b`: in one step where the file system can."
   [a b]
-  (unless ((native-fn "fs" "exchange") a b)
+  (unless ((natives/function "fs" "exchange") a b)
     (def parked (fresh-slot (string b ".swap")))
     (os/rename b parked)
     (os/rename a b)
@@ -444,7 +441,7 @@
     (errorf "the channel manifest and SHA256SUMS disagree about %s; the installed version was kept" file))
   (print "Downloading " file)
   (def body (get-url (string assets "/v" version "/" file) env))
-  (def sha (string/join (map |(string/format "%02x" $) ((native-fn "tls" "sha256") body))))
+  (def sha (string/join (map |(string/format "%02x" $) ((natives/function "tls" "sha256") body))))
   (unless (= sha manifest-sha)
     (errorf "checksum mismatch for %s: the download is corrupt; the installed version was kept" file))
   (def into (if (= :installer (inst :kind)) (string (inst :prefix) "/share") (string (inst :root) "/releases")))
@@ -503,7 +500,7 @@
               (publish-installer inst (stage-archive (real path) (string (inst :prefix) "/share") version) version)
               # A managed root: the release named by the archive's own digest,
               # recording --source as where future updates resolve from.
-              (let [sha (string/join (map |(string/format "%02x" $) ((native-fn "tls" "sha256") (slurp path))))]
+              (let [sha (string/join (map |(string/format "%02x" $) ((natives/function "tls" "sha256") (slurp path))))]
                 (publish-managed inst (stage-archive (real path) (string (inst :root) "/releases") version)
                                  version (platform) sha (opts :source)))))
           (print "Installed " version " — restart prime-agent to run it")

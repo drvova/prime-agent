@@ -1,4 +1,4 @@
-# Where the native shims (csrc/: tls, slice, tty) are: PRIME_AGENT_NATIVE,
+# Where the native shims (csrc/: tls, slice, tty, fs) are: PRIME_AGENT_NATIVE,
 # else build/ beside src/, which is where `make janet-native` builds them in
 # a checkout and where the release archive keeps them beside its binary. The
 # default follows this file, never the process's working directory.
@@ -14,7 +14,20 @@
   (or (os/getenv "PRIME_AGENT_NATIVE")
       (string (string/slice src-dir 0 (- (length src-dir) 4)) "/build")))
 
+(def- loaded
+  # Each shim's environment by its path: loaded once per thread (each Janet
+  # thread has its own copy of this module), not on every lookup.
+  @{})
+
+(defn module
+  ```The environment of the shim `shim` (fs, tls, tty, ...), loaded from
+  native-dir the first time this thread asks for it.```
+  [shim]
+  (def path (string (native-dir) "/" shim ".so"))
+  (unless (loaded path) (put loaded path (native path)))
+  (loaded path))
+
 (defn function
-  "The function `name` of the shim `module` (fs, tls, ...), loaded from native-dir."
-  [module name]
-  (get-in (native (string (native-dir) "/" module ".so")) [(symbol name) :value]))
+  "The function `name` of the shim `shim`, as `module` loads it."
+  [shim name]
+  (get-in (module shim) [(symbol name) :value]))

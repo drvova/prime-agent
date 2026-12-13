@@ -271,7 +271,7 @@
       (runtime/shutdown rt)
       0)
     "interactive"
-    (let [tty-env (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))
+    (let [tty-env (try (natives/module "tty") ([_] nil))
           [files-ok files] (protect (launch/files (p :file-args) session-cwd
                                                   :auto-resize (settings/get-setting conf "images.autoResize")))]
       (unless files-ok (eprint files) (break 1))
