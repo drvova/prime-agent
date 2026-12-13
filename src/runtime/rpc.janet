@@ -170,9 +170,10 @@
 (defn serve-lines
   ```Read requests from `next-line` and answer them via `send`, each on its own
   fiber (a long call does not hold up the next). `on-request` may intercept
-  one (returning a response) before dispatch. Returns at end of input.```
-  [rt next-line send &opt on-request name]
-  (def conn (make-conn send name))
+  one (returning a response) before dispatch. `conn` is the connection's
+  state (make-conn; a new one when nil). Returns at end of input.```
+  [rt next-line send &opt on-request conn]
+  (def conn (or conn (make-conn send)))
   (while (def line (next-line))
     (unless (empty? (string/trim line))
       (def req (try (json/decode line) ([err] {:bad (string err)})))

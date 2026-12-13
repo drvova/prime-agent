@@ -9,6 +9,9 @@
 (import ../src/runtime/daemon :as daemon)
 (import ../src/lease :as lease)
 (import ../src/runtime/runtime :as runtime)
+(import ../src/runtime/rpc :as rpc)
+(import ../src/std/json :as json)
+(import ../src/std/natives :as natives)
 
 (deftest a-second-daemon-on-one-agent-dir-refuses-to-start
   (def dir (fresh-dir "second"))
@@ -80,6 +83,36 @@
          (filter |(not (string/has-prefix? "[harness]" $))
                  (map last (filter |(= "user" (first $)) (conversation call sid)))))
     ((c :close))))
+
+(deftest the-shutdown-waits-for-a-slow-readers-in-flight-frames
+  # shutdown_flush.rs: a reader that reads nothing until the stop was
+  # answered keeps megabytes of frames in flight past it; each reaches it
+  # whole, then the closing, before its connection ends.
+  (with-daemon [c call dir "flush"]
+    (def sid ((call "session.create" {:cwd (fresh-dir "flush-work") :model "faux" :script []}) :id))
+    (def input (string "agent/" sid "/input"))
+    (def [port-path token-path] (daemon/endpoint-files dir))
+    (def stream (natives/connect "127.0.0.1" (string/trim (slurp port-path))))
+    (def next-line (rpc/line-reader stream))
+    (rpc/write-json stream {:id 0 :method "hello" :params {:token (string/trim (slurp token-path))}})
+    (rpc/write-json stream {:id 1 :method "subscribe" :params {:topic input}})
+    # Subscribed once its subscription answers.
+    (while (not= 1 ((json/decode (next-line)) :id)))
+    (def frame-text (* 900 1024))
+    (for i 0 12
+      (call "publish" {:topic input :data {:text (string i ":" (string/repeat "x" frame-text))}}))
+    # The stop is answered while the reader has read none of its frames.
+    (is= true (call "daemon.shutdown" {}))
+    (def heard @[])
+    (var closing nil)
+    (ev/with-deadline 30
+      (while (def line (next-line))
+        (def m (json/decode line))
+        (cond
+          (= (m :event) input) (array/push heard [(first (string/split ":" (get-in m [:data :text]))) (length (get-in m [:data :text]))])
+          (= (m :event) "system/closing") (set closing (m :data)))))
+    (is= [(seq [i :range [0 12]] [(string i) (+ (length (string i)) 1 frame-text)]) {:reason "shutdown"}]
+         [heard closing])))
 
 (remove-root)
 (report)

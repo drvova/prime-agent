@@ -13,7 +13,8 @@
 # goes to every matching subscription as it is fanned out and never moves
 # the cursor. A connection that falls behind (its bus channel full) catches
 # up from the store in order; the live-only events it lost are gone. A
-# subscribe with an id in use restarts it.
+# subscribe with an id in use restarts it. A deliberate stop flushes each
+# connection (`drained?`) before its `system/closing`.
 #
 # A client publishes only on `agent/<id>/input`, as the owner, with its
 # hello name as the source: the input queues a task in that session and the
@@ -51,18 +52,20 @@
       (get since :after) (bus/replay (rt :bus) pattern (since :after) through)
       (get since :tail) (bus/tail (rt :bus) pattern (since :tail))
       (errorf "subscribe: since must be \"now\", {\"after\": n} or {\"tail\": n}")))
-  (def s @{:bus-sub bs :cursor through})
+  # :busy while it sends (its backlog, or an event it took), :seen-dropped
+  # how many of the bus's drops it caught up on: `drained?` reads both.
+  (def s @{:bus-sub bs :cursor through :busy true :seen-dropped 0})
   (put (conn :subs) id s)
   (def send (conn :send))
   (ev/go (fn []
            (each ev backlog (send (frame id ev)))
            (send {:event "backfilled" :sub id :through_seq through})
-           (var seen-dropped 0)
-           (while (def ev (ev/take (bs :chan)))
+           (while (def ev (do (put s :busy false) (ev/take (bs :chan))))
+             (put s :busy true)
              # Fell behind: what the bus dropped for this connection comes
              # back from the store, in order.
-             (when (> (bs :dropped) seen-dropped)
-               (set seen-dropped (bs :dropped))
+             (when (> (bs :dropped) (s :seen-dropped))
+               (put s :seen-dropped (bs :dropped))
                (def upto (bus/last-seq (rt :bus)))
                (each old (bus/replay (rt :bus) pattern (s :cursor) upto) (send (frame id old)))
                (put s :cursor upto))
@@ -82,6 +85,14 @@
   (def text (get data :text))
   (unless (string? text) (error "publish: an input needs its text"))
   (runtime/submit-input rt (first m) text :kind (get data :kind "prompt") :source source :trust :owner))
+
+(defn drained?
+  ```Whether connection `conn` has sent everything its subscriptions heard:
+  none is sending, holds an event, or owes a catch-up from the store.```
+  [conn]
+  (all |(and (not ($ :busy)) (zero? (ev/count (get-in $ [:bus-sub :chan])))
+             (= (get-in $ [:bus-sub :dropped]) ($ :seen-dropped)))
+       (values (conn :subs))))
 
 (defn close
   "End every subscription of a connection."
