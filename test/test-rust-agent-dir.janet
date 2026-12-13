@@ -185,7 +185,12 @@
             {:prompt "do the thing" :source "cron" :schedule {:kind "interval" :expression "every 5 minutes" :intervalMs 300000}}
             {:prompt "run the nightly check" :source "repl_schedule" :schedule {:kind "cron" :expression "0 3 * * *"}}]
            (map |{:prompt ($ :prompt) :source ($ :source) :schedule ($ :schedule)} (jobs)))
-      (scheduler/run-due-at (get-in d [:schedules :scheduler]) (+ (* 1000 (os/time)) (* 2 86400000)))
+      # A pass the daemon's own timer runs (its boot catch-up, slow on a
+      # loaded machine) makes this one a no-op: wait for it to end first.
+      (def sch (get-in d [:schedules :scheduler]))
+      (def idle-by (+ (os/clock :monotonic) 60))
+      (while (and (sch :running) (< (os/clock :monotonic) idle-by)) (ev/sleep 0.05))
+      (scheduler/run-due-at sch (+ (* 1000 (os/time)) (* 2 86400000)))
       (is= @[true true true] (map |(truthy? ($ :lastRunAt)) (jobs)))
       (is (string/find "run the nightly check"
                        (string/join (map |(get $ :text "") (call "session.messages" {:id (ids "alpha")})) "\n"))))))
