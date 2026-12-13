@@ -29,6 +29,19 @@
         :file (when (string/has-suffix? ".jsonl" name) (array/push out path)))))
   out)
 
+(defn pending-ids
+  ```The session ids that the JSONL files under `agent-dir`'s sessions/ the
+  store has not imported name in their header, each read from its first
+  line alone. A file whose first line is no session header names none (its
+  import fails and reports it).```
+  [store agent-dir]
+  (seq [f :in (jsonl-files (string agent-dir "/sessions"))
+        :unless (log/get-key store (string "import/" f))
+        :let [line (when-let [h (file/open f :r)] (with [h h] (file/read h :line)))
+              header (when line (try (json/decode line) ([_] nil)))]
+        :when (and (dictionary? header) (= "session" (header :type)) (string? (header :id)))]
+    (header :id)))
+
 (defn import-transcript
   ```Copy one transcript (its locator and bytes) into the store under the
   session id its header names. Returns :imported, or :skipped when it was
@@ -39,7 +52,9 @@
   (def marker (string "import/" locator))
   (if (log/get-key store marker)
     :skipped
-    (let [lines (transcript/split-lines (string bytes))
+    # An older format is migrated on the way in, as a Rust build's load
+    # rewrites its file (transcript/current-lines).
+    (let [lines (transcript/current-lines (transcript/split-lines (string bytes)))
           rows (transcript/rows lines)
           header (or (transcript/header rows) (errorf "%s does not start with a session header" locator))
           id (header :id)

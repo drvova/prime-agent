@@ -23,11 +23,14 @@
   ```A loopback endpoint that reads every request and never answers. Returns
   {:url :mark (fn [] where the bytes received so far end) :received (fn
   [needle &opt from] true once a request held needle past mark `from`, within
-  10 s) :close}.```
-  []
+  10 s) :close}. :host (127.0.0.1 by default) is where it listens and what
+  its url names, :scheme (http by default) its url's scheme: under https
+  a client's TLS handshake is read and never answered.```
+  [&named host scheme]
+  (def host (or host "127.0.0.1"))
   (def seen @"")
   (def got (ev/chan 64))
-  (def server (net/listen "127.0.0.1" "0"))
+  (def server (net/listen host "0"))
   (ev/go (fn []
            (try
              (net/accept-loop server
@@ -37,7 +40,7 @@
                                   (unless (ev/full got) (ev/give got true)))))
              ([_] nil)))
          nil (ev/chan 1))
-  {:url (string "http://127.0.0.1:" (in (net/localname server) 1) "/events")
+  {:url (string (or scheme "http") "://" host ":" (in (net/localname server) 1) "/events")
    :mark (fn [] (length seen))
    :received (fn [needle &opt from]
                (def deadline (+ (os/clock :monotonic) 10))
@@ -154,13 +157,16 @@
   ```A launch path's guard: `run` (fn [env] launch result) with delivery off
   is the baseline; with the hanging sink every mark may not lag it by a
   delivery's worth of time, the endpoint receives `event`, and the
-  process still exits within its bounded last delivery.```
-  [what event run]
+  process still exits within its bounded last delivery. :sink names
+  another hanging endpoint and the environment that sends to it, and
+  `event` is then the text it must receive.```
+  [what event run &named sink]
+  (def [to env needle] (if sink [(sink :endpoint) (sink :env) event] [endpoint hanging-env (string/format "%j" event)]))
   (def base (run quiet-env))
   # Only what this launch sent counts: an earlier test's batch holds the same event.
-  (def from ((endpoint :mark)))
-  (def hang (run hanging-env))
-  (is ((endpoint :received) (string/format "%j" event) from) (string what ": the endpoint received no " event))
+  (def from ((to :mark)))
+  (def hang (run env))
+  (is ((to :received) needle from) (string what ": the endpoint received no " event))
   (for i 0 (length (base :marks))
     (is (< (- ((hang :marks) i) ((base :marks) i)) slack)
         (string/format "%s: mark %d at %.3f s with the hanging sink, %.3f s without"
@@ -175,6 +181,19 @@
 (deftest a-hanging-sink-never-delays-a-print-runs-answer
   (guard-launch "print" "agent run completed"
                 (fn [env] (launch ["-p" "--model" "faux" "--script" script "go"] (fresh-dir "print") env ["done"]))))
+
+(deftest a-hanging-tls-endpoint-by-name-never-delays-a-print-runs-answer
+  # The real endpoint as far as loopback stands in for it: an https url on a
+  # host name (resolved, then the TLS handshake, on the delivery's thread),
+  # the analytics path, and a server that takes the connection and never
+  # answers the handshake, as a black-holed analytics host leaves a client
+  # waiting. The handshake's ClientHello names the host (SNI).
+  (def tls (hanging-endpoint :host "localhost" :scheme "https"))
+  (defer ((tls :close))
+    (def url (string/replace "/events" "/api/v1/agent-analytics/events" (tls :url)))
+    (guard-launch "print over tls" "localhost"
+                  (fn [env] (launch ["-p" "--model" "faux" "--script" script "go"] (fresh-dir "print-tls") env ["done"]))
+                  :sink {:endpoint tls :env (merge hanging-env {"PRIME_AGENT_TELEMETRY_ENDPOINT" url})})))
 
 (deftest a-hanging-sink-never-delays-a-json-runs-events
   (guard-launch "json" "agent run completed"

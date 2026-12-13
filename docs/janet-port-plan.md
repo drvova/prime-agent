@@ -134,6 +134,19 @@ that closes it. Sizes are the Rust non-test lines it covers.
   - A per-cell memory bound: none, as in Rust (Chez counts allocation per
     process, so the Rust kernel has no per-cell budget either; AGENTS.md
     "Not bounded").
+- Explained (branch `port/r14-runtime`), W12's table-fill observation (a
+  cell filling a table with 100,000 `(put t x (string x))` takes about
+  7 s): not the kernel. Plain `janet` outside any kernel takes the same
+  time (5.5 s for 100,000 consecutive integer keys; 0.007 s for 65,536,
+  0.5 s for 70,000; string keys, scattered integers and arrays stay fast).
+  Janet 1.37.1's number hash (`value.c` `janet_hash`: `(hi ^ lo) *
+  2654435769`, rotated by 16) gives an integer-valued double, whose low
+  mantissa bits are zero, a hash whose bits 16 and up are zero once the
+  integer passes 2^16, so in a table of more than 65,536 slots every such
+  key lands in the first 65,536 and the probing runs grow quadratically.
+  Core Janet's, not the port's to change (the port runs stock Janet
+  1.37); `kernel-compute` keeps its table at 10,000 entries, and a cell
+  that needs a large integer-keyed map can key by string or use an array.
 
 ### W2 — Providers, auth, models (pa-ai 54k, pa-models 4k, core auth 9k)
 - Sources: `pa-ai/src/providers/*` (Anthropic incl. caching and thinking,
@@ -1078,6 +1091,30 @@ Status (branch `port/w5-state`):
   order by their random ids
   (`sessions-written-at-the-same-time-are-ordered-by-their-file-names`,
   test-transcript).
+- Done (branch `port/r14-runtime`):
+  - A transcript in an older format is migrated as it comes in
+    (`transcript/current-lines`, from the boot import, `import-sessions`'
+    import and `session.import_jsonl`), as a Rust build's load migrates
+    and rewrites its file (pa-core session `migrate_to_current_version`):
+    version 2's header says 3; version 1 (the TypeScript build's, entries
+    without ids) gives each row an id chained to the row before and turns
+    a compaction's `firstKeptEntryIndex` into its `firstKeptEntryId`.
+    Such a file a Rust install kept unopened used to load as an empty
+    conversation (`a-version-1-transcript-is-migrated-as-it-comes-in`,
+    test-session-files).
+  - The fixtures per Rust release: none differs, recorded. From GitHub's
+    history (the checkout is shallow): the releases run from
+    `v0.10.3-drvova.1` (2026-11-18) to `.208` (2026-12-08); pa-log's schema
+    (`crates/pa-log/src/schema.rs`) last changed on 2026-11-25 (migration
+    4), and a release that ships pa-log ships migration 4 (W13's note);
+    the transcript format is version 3 in every release
+    (`CURRENT_SESSION_VERSION`), and the changes to
+    `crates/pa-types/src/session.rs` since the first release only add
+    optional fields (the header's `credential` pin and `profile`, a
+    model change's `provider`/`modelId`, a compaction's `native`), each
+    read by the Janet build or ignored; the older formats a release can
+    still hold are the TypeScript build's version 1 and 2 files, migrated
+    above.
 
 ### W6 — MCP parity (mcp 11k)
 - OAuth login for MCP servers, the kept tool catalog, server
@@ -1841,6 +1878,174 @@ daemon stopped while it boots, one that dies at every start given up on
 over the wire, and a wedged lock holder reaped by the next daemon. (The
 continuation's place ahead of the steers is closed on `port/r8-runtime`;
 the keeper scenarios on `port/r9-runtime`.)
+
+Done (branch `port/r14-runtime`): the scenario map, the verifier's list.
+pa-runtime has no `tests/` directory (its tests are unit tests in its
+sources); pa-cli's `tests/runtime_daemon_e2e/` holds the 114 scenarios
+below, each with its Janet test (file `test-<name>`, then the deftest),
+"gap" for behaviour the Janet build does not have yet, or "by design".
+`--no-session` in the acp mode is ported on this branch (the editor's
+new sessions live in a scratch runtime's store, removed after, while a
+session/load still opens a saved session resident, as acp/sessions.rs
+does; review `port/r14-runtime-review` fixed the first cut, which put the
+whole run on the scratch store so a load answered "no saved session":
+`an-acp-run-with-no-session-keeps-nothing`, test-cli-commands).
+
+- acp_calls.rs: `an_input_hold_parks_the_lane_until_released_or_its_connection_ends`
+  and `another_connection_cannot_release_an_input_hold`: by design (D1;
+  the Janet acp mode runs its runtime in-process, `rpc/run-acp`, so no
+  daemon connection holds another's input). `a_queue_clear_bounces_the_agent_messages_to_their_senders`:
+  gap (`agent_messages.clear`; pause and resume are ported,
+  view-methods `paused-messages-are-refused-and-a-child-is-cancelled`).
+  `an_unlisted_effort_level_applies_as_asked_where_the_clamp_answers_off`:
+  switch-commands `switches-step-the-session-and-write-the-settings`.
+  `cancel_task_wait_idle_model_effort_and_the_roster_answer_the_acp_client`:
+  the effort and roster parts there and in subagents
+  `the-ledger-records-children-and-the-feeds-carry-them`;
+  `session.cancel_task`, `session.wait_idle` and `session.model` by
+  design (in-process acp: `session/cancel`, runtime `stdio-rpc-and-acp`).
+  `an_ephemeral_session_keeps_no_transcript_and_is_gone_once_stopped`:
+  cli-commands `an-acp-run-with-no-session-keeps-nothing`.
+- agent_controls.rs: `the_agent_message_ingest_answers_as_its_golden`:
+  view-methods (pause, resume, refusal); the clear is the gap above.
+  `the_depth_bound_and_the_subagent_delete_answer_as_their_golden`: the
+  delete in subagents (`session.delete_child`), the bound in agent
+  `a-session-at-the-recursion-bound-may-not-spawn`; gap:
+  `session.rlm_max_depth`/`set_rlm_max_depth` and its durable row.
+- agents_view.rs: runtime-daemon-stream `the-roster-lists-a-session-from-its-open-to-its-stop`.
+- bash.rs: both, runtime-daemon-bash (same names).
+- checkpoints.rs: `a_rewind_restores_the_files_as_its_golden` and
+  `a_rewind_inside_a_turn_or_behind_its_first_row_restores_the_files`:
+  picker-commands `a-move-summarizes-the-branch-it-leaves-and-rewinds-the-files`,
+  `a-turn-that-compacts-still-notes-its-first-entry-for-a-rewind`;
+  `the_kernel_takes_and_lists_a_workspace_checkpoint`: phase8
+  `session-commands-over-rpc`.
+- client_surface.rs: create options, cli-commands `a-new-session-keeps-its-launch-options`;
+  the allowlist, phase8 `session-commands-over-rpc`; MCP owners, mcp
+  `client-servers-are-fenced-by-their-owner`; the schedule change and the
+  bus queries, cron-runtime `the-wire-sets-and-manages-a-heartbeat` and
+  runtime-daemon-webhooks; the rename, cli-commands
+  `the-agent-commands-drive-a-running-daemon`.
+- compaction_outcome.rs: both gaps (W3): a failed threshold
+  auto-compaction fails the Janet turn instead of leaving a display-only
+  `compaction_outcome` row and going on, and a blank summary is committed
+  instead of failing the compaction; the outcome row is also not left out
+  of the request as pa-core's `convert_to_llm` leaves it.
+- create.rs: `a_tui_create_builds_on_the_runtime_daemon_what_its_golden_holds`:
+  runtime-daemon-goldens. `a_session_never_sees_the_daemons_rlm_depth`:
+  by design (no Janet code reads or sets `RLM_DEPTH`; a root's header
+  depth is 0, a child's its parent's plus one, test-subagents).
+  `a_session_opens_with_no_provider_signed_in` and
+  `a_session_off_an_unavailable_default_says_which_model_it_runs_on`: gaps.
+- family.rs: `a_childs_family_is_recorded_shown_and_reopened_after_a_restart`,
+  `a_child_still_running_at_a_restart_is_listed_as_failed_after_it`:
+  subagents `the-ledger-records-children-and-the-feeds-carry-them`,
+  `a-reopened-parent-gets-its-children-back-settled-and-a-cut-off-one-failed`.
+  `a_stop_cuts_off_a_running_subagents_turn`: subagents
+  `a-child-is-a-runtime-session-of-its-own-with-its-own-heartbeat-ended-with-its-parent`.
+  `the_session_list_lists_a_running_subagent_in_its_family`: subagents
+  `the-saved-list-merges-sub-agents-with-their-spend-and-persistent-shells`.
+  `a_client_attaches_to_a_running_subagent`: subagents
+  `a-client-command-on-a-passive-child-opens-it-first`.
+  `a_plain_stop_of_a_running_subagent_keeps_its_edge`: subagents
+  `a-child-whose-session-stops-mid-turn-settles-as-failed`.
+  `a_kernel_timer_keeps_firing_for_its_subscription_after_a_restart`:
+  events `sources-and-subscriptions-outlive-the-registry`,
+  `a-fired-at-timer-stays-done-after-a-restart`.
+  Gaps: `a_child_settling_while_its_parent_is_idle_wakes_the_parent` and
+  `a_message_to_an_idle_parent_wakes_it` (a Janet child's result and
+  messages wait for `agent-wait`/`agent-receive`; nothing wakes an idle
+  parent with a notice turn), `waiting_for_idle_waits_for_the_subagents_to_settle`
+  and `waiting_for_idle_waits_on_a_subagents_session` (`session.wait_idle`),
+  `a_stop_that_deletes_a_running_subagent_writes_its_boundary_once` (a
+  running child's delete is refused), and the cycle refusal of
+  `waits_end_on_a_message_answer_a_cycle_at_once_and_time_out` (its
+  message wait: agent `a-background-child-talks-with-its-parent`).
+- goal_recovery.rs: engine-revival `context-edits-and-the-goal-survive-a-revival`.
+- goldens.rs: all five, runtime-daemon-goldens (the five recordings).
+- heartbeats.rs: cron-runtime `the-wire-sets-and-manages-a-heartbeat`.
+- history_import.rs: gaps: the distribution build's official-chat import
+  and a stop that ends a held boot import (the Janet stop does not cancel
+  the import's fiber).
+- import_compaction.rs: session-files `an-imported-session-is-listed-resumed-written-and-exported`
+  writes an imported transcript; its compaction inside it is not tested
+  on its own (gap in the test only).
+- info.rs: phase8 `session-commands-over-rpc` (usage, settings); gap:
+  `session.system_prompt`.
+- kernel_activity.rs: both, kernel-activity.
+- kernel_harness.rs: store `a-sessions-own-harness-entries-reach-only-it`.
+- leases.rs: runtime-daemon-reliability `a-revived-session-stays-supervised-and-an-open-answers-with-it`
+  and `a-session-that-keeps-crashing-is-given-up-on-and-its-client-is-told`;
+  store `leases-exclude-and-stale-ones-are-taken-over`.
+- legacy_update.rs: legacy-restart `the-coordinator-moves-the-typescript-daemons-sessions-onto-this-build`.
+- lifecycle.rs: both, runtime-daemon-lifecycle.
+- main.rs: runtime-daemon-e2e `a-reconnecting-client-attaches-and-replays-what-it-missed`
+  with wire's window tests; runtime-daemon-lifecycle
+  `a-second-daemon-on-one-agent-dir-refuses-to-start`.
+- mcp_catalog.rs: mcp-catalog `the-bundled-snapshot-serves-until-a-kept-one-exists`,
+  mcp-connections `the-pinned-hint-needs-a-snapshot-that-proves-the-service-gone`.
+- parent_death.rs: gaps: a parent's crash rebuild closing its running
+  child as failed (only a daemon restart does: subagents, above), and the
+  ledger row naming the spawning request.
+- provider_pinning.rs: phase8 `retries-give-up-and-can-be-aborted`.
+- questions.rs: runtime-daemon-questions; engine-todos
+  `a-session-is-reminded-at-its-turn-end-and-goes-on`.
+- queue_edit.rs: runtime-daemon-e2e `steers-follow-ups-queue-edits-abort-and-resume`;
+  the retry's abort, phase8 `retries-give-up-and-can-be-aborted`; gap:
+  `session.abort_compaction` (an aborted compaction recorded as cancelled).
+- reliability.rs: runtime-daemon-reliability (crash, give-up, stuck
+  cell); runtime-daemon-keeper `a-turn-a-killed-daemon-was-running-is-continued-by-the-restarted-one`.
+- replace.rs: runtime-daemon-replace; cron-runtime
+  `a-session-replaced-by-a-fork-keeps-its-scheduled-jobs`.
+- root_sessions.rs: both gaps (a session creating a sibling root session).
+- saved_list.rs: wire `the-saved-catalog-pages-and-streams-its-rows`;
+  subagents `the-saved-list-merges-sub-agents-with-their-spend-and-persistent-shells`,
+  `a-reopened-parents-children-are-passive-until-first-used`;
+  `a_message_wakes_an_archived_session`: cli-commands
+  `the-agent-commands-drive-a-running-daemon` (`send` wakes a saved
+  session).
+- schedules.rs: cron-runtime `a-restart-fires-a-due-job-exactly-once`
+  (the heartbeat across a restart, and one due while the daemon was
+  down), `a-fire-a-dying-daemon-claimed-is-released-not-run-again`,
+  `a-session-stopped-on-purpose-is-never-woken-by-its-due-job`,
+  `a-job-of-a-deleted-session-cancels-its-jobs`,
+  `a-kernel-scheduled-job-runs-its-prompt-as-a-turn`.
+- shutdown_flush.rs: gap (the stop's exit waiting for a slow reader's
+  frames in flight).
+- side_questions.rs: runtime-daemon-side-runs.
+- spawn_gates.rs: all three, agent (same names).
+- stream.rs: runtime-daemon-stream (the first four);
+  `an_open_session_attaches_and_pages_from_its_engine_not_the_stored_transcript`:
+  wire `an-attach-snapshot-holds-the-transcript-and-the-stream-sequence`.
+- switches.rs: switch-commands (both).
+- tree.rs: picker-commands `the-tree-moves-the-leaf-and-the-snapshot-follows`.
+- turns.rs: runtime-daemon-turns (all five).
+- update.rs: self-update `an-update-restarts-the-agent-dirs-daemon-as-an-update-onto-the-new-build`
+  and legacy-restart; the prepare/commit transaction's lost reply is W13's.
+- webhooks.rs: runtime-daemon-webhooks.
+
+The other pa-cli e2e files, by owner: the TUI's pty and tmux scenarios
+(agents_view_*, agent_traffic, better_prompt, billing_title, chat_*,
+credential_pin, cursor_visibility, dock_scope_exit_focus, exit_backfill,
+fork_switch, input_live_open, interactive_*, kitty_*, launch_open_daemon_restart,
+live_context_footer, login_panel, mcp_view, model_picker, queued_steer_edit,
+rewind_code, session_stop_dock, subagent_panel_*, suspend_signal,
+termios_process_exit, terminal_state_differential, todo_question,
+transcript_window, view_switch_latency, runtime_default_launch,
+startup_flush_hanging_sink) are W10's (test-tui-*-tmux, telemetry-launch);
+the CLI's (continue_guard, daemon_commands, daemon_death_reattach,
+daemon_discovery, export_jsonl, export_share, eval_composition,
+clipboard_auth_commands, telemetry_command, run_summary, print_runtime,
+print_inline_subagents, package_resources, settings_mcp_save,
+lock_compat, slow_drain_exit_guard) W11's (test-cli-commands, test-cli,
+test-incident); rpc_mode_e2e, runtime `stdio-rpc-and-acp`;
+acp_mode_e2e and acp_config_option_e2e: gaps beyond initialize,
+session/new, load, prompt and cancel (the Janet acp mode answers those
+only); the installer and release files (installer_*, packaged_layout,
+release_workflow) W13's (test-dist, test-install); the windows_* files
+by design (Windows keeps the Rust build).
+
+Remains (W9): the gaps named above.
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
@@ -3078,6 +3283,16 @@ by the Janet build.
   - agent.db's stamp reads the modification times to the nanosecond where
     the file system keeps them (`csrc/fs.c`'s `modified`), so a same-size
     write within the second is read (the unchanged-agent-db test).
+  - Done (`port/r14-runtime`): a `session.create` with a fresh
+    client-chosen id (in neither the Rust store nor the Janet one) is
+    answered while the state import is still running; only a Rust
+    session's id waits for it
+    (`a-fresh-session-id-opens-during-the-import-and-a-rust-one-after-it`).
+    `the-rpc-and-acp-modes-read-frames-while-the-import-runs` bounds each
+    answer by 30 s per mode and its teardown, so with its fix reverted
+    it fails in about a minute naming both modes instead of hanging.
+    ACP's `--no-session` keeps nothing on disk
+    (`an-acp-run-with-no-session-keeps-nothing`).
   - A second fixture from an older Rust release's `agent.db` migration:
     none exists. The checkout is shallow, so pa-log's history was read
     from GitHub: migrations 1-3 landed on 2026-11-24/25 and migration 4
@@ -3245,14 +3460,25 @@ Verifiers that still stand between the port and retiring `crates/`:
    install: `cp -a
    ~/.prime/agent /tmp/h/.prime/agent && HOME=/tmp/h prime-agent sessions`
    and `HOME=/tmp/h prime-agent -p -c "continue"` with the Janet build (a
-   copy, so the real dir is untouched).
+   copy, so the real dir is untouched). r14 (`port/r14-runtime`): no
+   per-release fixture is needed. Every release in the field
+   (`v0.10.3-drvova.1`, 2026-11-18, to `.208`, 2026-12-08) that ships an
+   `agent.db` ships migration 4, the fixture's (pa-log's migrations all
+   landed 2026-11-24/25); the ones before it keep the JSONL store, which
+   the 0.10.8 gate run covers. Every release writes transcript version
+   3, and what changed in the transcript since only adds optional
+   fields (W5's Done for r14). Versions 1 and 2 are migrated as they come in
+   (`a-version-1-transcript-is-migrated-as-it-comes-in`). The
+   long-used-install run above stays open.
 3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon. Open:
    pa-cli's `tests/runtime_daemon_e2e/` holds 114 scenarios in 41 files;
    `test-runtime-daemon-*` ports a part of them (side runs, replace,
    goldens, keeper, lifecycle, questions, reliability, stream, turns,
    webhooks, bash). To close: a table in W9 naming each scenario's Janet
    test or why it does not port (wire2 compatibility, the legacy greeter),
-   and the missing ones ported; runs in `make janet-test`.
+   and the missing ones ported; runs in `make janet-test`. r14: the
+   table is in W9 ("Scenario map"), every scenario mapped; the ones with
+   no Janet test yet are listed there as its Remains.
 4. W10: the tmux tests for every screen and pa-tui's inbound goldens on the
    Janet wire. The five inbound goldens replay (`test-tui-goldens`,
    `test-runtime-daemon-goldens`); the screens W10 lists as not ported
@@ -3272,7 +3498,14 @@ Verifiers that still stand between the port and retiring `crates/`:
    --model faux --script s.json hi` and the TUI's first paint against the
    same without the route: equal within noise. The budgets: the bench
    job's result on the release commit's push (a red job is a missed
-   budget).
+   budget). r14: as far as loopback stands in, done:
+   `a-hanging-tls-endpoint-by-name-never-delays-a-print-runs-answer`
+   sends the print run's analytics to `https://localhost:<port>` (the
+   real path, a name resolved, a TLS handshake the server never answers)
+   and the run answers within the bound, the hang seen by the server
+   (the SNI arrived). What loopback cannot stand in for: a resolver that
+   never answers and a black-holed route (no SYN-ACK); both stay with
+   the command above.
 7. Legacy upgrade gates (`docs/legacy-upgrade-contract.md`). Done here for
    one path: a Rust install made by the install.sh its archive carries,
    upgraded by its own `prime-agent update` through install-rust.sh,

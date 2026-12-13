@@ -202,12 +202,18 @@
 
 (defn run-acp
   ```--mode acp: initialize, session/new, session/prompt (streaming
-  session/update notifications) and session/cancel.```
-  [rt in-stream out-stream &named launch-env]
+  session/update notifications) and session/cancel. With `scratch` (a
+  --no-session run's runtime over a scratch store) session/new's sessions
+  live there and keep nothing, while session/load still opens a saved
+  session in `rt`, as the Rust ACP mode's ephemeral create beside its
+  resident load.```
+  [rt in-stream out-stream &named launch-env scratch]
   (def lock (ev/lock))
   (defn send [msg] (ev/with-lock lock (write-json out-stream (merge {:jsonrpc "2.0"} msg))))
+  # The runtime a session id lives in: the scratch one for a session/new's.
+  (defn rt-of [sid] (if (and scratch (get-in scratch [:sessions sid])) scratch rt))
   (defn notify-updates [sid]
-    (def sub (bus/subscribe (rt :bus) (string "agent/" sid "/stream")))
+    (def sub (bus/subscribe ((rt-of sid) :bus) (string "agent/" sid "/stream")))
     (ev/go (fn []
              (while (def ev (ev/take (sub :chan)))
                (def d (ev :data))
@@ -244,7 +250,7 @@
                                         :promptCapabilities {:image false :audio false :embeddedContext false}}
                     :authMethods []}
       "session/new" (let [id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8))))]
-                      (runtime/open-session rt id {:create true :cwd (need p :cwd)
+                      (runtime/open-session (or scratch rt) id {:create true :cwd (need p :cwd)
                                                    :env (or launch-env {})})
                       (notify-updates id)
                       {:sessionId id})
@@ -252,10 +258,11 @@
                        (runtime/open-session rt (need p :sessionId) {:env (or launch-env {})})
                        (notify-updates (p :sessionId))
                        :null)
-      "session/prompt" (let [t (runtime/prompt rt (need p :sessionId) (acp-prompt-text (need p :prompt)))
-                             done (runtime/wait-task rt (t :id))]
+      "session/prompt" (let [srt (rt-of (need p :sessionId))
+                             t (runtime/prompt srt (p :sessionId) (acp-prompt-text (need p :prompt)))
+                             done (runtime/wait-task srt (t :id))]
                          {:stopReason (case (done :status) "aborted" "cancelled" "failed" "refusal" "end_turn")})
-      "session/cancel" (do (runtime/abort rt (need p :sessionId)) (runtime/resume rt (p :sessionId)) :null)
+      "session/cancel" (let [srt (rt-of (need p :sessionId))] (runtime/abort srt (p :sessionId)) (runtime/resume srt (p :sessionId)) :null)
       (errorf "method not found: %s" (req :method))))
   (def next-line (line-reader in-stream))
   (while (def line (next-line))

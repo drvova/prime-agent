@@ -13,6 +13,7 @@
 (import ../src/runtime/daemon_log :as daemon-log)
 (import ../src/agent_db :as agent-db)
 (import ../src/ai/models :as models)
+(import ../src/compaction :as compaction)
 (import ./sqlite3_standin :as standin)
 
 (def here (string/slice (dyn :current-file) 0 (- (length (dyn :current-file)) (length "/test-session-files.janet"))))
@@ -113,6 +114,29 @@
   (files/export-jsonl st out :session "written")
   (is= written-header (string (slurp (string out "/written.jsonl"))))
   (log/close st))
+
+(deftest a-version-1-transcript-is-migrated-as-it-comes-in
+  # A transcript the TypeScript build wrote (version 1: no header version,
+  # entries without ids), which a Rust build migrates and rewrites when it
+  # loads it: its rows get ids chained in file order, its compaction's
+  # index the id of the entry it keeps from, its header version 3.
+  (def dir (string tmp "/v1"))
+  (os/mkdir dir)
+  (def st (log/open (string dir "/agent.wal")))
+  (defer (log/close st)
+    (is= :imported
+         (files/import-transcript st (string dir "/sessions/v1.jsonl")
+                                  (string `{"type":"session","id":"v1-session","timestamp":"2025-01-01T00:00:00.000Z","cwd":"/w"}` "\n"
+                                          `{"type":"message","timestamp":"2025-01-01T00:00:01.000Z","message":{"role":"user","content":"first"}}` "\n"
+                                          `{"type":"message","timestamp":"2025-01-01T00:00:02.000Z","message":{"role":"user","content":"kept"}}` "\n"
+                                          `{"type":"compaction","timestamp":"2025-01-01T00:00:03.000Z","summary":"so far","firstKeptEntryIndex":2}` "\n"
+                                          `{"type":"message","timestamp":"2025-01-01T00:00:04.000Z","message":{"role":"user","content":"after"}}` "\n")))
+    (def rows (session/transcript-rows st "v1-session"))
+    (def [h first-row kept compaction after] rows)
+    (is= [3 :null (first-row :id) (kept :id) (compaction :id) (kept :id)]
+         [(h :version) (first-row :parentId) (kept :parentId) (compaction :parentId) (after :parentId) (compaction :firstKeptEntryId)])
+    (is= @[(string compaction/summary-prefix "so far") "kept" "after"]
+         (map |($ :text) (session/load-messages st "v1-session")))))
 
 (deftest an-imported-session-is-listed-resumed-written-and-exported
   (def dir (agent-dir-with-install "resume"))

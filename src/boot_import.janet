@@ -9,10 +9,11 @@
 # A command that needs what the imports bring waits at their gate for that
 # alone (`await`): a listing for the transcripts; an open for the end of the
 # imports (and the revival the daemon runs after them) only when the session
-# is not in the store yet or the Rust daemon left unfinished work for it,
-# which is known at the imports' start (one sqlite3 query, none when the
-# database is unchanged). Nothing on a window's first frame waits: it paints
-# before it connects.
+# is one they bring in or the Rust daemon left unfinished work for, which is
+# known at the imports' start (agent.db's names through sqlite3, unless the
+# database is unchanged, and each new JSONL file's header): an id named
+# nowhere, a client's fresh one, waits for nothing. Nothing on a window's
+# first frame waits: it paints before it connects.
 #
 # Every launch would otherwise ask sqlite3 for agent.db's names and
 # partitions again, though everything in it came in before. So once a run
@@ -57,21 +58,33 @@
   written to the daemon log. Returns session_files/import-all's report with
   the state's under :state, and :unchanged when the database was left
   unread (its stamp was the stamp kept). With `gate` (see `start`) it
-  opens the gate's :held once the sessions the Rust daemon left work for are
-  known (:held-ids, :all when they cannot be), and :transcripts once those
-  came in.```
+  opens the gate's :held once the sessions an open waits for (those the
+  imports bring in and those the Rust daemon left work for) are known
+  (:held-ids, :all when they cannot be), and :transcripts once the
+  transcripts came in.```
   [store agent-dir &named env cron-store registry gate]
   (def env (or env {}))
   (def stamp (db-stamp agent-dir))
   (def unchanged (truthy? (and stamp (= stamp (log/get-key store stamp-key)))))
   (when gate
     (def program (agent-db/sqlite3-program env))
+    # The sessions an open waits for: those the imports bring in (each
+    # agent.db transcript and JSONL file not in the store yet, by the id its
+    # header names) and those the Rust daemon left unfinished work for. An
+    # id named nowhere (a fresh client-chosen one) waits for nothing.
+    (def held @{})
+    (defn hold [id] (unless (log/get-key store (string "session/" id)) (put held id true)))
+    (each id (session-files/pending-ids store agent-dir) (hold id))
     (put gate :held-ids
          (if (and stamp program (not unchanged))
-           (let [[ok ids] (protect (agent-db/unfinished-sessions program (string agent-dir "/agent.db")))]
+           (let [[ok ids] (protect (agent-db/session-ids program (string agent-dir "/agent.db")))]
              # Unknown (the state import reports why): every open waits for the end.
-             (if ok (tabseq [id :in ids] id true) :all))
-           @{}))
+             (if ok
+               (do (each id (ids :stored) (hold id))
+                 (each id (ids :unfinished) (put held id true))
+                 held)
+               :all))
+           held))
     (ev/chan-close (gate :held)))
   (def transcripts (session-files/import-all store agent-dir :env env :skip-db unchanged))
   (when gate (ev/chan-close (gate :transcripts)))
@@ -127,8 +140,8 @@
   ```Wait at the boot imports' gate `gate` (nil when none run) for what
   `need` needs of them: :transcripts (a listing), :done (all of it and what
   runs after it: a due job's wake), or a session id (an open: the end when
-  the imports may bring that session in or revive it, else only until that
-  is known).```
+  the imports bring that session in or revive it, else only until that is
+  known).```
   [gate need]
   (when gate
     (case need
@@ -137,5 +150,5 @@
       (do
         (ev/take (gate :held))
         (def held (gate :held-ids))
-        (when (or (= held :all) (get held need) (nil? (log/get-key (gate :store) (string "session/" need))))
+        (when (or (= held :all) (get held need))
           (ev/take (gate :done)))))))

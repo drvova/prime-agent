@@ -395,39 +395,81 @@
       (is (find |(and (= "tool" ($ :role)) (string/has-prefix? "[outcome-unknown]" (get $ :text ""))) messages)
           "the interrupted call is answered"))))
 
+(deftest a-fresh-session-id-opens-during-the-import-and-a-rust-one-after-it
+  # The import holds on its copy. A create under an id the Rust install
+  # names nowhere needs nothing of the import, so it is answered meanwhile;
+  # an open of delegate, a Rust session with no unfinished work, waits until
+  # the import brought its transcript in.
+  (def [home agent] (materialize))
+  (def delegate (session-id-named (rust-lines agent) "delegate"))
+  (def [path held? release] (held-sqlite3 home))
+  (def d (daemon/start agent :launch-env (merge env {"HOME" home "PATH" path})))
+  (defer (do (release) ((d :stop)))
+    (wait-until "the import's copy" held?)
+    (def c (daemon/connect agent))
+    (def call (c :call))
+    (defer ((c :close))
+      (def opened (ev/chan 1))
+      (ev/go (fn [] (ev/give opened (protect (call "session.open" {:id delegate})))))
+      (def created (ev/chan 1))
+      (ev/go (fn [] (ev/give created (protect (call "session.create" {:id "fresh-r14" :cwd (string home "/work") :model "faux"})))))
+      # Bounded: without the rule the create waits for the held import.
+      (is= [true {:id "fresh-r14"}] (ev/with-deadline 30 (ev/take created)))
+      (is= 0 (ev/count opened))
+      (release)
+      (is= [true {:id delegate}] (ev/with-deadline 60 (ev/take opened))))))
+
 (deftest the-rpc-and-acp-modes-read-frames-while-the-import-runs
   # The import holds on its copy: a command that needs nothing of it is
   # answered meanwhile, and a listing answers once the transcripts are in.
-  (each mode ["rpc" "acp"]
+  # Every wait is bounded and each mode is checked on its own, so a mode
+  # that reads no frame until the import ends fails the test, not hangs it.
+  (defn check [mode]
     (def [home agent] (materialize))
     (def alpha (session-id-named (rust-lines agent) "alpha"))
     (def [path held? release] (held-sqlite3 home))
     (def p (os/spawn ["sh" "-c" `cd "$0" && exec "$@"` (string home "/work") (or (dyn *executable*) "janet") bin "--mode" mode] :pe
                      (merge (tabseq [[k v] :pairs (os/environ) :unless (index-of k ["PRIME_AGENT_DIR" "PRIME_AGENT_CODING_AGENT_DIR"])] k v)
                             {"HOME" home "PATH" path :out :pipe :in :pipe})))
-    (defer (do (release) (:close (p :in)) (os/proc-wait p))
-      (def next-line (let [buf @""]
-                       (fn []
-                         (ev/with-deadline 60
-                           (while (not (string/find "\n" buf)) (assert (ev/read (p :out) 4096 buf) "the mode ended")))
-                         (def at (string/find "\n" buf))
-                         (def line (string (buffer/slice buf 0 at)))
-                         (def rest (buffer/slice buf (inc at)))
-                         (buffer/clear buf)
-                         (buffer/push buf rest)
-                         (json/decode line))))
+    (defer (do (release)
+             (:close (p :in))
+             # The mode ends once its stdin does; one that does not is killed.
+             (def ended (ev/chan 1))
+             (ev/go (fn [] (ev/give ended (os/proc-wait p))))
+             (unless (try (ev/with-deadline 30 (ev/take ended)) ([_] nil))
+               (processes/signal-child p :kill)
+               (ev/take ended)))
+      (def buf @"")
+      (defn next-line [what]
+        (def got (ev/chan 1))
+        (def reader (ev/go (fn []
+                             (while (not (string/find "\n" buf))
+                               (unless (ev/read (p :out) 4096 buf) (break)))
+                             (ev/give got true))))
+        (unless (try (ev/with-deadline 30 (ev/take got)) ([_] (ev/cancel reader "late") nil))
+          (errorf "%s: no answer to %s within 30 s" mode what))
+        (def at (or (string/find "\n" buf) (errorf "%s: the mode ended before answering %s" mode what)))
+        (def line (string (buffer/slice buf 0 at)))
+        (def rest (buffer/slice buf (inc at)))
+        (buffer/clear buf)
+        (buffer/push buf rest)
+        (json/decode line))
       (wait-until "the import's copy" held?)
       (if (= mode "rpc")
         (do (ev/write (p :in) (string (json/encode {:id 1 :method "session.create" :params {:cwd (string home "/work") :model "faux"}}) "\n"))
-          (is (get-in (next-line) [:result :id]) "rpc: a create is answered during the import")
+          (def created (next-line "a create during the import"))
           (release)
           (ev/write (p :in) (string (json/encode {:id 2 :method "sessions.list" :params {}}) "\n"))
-          (is (index-of alpha (map |($ :id) ((next-line) :result))) "rpc: the listing holds the Rust session"))
+          [(truthy? (get-in created [:result :id]))
+           (truthy? (index-of alpha (map |($ :id) ((next-line "the listing") :result))))])
         (do (ev/write (p :in) (string (json/encode {:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion 1}}) "\n"))
-          (is= 1 (get-in (next-line) [:result :protocolVersion]))
+          (def initialized (next-line "initialize during the import"))
           (release)
           (ev/write (p :in) (string (json/encode {:jsonrpc "2.0" :id 2 :method "session/load" :params {:sessionId alpha}}) "\n"))
-          (is= {:jsonrpc "2.0" :id 2 :result :null} (next-line)))))))
+          [(get-in initialized [:result :protocolVersion]) (next-line "session/load")]))))
+  (is= @{"rpc" [true [true true]]
+        "acp" [true [1 {:jsonrpc "2.0" :id 2 :result :null}]]}
+       (tabseq [mode :in ["rpc" "acp"]] mode (let [[ok r] (protect (check mode))] [ok (if ok r (string r))]))))
 
 (deftest a-print-run-leaves-an-unchanged-agent-db-unread
   (def [home agent] (materialize))

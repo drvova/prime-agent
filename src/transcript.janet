@@ -278,3 +278,44 @@
   (while (or (nil? id) (taken id))
     (set id (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
   id)
+
+(defn current-lines
+  ```Transcript `lines` in the current format (format-version), as a Rust
+  build migrates and rewrites a file it loads (pa-core session
+  `migrate_to_current_version`): unchanged when the header names version 3
+  or later (or there is no header). Version 2's header says 3 (v3 only
+  renamed a role neither build reads). Version 1 (a header without a
+  version) has entries without ids: each row gets one (new-entry-id) whose
+  parent is the row before, and a compaction's `firstKeptEntryIndex` (an
+  index into the rows, the header 0; top-level as the TypeScript build wrote
+  it, or under `details`) becomes the `firstKeptEntryId` of the entry there.
+  A migrated transcript is written whole, its unreadable lines dropped.```
+  [lines]
+  (def all (rows lines))
+  (def version (get (header all) :version 1))
+  (if (or (nil? (header all)) (>= version format-version))
+    lines
+    (let [taken @{}
+          out (map |(merge $) all)]
+      (var prev :null)
+      (each r out
+        (if (= (r :type) "session")
+          (put r :version format-version)
+          (when (< version 2)
+            (def id (new-entry-id taken))
+            (put taken id true)
+            (put r :id id)
+            (put r :parentId prev)
+            (set prev id))))
+      (when (< version 2)
+        (each r out
+          (when (= (r :type) "compaction")
+            (def index (or (r :firstKeptEntryIndex) (get-in r [:details :firstKeptEntryIndex])))
+            (put r :firstKeptEntryIndex nil)
+            (when-let [target (and (int? index) (get out index))]
+              (unless (= (target :type) "session") (put r :firstKeptEntryId (target :id)))))))
+      (def migrated (map line out))
+      # The file's final newline stays as it was.
+      (unless (string/has-suffix? "\n" (last lines))
+        (put migrated (dec (length migrated)) (string/slice (last migrated) 0 -2)))
+      migrated)))
