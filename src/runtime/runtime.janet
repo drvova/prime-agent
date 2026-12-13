@@ -192,26 +192,6 @@
   (publish-stream rt id
                   {:type "session_crashed" :kind (rec :kind) :message (string err) :error (string err)}))
 
-(defn- rebuild
-  ```A crashed session's self-heal: close what is left of it and open it again
-  from its transcript with a fresh kernel, waiting longer after each crash in
-  a row; past the give-up count the session is closed as failed.```
-  [rt entry]
-  (def id (entry :id))
-  (def n ((update entry :crashes inc) :crashes))
-  (try (session/close (entry :session)) ([_] nil))
-  (if (> n crash-give-up)
-    (do (put entry :failed true)
-      (note rt "error" (string "Session " id " failed after " n " crashes in a row"))
-      (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (publish-stream rt id {:type "session_failed" :failures n}))
-    (do
-      (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
-      (put entry :session (session/open (rt :store) id (entry :opts)))
-      (note rt "info" (string "Recovered session " id))
-      (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (publish-stream rt id {:type "session_recovered" :failures n}))))
-
 (defn- abandoned-stuck?
   ```Wait the stuck-cell grace for session `id`'s kernel `k` to take the
   interrupt it was sent (`taken`, worker/kernel-interrupt's channel). A
@@ -323,6 +303,36 @@
     (unless (e :parent) (subagents/session-changed rt id))
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
   true)
+
+(defn- rebuild
+  ```A crashed session's self-heal: close what is left of it and open it again
+  from its transcript with a fresh kernel, waiting longer after each crash in
+  a row; past the give-up count the session is closed as failed. Its
+  running sub-agents' sessions are stopped first.```
+  [rt entry]
+  (def id (entry :id))
+  (def n ((update entry :crashes inc) :crashes))
+  # Its running sub-agents end with the lifetime that crashed (their ledger
+  # edges stay): the rebuilt session lists them again as settled children,
+  # their cut-off runs failed (parent_death.rs).
+  (def fam (get-in entry [:session :family]))
+  (concurrently |(stop-session rt $)
+                (seq [c :in (values (get fam :children {})) :when (and (= (c :status) :running) (get-in rt [:sessions (c :id)]))]
+                  (c :id)))
+  (try (session/close (entry :session)) ([_] nil))
+  (if (> n crash-give-up)
+    (do (put entry :failed true)
+      (note rt "error" (string "Session " id " failed after " n " crashes in a row"))
+      (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
+      (publish-stream rt id {:type "session_failed" :failures n}))
+    (do
+      (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
+      (put entry :session (session/open (rt :store) id (entry :opts)))
+      (each cid (subagents/reopen-children rt id)
+        (unless (get-in rt [:sessions cid]) (put-in rt [:passive cid] id)))
+      (note rt "info" (string "Recovered session " id))
+      (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
+      (publish-stream rt id {:type "session_recovered" :failures n}))))
 
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
