@@ -2985,7 +2985,13 @@ here as release.yml builds them.
 - `test-providers-live` covers every API this build streams (Codex, Azure,
   Google, Vertex, Mistral and Bedrock besides the three it had); a
   `test-legacy-restart` expectation reads the registry's version, so a
-  version bump needs no test edit.
+  version bump needs no test edit. `test-session-files` resumed a Rust
+  transcript whose working directory is `/tmp` and ran a turn there, which
+  recorded a workspace checkpoint of all of `/tmp` (2 GB left behind by an
+  earlier failed run; on this shared machine the suite's later mkdirs failed
+  with ENOSPC and a tmux test after it with them); that agent dir now keeps
+  no checkpoints. Still open (product): a session whose working directory
+  is a huge tree (`/tmp`, `$HOME`) checkpoints all of it on every turn.
 
 The walk over the verifiers below, each item's state after
 `port/r13-release` and, where this container cannot close it, what a
