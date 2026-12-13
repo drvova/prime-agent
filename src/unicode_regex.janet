@@ -147,14 +147,6 @@
   0x16A60 0x16A69 0x16AC0 0x16AC9 0x16B50 0x16B59 0x16D70 0x16D79 0x1CCF0 0x1CCF9 0x1D7CE 0x1D7FF
   0x1E140 0x1E149 0x1E2F0 0x1E2F9 0x1E4F0 0x1E4F9 0x1E5F1 0x1E5FA 0x1E950 0x1E959 0x1FBF0 0x1FBF9])
 
-(defn- in-ranges? [ranges cp]
-  (var lo 0)
-  (var hi (div (length ranges) 2))
-  (while (< lo hi)
-    (def mid (brshift (+ lo hi) 1))
-    (if (< (ranges (inc (* 2 mid))) cp) (set lo (inc mid)) (set hi mid)))
-  (and (< lo (div (length ranges) 2)) (<= (ranges (* 2 lo)) cp)))
-
 (def- code-point
   ~(+ (range "\0\x7F")
       (* (range "\xC2\xDF") (range "\x80\xBF"))
@@ -170,7 +162,12 @@
               ,(fn [c]
                  (var cp (if (< (c 0) 0x80) (c 0) (band (c 0) (case (length c) 2 0x1F 3 0x0F 0x07))))
                  (for k 1 (length c) (set cp (bor (blshift cp 6) (band (c k) 0x3F))))
-                 (in-ranges? ranges cp)))))
+                 (var lo 0)
+                 (var hi (div (length ranges) 2))
+                 (while (< lo hi)
+                   (def mid (brshift (+ lo hi) 1))
+                   (if (< (ranges (inc (* 2 mid))) cp) (set lo (inc mid)) (set hi mid)))
+                 (and (< lo (div (length ranges) 2)) (<= (ranges (* 2 lo)) cp))))))
 
 (def word "One code point of `\\w`." (class word-ranges))
 (def digit "One code point of `\\d`." (class digit-ranges))

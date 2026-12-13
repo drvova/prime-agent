@@ -1505,24 +1505,25 @@ FB1E FE00-FE0F FE20-FE2F 101FD 102E0 10376-1037A 10A01-10A03 10A05-10A06 10A0C-1
 
 (defn- hex [t] (scan-number (string "0x" t)))
 
-(defn- read-table [name]
-  (def words (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (texts name)))))
-  (def keyed (not (index-of name [:mark :virama])))
-  (def runs @[])
-  (loop [i :range [0 (length words) (if keyed 2 1)]]
-    (def [s e] (map hex (string/split "-" (words i))))
-    (def v (when keyed
-             (def t (words (inc i)))
-             (case t "X" :disallowed "-" :ignored
-               (if (index-of name [:map :nfd :compose]) (map hex (string/split "," t)) (scan-number t)))))
-    (array/push runs [s (or e s) (if keyed v true)]))
-  runs)
-
 (var- tables nil)
 
 (defn- loaded []
   (unless tables
-    (set tables (tabseq [name :keys texts] name (read-table name)))
+    (set tables @{})
+    (eachk name texts
+      # The table's runs, each [start end value].
+      (def words (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (texts name)))))
+      (def keyed (not (index-of name [:mark :virama])))
+      (put tables name
+           (seq [i :range [0 (length words) (if keyed 2 1)]
+                 :let [[s e] (map hex (string/split "-" (words i)))
+                       t (when keyed (words (inc i)))]]
+             [s (or e s)
+              (cond (not keyed) true
+                    (= t "X") :disallowed
+                    (= t "-") :ignored
+                    (index-of name [:map :nfd :compose]) (map hex (string/split "," t))
+                    (scan-number t))])))
     (put tables :pairs (tabseq [[c _ [a b]] :in (tables :compose)] [a b] c)))
   tables)
 

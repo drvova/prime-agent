@@ -159,9 +159,6 @@
 
 # --- Paths
 
-(defn- dot? [seg] (index-of (string/ascii-lower seg) ["." "%2e"]))
-(defn- dotdot? [seg] (index-of (string/ascii-lower seg) [".." ".%2e" "%2e." "%2e%2e"]))
-
 (defn- push-path
   "Add the path text `text` to the segments `segs`."
   [segs text special]
@@ -169,9 +166,9 @@
   (eachp [i seg] parts
     (def at-end (= i (dec (length parts))))
     (cond
-      (dotdot? seg) (do (when (not (empty? segs)) (array/pop segs))
+      (index-of (string/ascii-lower seg) [".." ".%2e" "%2e." "%2e%2e"]) (do (when (not (empty? segs)) (array/pop segs))
                       (when at-end (array/push segs "")))
-      (dot? seg) (when at-end (array/push segs ""))
+      (index-of (string/ascii-lower seg) ["." "%2e"]) (when at-end (array/push segs ""))
       (array/push segs (string (path-set @"" seg)))))
   segs)
 

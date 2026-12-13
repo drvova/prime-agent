@@ -191,20 +191,6 @@
    "-//w3c//dtd html experimental 970421//" "-//w3c//dtd w3 html//" "-//w3o//dtd w3 html 3.0//"
    "-//webtechs//dtd mozilla html 2.0//" "-//webtechs//dtd mozilla html//"])
 
-(defn- quirks?
-  "Whether the DOCTYPE `d` ({:name :public :system :force}) puts the page in quirks mode."
-  [d]
-  (def public (when (d :public) (string/ascii-lower (d :public))))
-  (def system (when (d :system) (string/ascii-lower (d :system))))
-  (truthy?
-    (or (d :force) (not= (d :name) "html")
-        (index-of public ["-//w3o//dtd w3 html strict 3.0//en//" "-/w3c/dtd html 4.0 transitional/en" "html"])
-        (= system "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd")
-        (and public (some |(string/has-prefix? $ public) quirky-public-prefixes))
-        (and public (nil? system)
-             (some |(string/has-prefix? $ public)
-                   ["-//w3c//dtd html 4.01 frameset//" "-//w3c//dtd html 4.01 transitional//"])))))
-
 # ------------------------------------------------------------------
 # The tokenizer
 
@@ -1336,7 +1322,19 @@
                            (insert-node @{:tag "#doctype" :name (or (d :name) "") :public (or (d :public) "")
                                           :system (or (d :system) "")}
                                         [document nil])
-                           (set quirks (quirks? d))
+                           # Whether the DOCTYPE puts the page in quirks mode.
+                           (set quirks
+                                (do
+                                  (def public (when (d :public) (string/ascii-lower (d :public))))
+                                  (def system (when (d :system) (string/ascii-lower (d :system))))
+                                  (truthy?
+                                    (or (d :force) (not= (d :name) "html")
+                                        (index-of public ["-//w3o//dtd w3 html strict 3.0//en//" "-/w3c/dtd html 4.0 transitional/en" "html"])
+                                        (= system "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd")
+                                        (and public (some |(string/has-prefix? $ public) quirky-public-prefixes))
+                                        (and public (nil? system)
+                                             (some |(string/has-prefix? $ public)
+                                                   ["-//w3c//dtd html 4.01 frameset//" "-//w3c//dtd html 4.01 transitional//"]))))))
                            (set mode :before-html)
                            nil)
                 (process tok)))

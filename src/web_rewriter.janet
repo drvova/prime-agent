@@ -175,50 +175,6 @@
     (when-let [type text-pending]
       (set text-pending nil)
       (text-chunk "" true type)))
-  (defn start-tag [tag ns]
-    (flush-text)
-    (def name (tag :name))
-    (def opens (if (= ns :html) (not (void-elements name)) (not (tag :self-closing))))
-    (def parent (last stack))
-    (def siblings (if parent (parent :children) top-children))
-    (def el @{:name name :attrs (tag :attrs) :can-content opens :start (mutations) :end-handlers @[]
-              :parent (when parent (parent :name)) :first-of-type (nil? (siblings name))})
-    (put siblings name (inc (get siblings name 0)))
-    (def item @{:name name :children @{} :matches (seq [m :in selectors] (m name))})
-    (when opens
-      (array/push stack item)
-      (eachp [i hit] (item :matches) (when hit (++ (open-matches i)))))
-    (when (pos? removing) (put (el :start) :removed true))
-    (when element (element el))
-    (when opens
-      (when (el :remove-content) (put item :remove true) (++ removing))
-      (when (or (el :end) (not (empty? (el :end-handlers))))
-        (put item :handler (fn [end]
-                             (when (el :end) (put end :end (el :end)))
-                             (each h (el :end-handlers) (h end))))))
-    (when emitting
-      (write-token out (el :start)
-                   |(if (el :modified)
-                      (buffer/push out "<" (tag :raw-name) (if (tag :self-closing) "/>" ">"))
-                      (buffer/push out (tag :raw)))))
-    (set emitting (zero? removing)))
-  (defn end-tag [tag]
-    (flush-text)
-    (def name (tag :name))
-    (var at nil)
-    (loop [i :down-to [(dec (length stack)) 0] :until at]
-      (when (= ((stack i) :name) name) (set at i)))
-    (def popped (if at (array/slice stack at) @[]))
-    (when at (array/remove stack at (length popped)))
-    (each item popped
-      (eachp [i hit] (item :matches) (when hit (-- (open-matches i))))
-      (when (item :remove) (-- removing)))
-    (when (and (not emitting) (zero? removing)) (set emitting true))
-    (def active (filter |($ :handler) popped))
-    (def token @{:name name})
-    (each item (reverse active) ((item :handler) token))
-    (when emitting (write-token out (token :end) |(buffer/push out (tag :raw))))
-    (set emitting (zero? removing)))
   # The lexer.
   (var pos 0)
   (var lexeme-start 0)
@@ -268,20 +224,6 @@
   (defn ambiguous [name]
     (when (and (text-types name) (not (and (= guard :in-select) (= name "script"))))
       (set refused true)))
-  (defn track-start [name]
-    (case guard
-      :default (cond (= name "select") (set guard :in-select)
-                     (= name "frameset") (set guard :frameset))
-      :in-select (cond (index-of name ["select" "textarea" "input" "keygen"]) (set guard :default)
-                       (= name "template") (do (set guard :in-template) (set template-depth 1))
-                       (ambiguous name))
-      :in-template (if (= name "template") (++ template-depth) (ambiguous name))
-      :frameset (unless (= name "noframes") (ambiguous name))))
-  (defn track-end [name]
-    (cond
-      (and (= guard :in-select) (= name "select")) (set guard :default)
-      (and (= guard :in-template) (= name "template"))
-      (if (= template-depth 1) (set guard :in-select) (-- template-depth))))
   (defn emit-tag
     "The tag lexeme ending at `p`; lexing goes on in `next` (the text state when nil)."
     [p &opt next]
@@ -290,7 +232,14 @@
     (set text-type :data)
     (if (= (tag :kind) :start)
       (do
-        (track-start name)
+        (case guard
+          :default (cond (= name "select") (set guard :in-select)
+                         (= name "frameset") (set guard :frameset))
+          :in-select (cond (index-of name ["select" "textarea" "input" "keygen"]) (set guard :default)
+                           (= name "template") (do (set guard :in-template) (set template-depth 1))
+                           (ambiguous name))
+          :in-template (if (= name "template") (++ template-depth) (ambiguous name))
+          :frameset (unless (= name "noframes") (ambiguous name)))
         (cond
           (= name "svg") (enter-ns :svg)
           (= name "math") (enter-ns :math)
@@ -310,7 +259,10 @@
           (when-let [t (text-types name)] (set text-type t)))
         (set last-start-key key))
       (do
-        (track-end name)
+        (cond
+          (and (= guard :in-select) (= name "select")) (set guard :default)
+          (and (= guard :in-template) (= name "template"))
+          (if (= template-depth 1) (set guard :in-select) (-- template-depth)))
         (def len (length ns-stack))
         (if (= (current-ns) :html)
           (when (>= len 2)
@@ -325,7 +277,49 @@
             (leave-ns)))))
     (unless refused
       (put tag :raw (string/slice s lexeme-start (inc p)))
-      (if (= (tag :kind) :start) (start-tag tag (current-ns)) (end-tag tag))
+      (if (= (tag :kind) :start)
+        (do # The start tag: its element to the handlers, then written.
+          (flush-text)
+          (def opens (if (= (current-ns) :html) (not (void-elements name)) (not (tag :self-closing))))
+          (def parent (last stack))
+          (def siblings (if parent (parent :children) top-children))
+          (def el @{:name name :attrs (tag :attrs) :can-content opens :start (mutations) :end-handlers @[]
+                    :parent (when parent (parent :name)) :first-of-type (nil? (siblings name))})
+          (put siblings name (inc (get siblings name 0)))
+          (def item @{:name name :children @{} :matches (seq [m :in selectors] (m name))})
+          (when opens
+            (array/push stack item)
+            (eachp [i hit] (item :matches) (when hit (++ (open-matches i)))))
+          (when (pos? removing) (put (el :start) :removed true))
+          (when element (element el))
+          (when opens
+            (when (el :remove-content) (put item :remove true) (++ removing))
+            (when (or (el :end) (not (empty? (el :end-handlers))))
+              (put item :handler (fn [end]
+                                   (when (el :end) (put end :end (el :end)))
+                                   (each h (el :end-handlers) (h end))))))
+          (when emitting
+            (write-token out (el :start)
+                         |(if (el :modified)
+                            (buffer/push out "<" (tag :raw-name) (if (tag :self-closing) "/>" ">"))
+                            (buffer/push out (tag :raw)))))
+          (set emitting (zero? removing)))
+        (do # The end tag: the elements it closes and their end handlers.
+          (flush-text)
+          (var at nil)
+          (loop [i :down-to [(dec (length stack)) 0] :until at]
+            (when (= ((stack i) :name) name) (set at i)))
+          (def popped (if at (array/slice stack at) @[]))
+          (when at (array/remove stack at (length popped)))
+          (each item popped
+            (eachp [i hit] (item :matches) (when hit (-- (open-matches i))))
+            (when (item :remove) (-- removing)))
+          (when (and (not emitting) (zero? removing)) (set emitting true))
+          (def active (filter |($ :handler) popped))
+          (def token @{:name name})
+          (each item (reverse active) ((item :handler) token))
+          (when emitting (write-token out (token :end) |(buffer/push out (tag :raw))))
+          (set emitting (zero? removing))))
       (set lexeme-start (inc p))
       (set pos (inc p))
       (set state (or next (case text-type :data :data :rawtext :rawtext :rcdata :rawtext :script :script
@@ -335,14 +329,13 @@
     (set name-start pos)
     (++ pos))
   (defn finish-name [] (put tag :raw-name (string/slice s name-start pos)) (put tag :name (lower-slice name-start pos)))
-  (defn appropriate? [] (= (name-key (lower-slice name-start pos)) last-start-key))
   (defn end-tag-name
     "An end tag's name in raw text, script data or its escape: back to `text` when it is not the open element's."
     [c text]
     (cond
       (nil? c) (text-eof)
       (or (ws? c) (= c 47) (= c 62))
-      (if (appropriate?)
+      (if (= (name-key (lower-slice name-start pos)) last-start-key)
         (do (finish-name)
           (cond (= c 62) (emit-tag pos)
                 (= c 47) (do (set state :self-closing) (++ pos))

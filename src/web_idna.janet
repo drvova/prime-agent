@@ -15,30 +15,6 @@
 (def- denied
   (tabseq [c :in (array/concat (range 0 0x21) @[0x7F] (string/bytes "%#/:<>?@[\\]^|"))] c true))
 
-(defn- code-points
-  "The code points of the UTF-8 text `s`, nil when it is not UTF-8."
-  [s]
-  (var out @[])
-  (var i 0)
-  (def n (length s))
-  (while (and out (< i n))
-    (def b (s i))
-    (def [len lo min] (cond (< b 0x80) [1 b 0]
-                            (<= 0xC2 b 0xDF) [2 (band b 0x1F) 0x80]
-                            (<= 0xE0 b 0xEF) [3 (band b 0x0F) 0x800]
-                            (<= 0xF0 b 0xF4) [4 (band b 0x07) 0x10000]
-                            [0 0 0]))
-    (var v lo)
-    (var ok (and (pos? len) (<= (+ i len) n)))
-    (when ok
-      (for k 1 len
-        (def c (s (+ i k)))
-        (if (= 0x80 (band c 0xC0)) (set v (bor (blshift v 6) (band c 0x3F))) (set ok false))))
-    (if (and ok (>= v min) (<= v 0x10FFFF) (not (<= 0xD800 v 0xDFFF)))
-      (do (array/push out v) (+= i len))
-      (set out nil)))
-  out)
-
 (defn- mapped
   "The code points `cps` mapped by UTS #46 and put in NFC: `map_normalize`,
   or with `validate` `normalize_validate` (an ignored code point is U+FFFD
@@ -89,87 +65,6 @@
         (array/push out c))))
   out)
 
-(defn- punycode-decode
-  "What the punycode code points `input` spell, as idna's decoder reads them
-  (its basic code points lowercased); nil when they spell nothing."
-  [input]
-  (def dash (find-index |(= $ 0x2D) (reverse input)))
-  (def at (when dash (- (length input) dash 1)))
-  (def out (map |(if (<= 0x41 $ 0x5A) (+ $ 0x20) $) (if at (array/slice input 0 at) @[])))
-  (def digits (if (and at (pos? at)) (array/slice input (inc at)) input))
-  (def u32 0xFFFFFFFF)
-  (var i 0) (var n 128) (var bias 72) (var k 0)
-  (prompt :bad
-    (while (< k (length digits))
-      (def prev i)
-      (var w 1)
-      (var base 36)
-      (var going true)
-      (while going
-        (when (>= k (length digits)) (return :bad nil))
-        (def c (digits k))
-        (++ k)
-        (def d (cond (<= 0x30 c 0x39) (- c 22) (<= 0x41 c 0x5A) (- c 0x41) (<= 0x61 c 0x7A) (- c 0x61)
-                     (return :bad nil)))
-        (when (> (* d w) u32) (return :bad nil))
-        (+= i (* d w))
-        (when (> i u32) (return :bad nil))
-        (def t (cond (<= base bias) 1 (>= base (+ bias 26)) 26 (- base bias)))
-        (if (< d t)
-          (set going false)
-          (do (set w (* w (- 36 t)))
-            (when (> w u32) (return :bad nil))
-            (+= base 36))))
-      (def len (inc (length out)))
-      (var delta (if (zero? prev) (div (- i prev) 700) (div (- i prev) 2)))
-      (+= delta (div delta len))
-      (var kk 0)
-      (while (> delta 455) (set delta (div delta 35)) (+= kk 36))
-      (set bias (+ kk (div (* 36 delta) (+ delta 38))))
-      (+= n (div i len))
-      (when (or (> n 0x10FFFF) (<= 0xD800 n 0xDFFF)) (return :bad nil))
-      (set i (% i len))
-      (array/insert out i n)
-      (++ i))
-    out))
-
-(defn- punycode-encode
-  "The punycode of the code points `cps` (without its `xn--`)."
-  [cps]
-  (def out (buffer ;(map string/from-bytes (filter |(< $ 0x80) cps))))
-  (def basic (length out))
-  (when (pos? basic) (buffer/push out "-"))
-  (defn digit [d] (if (< d 26) (+ d 97) (+ d 22)))
-  (var n 128) (var delta 0) (var bias 72) (var h basic)
-  (while (< h (length cps))
-    (def m (min ;(filter |(>= $ n) cps)))
-    (+= delta (* (- m n) (inc h)))
-    (set n m)
-    (each c cps
-      (when (< c n) (++ delta))
-      (when (= c n)
-        (var q delta)
-        (var k 36)
-        (var going true)
-        (while going
-          (def t (cond (<= k bias) 1 (>= k (+ bias 26)) 26 (- k bias)))
-          (if (< q t)
-            (set going false)
-            (do (buffer/push-byte out (digit (+ t (% (- q t) (- 36 t)))))
-                (set q (div (- q t) (- 36 t)))
-                (+= k 36))))
-        (buffer/push-byte out (digit q))
-        (var d (if (= h basic) (div delta 700) (div delta 2)))
-        (+= d (div d (inc h)))
-        (var kk 0)
-        (while (> d 455) (set d (div d 35)) (+= kk 36))
-        (set bias (+ kk (div (* 36 d) (+ d 38))))
-        (set delta 0)
-        (++ h)))
-    (++ delta)
-    (++ n))
-  (string out))
-
 (defn to-ascii
   "The host `domain` (bytes, percent-decoded) as the url crate writes it, nil when idna refuses it."
   [domain]
@@ -181,7 +76,49 @@
     (defn decoded
       # The label the punycode `digits` spell, which UTS #46 must keep as it is.
       [digits]
-      (def cps (or (punycode-decode digits) (refuse)))
+      (def cps (or (let [input digits]
+                     # What the digits spell, as idna's decoder reads them (its
+                     # basic code points lowercased), nil when nothing.
+                     (def dash (find-index |(= $ 0x2D) (reverse input)))
+                     (def at (when dash (- (length input) dash 1)))
+                     (def out (map |(if (<= 0x41 $ 0x5A) (+ $ 0x20) $) (if at (array/slice input 0 at) @[])))
+                     (def digits (if (and at (pos? at)) (array/slice input (inc at)) input))
+                     (def u32 0xFFFFFFFF)
+                     (var i 0) (var n 128) (var bias 72) (var k 0)
+                     (prompt :bad
+                       (while (< k (length digits))
+                         (def prev i)
+                         (var w 1)
+                         (var base 36)
+                         (var going true)
+                         (while going
+                           (when (>= k (length digits)) (return :bad nil))
+                           (def c (digits k))
+                           (++ k)
+                           (def d (cond (<= 0x30 c 0x39) (- c 22) (<= 0x41 c 0x5A) (- c 0x41) (<= 0x61 c 0x7A) (- c 0x61)
+                                        (return :bad nil)))
+                           (when (> (* d w) u32) (return :bad nil))
+                           (+= i (* d w))
+                           (when (> i u32) (return :bad nil))
+                           (def t (cond (<= base bias) 1 (>= base (+ bias 26)) 26 (- base bias)))
+                           (if (< d t)
+                             (set going false)
+                             (do (set w (* w (- 36 t)))
+                               (when (> w u32) (return :bad nil))
+                               (+= base 36))))
+                         (def len (inc (length out)))
+                         (var delta (if (zero? prev) (div (- i prev) 700) (div (- i prev) 2)))
+                         (+= delta (div delta len))
+                         (var kk 0)
+                         (while (> delta 455) (set delta (div delta 35)) (+= kk 36))
+                         (set bias (+ kk (div (* 36 delta) (+ delta 38))))
+                         (+= n (div i len))
+                         (when (or (> n 0x10FFFF) (<= 0xD800 n 0xDFFF)) (return :bad nil))
+                         (set i (% i len))
+                         (array/insert out i n)
+                         (++ i))
+                       out))
+                   (refuse)))
       (def norm (mapped cps true))
       (each c norm (when (or (= c 0xFFFD) (= c 0x2E) (denied c)) (refuse)))
       (loop [i :range [0 (min (length norm) (length cps))]] (unless (= (norm i) (cps i)) (refuse)))
@@ -217,7 +154,29 @@
           (array/push labels cps)
           (array/push out (string/ascii-lower raw)))
         (nil? pos) (do (array/push labels lower) (array/push out (string/from-bytes ;lower)))
-        (let [rest (or (code-points (string/slice raw (length ascii))) (refuse))
+        (let [rest (or (let [s (string/slice raw (length ascii))]
+                         # Its code points, nil when it is not UTF-8.
+                         (var out @[])
+                         (var i 0)
+                         (def n (length s))
+                         (while (and out (< i n))
+                           (def b (s i))
+                           (def [len lo min] (cond (< b 0x80) [1 b 0]
+                                                   (<= 0xC2 b 0xDF) [2 (band b 0x1F) 0x80]
+                                                   (<= 0xE0 b 0xEF) [3 (band b 0x0F) 0x800]
+                                                   (<= 0xF0 b 0xF4) [4 (band b 0x07) 0x10000]
+                                                   [0 0 0]))
+                           (var v lo)
+                           (var ok (and (pos? len) (<= (+ i len) n)))
+                           (when ok
+                             (for k 1 len
+                               (def c (s (+ i k)))
+                               (if (= 0x80 (band c 0xC0)) (set v (bor (blshift v 6) (band c 0x3F))) (set ok false))))
+                           (if (and ok (>= v min) (<= v 0x10FFFF) (not (<= 0xD800 v 0xDFFF)))
+                             (do (array/push out v) (+= i len))
+                             (set out nil)))
+                         out)
+                       (refuse))
               all (array/concat lower (mapped rest))]
           (each c all (when (or (= c 0xFFFD) (denied c)) (refuse)))
           (var first-mark (empty? ascii))
@@ -231,7 +190,43 @@
               (set first-mark true))
             (check piece first-mark)
             (array/push labels piece)
-            (array/push out (if (ascii? piece) (string/from-bytes ;piece) (string "xn--" (punycode-encode piece))))
+            (array/push out (if (ascii? piece)
+                              (string/from-bytes ;piece)
+                              (let [cps piece]
+                                # The punycode of the label.
+                                (def out (buffer ;(map string/from-bytes (filter |(< $ 0x80) cps))))
+                                (def basic (length out))
+                                (when (pos? basic) (buffer/push out "-"))
+                                (defn digit [d] (if (< d 26) (+ d 97) (+ d 22)))
+                                (var n 128) (var delta 0) (var bias 72) (var h basic)
+                                (while (< h (length cps))
+                                  (def m (min ;(filter |(>= $ n) cps)))
+                                  (+= delta (* (- m n) (inc h)))
+                                  (set n m)
+                                  (each c cps
+                                    (when (< c n) (++ delta))
+                                    (when (= c n)
+                                      (var q delta)
+                                      (var k 36)
+                                      (var going true)
+                                      (while going
+                                        (def t (cond (<= k bias) 1 (>= k (+ bias 26)) 26 (- k bias)))
+                                        (if (< q t)
+                                          (set going false)
+                                          (do (buffer/push-byte out (digit (+ t (% (- q t) (- 36 t)))))
+                                              (set q (div (- q t) (- 36 t)))
+                                              (+= k 36))))
+                                      (buffer/push-byte out (digit q))
+                                      (var d (if (= h basic) (div delta 700) (div delta 2)))
+                                      (+= d (div d (inc h)))
+                                      (var kk 0)
+                                      (while (> d 455) (set d (div d 35)) (+= kk 36))
+                                      (set bias (+ kk (div (* 36 d) (+ d 38))))
+                                      (set delta 0)
+                                      (++ h)))
+                                  (++ delta)
+                                  (++ n))
+                                (string "xn--" out))))
             (set first-mark true)
             (set start (inc i))))))
     # The bidi rule, for a name that holds right-to-left text.
