@@ -138,6 +138,8 @@
   # model it names, though this build's catalog lacks it: built on its
   # provider's template (as Rust's build_fallback_model does), not the
   # :model given for a session without one.
+  # The transcript's working directory is /tmp, which is no project
+  # workspace: the turn records no checkpoint of it (src/checkpoints.janet).
   (def s (session/open st fixture-id {:dir dir :model "faux" :script @[{:text "Still `deploy`."}]}))
   (is= ["What does deploy.rs export?" "Reading it." "pub fn deploy() {}" "It exports `deploy`." session/kernel-reset-notice]
        (tuple/slice (map |($ :text) (s :messages))))

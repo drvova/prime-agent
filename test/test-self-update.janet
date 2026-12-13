@@ -72,13 +72,16 @@
   (def releases @{"0.0.1" (rf/fake-archive home "0.0.1") "99.0.0" (rf/fake-archive home "99.0.0")})
   (def exe (installer-layout home (releases "0.0.1") "0.0.1"))
   (def agent (string home "/agent"))
-  (def d (daemon/start agent))
-  (def watcher (daemon/connect agent))
+  # The daemon at the endpoint install-rust.sh's launcher names
+  # (PRIME_AGENT_DAEMON_SOCKET), not under the agent dir.
+  (def endpoint (string home "/prime-agent-rust-0/daemon.sock"))
+  (def d (daemon/start agent :endpoint endpoint))
+  (def watcher (daemon/connect agent endpoint))
   (def c (rf/channel "99.0.0" releases))
   (defer (:close (c :server))
     (def out @"")
     (is= 0 (with-dyns [*out* out]
-             (self-update/run [] :executable exe :agent-dir agent
+             (self-update/run [] :executable exe :agent-dir agent :endpoint endpoint
                               :env {"PRIME_AGENT_DOWNLOAD_BASE_URL" (c :base) "PRIME_AGENT_ALLOW_HTTP" "1"})))
     (is (string/find "Restarted the background service on the new build" out) out))
   # The window's daemon announced an update's restart, then stopped.
@@ -87,11 +90,11 @@
     (while (def f (ev/take (watcher :events))) (when (= (f :event) "system/closing") (set closing (f :data)))))
   (is= "update" (closing :reason))
   (ev/with-deadline 20 (while (not (d :finished)) (ev/sleep 0.01)))
-  # The successor is the new build's, a kept launch on the same agent dir; the
-  # replaced version was not asked to stop anything.
+  # The successor is the new build's, a kept launch on the same agent dir and
+  # endpoint; the replaced version was not asked to stop anything.
   (def daemons (string home "/daemons"))
   (ev/with-deadline 20 (while (not (os/stat daemons)) (ev/sleep 0.01)))
-  (is= (string "99.0.0 --mode daemon --agent-dir " agent "\n") (string (slurp daemons)))
+  (is= (string "99.0.0 --mode daemon --agent-dir " agent " --daemon-socket " endpoint "\n") (string (slurp daemons)))
   (is= nil (os/stat (string home "/shutdowns"))))
 
 (deftest a-download-the-channel-does-not-vouch-for-is-refused-and-the-install-kept

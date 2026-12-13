@@ -17,8 +17,9 @@
 # binaries need nothing newer than glibc 2.35, and the `dist-musl` jobs the
 # linux-x64-musl and linux-arm64-musl archives in alpine:3.20 (run with
 # docker on the runner: JavaScript actions do not run inside an arm64 Alpine
-# job container); each is installed with install.sh in a temporary HOME and
-# uploaded, with a combined manifest and SHA256SUMS, as workflow artifacts.
+# job container); each is installed in a temporary HOME and run
+# (scripts/verify-janet-archive.sh: --version, a faux print turn, the daemon)
+# and uploaded, with a combined manifest and SHA256SUMS, as workflow artifacts.
 # release.yml builds the same archives (scripts/build-janet-musl.sh) and
 # promotes them to the release channel.
 name: janet
@@ -153,14 +154,14 @@ jobs:
             [[ "$(printf '%s\n2.35\n' "$newest" | sort -V | tail -n 1)" == "2.35" ]] \
               || { echo "$f needs GLIBC_${newest}, above the 2.35 floor"; exit 1; }
           done
-      - name: Install the archive with install.sh in a temporary HOME
+      # release.yml's verification (build-gnu): installed with install.sh and
+      # install-rust.sh, each launcher runs --version, --help, the bootstrap
+      # flag, a faux print turn and the daemon.
+      - name: Install and run the archive with install.sh and install-rust.sh
         run: |
           set -euo pipefail
-          home="$(mktemp -d)"
           archive="$(ls build/dist/prime-agent-*-${{ matrix.platform }}.tar.gz)"
-          HOME="$home" sh install.sh --archive "$archive"
-          [[ "$("$home/.local/bin/prime-agent" --version)" == "${GITHUB_REF_NAME#v}" ]]
-          "$home/.local/bin/prime-agent" --help > /dev/null
+          sh scripts/verify-janet-archive.sh "$archive" "${GITHUB_REF_NAME#v}" install.sh install-rust.sh
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: janet-dist-${{ matrix.platform }}
@@ -189,7 +190,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: make janet-dist in alpine:3.20, then install.sh in a temporary HOME
+      - name: make janet-dist in alpine:3.20, then install and run it in a fresh one
         run: sh scripts/build-janet-musl.sh "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

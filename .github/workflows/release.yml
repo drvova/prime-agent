@@ -157,17 +157,14 @@ jobs:
       # The archive installs with the installer it carries and with the
       # channel's (install-rust.sh, which the R2 publish serves as install.sh:
       # it keeps the npm and TypeScript takeovers and the prime-agent-rust
-      # layout's migration), each into a temporary HOME.
-      - name: Install the archive with install.sh and install-rust.sh
+      # layout's migration), each into a temporary HOME, and the installed
+      # launcher runs --version, --help, the bootstrap flag, a faux print
+      # turn and the daemon (a turn through it, status, shutdown).
+      - name: Install and run the archive with install.sh and install-rust.sh
         run: |
           set -euo pipefail
           archive="$(ls build/dist/prime-agent-*-${{ matrix.platform }}.tar.gz)"
-          for installer in install.sh install-rust.sh; do
-            home="$(mktemp -d)"
-            HOME="$home" sh "$installer" --archive "$archive"
-            [[ "$("$home/.local/bin/prime-agent" --version)" == "${RELEASE_VERSION#v}" ]]
-            "$home/.local/bin/prime-agent" --help > /dev/null
-          done
+          sh scripts/verify-janet-archive.sh "$archive" "${RELEASE_VERSION#v}" install.sh install-rust.sh
       - name: Upload artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
@@ -180,8 +177,8 @@ jobs:
 
   # The musl builds (Alpine): alpine:3.20 run with docker on the runner
   # (JavaScript actions do not run inside an arm64 Alpine job container);
-  # scripts/build-janet-musl.sh builds the archive there and installs it with
-  # install.sh in a fresh container.
+  # scripts/build-janet-musl.sh builds the archive there and verifies it in a
+  # fresh container (scripts/verify-janet-archive.sh with install.sh).
   build-musl:
     needs: [tag-check]
     name: build-${{ matrix.target }}
@@ -201,7 +198,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: make janet-dist in alpine:3.20, then install.sh in a temporary HOME
+      - name: make janet-dist in alpine:3.20, then install and run it in a fresh one
         run: sh scripts/build-janet-musl.sh "${RELEASE_VERSION#v}"
       - name: Upload artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

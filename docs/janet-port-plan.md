@@ -2844,7 +2844,8 @@ Done (branch `port/r9-ui-release`, the TUI, CLI and release remainders):
 
 Remains:
 - Not verified here (no docker daemon): the musl and the release.yml
-  builds run only in CI. Windows keeps the Rust build (the port's csrc and
+  builds run only in CI. (Closed on `port/r13-release`, below: both built
+  and verified here from the pinned images.) Windows keeps the Rust build (the port's csrc and
   sources are POSIX); macOS has no archive (the sources read /proc for
   leases and processes). The telemetry endpoint's default (W12).
 - The TS daemon handoff (`--internal-update-restart-coordinator`) in the
@@ -3093,33 +3094,234 @@ Done (branch `port/r10-ui-release`): the telemetry launch guards no
 longer fail under load (see W12); a turn's checkpoint is noted by the
 entry its prompt was saved as, so a turn that compacts still rewinds
 (regression in `test-picker-commands`).
-Remains: the musl and release builds unverified here; the TS daemon
+Remains: the musl and release builds unverified here (closed on
+`port/r13-release`); the TS daemon
 handoff, `install.sh`'s npm/TS takeover, `--source`, `--archive` for a
 managed root, the build-tag version rule and the
 `PRIME_AGENT_ARCHIVE_CHECK`/`ROLLBACK_CHECK` knobs (the served
 `install-rust.sh` keeps them).
 
+Done (branch `port/r13-release`): the release archives built and verified
+here as release.yml builds them.
+- `scripts/verify-janet-archive.sh ARCHIVE VERSION [INSTALLER...]` is the
+  archive's verification, one script for every place that builds one:
+  release.yml's build-gnu (install.sh and install-rust.sh) and build-musl
+  (through `scripts/build-janet-musl.sh`, install.sh in a fresh stock
+  Alpine), janet.yml's dist and dist-musl jobs, and
+  `test-dist`'s `the-release-verification-passes-on-the-archive` (install.sh;
+  the test leaves install-rust.sh to CI, as that installer also retires a
+  global npm `prime-agent`). Per installer, in a temporary HOME: install
+  with `--archive`, then through the installed launcher from a working
+  directory outside the payload: `--version` (the release version),
+  `--help`, `--prime-agent-bootstrap` (the no-op), a faux print run in json
+  mode (a kernel cell, the scripted answer), and the daemon: started,
+  `status --json` current at the release version, a `send` to the print
+  run's saved session whose turn (another cell, then the answer) is read
+  back with `export-jsonl`, `shutdown --force`, no service left. Telemetry
+  is off (`PI_OFFLINE`); nothing reaches the network.
+- Built here, with no docker daemon: the root filesystems of the very
+  images release.yml pins (ubuntu:22.04 index `b8b6ee6a…`, alpine:3.20
+  index `d9e853e8…`, their amd64 manifests pulled from mirror.gcr.io and
+  checked against the digests), entered with chroot in private mount and
+  pid namespaces, the workflows' packages installed with apt and apk, then
+  `make janet-dist` over a copy of the checkout. (musl-tools from apt is
+  not enough: musl-gcc finds no musl OpenSSL to link `tls.so` against, and
+  the result would not run here.) Results (one-off runs, linux x64):
+  - `prime-agent-0.10.3-linux-x64.tar.gz` (ubuntu:22.04): the GLIBC gate's
+    newest symbols are 2.35 (`prime-agent`), 2.34 (`slice.so`) and 2.4 (the
+    other shims); `native_compat.py` passes; the verification passes with
+    install.sh and install-rust.sh in the build image, with install.sh in a
+    stock ubuntu:22.04 (the base image already holds `libssl.so.3`), and
+    with both on this Ubuntu 24.04 host.
+  - `prime-agent-0.10.3-linux-x64-musl.tar.gz` (alpine:3.20, binary linked
+    against `ld-musl-x86_64.so.1`): `native_compat.py` passes; the
+    verification passes with install.sh in a stock alpine:3.20 with only
+    `coreutils ca-certificates libssl3` added (build-janet-musl.sh's
+    verify container). install-rust.sh does not run there: it needs
+    python3, or curl to fetch one through uv (its own requirement, not the
+    archive's).
+- Found by the verification and fixed, each with a test red without its fix:
+  - The daemon's welcome said `0.10.3-janet` while `--version` said `0.10.3`,
+    so `status` and a reconnected window named a version no release has:
+    `telemetry/platform`'s version is the registry's release version
+    (the verification's status check).
+  - Installed by install-rust.sh (the channel's installer), the launcher
+    names the daemon endpoint `${TMPDIR}/prime-agent-rust-<uid>/daemon.sock`,
+    whose directory the Rust daemon made when it bound the socket: the Janet
+    daemon failed to start there (`could not open file
+    .../daemon.sock.token`). It now makes a missing endpoint directory,
+    mode 0700 (`a-daemon-socket-names-the-endpoint-files`).
+  - At that endpoint, `export-jsonl`, `import-sessions`, `session export`
+    and `reuse` looked for the daemon under the agent dir, found its lease
+    held and failed ("holds the store but does not answer"); they now take
+    `--daemon-socket`/`PRIME_AGENT_DAEMON_SOCKET` as the daemon commands do
+    (`a-daemon-socket-names-the-endpoint-files`). `prime-agent update`
+    restarted only a daemon at the default endpoint, so under that launcher
+    it fell back to the old version's `shutdown --force`; it now announces
+    the update's restart to the daemon at the endpoint and starts the
+    successor there (`an-update-restarts-the-agent-dirs-daemon-as-an-update-onto-the-new-build`).
+- The legacy upgrade gate, one run here (linux x64; the gate script is not
+  committed, per AGENTS.md): in a private pid namespace and a temporary
+  HOME, the field's Rust 0.10.8 archive (downloaded from the channel, its
+  SHA256SUMS row checked) installed by the install.sh it carries, a faux
+  Rust print session made and the Rust daemon left running; a loopback
+  channel serving a Janet candidate packed at 0.10.9 (`package-janet.sh`
+  over the ubuntu:22.04 binaries with `registry.janet` set to 0.10.9) and
+  this repo's install-rust.sh as its `install.sh`; then Rust's own
+  `PRIME_AGENT_DOWNLOAD_BASE_URL=<channel> PRIME_AGENT_ALLOW_HTTP=1
+  PRIME_AGENT_RUST_INSTALLER_URL=<channel>/install.sh prime-agent update`.
+  Result: exit 0, `--version` 0.10.9, the Rust daemon stopped by the
+  installer, `-p -c` on the Janet build continued the Rust session (its
+  transcript holds the Rust turn and the Janet one), the Janet daemon
+  started at the launcher's endpoint over the upgraded dir, `update
+  --rollback` put 0.10.8 back and the Rust build continued its session.
+  Found: after the rollback the Rust build does not see the turns taken on
+  the Janet build (they are in `agent.wal`; the Rust JSONL file is left as
+  the rollback copy): `prime-agent export-jsonl` before rolling back is
+  the way to carry them (D3).
+- `test-providers-live` covers every API this build streams (Codex, Azure,
+  Google, Vertex, Mistral and Bedrock besides the three it had); a
+  `test-legacy-restart` expectation reads the registry's version, so a
+  version bump needs no test edit. `test-session-files` resumed a Rust
+  transcript whose working directory is `/tmp` and ran a turn there, which
+  recorded a workspace checkpoint of all of `/tmp` (2 GB left behind by an
+  earlier failed run; on this shared machine the suite's later mkdirs failed
+  with ENOSPC). That was a port divergence:
+  pa-core's `CheckpointStore::open` never records the root, a top-level
+  directory, the temp directory, or the home directory or its parent;
+  `src/checkpoints.janet` now refuses them too (review,
+  `a-home-directory-is-no-project-workspace`), so the test needs no
+  settings file. Still open: Rust kills a checkpoint's git after 20 s
+  ("workspace is too large to checkpoint"); the Janet store's git runs
+  up to 120 s.
+- Review (`port/r13-release-review`): `verify-janet-archive.sh` reached the
+  machine's own install: the installers stop the daemons at `${TMPDIR}`'s
+  pinned sockets and at `PRIME_AGENT_DAEMON_SOCKET`, install-rust.sh's
+  launcher puts its daemon's endpoint under `${TMPDIR}`, and
+  `PRIME_AGENT_DIR` named the agent dir the runs wrote. Each run now has
+  a TMPDIR inside its temporary HOME and none of those variables
+  (`the-release-verification-passes-on-the-archive` runs it with
+  `PRIME_AGENT_DIR` set and checks that dir is left empty).
+  `test-tui-chrome-tmux`'s `a-png-under-tmux-is-drawn-in-half-blocks` (and
+  once `a-click-expands-a-cell-and-an-image-shows-its-placeholder`) fails
+  about one run in four, alone in a namespace, on this branch and on its
+  base alike, and in both of this review's full runs: not the disk. The
+  daemon the window started dies of glibc heap corruption ("corrupted
+  double-linked list", SIGABRT, `daemon-deaths.jsonl` exit 134) about
+  0.1 s after it listens, and the window exits 1 (its pane is dead). Seen
+  with the daemon's stderr sent to a file (`2>` on the tmux command in
+  `test/tui_tmux.janet`) and tmux's `remain-on-exit`. Both tests that
+  fail run a cell calling `attach-image` on a PNG (the click test with
+  `PI_OFFLINE` kept, so not telemetry alone); the natives in play are
+  `csrc/` `slice.c` and `tls.c`. Open: a memory bug
+  in a C shim or in how one is used across threads (W12/W1), to be found
+  under ASan or valgrind.
+
+The walk over the verifiers below, each item's state after
+`port/r13-release` and, where this container cannot close it, what a
+person runs to close it. Every command runs from a checkout of the branch
+being released; `<v>` is the release version.
+
 Verifiers that still stand between the port and retiring `crates/`:
 1. Every workstream's Remains above (W1-W12), each closed with its verifier.
-2. W5: the importer run against a real Rust `agent.db` with the real
+   Open: the latest Remains of each workstream section above (the W10
+   screens and keybindings, W12's TUI events and the cold launch's
+   compile cost, W9's tier-preference row and keeper scenarios, W13's lost
+   prepare reply and `runtimeMetadata`/`config` restore). Each closes in
+   its workstream with its own test; nothing here closes them.
+2. W5: the importer against a real Rust `agent.db` with the real
    `sqlite3`, and the first launch after an upgrade importing the Rust
-   agent dir (done by the cutover verifier above, but for its Remains).
-3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon.
-4. W10: the tmux tests for every screen and pa-tui's inbound goldens on
-   the Janet wire for the screens not yet ported (the four TUI test files
-   the W10 merge broke were fixed in 554ac1f).
-5. W11: each command's help against the Rust release's, for the commands
-   still missing.
+   agent dir. Done for migration 4 (`test-rust-agent-dir`) and for a
+   0.10.8 JSONL-store install through the field's updater (the gate run
+   above). To close for every release in the field, per Rust release commit
+   `<c>` whose `agent.db` migrations differ (this repository has no release
+   tags): `git worktree add /tmp/rust-<c> <c> && (cd /tmp/rust-<c> &&
+   cargo build --release -j 2 -p pa-cli)`, then from this branch `unshare
+   --pid --fork --mount-proc janet scripts/rust-agent-dir-fixture.janet
+   /tmp/rust-<c>/target/release/prime-agent test/fixtures/rust_agent_dir`
+   and `unshare --pid --fork --mount-proc janet
+   test/test-rust-agent-dir.janet` (the fixture restored with `git checkout
+   test/fixtures/rust_agent_dir` after); and on a machine with a long-used
+   install: `cp -a
+   ~/.prime/agent /tmp/h/.prime/agent && HOME=/tmp/h prime-agent sessions`
+   and `HOME=/tmp/h prime-agent -p -c "continue"` with the Janet build (a
+   copy, so the real dir is untouched).
+3. W9: `runtime_daemon_e2e`'s full scenario list on the Janet daemon. Open:
+   pa-cli's `tests/runtime_daemon_e2e/` holds 114 scenarios in 41 files;
+   `test-runtime-daemon-*` ports a part of them (side runs, replace,
+   goldens, keeper, lifecycle, questions, reliability, stream, turns,
+   webhooks, bash). To close: a table in W9 naming each scenario's Janet
+   test or why it does not port (wire2 compatibility, the legacy greeter),
+   and the missing ones ported; runs in `make janet-test`.
+4. W10: the tmux tests for every screen and pa-tui's inbound goldens on the
+   Janet wire. The five inbound goldens replay (`test-tui-goldens`,
+   `test-runtime-daemon-goldens`); the screens W10 lists as not ported
+   have no tmux test. Closes with W10.
+5. W11: each command's help against the Rust release's. Closed:
+   `test-cli-commands` matches all 41 command paths of
+   `command_registry.rs` (`test/fixtures/rust_command_help.json`), only
+   `export-jsonl`, `import-sessions` and `update` worded by this build.
 6. W12: the hanging-sink guard on every launch path with the real
-   endpoint, and the benchmark budgets met in CI.
-7. Legacy upgrade gates (`docs/legacy-upgrade-contract.md`): an install by
-   the field's TS installer, by `install-rust.sh` and by npm upgraded to a
-   Janet release through the field's own updaters and `install.sh`, sessions
-   preserved, and rolled back.
-8. Live provider tests against each supported provider (the suite runs
-   faux providers only).
+   endpoint, and the benchmark budgets met in CI. The guard is on every
+   launch path against a loopback endpoint that never answers
+   (`test-telemetry-launch`), and janet.yml's bench job runs `make
+   janet-bench`. To close with the real endpoint, on a machine with
+   network: install the archive (`sh install.sh --archive <archive>`),
+   then with the analytics host black-holed (`sudo ip route add blackhole
+   <api.primeintellect.ai's address>`, removed after) time `prime-agent -p
+   --model faux --script s.json hi` and the TUI's first paint against the
+   same without the route: equal within noise. The budgets: the bench
+   job's result on the release commit's push (a red job is a missed
+   budget).
+7. Legacy upgrade gates (`docs/legacy-upgrade-contract.md`). Done here for
+   one path: a Rust install made by the install.sh its archive carries,
+   upgraded by its own `prime-agent update` through install-rust.sh,
+   session continued, rolled back (the gate run above, linux x64). Open,
+   needing the field's TS artifacts: an install by the TypeScript
+   installer and one by npm (`npm i -g prime-agent@<last TS version>`),
+   each upgraded with `prime-agent update` and with `curl -fsSL
+   <channel>/install.sh | sh` against a channel serving the candidate:
+   `python3 scripts/release/test_legacy_upgrade.py --archive
+   build/dist/prime-agent-<v>-linux-x64.tar.gz --installer-file <TS
+   install.sh extracted from its release> --previous-archive <TS
+   archive> --entrypoint cli --report /tmp/gate.json` (and
+   `--entrypoint installer`), then the same on darwin-arm64 once item 10
+   gives it an archive; `make legacy-upgrade-gates` for the packaging
+   contract.
+8. Live provider tests against each supported provider. To close, per
+   provider with a key, in an environment that holds only the keys meant
+   for it (the container's own `GITHUB_TOKEN` counts as a Copilot key):
+   `env -i PATH="$PATH" HOME="$(mktemp -d)" PRIME_AGENT_LIVE_PROVIDERS=1
+   ANTHROPIC_API_KEY=… OPENAI_API_KEY=… GEMINI_API_KEY=… MISTRAL_API_KEY=…
+   unshare --pid --fork --mount-proc janet test/test-providers-live.janet`
+   (a comma list instead of `1` picks providers; `PRIME_AGENT_LIVE_MODEL_<P>`
+   a model); Bedrock and Vertex need their cloud credentials in that
+   environment, and the OAuth providers (Codex, Copilot, xAI) a
+   `prime-agent login <provider>` under that HOME first, then one real
+   `prime-agent -p --model <provider>/<model> "Reply with pong"` each.
 9. A Janet release candidate published to the channel and run as the
-   daily driver.
+   daily driver. To close: set the release version above what the channel
+   serves (0.10.8 today; `src/cli/registry.janet` and the Cargo workspace
+   version, which tag-check compares to the tag; a 0.10.3 release is older
+   than the field and no updater would move to it), push the `v<v>` tag
+   (release.yml builds and verifies every archive, promote publishes),
+   install it with `curl -fsSL <channel>/install.sh | sh`, and use it as
+   the only `prime-agent` for the agreed period, `prime-agent incident`
+   read after it.
+10. Other platforms (not in the list above until now). macOS: no archive;
+   the sources read `/proc` for leases, process identity and the platform
+   (`src/lease.janet`, `src/kernel/processes.janet`, `src/runtime/daemon.janet`,
+   `src/cli/launch.janet`, `src/telemetry/platform.janet`, the shell's
+   `ps`-like utilities) and `package-janet.sh` names Linux platforms only;
+   a port to `proc_pidinfo`/`sysctl` in `csrc/` comes first, then on a Mac:
+   `make janet-test && make janet-dist && sh scripts/verify-janet-archive.sh
+   build/dist/prime-agent-<v>-darwin-arm64.tar.gz <v> install.sh
+   install-rust.sh`. Windows keeps the Rust build (the port's csrc and
+   sources are POSIX). linux-arm64 and linux-arm64-musl are built only by
+   CI here (x86_64 container): on an arm64 Linux machine with docker,
+   `sh scripts/build-janet-musl.sh <v>`, and `make janet-dist && sh
+   scripts/verify-janet-archive.sh build/dist/prime-agent-<v>-linux-arm64.tar.gz
+   <v> install.sh install-rust.sh` inside `ubuntu:22.04`.
 
 ### port/incident: the daemon's log and what reads it
 

@@ -263,8 +263,8 @@
                                       :interactive interactive :endpoint endpoint)
                    1)
       "telemetry" (telemetry-switch/run rest dir cwd env)
-      "export-jsonl" (session-store/export-jsonl rest dir cwd)
-      "import-sessions" (session-store/import-sessions rest dir env)
+      "export-jsonl" (session-store/export-jsonl rest dir cwd :endpoint endpoint)
+      "import-sessions" (session-store/import-sessions rest dir env :endpoint endpoint)
       "login" (sign-in/login rest dir env (when interactive (paste-lines)))
       "logout" (sign-in/logout rest dir)
       "mcp" (let [[ok r] (protect (mcp-servers/run rest dir))]
@@ -286,9 +286,9 @@
                                (if (registry/find-suggestion (first rest) ["export"])
                                  "Did you mean \"prime-agent session export\"?"
                                  "Run \"prime-agent help session\" for usage."))
-                  (session-store/export-html (slice rest 1) dir cwd env))
+                  (session-store/export-html (slice rest 1) dir cwd env :endpoint endpoint))
       "prompt" (prompt-command/run rest cwd dir :home (get env "HOME" ""))
-      "reuse" (reuse-command/run rest dir cwd env)
+      "reuse" (reuse-command/run rest dir cwd env :endpoint endpoint)
       "incident" (incident/run rest dir (math/floor (* 1000 (os/clock :realtime))) env)
       "config" (config-command/run rest dir cwd (get env "HOME" "")
                                    (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
@@ -298,6 +298,6 @@
       # (src/cli/legacy_restart.janet); `launch` starts this build.
       "update" (if (index-of legacy-restart/flag rest)
                  (legacy-restart/run rest :socket endpoint :dir dir :launch launch :env env)
-                 (self-update/run rest :env env :agent-dir dir
+                 (self-update/run rest :env env :agent-dir dir :endpoint endpoint
                                 :executable (when (dyn :prime-agent-standalone) (dyn *executable*))))))
   [:done code])

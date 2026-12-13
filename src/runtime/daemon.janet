@@ -123,6 +123,14 @@
   [dir &named port launch-env endpoint]
   (def [port-file token-path] (endpoint-files dir endpoint))
   (locked-file/make-dirs dir)
+  # A named endpoint's directory may not exist yet: install-rust.sh's
+  # launcher names ${TMPDIR}/prime-agent-rust-<uid>/daemon.sock, which the
+  # Rust daemon made when it bound the socket. Made here, it is the owner's
+  # only, as the token in it.
+  (def endpoint-dir (locked-file/parent-dir port-file))
+  (unless (os/stat endpoint-dir)
+    (locked-file/make-dirs endpoint-dir)
+    (os/chmod endpoint-dir 8r700))
   # The daemon's lines in <dir>/logs/agent.jsonl, as the old supervisor
   # wrote them: what `prime-agent incident` and the window's incident
   # notices read (src/incident/).

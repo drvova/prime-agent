@@ -365,16 +365,20 @@
   announced as an update's restart (system/closing {:reason "update"}), so
   its windows wait for the successor and reattach
   (src/tui/reconnect.janet), and the successor is started from `launcher`
-  (the path this update replaced the build behind) as a kept launch.
-  False when no daemon answers there.```
-  [dir launcher env]
-  (when-let [c (try (daemon/connect dir) ([_] nil))]
+  (the path this update replaced the build behind) as a kept launch, at
+  the same `endpoint` (--daemon-socket or PRIME_AGENT_DAEMON_SOCKET, which
+  install-rust.sh's launcher sets; daemon/endpoint-files). False when no
+  daemon answers there.```
+  [dir launcher env endpoint]
+  (when-let [c (try (daemon/connect dir endpoint) ([_] nil))]
     (defer ((c :close))
       ((c :call) "daemon.shutdown" {:reason "update" :estSeconds 10}))
     (def deadline (+ (os/clock :monotonic) 30))
-    (while (and (os/stat (string dir "/daemon.port")) (< (os/clock :monotonic) deadline))
+    (def port-file (first (daemon/endpoint-files dir endpoint)))
+    (while (and (os/stat port-file) (< (os/clock :monotonic) deadline))
       (ev/sleep 0.05))
-    (os/spawn [launcher "--mode" "daemon" "--agent-dir" dir] :pde (merge env {keeper/keeper-env "1"}))
+    (os/spawn [launcher "--mode" "daemon" "--agent-dir" dir ;(if endpoint ["--daemon-socket" endpoint] [])] :pde
+              (merge env {keeper/keeper-env "1"}))
     (print "Restarted the background service on the new build; open windows reattach to it.")
     true))
 
@@ -454,15 +458,15 @@
 (defn run
   ```Run `prime-agent update` with `args`. `executable` is the release binary
   this process runs from (nil for a checkout); `env` the launch environment;
-  `agent-dir` the agent dir whose daemon a new build restarts (the replaced
-  version's own `shutdown --force` stops it when none answers there).
-  Returns the exit code.```
-  [args &named env executable agent-dir]
+  `agent-dir` the agent dir whose daemon a new build restarts, at `endpoint`
+  (nil: the default; the replaced version's own `shutdown --force` stops it
+  when none answers there). Returns the exit code.```
+  [args &named env executable agent-dir endpoint]
   (def [ok opts] (protect (parse-options args)))
   (unless ok (break (report/fail opts "Run \"prime-agent help update\" for usage.")))
   (def inst (when executable (installation executable)))
   (defn switch-daemon [replaced]
-    (unless (and agent-dir (restart-daemon agent-dir executable (or env {})))
+    (unless (and agent-dir (restart-daemon agent-dir executable (or env {}) endpoint))
       (stop-daemon replaced)))
   (def [done code]
     (protect

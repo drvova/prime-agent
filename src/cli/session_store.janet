@@ -17,10 +17,13 @@
   with `params` when one answers. Otherwise this process holds the daemon's
   lease while it opens the store, so a daemon that holds it without
   answering (one starting, or wedged) is refused rather than joined as a
-  second writer, and none starts meanwhile. Returns f's (or the method's)
-  result.```
-  [dir method params f]
-  (if-let [c (when (os/stat (string dir "/daemon.port")) (try (daemon/connect dir) ([_] nil)))]
+  second writer, and none starts meanwhile. `endpoint` names where the
+  daemon's port and token files are (--daemon-socket or
+  PRIME_AGENT_DAEMON_SOCKET, daemon/endpoint-files; install-rust.sh's
+  launcher sets the variable). Returns f's (or the method's) result.```
+  [dir method params f &named endpoint]
+  (if-let [c (when (os/stat (first (daemon/endpoint-files dir endpoint)))
+               (try (daemon/connect dir endpoint) ([_] nil)))]
     (defer ((c :close)) ((c :call) method params))
     (do
       (def held (try (lease/acquire dir (string dir "/daemon") "prime-agent store command")
@@ -31,7 +34,7 @@
 
 (defn export-jsonl
   "Run `export-jsonl <args>` for agent dir `dir` from `cwd`. Returns the exit code."
-  [args dir cwd]
+  [args dir cwd &named endpoint]
   (def req @{})
   (var ok true)
   (var i 0)
@@ -49,7 +52,8 @@
   (def out (if (string/has-prefix? "/" (req :out)) (req :out) (string cwd "/" (req :out))))
   (def [done report]
     (protect (with-store dir "sessions.export_jsonl" {:out out :session (req :session)}
-                         |(session-files/export-jsonl $ out :session (req :session) :base dir))))
+                         |(session-files/export-jsonl $ out :session (req :session) :base dir)
+                         :endpoint endpoint)))
   (unless done
     (eprint "Error: " report)
     (break 1))
@@ -60,12 +64,13 @@
 
 (defn import-sessions
   "Run `import-sessions` for agent dir `dir` (launch environment `env`). Returns the exit code."
-  [args dir env]
+  [args dir env &named endpoint]
   (unless (empty? args)
     (eprint "Usage: prime-agent import-sessions")
     (break 2))
   (def [done report]
-    (protect (with-store dir "sessions.import" {:env env} |(session-files/import-all $ dir :env env))))
+    (protect (with-store dir "sessions.import" {:env env} |(session-files/import-all $ dir :env env)
+                         :endpoint endpoint)))
   (unless done
     (eprint "Error: " report)
     (break 1))
@@ -78,7 +83,7 @@
   ```Run `session export <file> [output]` (pa-cli `session_export.rs`): the
   HTML export of a session file, read from disk or, for a transcript the
   store holds under that locator, from the store. Returns the exit code.```
-  [args dir cwd env]
+  [args dir cwd env &named endpoint]
   (def operands (take-while |(not (string/has-prefix? "-" $)) args))
   (unless (and (<= 1 (length operands) 2) (= (length operands) (length args)))
     (break (report/fail "Usage: prime-agent session export <file> [output]")))
@@ -88,7 +93,8 @@
     (protect
       (def lines (if (= :file (os/stat path :mode))
                    (transcript/split-lines (string (slurp path)))
-                   (or (with-store dir "sessions.stored_lines" {:locator path} |(session-files/stored-lines $ path))
+                   (or (with-store dir "sessions.stored_lines" {:locator path} |(session-files/stored-lines $ path)
+                                   :endpoint endpoint)
                        (errorf "File not found: %s" input))))
       (export-html/export lines path output dir cwd env)))
   (if ok (do (print "Exported to: " r) 0) (report/fail r)))

@@ -5,12 +5,15 @@
 # once per process, from the delivery worker, never from a caller's path.
 
 (import ./catalog :as catalog)
+(import ../cli/registry :as registry)
 
 (def version
-  ```The product version stamped on every event and on the analytics
-  request's user agent. The Janet port is a development build until the
-  cutover (W13) stamps release versions.```
-  "0.10.3-janet")
+  ```The product version stamped on every event, on the analytics request's
+  user agent and on the daemon's welcome: the release version `--version`
+  prints (src/cli/registry.janet, which the release archive is named after),
+  so `status` and a reconnected window name the version the installer put in
+  place.```
+  registry/version)
 
 (def schema-revision "The schema's revision within its version." 3)
 

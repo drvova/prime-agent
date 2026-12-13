@@ -63,8 +63,10 @@
     "\n"))
 
 (defn run
-  "Run `reuse <args>` for agent dir `dir` from `cwd` (launch environment `env`). Returns the exit code."
-  [args dir cwd env]
+  ```Run `reuse <args>` for agent dir `dir` from `cwd` (launch environment
+  `env`; `endpoint` where the daemon's files are, session-store/with-store).
+  Returns the exit code.```
+  [args dir cwd env &named endpoint]
   (def cmd (parse args))
   (when-let [hint (cmd :error)]
     (if (empty? hint) (eprint "Missing reuse command.") (eprint "Error: " hint))
@@ -81,13 +83,15 @@
                      :removable (string/has-prefix? own-dir (or (os/realpath ($ :file)) ""))}
                    # A shipped skill is the product's surface, not tracked (reuse/mod.rs `tracked`).
                    (filter |(not= "builtin" ($ :source)) (res :skills))))
-  (defn listing [] (session-store/with-store dir "reuse.list" {:skills listed} |(reuse/listing $ listed)))
+  (defn listing [] (session-store/with-store dir "reuse.list" {:skills listed} |(reuse/listing $ listed)
+                                         :endpoint endpoint))
   (def [ok result]
     (protect
       (case (cmd :command)
         :list {:rows (listing)}
         :prune (let [pruned (session-store/with-store dir "reuse.prune" {:skills listed :keys (cmd :keys)}
-                                                      |(reuse/prune $ listed (cmd :keys)))]
+                                                      |(reuse/prune $ listed (cmd :keys))
+                                                      :endpoint endpoint)]
                  {:pruned pruned :rows (listing)}))))
   (unless ok
     (eprint "Error: " result)
