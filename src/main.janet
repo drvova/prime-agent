@@ -186,7 +186,7 @@
   (def env (or env (os/environ)))
   (def cwd (or cwd (os/cwd)))
   (def stdin-tty (truthy? (os/isatty stdin)))
-  (def routed (commands/handle args :env env :cwd cwd :interactive stdin-tty))
+  (def routed (commands/handle args :env env :cwd cwd :interactive stdin-tty :launch (launch-command)))
   (when (= :done (first routed)) (break (routed 1)))
   (def p (args/parse (routed 1)))
   (unless (empty? (p :diagnostics))

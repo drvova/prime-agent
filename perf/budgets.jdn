@@ -3,6 +3,12 @@
 # an idle machine (cold-start 0.27, cold-ready 0.63, warm-start 0.24,
 # warm-ready 0.37, first-eval 0.16, warm-first-eval 0.15), so a loaded CI
 # machine passes; a change that blows one has put work on a launch path.
+# By round 12 each process compiles about 300 modules from source (0.75 s
+# of CPU before `run`), and a quiet 4-CPU machine measures cold-start 0.87,
+# cold-ready 2.65, warm-start 0.80, warm-ready 1.01, first-eval 0.17 and
+# warm-first-eval 0.61: cold-ready is near its budget, so a reading another
+# workload slowed is taken again (perf/launch.janet `checked`), and the
+# budgets stay where they are.
 {:cold-start 1.5
  :cold-ready 3
  :warm-start 1.5

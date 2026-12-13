@@ -243,6 +243,12 @@
    ["tool_ipython_error_count" (optional (counter))]
    ["tool_ipython_duration_ms" (optional (duration))]
    ["tool_ipython_max_duration_ms" (optional (duration))]
+   # The Janet build's one model tool, `eval` (pa-telemetry's `scheme`
+   # category, which pa-telemetry's own schema leaves out).
+   ["tool_scheme_call_count" (optional (counter))]
+   ["tool_scheme_error_count" (optional (counter))]
+   ["tool_scheme_duration_ms" (optional (duration))]
+   ["tool_scheme_max_duration_ms" (optional (duration))]
    ["mcp_tool_call_count" (optional (counter))]
    ["mcp_tool_error_count" (optional (counter))]
    ["mcp_tool_duration_ms" (optional (duration))]

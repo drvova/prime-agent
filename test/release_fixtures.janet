@@ -35,7 +35,10 @@
   ```A stand-in release archive in `dir`: prime-agent-<version>-<platform>.tar.gz
   whose prime-agent is a script answering `--version` with `reports` (default
   `version`) and recording a `shutdown` call in <dir>/shutdowns and a
-  daemon start (`--mode ...`) in <dir>/daemons. Returns its path.```
+  daemon start (`--mode ...`) in <dir>/daemons. Its probe of an earlier
+  daemon (`--internal-stop-legacy-daemon`) answers that none listens, unless
+  PA_TEST_REAL_BUILD names a command that answers it (the checkout's
+  build). Returns its path.```
   [dir version &opt reports]
   (def payload (string dir "/payload-" version))
   (os/mkdir payload)
@@ -45,6 +48,7 @@
                 "  --version) echo " (or reports version) " ;;\n"
                 "  shutdown) echo " version " >> " dir "/shutdowns ;;\n"
                 "  --mode) echo " version " \"$@\" >> " dir "/daemons ;;\n"
+                "  --internal-stop-legacy-daemon) if [ -n \"${PA_TEST_REAL_BUILD:-}\" ]; then exec $PA_TEST_REAL_BUILD \"$@\"; fi; echo stale ;;\n"
                 "esac\n"))
   (os/chmod (string payload "/prime-agent") 8r755)
   (spit (string payload "/package.json") (json/encode {:name "prime-agent" :version version}))

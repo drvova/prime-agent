@@ -60,19 +60,32 @@
         (is (string/find "faux:max" (tray s2)) s2)))
 
     (deftest the-sessions-picker-renames-resumes-and-deletes
+      # The clone copies its source's messages with their times, so the two
+      # rows tie on their modified time and are ordered by their random ids:
+      # a row is reached by where the screen shows it, never by a fixed order.
       (def t (launch "sessions" [{:text "first answer"}]))
+      (defn to-row
+        "Move the highlight of a two-row picker on `screen` to the row holding `text`."
+        [screen text]
+        (def rows (filter |(string/find "msgs" $) (string/split "\n" screen)))
+        (def at (find-index |(string/has-prefix? "› " $) rows))
+        (def want (find-index |(string/find text $) rows))
+        (cond (< want at) (type-in t "Up") (> want at) (type-in t "Down")))
       (defer ((t :stop))
         ((t :wait-for) "> ")
         (type-in t "hello there" "Enter")
         ((t :wait-for) "— answered")
-        # A copy of the session to have two.
+        # A copy of the session to have two. The command's answer prints
+        # "now in" before the window follows the copy; the copy's own chat
+        # (its restore notice) is the switch done.
         (type-in t "/clone" "Enter")
-        ((t :wait-for) "now in")
+        ((t :wait-for) "with a fresh kernel")
         (type-in t "/resume" "Enter")
         (def s1 ((t :wait-for) "(this session)"))
         (is (string/find "Resume a session  this folder · 2" s1) s1)
         (is (string/find "  ● hello there  " s1) s1)
-        # Rename the highlighted (newest: this one) in place.
+        # Rename this one in place.
+        (to-row s1 "(this session)")
         (type-in t "C-r")
         ((t :wait-for) "Rename:")
         (type-in t "copy one" "Enter")
@@ -80,17 +93,19 @@
         (is (string/find "copy one  (this session)" s2) s2)
         (is (string/find "copy one" (first (string/split "\n" s2))) s2)
         # Resume the other one.
-        (type-in t "Down" "Enter")
+        (to-row s2 "hello there")
+        (type-in t "Enter")
         (def s3 ((t :wait-gone) "Resume a session"))
         (is (string/find "first answer" s3) s3)
         # Delete the copy from there.
         (type-in t "/resume" "Enter")
-        ((t :wait-for) "copy one")
-        (type-in t "Up" "C-x")
+        (def s4 ((t :wait-for) "this folder · 2"))
+        (to-row s4 "copy one")
+        (type-in t "C-x")
         ((t :wait-for) "Delete \"copy one\"? y/n")
         (type-in t "y")
-        (def s4 ((t :wait-gone) "copy one"))
-        (is (string/find "this folder · 1" s4) s4)))
+        (def s5 ((t :wait-gone) "copy one"))
+        (is (string/find "this folder · 1" s5) s5)))
 
     (deftest the-heartbeats-view-pauses-a-heartbeat
       (def t (launch "heartbeats"

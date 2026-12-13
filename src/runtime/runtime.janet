@@ -471,6 +471,8 @@
                  :coalescer (session-stream/coalescer rt id)
                  :parent parent
                  :run-totals (run-metrics/totals)
+                 # The cache-read baseline its runs' metrics share (telemetry/run_metrics).
+                 :cache-baseline @{}
                  # The --models scope the session's launch resolved (session.cycle_model's list).
                  :scoped-models (get-in (session/record store id) [:launch :scoped-models] [])
                  # A rebuild reopens the saved session, never creates it.
@@ -494,7 +496,7 @@
                                          (index-of ($ :kind) ["prompt" "follow-up" "steer"]))
                                    (get-in entry [:lane :queue])))))
         (def started (os/clock :monotonic))
-        (put entry :run-meter (run-metrics/start started))
+        (put entry :run-meter (run-metrics/start started (entry :cache-baseline)))
         # A continuation's notice is the daemon's own text, never wrapped as untrusted.
         (def texts (map |(if (and untrusted (not (task :continuation))) (untrusted-prompt (task :source) $) $) (get task :texts [(task :text)])))
         # Follow-ups batched into this turn (follow-up mode "all"): each is

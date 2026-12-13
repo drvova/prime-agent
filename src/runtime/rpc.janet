@@ -29,6 +29,7 @@
 (import ./mcp_commands :as mcp-commands)
 (import ./session_commands :as session-commands)
 (import ./saved_list :as saved-list)
+(import ./legacy_restore :as legacy-restore)
 (import ../usage_report :as usage-report)
 (import ../transcript :as transcript)
 (import ../session :as session)
@@ -128,7 +129,7 @@
             interaction/methods side-runs/methods subagents/methods)
 (merge-into methods agent-commands/methods events/methods traces-commands/methods)
 (merge-into methods tree-commands/methods agent-controls/methods user-bash/methods context-breakdown/methods)
-(merge-into methods mcp-commands/methods session-commands/methods)
+(merge-into methods mcp-commands/methods session-commands/methods legacy-restore/methods)
 
 (defn dispatch
   "Answer one request on a connection; returns the response."

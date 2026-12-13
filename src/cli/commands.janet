@@ -23,6 +23,8 @@
 (import ../runtime/rpc :as rpc)
 (import ../runtime/daemon :as daemon)
 (import ../agent_dir :as agent-dir)
+(import ./legacy_daemon :as legacy-daemon)
+(import ./legacy_restart :as legacy-restart)
 
 (def value-flags "Global flags that take the next argument as their value (pa-cli `global_flags.rs`, and the port's own)."
   ["--mode" "--daemon-socket" "--provider" "--model" "--api-key" "--cwd" "--system-prompt"
@@ -159,12 +161,21 @@
   ```Route `args` (without the program name). Returns [:done exit-code] for
   a command, or [:continue args] (attach's rewritten into a resume) for the
   modes to run. `env` and `cwd` are the launch environment and directory;
-  :interactive says whether standard input is a terminal.```
-  [args &named env cwd interactive]
+  :interactive says whether standard input is a terminal; :launch is the
+  command that starts this program again (a coordinated update starts its
+  daemon with it).```
+  [args &named env cwd interactive launch]
   # Installers from before the kernel was built in run the release binary
   # with this one flag after extracting it; nothing is left to prepare.
   (when (and (= 1 (length args)) (= (first args) "--prime-agent-bootstrap"))
     (print "kernel: built in, nothing to prepare")
+    (break [:done 0]))
+  # install.sh retires an earlier product's daemon with the binary it just
+  # published: `--internal-stop-legacy-daemon <ts|ours> <socket>` prints
+  # the verdict (src/cli/legacy_daemon.janet).
+  (when (and (= 3 (length args)) (= (first args) "--internal-stop-legacy-daemon")
+             (index-of (args 1) ["ts" "ours"]))
+    (print (legacy-daemon/stop (args 2) (args 1)))
     (break [:done 0]))
   (def args (rotate-global-flags args))
   (when (= (first args) "help")
@@ -283,6 +294,10 @@
                                    (when-let [t (try (native (string (natives/native-dir) "/tty.so")) ([_] nil))]
                                      (fn [name] (get-in t [(symbol name) :value]))))
       # Only the release binary (csrc/standalone.c) is an installed one.
-      "update" (self-update/run rest :env env :agent-dir dir
-                                :executable (when (dyn :prime-agent-standalone) (dyn *executable*)))))
+      # A TypeScript release's handoff of its daemon's sessions
+      # (src/cli/legacy_restart.janet); `launch` starts this build.
+      "update" (if (index-of legacy-restart/flag rest)
+                 (legacy-restart/run rest :socket endpoint :dir dir :launch launch :env env)
+                 (self-update/run rest :env env :agent-dir dir
+                                :executable (when (dyn :prime-agent-standalone) (dyn *executable*))))))
   [:done code])

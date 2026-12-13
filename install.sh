@@ -31,6 +31,9 @@
 #   PRIME_AGENT_ALLOW_HTTP          1 = accept a plain-http base (a local channel)
 #   PRIME_AGENT_ROLLBACK_CHECK      1 = with --rollback, print the rollback source and stop
 #   PRIME_AGENT_ARCHIVE_CHECK       1 = with --archive, check the archive and stop
+#   PRIME_AGENT_DEFER_DAEMON_STOP   1 = leave the earlier daemons to an update coordinator
+#   PRIME_AGENT_PRESERVE_NPM_BRIDGE 1 = keep the npm package (a migration bridge's own run)
+#   PRIME_AGENT_STOP_LIVE_DAEMON    1 = stop the daemon this install runs under too
 set -eu
 
 DOWNLOAD_BASE_URL_DEFAULT="https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev"
@@ -78,6 +81,14 @@ Environment:
   PRIME_AGENT_ARCHIVE_CHECK       1 = with --archive, validate the archive (its
                                   name, tar, payload and version) and exit
                                   without publishing (the same pre-flight)
+  PRIME_AGENT_DEFER_DAEMON_STOP   1 = do not stop earlier daemons (an update
+                                  coordinator hands their sessions over)
+  PRIME_AGENT_PRESERVE_NPM_BRIDGE 1 = keep the npm package prime-agent
+  PRIME_AGENT_STOP_LIVE_DAEMON    1 = also stop the daemon this install runs under
+
+An earlier daemon (the TypeScript product's, or the Rust build's) is stopped by its
+own shutdown request once the new version is published, and the TypeScript npm
+package prime-agent is uninstalled (its restore command is printed).
 USAGE
 }
 
@@ -375,6 +386,108 @@ if [ -n "$previous" ] && [ -x "${previous}/prime-agent" ]; then
     note "! The previous version's background service did not answer a shutdown request."
     note "  If one is running, stop it: prime-agent shutdown --force"
   fi
+fi
+# --- the TypeScript takeover -----------------------------------------------------
+# What an earlier product left running or installed under the keyword is
+# retired only now that this install has published: a failed install never
+# leaves the machine without a working prime-agent. As install-rust.sh does:
+#   1. The daemons are stopped by their own shutdown requests, never killed:
+#      a graceful one, then a forced one whose wait scales with the sessions
+#      it drains (the new binary's --internal-stop-legacy-daemon speaks their
+#      wire). The candidates are the TypeScript daemon's default socket, a
+#      profile's PRIME_AGENT_DAEMON_SOCKET, and the Rust build's pinned
+#      socket; each is reported, none skipped silently, except the daemon
+#      this install runs under (PRIME_AGENT_STOP_LIVE_DAEMON=1 stops it).
+#      Their sessions stay on disk for this build to import.
+#      PRIME_AGENT_DEFER_DAEMON_STOP=1 leaves the stops to an update
+#      coordinator that hands the sessions over itself.
+#   2. The TypeScript npm package (exactly `prime-agent`) is uninstalled,
+#      its restore command printed; npm unlinks its old command even where
+#      this launcher replaced it, so the launcher is put back after.
+#      PRIME_AGENT_PRESERVE_NPM_BRIDGE=1 keeps a migration bridge's package.
+#   3. A TypeScript managed root elsewhere is named, never touched.
+if [ "${PRIME_AGENT_DEFER_DAEMON_STOP:-0}" != 1 ]; then
+  uid="$(id -u)"
+  ts_socket="${TMPDIR:-/tmp}/prime-agent-${uid}/daemon.sock"
+  rust_socket="${TMPDIR:-/tmp}/prime-agent-rust-${uid}/daemon.sock"
+  env_socket="${PRIME_AGENT_DAEMON_SOCKET:-}"
+  case "$env_socket" in "~/"*) env_socket="${HOME}${env_socket#\~}" ;; esac
+  live_socket="${PRIME_AGENT_INTERNAL_DAEMON_SUPERVISOR_SOCKET:-}"
+  case "$live_socket" in "~/"*) live_socket="${HOME}${live_socket#\~}" ;; esac
+  found_daemon=""
+  checked=""
+  stop_candidate() { # socket kind (ts: classified by its hello; ours: the pinned socket)
+    checked="${checked:+${checked}, }$1"
+    if [ -n "$live_socket" ] && [ "$1" = "$live_socket" ] && [ "${PRIME_AGENT_STOP_LIVE_DAEMON:-0}" != 1 ]; then
+      found_daemon=1
+      note "Skipped the daemon on $1: this install runs under it (PRIME_AGENT_STOP_LIVE_DAEMON=1 stops it)."
+      return 0
+    fi
+    verdict="$("${share_dir}/prime-agent" --internal-stop-legacy-daemon "$2" "$1" 2>/dev/null || true)"
+    case "$verdict" in
+      rust:*) owner="Rust" ;;
+      *) owner="TypeScript" ;;
+    esac
+    count="${verdict##*:}"
+    case "$count" in
+      "?") sessions="unknown sessions" ;;
+      1) sessions="1 session" ;;
+      *) sessions="${count} sessions" ;;
+    esac
+    case "$verdict" in
+      stale) ;;
+      *:stopped:*|*:stopped-forced:*)
+        found_daemon=1
+        note "Stopped the ${owner} daemon on $1 (${sessions}; their state stays on disk for this build)." ;;
+      *:still-running:*)
+        found_daemon=1
+        note "! The ${owner} daemon on $1 (${sessions}) did not stop on its graceful and forced requests."
+        note "  Stop it by hand: prime-agent shutdown --force" ;;
+      *:replaced:*)
+        found_daemon=1
+        note "! Another daemon took $1 while the ${owner} daemon was stopping; it was not commanded."
+        note "  Stop it by hand: prime-agent shutdown --force" ;;
+      no-hello)
+        found_daemon=1
+        note "! A daemon on $1 did not identify itself; it was left running." ;;
+      unrecognized:*)
+        found_daemon=1
+        note "! An unrecognized daemon (schema ${verdict#unrecognized:}) on $1 was left running." ;;
+      *)
+        found_daemon=1
+        note "! The daemon on $1 could not be probed; nothing was stopped there." ;;
+    esac
+  }
+  stop_candidate "$ts_socket" ts
+  if [ -n "$env_socket" ] && [ "$env_socket" != "$ts_socket" ] && [ "$env_socket" != "$rust_socket" ]; then
+    stop_candidate "$env_socket" ts
+  fi
+  stop_candidate "$rust_socket" ours
+  [ -n "$found_daemon" ] || note "No earlier daemon was running (checked ${checked})."
+fi
+if [ "${PRIME_AGENT_PRESERVE_NPM_BRIDGE:-0}" != 1 ] && command -v npm > /dev/null 2>&1; then
+  npm_root="$(npm root -g 2>/dev/null || true)"
+  npm_package="${npm_root}/prime-agent/package.json"
+  if [ -n "$npm_root" ] && [ -f "$npm_package" ] \
+     && grep -q '"name"[[:space:]]*:[[:space:]]*"prime-agent"' "$npm_package" \
+     && ! grep -q '"primeAgentRustBridge"[[:space:]]*:[[:space:]]*true' "$npm_package"; then
+    ts_version="$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "$npm_package" | head -n 1 \
+      | sed 's/.*"\([^"]*\)"$/\1/')"
+    launcher_keep="$(mktemp "${bin_dir}/.prime-agent.XXXXXX")"
+    cp -p "$launcher" "$launcher_keep"
+    if npm uninstall -g prime-agent > /dev/null 2>&1; then
+      note "Removed the TypeScript npm package prime-agent ${ts_version} (restore: npm install -g prime-agent@${ts_version})."
+    else
+      note "! The TypeScript npm package could not be removed, and its command can shadow ${launcher} on PATH."
+      note "  Remove it: npm uninstall -g prime-agent"
+    fi
+    mv -f "$launcher_keep" "$launcher"
+  fi
+fi
+ts_managed_root="${XDG_DATA_HOME:-${HOME}/.local/share}/prime-agent"
+if [ "$ts_managed_root" != "$share_dir" ] && [ -f "${ts_managed_root}/.managed" ] \
+   && [ "$(cat "${ts_managed_root}/.managed" 2>/dev/null)" = "prime-agent-native-v1" ]; then
+  note "A TypeScript native install also lives at ${ts_managed_root}; it was left as it is."
 fi
 if ldd "${share_dir}/build/tls.so" 2>/dev/null | grep -q "not found"; then
   note "! OpenSSL 3 (libssl.so.3) is missing: install it (Ubuntu: apt install libssl3) for HTTPS."
