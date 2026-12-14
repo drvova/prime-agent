@@ -1,6 +1,7 @@
 # runtime_daemon_e2e's agents-view controls against the Janet daemon:
-# acp_calls.rs's queue clear bouncing the agent messages to their senders,
-# agent_controls.rs's clear (agent messages only, the client's prompts stay)
+# acp_calls.rs's queue clear bouncing the agent messages to their senders
+# (a bounce that fails never fails the clear), agent_controls.rs's clear
+# (agent messages only, the client's prompts stay, nothing bounced)
 # and its depth bound (status, a chat override kept as a row, a global one
 # written to the settings, a refused maxDepth), and spawn_gates.rs's read of
 # a child's system prompt (`session.system_prompt`).
@@ -39,17 +40,36 @@
          [(sent :deliveryStatus) cleared (first (conversation call sender))])
     (spit (string work "/go") "")))
 
+(deftest a-bounce-that-fails-leaves-the-queue-clear-answered
+  # A paused sender refuses its bounce: the clear still answers, the
+  # failure only logged (clear_and_bounce_agent_messages).
+  (with-daemon [c call dir "bounce-refused"]
+    (def work (fresh-dir "bounce-refused-work"))
+    (def sender (create call (fresh-dir "bounce-refused-sender") [{:text "unused"}]))
+    (def receiver (held c call work [{:code hold} {:text "released"}]))
+    (call "session.send" {:id receiver :from sender :message "dropped"})
+    (call "agent_messages.pause" {:id sender})
+    (is= {:steering [(string "[message from agent " sender "]\ndropped")] :followUp []}
+         (call "session.clear_queue" {:id receiver}))
+    (spit (string work "/go") "")))
+
 (deftest an-agent-message-clear-takes-only-the-agent-messages
   (with-daemon [c call dir "clear"]
     (def work (fresh-dir "clear-work"))
     (def sid (held c call work [{:code hold} {:text "held"}]))
     (publish call sid "client follow-up" "follow-up")
-    (def sent (call "session.send" {:id sid :message "behind the turn"}))
-    (is= ["queued" {:steering ["behind the turn"] :followUp []}
-          {:steering [] :followUp ["client follow-up"] :running true :parked false}]
-         [(sent :deliveryStatus) (call "agent_messages.clear" {:id sid}) (call "session.queue" {:id sid})])
+    # The message an open session sent is taken too, and not bounced to it
+    # (only a queue clear bounces).
+    (def sender (create call (fresh-dir "clear-sender") [{:text "a bounce turn"}]))
+    (def sent (call "session.send" {:id sid :from sender :message "behind the turn"}))
+    (is= ["queued" {:steering [(string "[message from agent " sender "]\nbehind the turn")] :followUp []}
+          {:steering [] :followUp ["client follow-up"] :running true :parked false}
+          {:steering [] :followUp [] :running false :parked false}]
+         [(sent :deliveryStatus) (call "agent_messages.clear" {:id sid}) (call "session.queue" {:id sid})
+          (call "session.queue" {:id sender})])
     (spit (string work "/go") "")
     (call "session.wait_idle" {:id sid :timeout 20})
+    (is= @[] (conversation call sender))
     (is= {:steering [] :followUp []} (call "agent_messages.clear" {:id sid}))))
 
 (deftest the-depth-bound-answers-is-kept-and-written-globally

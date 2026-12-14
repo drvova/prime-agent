@@ -9,11 +9,13 @@
 #   agent_messages.resume {id}   {:paused false}
 #   agent_messages.clear {id}    takes the agent messages queued for the
 #     session out (client prompts stay): {:steering [prompt] :followUp
-#     [prompt]}, each in queue order; each one a session sent is bounced to
-#     that session (`bounce-text`), woken for it when idle or saved
+#     [prompt]}, each in queue order; nothing is bounced
 #   session.clear_queue {id}     the whole queue: the client's queued input
-#     and the agent messages (bounced as above), {:steering :followUp} with
-#     the client's prompts first in each
+#     and the agent messages, {:steering :followUp} with the client's
+#     prompts first in each; each agent message a session the runtime runs
+#     sent is bounced to it as a steer (`bounce-text`), a bounce that fails
+#     logged, never the call's failure (pa-runtime's
+#     `clear_and_bounce_agent_messages`)
 #   session.rlm_max_depth {id}   {:maxDepth :source}: how deep the
 #     session's sub-agents may nest and where that comes from ("chat",
 #     "inherited", "global", "env" or "default"; src/session.janet `open`)
@@ -39,6 +41,7 @@
 (import ../settings :as settings)
 (import ../catalog :as catalog)
 (import ../boot_import :as boot-import)
+(import ../types :as types)
 (import ./entries :as entries)
 (import ./lanes :as lanes)
 (import ./runtime :as runtime)
@@ -89,15 +92,22 @@
   (string prefix (string/slice message 0 (min (length message) (max 0 (- message-max-chars (length prefix)))))))
 
 (defn- cleared
-  ```Take session `id`'s queued tasks that satisfy `take?` out; bounce each
-  agent message a session sent. {:steering :followUp} of their prompts, the
-  client's input before the agent messages in each.```
-  [rt id take?]
-  (def taken (lanes/withdraw-all ((entries/live rt id) :lane) take?))
-  (def receiver (or (get (catalog/info (rt :store) id) :name) id))
-  (each t taken
-    (when-let [from (get-in t [:agent-message :from])]
-      (deliver rt from (bounce-text receiver (get-in t [:agent-message :message])) "follow-up")))
+  ```Take session `id`'s queued tasks that satisfy `take?` out; with
+  `bounce` each agent message an open session sent goes back to it.
+  {:steering :followUp} of their prompts, the client's input before the
+  agent messages in each.```
+  [rt id take? &named bounce]
+  (def entry (entries/live rt id))
+  (def taken (lanes/withdraw-all (entry :lane) take?))
+  (when bounce
+    (def receiver (or (get (catalog/info (rt :store) id) :name) id))
+    (each t taken
+      (when-let [from (get-in t [:agent-message :from])
+                 _ (get-in rt [:sessions from])]
+        (def [ok err] (protect (deliver rt from (bounce-text receiver (get-in t [:agent-message :message])) "steer")))
+        (unless ok
+          (types/scope-log (get-in entry [:session :scope]) :error
+                           (string "a cleared agent message's bounce to " from " failed: " err))))))
   (def ordered [;(filter |(nil? ($ :agent-message)) taken) ;(filter |($ :agent-message) taken)])
   {:steering (map |($ :text) (filter |(= ($ :kind) "steer") ordered))
    :followUp (map |($ :text) (filter |(not= ($ :kind) "steer") ordered))})
@@ -108,7 +118,7 @@
     "agent_messages.pause" (fn [rt conn p] (put (entry-of rt p) :messages-paused true) {:paused true})
     "agent_messages.resume" (fn [rt conn p] (put (entry-of rt p) :messages-paused false) {:paused false})
     "agent_messages.clear" (fn [rt conn p] (cleared rt ((entry-of rt p) :id) |($ :agent-message)))
-    "session.clear_queue" (fn [rt conn p] (cleared rt ((entry-of rt p) :id) nil))
+    "session.clear_queue" (fn [rt conn p] (cleared rt ((entry-of rt p) :id) nil :bounce true))
     "session.rlm_max_depth"
     (fn [rt conn p]
       (def s ((entry-of rt p) :session))
