@@ -3724,6 +3724,12 @@ Done (branch `port/r15-cutover`), each with its test, red without its fix:
   warm-first-eval 0.47 s; kernel-first-eval 0.09 s (was 0.28 s); every
   budget kept, none changed.
 - "Where we are" at the top is rewritten from a line count of this branch.
+- Review (`port/r15-cutover-review`): the stamp read the release mark as a
+  dynamic binding, which a thread's fibers do not see, so the image's maker
+  (a thread) always stamped it a checkout's: the release binary never took
+  its image and its daemon made it again at every boot. The mark is now
+  read from the root environment, where the binary binds it
+  (`a-release-image-serves-the-release-launch-and-its-kernel-threads`).
 
 Remains (port/r15-cutover): the walk's open items above. An edited source
 makes a checkout's image stale until a daemon runs again (its launches
