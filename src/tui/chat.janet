@@ -11,8 +11,13 @@
 #                                          :diffs, :bash-commands and the
 #                                          printed value (:returned) the changes
 #                                          panel folds and the card draws;
-#                                          :open when a click expanded it)
+#                                          :open when a click expanded it,
+#                                          :diffs-toggled when a click on its
+#                                          diffs flipped them from the view's
+#                                          level)
 #   :notice     {:text :role}              a status row (turn end, retry, crash...)
+#   :run-summary {:text :cache-hit}        how long a run worked and what it cost
+#                                          (src/tui/loader.janet)
 #   :bash       {:command :excluded :running :output :exit-code :cancelled
 #                :truncated}               a user's `!` command (bash_card)
 # Each entry keeps its rendered lines per width and version, so a frame only
@@ -94,6 +99,19 @@
   [entry]
   (update entry :open not)
   (touch entry))
+
+(defn toggle-diffs
+  ```Flip a cell's edit diffs from the view's level (a click on a summary
+  line): shown expanded while the view is collapsed, or the other way.```
+  [entry]
+  (update entry :diffs-toggled not)
+  (touch entry))
+
+(defn reset-blocks
+  "Put every cell's diffs back at the view's level (the expansion key flipped it)."
+  [chat]
+  (each e (chat :entries)
+    (when (e :diffs-toggled) (put e :diffs-toggled nil) (touch e))))
 
 (defn notice
   "Append a status row in theme role `role`."
@@ -212,8 +230,9 @@
     :user (indent-lines (width/wrap-text (width/clean (entry :text)) (- w 2) :user) "› ")
     :assistant (markdown/render (entry :text) w)
     :call (let [code (string/trimr (width/clean (or (entry :code) "")))
-                # The edit diffs follow the view's expansion, never a click on the card.
-                diffs (cell-diffs/lines (get-in entry [:result :diffs]) w expanded)
+                # The edit diffs follow the view's expansion, flipped by a
+                # click on their summary, never by one elsewhere on the card.
+                diffs (cell-diffs/lines (get-in entry [:result :diffs]) w (not= (truthy? expanded) (truthy? (entry :diffs-toggled))))
                 expanded (or expanded (entry :open))
                 code-lines (mapcat |(width/wrap-line $ (- w 2)) (highlight/highlight code "janet"))]
             # A cell of mostly `bash` calls is titled by its first command.
@@ -242,6 +261,9 @@
                                 "  "))
                 [[["  …" :dim]]])])
     :notice (width/wrap-text (width/clean (entry :text)) w (entry :role))
+    # The cache's hit rate rides along only while the row fits on one line.
+    :run-summary (let [full (when-let [hit (entry :cache-hit)] (string/format "%s · %d%% cached" (entry :text) (math/round hit)))]
+                   (width/wrap-text (if (and full (<= (width/str-width full) w)) full (entry :text)) w :dim))
     :bash (bash-card/render entry w)
     (errorf "no renderer for chat entry kind %v" (entry :kind))))
 

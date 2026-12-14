@@ -27,6 +27,9 @@
     :diff-added "32"
     :diff-removed "31"
     :diff-context "90"
+    :diff-added-bg "48;5;22"
+    :diff-removed-bg "48;5;52"
+    :tool-panel-bg nil
     :md-heading "1;36"
     :md-heading-1 "1;4;36"
     :md-heading-4 "1;3;36"
@@ -56,10 +59,20 @@
     :thinking-high "1;36"
     :thinking-xhigh "1;35"})
 
+(def terminal
+  "What the terminal shows: :color-mode, :truecolor or :256 (`color-mode`), set by `use!`."
+  @{:color-mode :truecolor})
+
 (defn style
-  "The SGR parameters of role `r` (nil paints in the terminal's defaults)."
+  ```The SGR parameters of role `r` (nil paints in the terminal's defaults); a
+  tuple of roles is their parameters together (a foreground over a
+  background: `[:syntax-keyword :diff-added-bg]`).```
   [r]
-  (if (keyword? r) (get roles r) r))
+  (cond
+    (keyword? r) (get roles r)
+    (tuple? r) (let [parts (filter |(and $ (not (empty? $))) (map style r))]
+                 (unless (empty? parts) (string/join parts ";")))
+    r))
 
 # ------------------------------------------------------------------
 # Theme files (pa-tui `theme.rs`): the `theme` setting names one, a built-in
@@ -90,6 +103,7 @@
    :selected [nil "selectedBg"] :user ["1" "userMessageText"] :user-edge [nil "accent"]
    :call-title [nil "toolTitle"] :code [nil "mdCode"] :result-ok [nil "toolOutput"] :result-error [nil "error"]
    :diff-added [nil "toolDiffAdded"] :diff-removed [nil "toolDiffRemoved"] :diff-context [nil "toolDiffContext"]
+   :diff-added-bg [nil "toolDiffAddedBg"] :diff-removed-bg [nil "toolDiffRemovedBg"] :tool-panel-bg [nil "toolPanelBg"]
    :md-heading ["1" "mdHeading"] :md-heading-1 ["1;4" "mdHeading"] :md-heading-4 ["1;3" "mdHeading"]
    :md-heading-5 ["3" "mdHeading"] :md-code [nil "mdCode"] :md-code-block [nil "mdCodeBlock"]
    :md-code-border [nil "mdCodeBlockBorder"] :md-link ["4" "mdLink"] :md-link-url [nil "mdLinkUrl"]
@@ -199,6 +213,8 @@
       [out (if (index-of name builtins) name (or name "prime"))])))
 
 (defn use!
-  "Paint with `themed` (a `load` answer's roles) from now on."
-  [themed]
+  ```Paint with `themed` (a `load` answer's roles) from now on, on a terminal
+  of color mode `mode` (`color-mode`; nil keeps the one set before).```
+  [themed &opt mode]
+  (when mode (put terminal :color-mode mode))
   (each [role sgr] themed (put roles role sgr)))

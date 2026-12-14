@@ -60,6 +60,7 @@
 (import ./images :as images)
 (import ./attention :as attention)
 (import ./mouse :as mouse)
+(import ./loader :as loader)
 (import ./reconnect :as reconnect)
 (import ./notices :as notices)
 # The chrome's screens and commands (/keys, the ? overview, /copy) register as they load.
@@ -175,7 +176,9 @@
   (cond
     (and taker ((taker :submit) taker app text)) nil
     (= bang :bare) (chat/notice (app :chat) "! runs a command: !<command> (!!<command> keeps it out of the context)" :warning)
-    bang (do (count-use app :tui_bash_bang_count)
+    # The shortcut counts as it is sent, the run as it settles (`bash_end`).
+    bang (do (count-use app :tui_bash_shortcut_count)
+           (update app :bangs-sent |(inc (or $ 0)))
            (effect app :call "session.bash" {:command (bang :command) :excludeFromContext (bang :excluded)} :silent))
     (nil? c) (do (chat/add (app :chat) @{:kind :user :text text})
                # A finished todo list leaves the tray as the next turn starts.
@@ -184,6 +187,7 @@
                (chat/scroll (app :chat) (- (get-in app [:chat :scroll])))
                # One typed while a turn runs waits in the session's queue.
                (when (app :running) (count-use app :tui_input_queued_count))
+               (unless (and (app :running) (app :working)) (loader/start app (get app :now-ms 0)))
                (put app :running true)
                # A prompt carrying an `@` mention (its images ride it: src/tui/mention_images.janet).
                (unless (empty? (mention-images/paths text)) (screens/count-use app :tui_mention_pill_count))
@@ -233,6 +237,8 @@
   [app d]
   # The /btw pane's commands (transient) are the pane's, never the chat's.
   (if (d :transient) (side-question/fold-bash app d) (chat/apply-event (app :chat) d))
+  # The live line under the chat, and the run's summary row (src/tui/loader.janet).
+  (unless (d :transient) (loader/fold app d))
   (attention/on-event app d)
   (def st (app :status))
   # The context reading rides a reply's updates (an estimate) and every
@@ -248,7 +254,10 @@
                                     b (chat/bash-outline (string/trimr (or (e :code) "")))]
                            (effect app :track "tui ipython bash rendered" {:bash_lines (b :lines) :cell_lines (b :cell-lines) :count (b :count)}))
     "bash_start" (put app :bash-running true)
-    "bash_end" (put app :bash-running false)
+    "bash_end" (do (put app :bash-running false)
+                 (when (pos? (get app :bangs-sent 0))
+                   (update app :bangs-sent dec)
+                   (count-use app :tui_bash_bang_count)))
     "question_open"
     (if-let [open (find |(= (get-in $ [:question :questionId]) (d :questionId)) (get app :screens []))]
       # The open question again: a draft restarted its countdown.
@@ -320,6 +329,8 @@
   # `state.contextUsage`), so the tray shows it before the next row ends.
   (fold-context st snap)
   (put app :running (truthy? (snap :isStreaming)))
+  # A run the snapshot says is working shows its live line from now.
+  (if (app :running) (unless (app :working) (loader/start app (get app :now-ms 0))) (put app :working nil))
   (put app :queue (snap :queue))
   (put app :todos (snap :todos))
   (when-let [rows (snap :messages)] (chat/load-messages (app :chat) rows))
@@ -541,7 +552,11 @@
                           true)
             # Esc while a tree move summarizes the branch it leaves aborts the summary.
             "app.input.clear" (do (cond (app :summarizing) (effect app :call "session.abort_branch_summary" {} :silent)
-                                        (app :running) (effect app :abort)
+                                        (app :running) (do
+                                                         # Aborting dispatches the parked messages at once (the strip says so).
+                                                         (unless (empty? [;(get-in app [:queue :steering] []) ;(get-in app [:queue :followUp] [])])
+                                                           (count-use app :tui_queue_dispatch_count))
+                                                         (effect app :abort))
                                         (editor/clear ed))
                                 true)
             "app.exit" (if (editor/empty-text? ed) (do (effect app :quit "ctrl_d") true) false)
@@ -549,7 +564,7 @@
             "app.suspend" (do (effect app :suspend) true)
             "app.shortcuts.open" (if (editor/empty-text? ed) (do (screens/open app "shortcuts") true) false)
             "app.thinking.cycle" (do (when (app :connected) (effect app :call "session.cycle_effort" {} :effort)) true)
-            "app.tools.expand" (do (update (app :chat) :expanded not) true)
+            "app.tools.expand" (do (update (app :chat) :expanded not) (chat/reset-blocks (app :chat)) true)
             "app.todos.toggle" (if (app :todos)
                                  (do (update app :todos-expanded not)
                                    (update-in app [:question-counts :todo_tray_toggle_count] |(inc (or $ 0)))

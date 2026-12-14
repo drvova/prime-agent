@@ -8,17 +8,17 @@ First answer, long enough to be worth compacting later on.
 
 — answered
 
+Worked for 0s · 0 tool calls · 3.#k tokens
+
 › and again
 
 Second answer, so the history has an older turn to summarize.
 
 — answered
 
+Worked for 0s · 0 tool calls · 3.#k tokens
+
 compacted 2 messages
-
-
-
-
 
 
 

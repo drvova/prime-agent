@@ -1,8 +1,4 @@
                                               project
-  (fs-write marker "")
-  (rlm-collect (rlm-spawn "say hello" #:name "alpha") #:timeout-ms 30000))
-  "child")
-
     ▸ /tmp/pa-golden/subagent_roster.marker +0 -0
   (#<hashmap {
   'tool_use_count: 1,
@@ -22,9 +18,13 @@ alpha reported back.
 
 — stop
 
+Worked for 0s · 1 tool call · 27k tokens · 32% cached
+
 noted
 
 — stop
+
+Worked for 0s · 0 tool calls · 9.4k tokens · 94% cached
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 >
  ━━━━━────────────────────────────────────────────────────────────────── 9.4k/128k 7% · ○ faux-1:off

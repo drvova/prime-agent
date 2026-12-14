@@ -2769,6 +2769,64 @@ trailing whitespace marked `·`, `→`, `␍`) in the theme's
 `subagent_roster.frame.txt` was re-blessed for the summary line. Remains:
 the rows have no background tint or syntax highlighting, and a click on a
 summary line does not expand it (pa-tui's does).
+Split (round 15): W10's open items, in the order the sections above give
+them, were (1) an announced stop's 60 s wait for the successor, (2) the
+keybinding ids of unported screens, (3) the recent models, (4) the settings
+rows beyond those the daemon reads, (5) the checkpoint index against
+compaction, (6) the diff rows' tint and syntax, (7) a click on a diff
+summary line. `port/r15-tui-screens-a` took (1)-(4), `port/r15-tui-screens-b`
+(5)-(7) and W12's open TUI events.
+Done (branch `port/r15-tui-screens-b`):
+- (5) was already closed (the checkpoint index survives a compaction since
+  commit ac816c4); nothing left.
+- (6) The cell card's diff rows (`src/tui/cell_diffs.janet`) are pa-tui's
+  `diffs.rs`: each row on its tone's background (`toolDiffAddedBg`,
+  `toolDiffRemovedBg`, `toolPanelBg`; theme roles `:diff-added-bg`,
+  `:diff-removed-bg`, `:tool-panel-bg`), padded to the pane's width, its
+  text highlighted by the file's language (`highlight`, by extension) under
+  that background; on a terminal without truecolor the rows keep the panel
+  background and their tone's flat color, as pa-tui's 256-color fallback.
+  A style may be a tuple of roles (`theme/style` joins them).
+- (7) A click on a cell's `▸ path +N -M` line (a zero-width `:fold-diffs`
+  mark on the line) toggles that cell's diffs against the diffs level
+  (`chat/toggle-diffs`); Ctrl+O resets every toggled card and diff block.
+  `tui blocks toggled` carries `diff_toggle_count`.
+- The live line (`src/tui/loader.janet`, pa-tui `WorkingState`/
+  `render_loader`), which the Janet TUI did not have: under the chat while a
+  run works, a spinner, `Waiting on the model · 4s` (`· quiet Ns` once the
+  stream has been silent 3 s), `Running <cell title>` with its timer while a
+  cell runs, `↓ N tokens` while text streams, and the `Esc stop` chip; a
+  finished run leaves pa-tui's dim summary row in the chat (`Worked for 12s
+  · 2 tool calls · 1.2k tokens · 40% cached`). The four inbound goldens that
+  end a run were re-blessed for that row.
+- The queue strip's first row names the key that dispatches it now
+  (`— Ctrl+C dispatches now`, `app.input.clear`) while a run works.
+- W12's TUI events, counted in `tui exit` as pa-tui's: `tui_stall_shown_count`,
+  `tui_live_tool_timer_count`, `feature_summary_completed_count`,
+  `tui_bash_shortcut_count` (the editor's and the `/btw` pane's `!`),
+  `tui_bash_bang_count` (a `!` command that ran), `tui_queue_dispatch_count`,
+  `tui_scoped_models_count` (the picker's scope toggle and cycle),
+  `feature_rewind_completed_count`/`_failed_count` (the tree's rewind).
+- Tests: `test-tui-live` (the elapsed text, the live line and summary with
+  their counters, the tinted and highlighted rows in both color modes, the
+  click and the reset, the shortcut, dispatch, scope and rewind counters),
+  `test-tui-live-tmux` (a stalled stream shows `quiet`, then the summary;
+  a click on a diff summary opens tinted rows; each checks `tui exit`'s
+  counters in the telemetry mirror), `test-tui-input`'s exit counters.
+- Review (`port/r15-tui-screens-b-review`): a model cycle counted on the
+  key, before its answer; it now counts once the answer moved the model, as
+  pa-tui's does (a refused cycle counts nothing). The tmux diff click also
+  checks the exit's `tui blocks toggled` (`diff_toggle_count` 1).
+Remains (W10): `/logout` (pa-tui's `Log out` selector over the providers
+with a credential, `feature_logout_*`; `prime-agent logout` exists), and
+pa-tui's slash commands with no Janet screen (`/changelog`, `/export`,
+`/share`, `/import`, `/logs`, `/plugins`, `/profile`, `/reload`,
+`/rlm-max-depth`, `/session`, `/switch`, `/system-prompt`, `/telemetry`,
+`/tier`, `/name`); the activity dock (subagents, heartbeats, shells, goal;
+`tui_activity_open_count`); the kitty keyboard protocol and the
+modifyOtherKeys fallback (`tui_enhanced_keys_kitty`/`_modify_other_keys`;
+the decoder reads both, the TUI enables neither); OSC 8 hyperlinks
+(`tui_hyperlinks_enabled`).
 
 r15 split (two branches from the same base): the pa-tui client commands
 with no Janet screen, in the order pa-tui's `session_ui/commands.rs`
@@ -3156,6 +3214,14 @@ cancel has its own tmux test.
     image serves the main thread's loads); W13's note that
     `src/cli/registry.janet` holds the version now means
     `src/version.janet`.
+  - Done (branch `port/r15-tui-screens-b`): pa-tui's open `tui exit`
+    counters, listed under W10 (the live line's stall and tool timer, the
+    run summary, the `!` shortcut and command, the queue dispatch, the
+    scoped models, the rewind's outcome); `tui blocks toggled`'s
+    `diff_toggle_count`. Still open: the events of TUI parts not ported
+    (`tui_activity_open_count`, `tui_enhanced_keys_*`,
+    `tui_hyperlinks_enabled`, `feature_logout_*`). pa-tui sends no
+    `feature_goal_*` or `feature_feedback_*`, so there is none to port.
 
 ### W13 — Cutover
 - Install and upgrade path, release archives, CI on the port, the Rust

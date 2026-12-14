@@ -198,6 +198,7 @@
   (app/attach a "s1" {:model "faux" :thinkingLevel "off"})
   # A prompt typed while a turn runs is queued; a ! command runs in the shell.
   (press a "o" "n" "e" "enter" "t" "w" "o" "enter" "!" "l" "s" "enter")
+  (app/event a {:type "bash_end" :command "ls" :exitCode 0 :output ""})
   # Up steps into the history once; a /clone is started, then answered.
   (press a "up" "up" "down" "down" "/" "c" "l" "o" "n" "e" "enter")
   (app/reply a {:command "clone"} true {:id "s2"})

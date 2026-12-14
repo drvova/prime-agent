@@ -145,6 +145,7 @@
             bang
             (let [id (string "side-bash-" (++ next-id))]
               (put app :bash-running true)
+              (screens/count-use app :tui_bash_shortcut_count)
               (screens/call app "session.bash" {:command (bang :command) :transient true :runId id} :silent)
               (array/push (self :items) @{:kind :bash :run-id id :input line :command (bang :command)
                                           :excluded (bang :excluded) :seed (not (bang :excluded)) :running true})

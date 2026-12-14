@@ -447,7 +447,11 @@
               (def p (self :picker))
               (if (nil? p)
                 (if (kb/bound? (app :keymap) "tui.select.cancel" k) :close nil)
-                (match (apply-key p (app :keymap) k)
+                (match (let [scope (p :scope)
+                             r (apply-key p (app :keymap) k)]
+                         # The scope key moved between the scoped models and all (`tui_scoped_models_count`).
+                         (unless (= scope (p :scope)) (screens/count-use app :tui_scoped_models_count))
+                         r)
                   :close :close
                   [:switch m effort]
                   (do
@@ -501,7 +505,9 @@
                     (cond
                       (not ok) (screens/notice app (string "error: " r) :error)
                       (nil? r) (screens/notice app "only one model to cycle through")
-                      (do (put-in app [:status :model] (get-in r [:model :id]))
+                      # A cycle counts once it moved the model (pa-tui counts the answer, not the key).
+                      (do (screens/count-use app :tui_scoped_models_count)
+                        (put-in app [:status :model] (get-in r [:model :id]))
                         (put-in app [:status :effort] (r :thinkingLevel)))))))
   true)
 

@@ -357,8 +357,10 @@
   (when (params :restoreFiles)
     (cond
       (nil? files) (bump :no_checkpoint_count)
-      (files :error) (bump :failed_count)
-      (bump :files_restored_count (+ (files :restored) (length (files :removed)))))))
+      # The rewind feature's outcome (pa-tui `sessions_fork.rs`): failed, or completed.
+      (files :error) (do (bump :failed_count) (screens/count-use app :feature_rewind_failed_count))
+      (do (bump :files_restored_count (+ (files :restored) (length (files :removed))))
+        (screens/count-use app :feature_rewind_completed_count)))))
 
 (defn- after-move
   "The session moved to another point of its tree or a new session: follow `sid` and put `text` in the editor."
