@@ -452,6 +452,11 @@
         (do (put a :update-running nil)
           (chat/notice (a :chat) "/update is not available in this client yet" :warning)))
       [:terminal bytes] (buffer/push extra bytes)
+      # A screen's or command's own work off the paint path (a file it reads
+      # or writes, a program it waits for): (f info) on a fiber of its own,
+      # then (then app [ok result]) on this loop (screens/work).
+      [:work f then]
+      (ev/go (fn [] (def r (protect (f info))) (ev/give inbox [:later |(then $ r)])) nil tasks)
       # A screen's timer (screens/later): its function runs on this loop when due.
       [:after seconds f] (ev/go (fn [] (ev/sleep seconds) (ev/give inbox [:later f])) nil tasks)
       # A copy through the machine's clipboard programs (src/tui/clipboard.janet), tried in turn.

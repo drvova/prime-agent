@@ -22,7 +22,16 @@
 
 (def usage "Usage: /mcp login <name> | /mcp paste <name> [<url>] | /mcp logout <name>")
 
-(defn make "A view over the page's rows." [rows] @{:rows (sort-by |($ :connectionId) (array ;rows)) :selected 0})
+(defn make
+  "A view over the page's rows, filtered by `query` (what /plugins was given, else empty)."
+  [rows &opt query]
+  @{:rows (sort-by |($ :connectionId) (array ;rows)) :selected 0 :query (or query "")})
+
+(defn shown
+  "The rows of view `v` its query keeps: those whose name holds it, case ignored."
+  [v]
+  (def q (string/ascii-lower (v :query)))
+  (if (empty? q) (v :rows) (filter |(string/find q (string/ascii-lower ($ :connectionId))) (v :rows))))
 
 (defn state-of
   "What a row says of its server: its status, then how it signs in."
@@ -34,26 +43,33 @@
             "")))
 
 (defn apply-key
-  "One key on view `v`: :close, [:login server], or nil."
+  "One key on view `v`: :close, [:login server], or nil. Typing filters the rows."
   [v km k]
-  (def n (length (v :rows)))
+  (def rows (shown v))
+  (def n (length rows))
   (cond
     (or (kb/bound? km "tui.select.cancel" k) (kb/bound? km "app.modal.back" k)) :close
     (kb/bound? km "tui.select.up" k) (do (when (pos? n) (put v :selected (mod (dec (v :selected)) n))) nil)
     (kb/bound? km "tui.select.down" k) (do (when (pos? n) (put v :selected (mod (inc (v :selected)) n))) nil)
     (kb/bound? km "tui.select.confirm" k)
-    (when-let [r (get (v :rows) (v :selected))]
-      (when (= (r :login) "oauth") [:login (r :connectionId)]))))
+    (when-let [r (get rows (v :selected))]
+      (when (= (r :login) "oauth") [:login (r :connectionId)]))
+    (= k "backspace") (do (put v :query (string/slice (v :query) 0 (max 0 (dec (length (v :query))))))
+                        (put v :selected 0) nil)
+    (and (string? k) (= 1 (length (width/graphemes k))))
+    (do (put v :query (string (v :query) k)) (put v :selected 0) nil)))
 
 (defn render
   "View `v`'s lines at `w` x `h`."
   [v app w h]
-  (def out @[[["MCP servers" :accent-bold] [(string "  " (length (v :rows))) :dim]]])
-  (def rows (v :rows))
+  (def out @[[["MCP servers" :accent-bold] [(string "  " (length (v :rows))) :dim]
+              ;(if (empty? (v :query)) [] [["  " nil] [(v :query) :text]])]])
+  (def rows (shown v))
   (def room (max 1 (- h 3)))
   (def start (screens/window-start (length rows) (v :selected) room))
   (if (empty? rows)
-    (array/push out [["  no MCP server is configured (mcpServers in settings.json)" :dim]])
+    (array/push out [[(if (empty? (v :rows)) "  no MCP server is configured (mcpServers in settings.json)"
+                        "  no server matches") :dim]])
     (for i start (min (length rows) (+ start room))
       (def r (rows i))
       (def on (= i (v :selected)))
@@ -73,12 +89,12 @@
   (screens/call app "session.mcp_connections" {}
                 (fn [app ok r]
                   (if ok
-                    (put s :view (make r))
+                    (put s :view (make r (if-let [v (s :view)] (v :query) (s :query))))
                     (put s :error (string r))))))
 
 (screens/register "mcp"
-  (fn [app _]
-    (def s @{:view nil :error nil})
+  (fn [app query]
+    (def s @{:view nil :error nil :query query})
     (load s app)
     (merge-into s
       {:render (fn [self app w h]
@@ -167,6 +183,11 @@
                 (and (string? k) (= 1 (length (width/graphemes k)))) (buffer/push (self :input) k)
                 (and (dictionary? k) (k :paste)) (buffer/push (self :input) (string/trim (k :paste)))
                 nil))})))
+
+# /plugins [search] (pa-tui `session_ui/commands.rs`): the same page, its
+# filter filled with the search.
+(commands/define "plugins" {:usage "/plugins [search]" :doc "the MCP servers page, filtered by a search"
+                            :to (fn [_ rest] {:screen "mcp" :arg (string/trim rest)})})
 
 (commands/define "mcp" {:usage "/mcp [login|paste|logout <name>]"
                         :doc "MCP servers: their state, and logging in or out of one"
