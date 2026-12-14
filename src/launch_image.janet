@@ -47,7 +47,10 @@
   [root]
   (def out @"")
   (buffer/push out product/version "\n" root "\n"
-               (if (dyn :prime-agent-standalone) "release" "checkout") "\n")
+               # Read from the root environment, where the binary binds it: a
+               # thread's fibers (the image's maker, a kernel thread) do not
+               # see it as a dynamic binding.
+               (if (get root-env :prime-agent-standalone) "release" "checkout") "\n")
   (defn walk [dir]
     (each name (sort (os/dir dir))
       (def path (string dir "/" name))
@@ -117,7 +120,7 @@
   (def kept (try (slurp ((paths root) :stamp)) ([_] nil)))
   (unless (= (string kept) (stamp root))
     (def done (ev/thread-chan 1))
-    (def release (truthy? (dyn :prime-agent-standalone)))
+    (def release (truthy? (get root-env :prime-agent-standalone)))
     (ev/thread (fn []
                  (def [ok err] (protect (build root release)))
                  (ev/give done (if ok [:ok] [:error (string err)])))

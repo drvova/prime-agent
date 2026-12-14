@@ -73,4 +73,28 @@
          [before made again after release (launch tmp)])
     (is= [:loaded true false] kernel-part)))
 
+(deftest a-release-image-serves-the-release-launch-and-its-kernel-threads
+  # A thread's fibers do not see the release mark as a dynamic binding,
+  # only in the root environment: the image's maker (a thread) and a
+  # release kernel thread (src/kernel/worker.janet's thread-main) must still
+  # read the stamp as the release's, or the launch never takes the image.
+  (def root (string tmp "-release"))
+  (os/mkdir root)
+  (defer (os/execute ["rm" "-rf" root] :p)
+    (os/mkdir (string root "/build"))
+    (os/symlink src (string root "/src"))
+    (def code (string/format
+                ```(put root-env :prime-agent-standalone true)
+                (array/insert module/paths 0 [":all:.janet" :source |(string/has-prefix? "/" $)])
+                (def li (require %j))
+                (def made (ev/take ((get-in li ['refresh :value]) %j)))
+                (def done (ev/thread-chan 1))
+                (ev/thread (fn [] (ev/give done ((get-in li ['load :value]) %j :kernel))) nil :n)
+                (prin (string/format "%%j" [made ((get-in li ['load :value]) %j) (ev/take done)]))```
+                (string root "/src/launch_image") root root root))
+    (def p (os/spawn ["janet" "-e" code] :p {:out :pipe}))
+    (def out (:read (p :out) :all))
+    (os/proc-wait p)
+    (is= [[:ok] :loaded :loaded] (parse (string out)))))
+
 (report)
