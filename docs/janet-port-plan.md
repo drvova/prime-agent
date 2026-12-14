@@ -2120,9 +2120,11 @@ while its parent's lane is idle runs as a follow-up turn on the parent
 a busy parent reads them with `agent-wait`/`agent-receive`, no steer is
 injected). `session.wait_idle` waits for the session and every child it
 has. An agent message (`session.send`) is a lane task marked as one, so a
-client withdraw leaves it, and `agent_messages.clear`/`session.clear_queue`
-take it and bounce it to its sender ("Your agent message was cleared from
-...'s queue before delivery: ..."). The depth bound resolves per session
+client withdraw leaves it; `agent_messages.clear` takes it (nothing
+bounced) and `session.clear_queue` takes it and bounces it, as a steer, to
+a sender the runtime runs ("Your agent message was cleared from ...'s
+queue before delivery: ..."), a failed bounce only logged (review fix:
+runtime-daemon-controls `a-bounce-that-fails-leaves-the-queue-clear-answered`). The depth bound resolves per session
 (its `rlm_max_depth_state` row, the parent's, `rlmMaxDepth`,
 `RLM_MAX_DEPTH`, else 3) and is the bound `rlm-spawn` checks. A create
 with no model whose `defaultModel` is unknown starts on the built-in
@@ -2133,7 +2135,14 @@ The W5 version 1 migration's edge cases are under W5.
 Remains (W9): the gaps named above, and: the kernel's `approaches:` depth
 check still reads the fixed bound (3), not the session's; Rust's default
 bound is 2 and adapts, the Janet default is 3 and fixed; `agent_messages`'
-status leaves out the limit fields (`maxMessageChars` and the rest).
+status leaves out the limit fields (`maxMessageChars` and the rest), and
+a pause does not take the agent messages already queued out (Rust's
+does); the bounce notice is cut by bytes, not characters, so a multibyte
+message past 16 KiB can be cut inside a character; a stop's closing flush
+waits for a connection to be drained, so a session still streaming to it
+can hold the stop for the full 10 s (Rust flushes what was queued when
+the stop came); `session.abort_compaction` reaches only a client's
+`session.compact`, not a threshold auto-compaction inside a turn.
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,
