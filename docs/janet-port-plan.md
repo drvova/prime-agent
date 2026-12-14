@@ -1171,7 +1171,12 @@ Status (branch `port/w5-state`):
     a compaction's `firstKeptEntryIndex` into its `firstKeptEntryId`.
     Such a file a Rust install kept unopened used to load as an empty
     conversation (`a-version-1-transcript-is-migrated-as-it-comes-in`,
-    test-session-files).
+    test-session-files). Its edge cases as `migrate_v1_to_v2` does them
+    (branch `port/r15-runtime`): only `details.firstKeptEntryIndex` is
+    read, an index of 0 names the header (the session's id), and a row
+    pa-types does not model (an unknown type, or one missing a required
+    field) takes an id that the next row chains to but is kept without
+    one (`a-version-1-migration-reads-only-details-and-skips-rows-rust-does-not-model`).
   - The fixtures per Rust release: none differs, recorded. From GitHub's
     history (the checkout is shallow): the releases run from
     `v0.10.3-drvova.1` (2026-11-18) to `.208` (2026-12-08); pa-log's schema
@@ -1965,8 +1970,8 @@ whole run on the scratch store so a load answered "no saved session":
   and `another_connection_cannot_release_an_input_hold`: by design (D1;
   the Janet acp mode runs its runtime in-process, `rpc/run-acp`, so no
   daemon connection holds another's input). `a_queue_clear_bounces_the_agent_messages_to_their_senders`:
-  gap (`agent_messages.clear`; pause and resume are ported,
-  view-methods `paused-messages-are-refused-and-a-child-is-cancelled`).
+  runtime-daemon-controls (same name, `port/r15-runtime`; pause and
+  resume: view-methods `paused-messages-are-refused-and-a-child-is-cancelled`).
   `an_unlisted_effort_level_applies_as_asked_where_the_clamp_answers_off`:
   switch-commands `switches-step-the-session-and-write-the-settings`.
   `cancel_task_wait_idle_model_effort_and_the_roster_answer_the_acp_client`:
@@ -1977,11 +1982,14 @@ whole run on the scratch store so a load answered "no saved session":
   `an_ephemeral_session_keeps_no_transcript_and_is_gone_once_stopped`:
   cli-commands `an-acp-run-with-no-session-keeps-nothing`.
 - agent_controls.rs: `the_agent_message_ingest_answers_as_its_golden`:
-  view-methods (pause, resume, refusal); the clear is the gap above.
+  view-methods (pause, resume, refusal); the clear, runtime-daemon-controls
+  `an-agent-message-clear-takes-only-the-agent-messages`.
   `the_depth_bound_and_the_subagent_delete_answer_as_their_golden`: the
   delete in subagents (`session.delete_child`), the bound in agent
-  `a-session-at-the-recursion-bound-may-not-spawn`; gap:
-  `session.rlm_max_depth`/`set_rlm_max_depth` and its durable row.
+  `a-session-at-the-recursion-bound-may-not-spawn`;
+  `session.rlm_max_depth`/`set_rlm_max_depth` and its durable row,
+  runtime-daemon-controls `the-depth-bound-answers-is-kept-and-written-globally`
+  and `a-depth-bound-of-one-refuses-a-grandchild` (`port/r15-runtime`).
 - agents_view.rs: runtime-daemon-stream `the-roster-lists-a-session-from-its-open-to-its-stop`.
 - bash.rs: both, runtime-daemon-bash (same names).
 - checkpoints.rs: `a_rewind_restores_the_files_as_its_golden` and
@@ -2006,7 +2014,8 @@ whole run on the scratch store so a load answered "no saved session":
   by design (no Janet code reads or sets `RLM_DEPTH`; a root's header
   depth is 0, a child's its parent's plus one, test-subagents).
   `a_session_opens_with_no_provider_signed_in` and
-  `a_session_off_an_unavailable_default_says_which_model_it_runs_on`: gaps.
+  `a_session_off_an_unavailable_default_says_which_model_it_runs_on`:
+  runtime-daemon-create (same names, `port/r15-runtime`).
 - family.rs: `a_childs_family_is_recorded_shown_and_reopened_after_a_restart`,
   `a_child_still_running_at_a_restart_is_listed_as_failed_after_it`:
   subagents `the-ledger-records-children-and-the-feeds-carry-them`,
@@ -2030,18 +2039,22 @@ whole run on the scratch store so a load answered "no saved session":
   `a_stop_that_deletes_a_running_subagent_writes_its_boundary_once` (a
   running child's delete is refused), and the cycle refusal of
   `waits_end_on_a_message_answer_a_cycle_at_once_and_time_out` (its
-  message wait: agent `a-background-child-talks-with-its-parent`).
+  message wait: agent `a-background-child-talks-with-its-parent`). The
+  idle-parent wakes and `session.wait_idle` are ported on `port/r15-runtime`
+  (runtime-daemon-family, same names).
 - goal_recovery.rs: engine-revival `context-edits-and-the-goal-survive-a-revival`.
 - goldens.rs: all five, runtime-daemon-goldens (the five recordings).
 - heartbeats.rs: cron-runtime `the-wire-sets-and-manages-a-heartbeat`.
-- history_import.rs: gaps: the distribution build's official-chat import
-  and a stop that ends a held boot import (the Janet stop does not cancel
-  the import's fiber).
+- history_import.rs: a stop that ends a held boot import, session-files
+  `a-stop-ends-a-held-boot-import` (`port/r15-runtime`: the import yields
+  before each file, so the stop's cancel lands there); gap: the
+  distribution build's official-chat import.
 - import_compaction.rs: session-files `an-imported-session-is-listed-resumed-written-and-exported`
   writes an imported transcript; its compaction inside it is not tested
   on its own (gap in the test only).
-- info.rs: phase8 `session-commands-over-rpc` (usage, settings); gap:
-  `session.system_prompt`.
+- info.rs: phase8 `session-commands-over-rpc` (usage, settings);
+  `session.system_prompt`, runtime-daemon-controls
+  `a-childs-system-prompt-is-read-from-its-session`.
 - kernel_activity.rs: both, kernel-activity.
 - kernel_harness.rs: store `a-sessions-own-harness-entries-reach-only-it`.
 - leases.rs: runtime-daemon-reliability `a-revived-session-stays-supervised-and-an-open-answers-with-it`
@@ -2054,20 +2067,24 @@ whole run on the scratch store so a load answered "no saved session":
   `a-second-daemon-on-one-agent-dir-refuses-to-start`.
 - mcp_catalog.rs: mcp-catalog `the-bundled-snapshot-serves-until-a-kept-one-exists`,
   mcp-connections `the-pinned-hint-needs-a-snapshot-that-proves-the-service-gone`.
-- parent_death.rs: gaps: a parent's crash rebuild closing its running
-  child as failed (only a daemon restart does: subagents, above), and the
-  ledger row naming the spawning request.
+- parent_death.rs: a parent's crash rebuild closing its running child
+  and relisting it failed, runtime-daemon-reliability
+  `a-parent-crash-closes-its-running-child-and-relists-it-as-failed`
+  (`port/r15-runtime`); gap: the ledger row naming the spawning request.
 - provider_pinning.rs: phase8 `retries-give-up-and-can-be-aborted`.
 - questions.rs: runtime-daemon-questions; engine-todos
   `a-session-is-reminded-at-its-turn-end-and-goes-on`.
 - queue_edit.rs: runtime-daemon-e2e `steers-follow-ups-queue-edits-abort-and-resume`;
-  the retry's abort, phase8 `retries-give-up-and-can-be-aborted`; gap:
-  `session.abort_compaction` (an aborted compaction recorded as cancelled).
+  the retry's abort, phase8 `retries-give-up-and-can-be-aborted`;
+  `session.abort_compaction`, runtime-daemon-turns
+  `an-aborted-compaction-is-cancelled-and-cuts-nothing`.
 - reliability.rs: runtime-daemon-reliability (crash, give-up, stuck
   cell); runtime-daemon-keeper `a-turn-a-killed-daemon-was-running-is-continued-by-the-restarted-one`.
 - replace.rs: runtime-daemon-replace; cron-runtime
   `a-session-replaced-by-a-fork-keeps-its-scheduled-jobs`.
-- root_sessions.rs: both gaps (a session creating a sibling root session).
+- root_sessions.rs: runtime-daemon-family
+  `a-root-session-creates-a-sibling-root-that-runs-its-task-and-outlives-its-crash`
+  (`rlm-spawn :root true`, `port/r15-runtime`).
 - saved_list.rs: wire `the-saved-catalog-pages-and-streams-its-rows`;
   subagents `the-saved-list-merges-sub-agents-with-their-spend-and-persistent-shells`,
   `a-reopened-parents-children-are-passive-until-first-used`;
@@ -2080,8 +2097,9 @@ whole run on the scratch store so a load answered "no saved session":
   `a-session-stopped-on-purpose-is-never-woken-by-its-due-job`,
   `a-job-of-a-deleted-session-cancels-its-jobs`,
   `a-kernel-scheduled-job-runs-its-prompt-as-a-turn`.
-- shutdown_flush.rs: gap (the stop's exit waiting for a slow reader's
-  frames in flight).
+- shutdown_flush.rs: runtime-daemon-lifecycle
+  `the-shutdown-waits-for-a-slow-readers-in-flight-frames` (each
+  connection's frames flushed, 10 s at most, before its closing).
 - side_questions.rs: runtime-daemon-side-runs.
 - spawn_gates.rs: all three, agent (same names).
 - stream.rs: runtime-daemon-stream (the first four);
@@ -2115,7 +2133,36 @@ only); the installer and release files (installer_*, packaged_layout,
 release_workflow) W13's (test-dist, test-install); the windows_* files
 by design (Windows keeps the Rust build).
 
-Remains (W9): the gaps named above.
+Done (branch `port/r15-runtime`): the map's gaps above marked with this
+branch. Notice turns: a background child settling, or a child's message,
+while its parent's lane is idle runs as a follow-up turn on the parent
+(`[sub-agent <name> (<id>) <status>]` and `[message from sub-agent <id>]`;
+a busy parent reads them with `agent-wait`/`agent-receive`, no steer is
+injected). `session.wait_idle` waits for the session and every child it
+has. An agent message (`session.send`) is a lane task marked as one, so a
+client withdraw leaves it; `agent_messages.clear` takes it (nothing
+bounced) and `session.clear_queue` takes it and bounces it, as a steer, to
+a sender the runtime runs ("Your agent message was cleared from ...'s
+queue before delivery: ..."), a failed bounce only logged (review fix:
+runtime-daemon-controls `a-bounce-that-fails-leaves-the-queue-clear-answered`). The depth bound resolves per session
+(its `rlm_max_depth_state` row, the parent's, `rlmMaxDepth`,
+`RLM_MAX_DEPTH`, else 3) and is the bound `rlm-spawn` checks. A create
+with no model whose `defaultModel` is unknown starts on the built-in
+default and states it as `modelFallbackMessage`. A parent's crash ends its
+running children's sessions and its rebuild reopens them from the ledger.
+The W5 version 1 migration's edge cases are under W5.
+
+Remains (W9): the gaps named above, and: the kernel's `approaches:` depth
+check still reads the fixed bound (3), not the session's; Rust's default
+bound is 2 and adapts, the Janet default is 3 and fixed; `agent_messages`'
+status leaves out the limit fields (`maxMessageChars` and the rest), and
+a pause does not take the agent messages already queued out (Rust's
+does); the bounce notice is cut by bytes, not characters, so a multibyte
+message past 16 KiB can be cut inside a character; a stop's closing flush
+waits for a connection to be drained, so a session still streaming to it
+can hold the stop for the full 10 s (Rust flushes what was queued when
+the stop came); `session.abort_compaction` reaches only a client's
+`session.compact`, not a threshold auto-compaction inside a turn.
 
 ### W10 — Terminal UI (pa-tui 128k)
 - Full parity (D4): chat view with markdown and code, the editor (history,

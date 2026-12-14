@@ -33,6 +33,12 @@
 # and `runtime.traffic {root}` reads the root's ring (the newest
 # traffic-ring entries). A stopped root's row passivates (status
 # "inactive").
+#
+# A background child's settle, and a child's message (not a progress
+# report), wake its idle parent for a turn over it (Rust's notice turn), and
+# `session.wait_idle {id timeout?}` answers {:session} once the session runs
+# and holds nothing, its children have settled (their own sessions idle
+# too) and the turn a settle woke it for has run.
 
 (import ../log :as log)
 (import ../session :as session)
@@ -41,6 +47,7 @@
 (import ../agent :as agent)
 (import ../types :as types)
 (import ./lanes :as lanes)
+(import ./entries :as entries)
 (import ./bus :as bus)
 (import ../std/json :as json)
 (import ../usage_scan :as usage-scan)
@@ -138,6 +145,11 @@
 (defn- publish-roster [rt root]
   (bus/publish (rt :bus) "runtime/roster" {:root root :rows (roster rt root)}))
 
+(defn- idle-lane?
+  "Whether `lane` runs nothing and holds nothing queued (a parked lane never is)."
+  [lane]
+  (and (nil? (lane :running)) (empty? (lane :queue)) (not (lane :parked))))
+
 (defn on-family
   ```The family listener of the runtime's session `id`: keeps the ledger and
   the feeds (engine/family's :on-family).```
@@ -172,11 +184,18 @@
                  # gates it may run never hold the child's settle).
                  # A headless run waits while :owed-submitting is set: the
                  # continuation is taken, and its task queued, under it.
+                 # Else a background child's settle wakes its idle parent
+                 # for a turn over the notice (Rust's notice turn): no cell
+                 # waits on its answer there.
                  (when-let [e (get-in rt [:sessions (data :parent)])]
                    (put (e :session) :owed-submitting true)
                    (ev/go (fn []
-                            (def [ok err] (protect (when-let [text (agent/take-owed-continuation (e :session))]
-                                                     (lanes/submit (e :lane) "follow-up" text))))
+                            (def [ok err] (protect (if-let [text (agent/take-owed-continuation (e :session))]
+                                                     (lanes/submit (e :lane) "follow-up" text)
+                                                     (when (and (data :background) (idle-lane? (e :lane)))
+                                                       (lanes/submit (e :lane) "follow-up"
+                                                                     (string "[sub-agent " (data :name) " (" (data :id) ") " (data :status) "]\n"
+                                                                             (if (= (data :status) :done) (data :result) (data :error))))))))
                             (put (e :session) :owed-submitting nil)
                             (unless ok
                               (types/scope-log (get-in e [:session :scope]) :warn
@@ -195,12 +214,23 @@
                    (log/delete-key store (row-key (data :id)))
                  (when-let [shown (try (json/decode (slurp (display-path (rt :dir) (data :parent) (data :id)))) ([_] nil))]
                    (write-display (rt :dir) (data :parent) (data :id) (merge shown {:status "deleted"}))))
+      # A message (not a progress report) from a child to its idle parent
+      # wakes the parent for a turn over it, taken from the inbox
+      # agent-receive would read it from.
       :traffic (let [ring (or (get-in rt [:traffic root]) (get-in (put-in rt [:traffic root] @[]) [:traffic root]))
                      entry {:root root :from (data :from) :to (data :to) :text (data :text)
                             :progress (data :progress) :at (os/clock :realtime)}]
                  (array/push ring entry)
                  (when (> (length ring) traffic-ring) (array/remove ring 0))
-                 (bus/publish (rt :bus) "runtime/traffic" entry)))
+                 (bus/publish (rt :bus) "runtime/traffic" entry)
+                 (when-let [e (and (= (data :to) (data :parent)) (not (data :progress))
+                                   (get-in rt [:sessions (data :parent)]))]
+                   (def inbox (get-in e [:session :family :inbox]))
+                   (when-let [at (and (idle-lane? (e :lane))
+                                      (find-index |(and (= ($ :from) (data :from)) (= ($ :text) (data :text))) inbox))]
+                     (array/remove inbox at)
+                     (lanes/submit (e :lane) "follow-up"
+                                   (string "[message from sub-agent " (data :from) "]\n" (data :text)))))))
     (unless (= kind :traffic) (publish-roster rt root))))
 
 (defn attribute-child-usage
@@ -262,7 +292,26 @@
   [rt id]
   (publish-roster rt (root-of (rt :store) id)))
 
+(defn- quiet?
+  "Whether open session `id` (and every child below it) runs and owes nothing."
+  [rt id]
+  (def e (get-in rt [:sessions id]))
+  (or (nil? e)
+      (and (nil? (get-in e [:lane :running])) (empty? (get-in e [:lane :queue]))
+           (not (get-in e [:session :owed-submitting]))
+           (all |(and (not= ($ :status) :running) (quiet? rt ($ :id)))
+                (values (get-in e [:session :family :children] {}))))))
+
 (def methods
-  "The feeds' reads."
-  @{"runtime.roster" (fn [rt conn p] (roster rt (p :root)))
+  "The feeds' reads and the idle wait."
+  @{"session.wait_idle"
+    (fn [rt conn p]
+      (def id (or (p :id) (error "missing parameter id")))
+      (unless (entries/live rt id) (errorf "no open session %s" id))
+      (def deadline (+ (os/clock :monotonic) (get p :timeout 3600)))
+      (while (not (quiet? rt id))
+        (when (> (os/clock :monotonic) deadline) (errorf "session %s did not go idle in time" id))
+        (ev/sleep 0.02))
+      {:session id})
+    "runtime.roster" (fn [rt conn p] (roster rt (p :root)))
     "runtime.traffic" (fn [rt conn p] (tuple/slice (get-in rt [:traffic (or (p :root) (error "missing parameter root"))] [])))})

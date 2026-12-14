@@ -22,7 +22,12 @@
 (import ../resources :as resources)
 (import ../kernel/hypotheses :as hypotheses)
 
-(def max-depth "How deep sub-agents may nest." 3)
+(def max-depth
+  ``How deep sub-agents may nest when nothing sets the bound: a session's
+  own bound is its family's :max-depth (a chat override, its parent's, the
+  `rlmMaxDepth` setting or RLM_MAX_DEPTH, src/session.janet), and a child
+  inherits its parent's.``
+  3)
 
 (defn- child-script [scope]
   (when-let [s (types/scope-getenv scope "PRIME_AGENT_FAUX_CHILD_SCRIPT")]
@@ -43,17 +48,20 @@
   (or (get-in fam [:children id]) (errorf "%s: no child %s" who id)))
 
 (defn- run-child [ops child s task]
+  # A background child's settle tells the listener so (:background): no
+  # cell of the parent is waiting on its answer.
+  (defn settled [] (changed (child :family) :settled (merge (roster-row child) {:background (truthy? (child :fiber))})))
   (defer ((ops :close) s)
     (try
       (let [r ((ops :run) s task)]
         (put child :result (r :text))
         (put child :status :done)
-        (changed (child :family) :settled (roster-row child))
+        (settled)
         (r :text))
       ([err]
         (unless (= (child :status) :cancelled) (put child :status :failed))
         (put child :error (string err))
-        (changed (child :family) :settled (roster-row child))
+        (settled)
         (error err)))))
 
 (defn child-calls
@@ -76,7 +84,8 @@
 
 (defn- spawn-child [ops fam parent outer p]
   (def depth (p :depth))
-  (when (> depth max-depth) (errorf "rlm-spawn: sub-agents may nest at most %d deep" max-depth))
+  (def bound (get fam :max-depth max-depth))
+  (when (> depth bound) (errorf "rlm-spawn: sub-agents may nest at most %d deep" bound))
   # A name is admitted once among a parent's children.
   (when-let [name (p :name)]
     (when (find |(= name ($ :name)) (values (fam :children)))
@@ -101,6 +110,7 @@
   # The MCP namespaces defined so far, from the child kernel's start.
   (def extra (if-let [f (fam :child-extra)] (f) {}))
   (def s ((ops :open) {:scope scope :model (p :model) :depth depth :role :child :name (child :name)
+                       :max-depth bound
                        :kernel-extra (extra :kernel-extra) :mcp-prompt (extra :mcp-prompt)
                        :before-cell (extra :before-cell)
                        :context-files (when cwd (resources/context-files cwd nil))
@@ -215,12 +225,26 @@
   first (see better). The fan-out names each child and starts it in its
   checkout on this session's model, so :name, :model, :agent, :reach,
   :domains, :cwd and :background are refused with :approaches, and :check,
-  :timeout-ms and :better without it.```
+  :timeout-ms and :better without it.
+
+  :root true (a root session's, in a daemon) instead creates a session of
+  its own beside this one, in this session's directory, which runs `task`
+  as its first prompt: no child of this session (agent-list does not list
+  it, and it outlives this session), its transcript naming this one's as
+  its parent. It takes :name (the new session's name) and :model only, and
+  returns its handle at once: {:session_id :active_session_id :name
+  :session_file :model}.```
   {:effect :spawn}
   [task :string &named agent [:maybe :any] model [:maybe :string] reach [:maybe :keyword]
    domains [:maybe [:array :string]] cwd [:maybe :string]
    max-turns [:maybe :integer] background [:maybe :boolean] name [:maybe :string]
-   approaches [:maybe [:array :string]] check [:maybe :any] timeout-ms [:maybe :integer] better [:maybe :boolean]]
+   approaches [:maybe [:array :string]] check [:maybe :any] timeout-ms [:maybe :integer] better [:maybe :boolean]
+   root [:maybe :boolean]]
+  (when root
+    (when (or agent reach domains cwd max-turns background approaches)
+      (error "rlm-spawn: :root creates a session of its own: it takes :name and :model only"))
+    (when (pos? (get ctx :depth 0)) (error "rlm-spawn: only a root session creates a root session"))
+    (break ((ctx :host-call) "session.create-root" {:task task :name name :model (or model (ctx :model) "faux")})))
   (when (and (nil? approaches) (or check timeout-ms better))
     (error "rlm-spawn: :check, :timeout-ms and :better go with :approaches"))
   (when approaches

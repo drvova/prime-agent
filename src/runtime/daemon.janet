@@ -22,6 +22,7 @@
 (import ../boot_import :as boot-import)
 (import ./runtime :as runtime)
 (import ./rpc :as rpc)
+(import ./wire :as wire)
 (import ./schedules :as schedules)
 (import ./bus :as bus)
 (import ./keeper :as keeper)
@@ -35,6 +36,10 @@
 (import ../kernel/spares :as spares)
 (import ../launch_image :as launch-image)
 (import ../agent :as agent)
+
+(def closing-flush-seconds
+  "How long a stop waits for a connection to take the frames in flight to it before its closing."
+  10)
 
 (defn- token [] (string/join (map |(string/format "%02x" $) (os/cryptorand 24))))
 
@@ -197,7 +202,8 @@
     (def hello (try (json/decode (or (next-line) "")) ([_] nil)))
     (if (and hello (= (hello :method) "hello") (= (get-in hello [:params :token]) secret))
       (do
-        (put conns stream send)
+        (def conn (rpc/make-conn send (get-in hello [:params :name] "client")))
+        (put conns stream conn)
         # The welcome names the store's newest durable event: a client
         # subscribes after it, or after the last sequence it saw before.
         (send {:id (hello :id) :result {:daemon "prime-agent" :version platform/version :protocol 2 :lastSeq (bus/last-seq (rt :bus))
@@ -207,7 +213,7 @@
                            (when (= (req :method) "daemon.shutdown")
                              (ev/go (fn [] (ev/sleep 0.05) ((d :stop) (closing-of (req :params)))))
                              {:id (req :id) :result true}))
-                         (get-in hello [:params :name] "client")))
+                         conn))
       (send {:id nil :error "unauthorized"}))
     (put conns stream nil)
     (try (ev/close stream) ([_] nil)))
@@ -251,6 +257,8 @@
   (tm/flush-now (rt :telemetry))
   (put d :imported (ev/chan 1))
   (boot-import/start (rt :boot-import) dir :env (or launch-env {})
+                     # A test build's seam: the import held before each file while this file exists.
+                     :hold (when worker/test-build (get (or launch-env {}) "PRIME_AGENT_TEST_IMPORT_HOLD"))
                      :cron-store (get-in d [:schedules :store]) :registry (rt :events)
                      :after (fn [report]
                               # The sessions a Rust daemon died holding with work unfinished
@@ -278,9 +286,19 @@
              (unless (index-of (fiber/status (d :import)) [:dead :error])
                (ev/cancel (d :import) "daemon stopping"))
              # Every client hears the stop, then its connection ends.
-             (each [stream send] (pairs conns)
-               (send {:event "system/closing" :sub "system/closing" :seq 0 :data closing})
-               (try (ev/close stream) ([_] nil)))
+             # Every connection's frames in flight reach it whole first (a
+             # slow reader's too, for a while), then the closing.
+             (def flushed (ev/chan (length conns)))
+             (eachp [stream conn] conns
+               (ev/go (fn []
+                        (def deadline (+ (os/clock :monotonic) closing-flush-seconds))
+                        (while (and (not (wire/drained? conn)) (< (os/clock :monotonic) deadline))
+                          (ev/sleep 0.01))
+                        ((conn :send) {:event "system/closing" :sub "system/closing" :seq 0 :data closing})
+                        (try (ev/close stream) ([_] nil))
+                        (ev/give flushed true))
+                      nil (ev/chan 1)))
+             (repeat (length conns) (ev/take flushed))
              (:close server)
              (schedules/stop (d :schedules))
              (runtime/shutdown rt :continue-turns true)

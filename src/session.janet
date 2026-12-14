@@ -41,6 +41,7 @@
 (import ./model_prompts :as model-prompts)
 (import ./engine/goals :as goals)
 (import ./engine/context-edits :as context-edits)
+(import ./engine/family :as family)
 
 
 (def kernel-reset-notice
@@ -362,6 +363,10 @@
 # ------------------------------------------------------------------
 # Opening, running and reviving
 
+(def rlm-depth-type
+  "The custom row that keeps a chat override of a session's sub-agent depth bound (pa-core's `rlm_max_depth_state`)."
+  "rlm_max_depth_state")
+
 (defn open
   ```Open a saved session (creating it when :create is set) under its lease:
   a fresh kernel, the transcript's messages, the stored skills loaded, and
@@ -387,12 +392,20 @@
   (def conf (settings/load (opts :dir) (if known (known :cwd) (opts :cwd)) :profile (launch :profile)))
   (settings/register-models conf)
   (when-let [entry (launch :model-entry)] (models/adopt entry))
+  # A new session whose settings' default model this build cannot find
+  # starts on the built-in default and says so (Rust's startup chain and its
+  # `modelFallbackMessage`); a model the client named is never replaced.
+  (def missing-default (when (and (not known) (opts :create) (nil? (opts :model)) (conf :defaultModel)
+                                  (nil? (try (models/find-model (conf :defaultModel)) ([_] nil))))
+                         (conf :defaultModel)))
   (def rec (or known
                (if (opts :create)
                  (create store :cwd (opts :cwd) :id id :launch (opts :launch) :subagent-of (opts :subagent-of)
                          :parent-session (opts :parent-session) :rlm-depth (opts :depth)
                          :locator (when-let [d (launch :session-dir)] (string d "/" id ".jsonl"))
-                         :model (settings/assert-model-allowed conf (or (opts :model) (conf :defaultModel))))
+                         :model (settings/assert-model-allowed conf (if missing-default
+                                                                      (settings/session-defaults :defaultModel)
+                                                                      (or (opts :model) (conf :defaultModel)))))
                  (errorf "no saved session %s" id))))
   # A replacement (session.fork_entry) hands over the lease it kept held; a
   # --no-session session takes none (its transcript is nowhere to share).
@@ -559,6 +572,11 @@
                         :model-extras (extras :extras)
                         :harness-state |(continual/merged store local)})))
   (put s :id id)
+  (when missing-default
+    (def running (models/find-model (rec :model)))
+    (put s :model-fallback-message
+         (string "Default model " (if-let [p (conf :defaultProvider)] (string p "/") "") missing-default
+                 " is not available. Using " (running :provider) "/" (running :id))))
   # A turn's rows are saved as it goes (its prompt and each model message,
   # at each step's context-usage event), so a daemon that dies under it
   # leaves the evidence revival reads (src/revival.janet).
@@ -617,6 +635,22 @@
     (when-let [objective (launch :goal)]
       (goals/start (s :goal) objective :token-budget (launch :goal-token-budget))))
   (def rows (transcript-rows store id))
+  # The sub-agent depth bound and where it comes from (pa-core's
+  # resolve_rlm_max_depth): a chat override (the newest rlm-depth-type row),
+  # the parent's (a child's :max-depth), the `rlmMaxDepth` setting, the
+  # launch environment's RLM_MAX_DEPTH (1 or more), else the default.
+  (def chat-depth (get-in (last (filter |(and (= ($ :type) "custom") (= ($ :customType) rlm-depth-type)) rows))
+                          [:data :maxDepth]))
+  (def env-depth (when-let [n (scan-number (get (get opts :env {}) "RLM_MAX_DEPTH" ""))]
+                   (when (and (nat? n) (>= n 1)) n)))
+  (def [bound source] (cond
+                        (nat? chat-depth) [chat-depth "chat"]
+                        (opts :max-depth) [(opts :max-depth) "inherited"]
+                        (conf :rlmMaxDepth) [(conf :rlmMaxDepth) "global"]
+                        env-depth [env-depth "env"]
+                        [family/max-depth "default"]))
+  (put (s :family) :max-depth bound)
+  (put s :depth-source source)
   (def history (take-up-branch s rows (transcript/leaf rows)))
   # The branch's context edits and its last goal state carry over a revival.
   # So does its service tier preference: the newest `service_tier_change`

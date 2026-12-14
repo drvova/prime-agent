@@ -129,7 +129,7 @@
                                   (string `{"type":"session","id":"v1-session","timestamp":"2025-01-01T00:00:00.000Z","cwd":"/w"}` "\n"
                                           `{"type":"message","timestamp":"2025-01-01T00:00:01.000Z","message":{"role":"user","content":"first"}}` "\n"
                                           `{"type":"message","timestamp":"2025-01-01T00:00:02.000Z","message":{"role":"user","content":"kept"}}` "\n"
-                                          `{"type":"compaction","timestamp":"2025-01-01T00:00:03.000Z","summary":"so far","firstKeptEntryIndex":2}` "\n"
+                                          `{"type":"compaction","timestamp":"2025-01-01T00:00:03.000Z","summary":"so far","firstKeptEntryId":"","tokensBefore":10,"details":{"firstKeptEntryIndex":2}}` "\n"
                                           `{"type":"message","timestamp":"2025-01-01T00:00:04.000Z","message":{"role":"user","content":"after"}}` "\n")))
     (def rows (session/transcript-rows st "v1-session"))
     (def [h first-row kept compaction after] rows)
@@ -137,6 +137,29 @@
          [(h :version) (first-row :parentId) (kept :parentId) (compaction :parentId) (after :parentId) (compaction :firstKeptEntryId)])
     (is= @[(string compaction/summary-prefix "so far") "kept" "after"]
          (map |($ :text) (session/load-messages st "v1-session")))))
+
+(deftest a-version-1-migration-reads-only-details-and-skips-rows-rust-does-not-model
+  # pa-core's migrate_v1_to_v2 edge cases: a row Rust keeps as Unknown (a
+  # type it does not model, or a compaction missing its required fields)
+  # takes an id the next row's parent names but keeps its line; only
+  # `details.firstKeptEntryIndex` is read (a top-level one stays as it
+  # was); index 0 is the header, whose id is the session's.
+  (def rows
+    (transcript/rows
+      (transcript/current-lines
+        @[`{"type":"session","id":"v1","timestamp":"2025-01-01T00:00:00.000Z","cwd":"/w"}`
+          `{"type":"message","timestamp":"2025-01-01T00:00:01.000Z","message":{"role":"user","content":"first"}}`
+          `{"type":"note","text":"kept as written"}`
+          `{"type":"message","timestamp":"2025-01-01T00:00:02.000Z","message":{"role":"user","content":"kept"}}`
+          `{"type":"compaction","summary":"a","firstKeptEntryId":"","tokensBefore":1,"details":{"firstKeptEntryIndex":0}}`
+          `{"type":"compaction","summary":"b","firstKeptEntryId":"","tokensBefore":1,"firstKeptEntryIndex":1,"details":{"firstKeptEntryIndex":3}}`
+          `{"type":"compaction","summary":"c","firstKeptEntryIndex":1}`])))
+  (def [h first-row note kept from-header from-details unmodelled] rows)
+  (is= [{:type "note" :text "kept as written"} true
+        "v1" (kept :id) 1 {:type "compaction" :summary "c" :firstKeptEntryIndex 1}]
+       [(json/decode (transcript/line note)) (and (string? (kept :parentId)) (not= (kept :parentId) (first-row :id)))
+        (from-header :firstKeptEntryId) (from-details :firstKeptEntryId) (from-details :firstKeptEntryIndex)
+        (json/decode (transcript/line unmodelled))]))
 
 (deftest an-imported-session-is-listed-resumed-written-and-exported
   (def dir (agent-dir-with-install "resume"))
@@ -284,6 +307,26 @@
                           (+ (length fixture) (length db-transcript)))]
          (map |(string/slice $ 25) (filter |(string/find "transcript import" $)
                                            (string/split "\n" (slurp (daemon-log/path dir))))))))
+
+(deftest a-stop-ends-a-held-boot-import
+  # history_import.rs a_stop_ends_a_held_boot_import: a daemon's stop ends
+  # its boot import at the next file, and no transcript lands.
+  (def dir (string tmp "/held-import"))
+  (os/mkdir dir)
+  (os/mkdir (string dir "/sessions"))
+  (spit (string dir "/sessions/" fixture-id ".jsonl") fixture)
+  (def hold (string dir "/hold"))
+  (spit hold "")
+  (def d (daemon/start dir :launch-env {"PRIME_AGENT_TEST_IMPORT_HOLD" hold}))
+  (def stopped (protect
+                 (ev/with-deadline 30 (while (not (os/stat (string hold ".held"))) (ev/sleep 0.02)))
+                 (ev/with-deadline 30 ((d :stop)))))
+  (os/rm hold)
+  (is= [true true] [(first stopped) (truthy? (d :stopped))])
+  (def st (log/open (string dir "/agent.wal")))
+  (defer (log/close st)
+    (is= [nil nil] [(log/get-key st (string "session/" fixture-id))
+                    (log/get-key st (string "import/" dir "/sessions/" fixture-id ".jsonl"))])))
 
 (os/execute ["rm" "-rf" tmp] :p)
 (report)

@@ -36,6 +36,7 @@
 (import ../ai/endpoint-discovery :as endpoint-discovery)
 (import ../auth :as auth)
 (import ../std/http :as http)
+(import ../std/json :as json)
 (import ../ai/prime-inference :as prime-inference)
 (import ../ai/admission :as admission)
 (import ../ai/responses-websocket :as responses-websocket)
@@ -64,6 +65,7 @@
 
 (var- deliver-event "A subscription's turn (set below, once prompt exists)." nil)
 (var- open-passive "A passive child's open at its first use (set below, once open-session exists; runtime/entries)." nil)
+(var- create-root "A kernel's `(rlm-spawn task :root true)` (set below, once prompt exists)." nil)
 
 (defn arm-catalog
   ```The model catalog's background refresh for a session scope and its
@@ -110,6 +112,8 @@
     {:base-url (t :base) :model-id (m :id)
      :wire (if (= (m :api) "openai-responses") :responses :chat-completions)
      :headers (merge {"Authorization" (string "Bearer " (t :key))} (get m :headers {}))}))
+
+(def compaction-cancelled "The error an aborted compaction ends with (abort-compaction)." "Compaction cancelled")
 
 (defn make-runtime
   ```A runtime over the agent dir `dir`. Options: :launch-env; :execution-mode
@@ -189,26 +193,6 @@
   (bus/publish (rt :bus) (string "agent/" id "/crashed") rec :durable true)
   (publish-stream rt id
                   {:type "session_crashed" :kind (rec :kind) :message (string err) :error (string err)}))
-
-(defn- rebuild
-  ```A crashed session's self-heal: close what is left of it and open it again
-  from its transcript with a fresh kernel, waiting longer after each crash in
-  a row; past the give-up count the session is closed as failed.```
-  [rt entry]
-  (def id (entry :id))
-  (def n ((update entry :crashes inc) :crashes))
-  (try (session/close (entry :session)) ([_] nil))
-  (if (> n crash-give-up)
-    (do (put entry :failed true)
-      (note rt "error" (string "Session " id " failed after " n " crashes in a row"))
-      (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
-      (publish-stream rt id {:type "session_failed" :failures n}))
-    (do
-      (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
-      (put entry :session (session/open (rt :store) id (entry :opts)))
-      (note rt "info" (string "Recovered session " id))
-      (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
-      (publish-stream rt id {:type "session_recovered" :failures n}))))
 
 (defn- abandoned-stuck?
   ```Wait the stuck-cell grace for session `id`'s kernel `k` to take the
@@ -322,6 +306,36 @@
     (bus/publish (rt :bus) "runtime/sessions" {:event "stopped" :id id} :durable true))
   true)
 
+(defn- rebuild
+  ```A crashed session's self-heal: close what is left of it and open it again
+  from its transcript with a fresh kernel, waiting longer after each crash in
+  a row; past the give-up count the session is closed as failed. Its
+  running sub-agents' sessions are stopped first.```
+  [rt entry]
+  (def id (entry :id))
+  (def n ((update entry :crashes inc) :crashes))
+  # Its running sub-agents end with the lifetime that crashed (their ledger
+  # edges stay): the rebuilt session lists them again as settled children,
+  # their cut-off runs failed (parent_death.rs).
+  (def fam (get-in entry [:session :family]))
+  (concurrently |(stop-session rt $)
+                (seq [c :in (values (get fam :children {})) :when (and (= (c :status) :running) (get-in rt [:sessions (c :id)]))]
+                  (c :id)))
+  (try (session/close (entry :session)) ([_] nil))
+  (if (> n crash-give-up)
+    (do (put entry :failed true)
+      (note rt "error" (string "Session " id " failed after " n " crashes in a row"))
+      (bus/publish (rt :bus) (string "agent/" id "/failed") {:crashes n} :durable true)
+      (publish-stream rt id {:type "session_failed" :failures n}))
+    (do
+      (ev/sleep (min 30 (* (rt :crash-backoff) (math/pow 2 (dec n)))))
+      (put entry :session (session/open (rt :store) id (entry :opts)))
+      (each cid (subagents/reopen-children rt id)
+        (unless (get-in rt [:sessions cid]) (put-in rt [:passive cid] id)))
+      (note rt "info" (string "Recovered session " id))
+      (bus/publish (rt :bus) (string "agent/" id "/recovered") {:crashes n} :durable true)
+      (publish-stream rt id {:type "session_recovered" :failures n}))))
+
 (defn open-session
   ```Open (or create) session `id` in the runtime. Options: :cwd :model
   :env (the client's launch environment) :script (faux turns) :create.```
@@ -351,7 +365,7 @@
                     child (get-in known [:launch :child] {})
                     pol (get child :policy {})]
                 (when-let [e (get-in rt [:sessions id])] (break e))
-                (merge opts {:depth (child :depth) :role :child :max-steps (child :max-steps)
+                (merge opts {:depth (child :depth) :max-depth (child :max-depth) :role :child :max-steps (child :max-steps)
                              :tool-modules (child :tool-modules) :kept-nowhere true
                              # Its transcript is kept, so it has a harness store of its own.
                              :own-harness (not (rt :kept-nowhere))
@@ -390,7 +404,7 @@
       {:open (fn [copts]
                (def scope (copts :scope))
                (def cid (scope :session-id))
-               (def child {:depth (copts :depth) :policy (copts :policy) :max-steps (copts :max-steps)
+               (def child {:depth (copts :depth) :max-depth (copts :max-depth) :policy (copts :policy) :max-steps (copts :max-steps)
                            :tool-modules (copts :tool-modules)})
                ((open-session rt cid (merge child
                                             {:create true :cwd (scope :cwd) :model (copts :model) :env (scope :env)
@@ -445,6 +459,7 @@
                                                  (def r (cond
                                                           (not= child-r :unhandled) child-r
                                                           (= call "user.ask") (interaction/ask rt id payload)
+                                                          (= call "session.create-root") (create-root rt id payload)
                                                           # The kernel's usage reads (session-info "usage").
                                                           (= call "usage.session") (usage-report/session-spend store id)
                                                           # The quotas of the sign-ins the calling session sees (its scope's environment).
@@ -489,7 +504,11 @@
         (def s (entry :session))
         # A compaction the client asked for runs in the lane, between turns.
         (when (= (task :kind) "compact")
-          (def r (agent/compact s :instructions (task :text)))
+          (def [ok r] (protect (agent/compact s :instructions (task :text))))
+          (unless ok
+            # An aborted compaction is recorded as cancelled, never as failed.
+            (when (= r compaction-cancelled) ((s :on-event) {:type :compaction :phase :end :aborted true}))
+            (error r))
           (session/save-new-messages store s)
           (break (if r {:replaced (r :replaced) :kept (r :kept)} {:replaced 0})))
         (def untrusted (= (keyword (task :trust)) :untrusted))
@@ -578,10 +597,11 @@
 (defn prompt
   ```Queue a prompt (kind "prompt", "follow-up" or "steer"); returns the
   task. Options: :trust (:untrusted runs its turn behind the trust gate,
-  its text wrapped as an <untrusted-event>), :source and :images (the
-  prompt's attachments, {:data :mime}).```
-  [rt id text &opt kind &named trust source images]
-  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images))
+  its text wrapped as an <untrusted-event>), :source, :images (the
+  prompt's attachments, {:data :mime}) and :agent-message (lanes/submit).```
+  [rt id text &opt kind &named trust source images agent-message]
+  (lanes/submit ((entry-of rt id) :lane) (or kind "prompt") text :trust trust :source source :images images
+                :agent-message agent-message))
 
 (defn submit-input
   ```An input on agent/<id>/input: stored as a durable event, then queued as a
@@ -620,6 +640,24 @@
            (prompt rt id text (if (= mode "steer") "steer" "follow-up") :trust trust :source source))
          :gone)))
 
+(set create-root
+     (fn [rt creator p]
+       # A session of its own beside `creator` (root_sessions.rs): in its
+       # directory and environment, its header naming the creator's
+       # transcript, named, running the task as its first prompt; a faux
+       # creator's answers from its children's script.
+       (def scope (get-in rt [:sessions creator :session :scope]))
+       (def id (string "session_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))
+       (open-session rt id {:create true :cwd (scope :cwd) :model (p :model) :env (scope :env)
+                            :parent-session ((session/record (rt :store) creator) :locator)
+                            :script (when (= (p :model) "faux")
+                                      (when-let [s (types/scope-getenv scope "PRIME_AGENT_FAUX_CHILD_SCRIPT")]
+                                        (array ;(json/decode s))))})
+       (when-let [name (p :name)] (session/rename (rt :store) id name (get-in rt [:sessions id :session])))
+       (prompt rt id (p :task))
+       {:session_id id :active_session_id id :name (p :name)
+        :session_file ((session/record (rt :store) id) :locator) :model (p :model)}))
+
 (defn resume "Unpark a session's lane." [rt id] (lanes/resume ((entry-of rt id) :lane)) true)
 
 (defn abort-and-send-queued
@@ -631,9 +669,12 @@
   {:parked false})
 
 (defn withdraw
-  "Take a session's queued input out, oldest first: {:withdrawn [{:id :kind :text}]}."
+  ```Take a session's queued client input out, oldest first: {:withdrawn
+  [{:id :kind :text}]}. Agent messages stay: they are the inbox's, which a
+  queue clear empties (src/runtime/agent_controls.janet).```
   [rt id]
-  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)} (lanes/withdraw-all ((entry-of rt id) :lane)))})
+  {:withdrawn (map |{:id ($ :id) :kind ($ :kind) :text ($ :text)}
+                   (lanes/withdraw-all ((entry-of rt id) :lane) |(nil? ($ :agent-message))))})
 
 (defn restore-input
   ```Put withdrawn `texts` back as steers (a running turn reads them at its
@@ -804,6 +845,18 @@
   (def u (table/to-struct (s :usage)))
   (table/to-struct (merge u {:model (s :model-id) :cost (models/cost (models/find-model (s :model-id)) u)})))
 
+(defn abort-compaction
+  ```Abort the compaction session `id`'s lane is running (a client's
+  `session.compact`): its summary request ends, nothing is cut, the
+  compaction ends with compaction-cancelled and is recorded as cancelled
+  (its `compaction` end event says :aborted), and the lane goes on.
+  Returns whether one was running.```
+  [rt id]
+  (def [task f] (or (get-in (entry-of rt id) [:lane :running]) []))
+  (when (= "compact" (get task :kind))
+    (ev/cancel f compaction-cancelled)
+    true))
+
 (defn compact
   ```Compact a session's conversation (see agent/compact) as a task in its
   lane, after the running turn: {:replaced :kept}, {:replaced 0} when there
@@ -813,7 +866,10 @@
   (def lane ((entry-of rt id) :lane))
   (when (lane :parked) (errorf "session %s's queue is parked: resume it before compacting" id))
   (def t (wait-task rt ((lanes/submit lane "compact" focus) :id)))
-  (if (= (t :status) "done") (t :result) (errorf "compaction %s: %s" (t :status) (get t :error ""))))
+  (cond
+    (= (t :status) "done") (t :result)
+    (= (t :error) compaction-cancelled) (error compaction-cancelled)
+    (errorf "compaction %s: %s" (t :status) (get t :error ""))))
 
 (defn autonomous-command
   ```Apply `/autonomous <args>` (on with its budget flags, off, or status) to

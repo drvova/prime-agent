@@ -102,13 +102,15 @@
   prompt. Options: :id and :attempts (a revived task), :continuation (a
   revived task that continues its saved turn behind the interrupted-turn
   notice, src/revival.janet), :trust (default :owner) and :source (who
-  sent it), :images (the prompt's image attachments, {:data :mime}).```
-  [lane kind text &named id attempts trust source continuation images]
+  sent it), :images (the prompt's image attachments, {:data :mime}),
+  :agent-message ({:from :message}: an agent message another session or
+  client sent, which a queue clear bounces to its sender).```
+  [lane kind text &named id attempts trust source continuation images agent-message]
   (unless (index-of kind ["prompt" "follow-up" "steer" "compact"]) (errorf "lane: unknown task kind %v" kind))
   (def task (save lane {:id (or id (types/new-id "task")) :session (lane :sid) :kind kind :text text
                         :status "queued" :attempts (or attempts 0) :at (os/time)
                         :trust (or trust :owner) :source source :continuation continuation
-                        :images images}))
+                        :images images :agent-message agent-message}))
   (place lane task)
   (queue-changed lane)
   (poke lane)
@@ -168,11 +170,13 @@
     (set-status lane t "aborted")))
 
 (defn withdraw-all
-  "Take every queued task out of the lane, oldest first; each settles \"aborted\". Returns them."
-  [lane]
+  ```Take every queued task that satisfies `take?` (every input when nil)
+  out of the lane, oldest first; each settles "aborted". Returns them.```
+  [lane &opt take?]
   # A queued compaction is no input: it stays.
-  (def taken (filter |(not= ($ :kind) "compact") (lane :queue)))
-  (put lane :queue (filter |(= ($ :kind) "compact") (lane :queue)))
+  (defn taken? [t] (and (not= (t :kind) "compact") (or (nil? take?) (take? t))))
+  (def taken (filter taken? (lane :queue)))
+  (put lane :queue (filter |(not (taken? $)) (lane :queue)))
   (unless (empty? taken) (queue-changed lane))
   (map |(set-status lane $ "aborted" {:result {:withdrawn true}}) taken))
 

@@ -15,6 +15,7 @@
 (import ../src/runtime/daemon :as daemon)
 (import ../src/log :as log)
 (import ../src/runtime/bus :as bus)
+(import ../src/std/json :as json)
 
 (def crash-cell
   "A cell that kills its kernel thread and waits on a host call the crash fails."
@@ -211,6 +212,32 @@
   (def store (log/open (string dir "/agent.wal")))
   (is= @["stuck" "stuck"] (map |($ :kind) (log/read-stream store "crashes")))
   (log/close store))
+
+(deftest a-parent-crash-closes-its-running-child-and-relists-it-as-failed
+  # parent_death.rs: the crash ends the running child's session (its
+  # ledger edge stays), and the rebuilt parent lists it again as a settled
+  # child whose cut-off run failed.
+  (with-seamed-daemon [c call "parent-death"]
+    (def work (fresh-dir "parent-death-work"))
+    (def sid ((call "session.create"
+                    {:cwd work :model "faux"
+                     :script [{:code `(rlm-spawn "hold on" :name "kid" :background true)`} {:text "spawn turn done"}
+                              {:code crash-cell} {:text "after the rebuild"}]
+                     :env {"PRIME_AGENT_FAUX_CHILD_SCRIPT" (json/encode-string [{:delayMs 600000 :text "kid done"}])}}) :id))
+    (settled call (publish call sid "spawn the kid"))
+    (def [kid] (call "session.children" {:id sid}))
+    (wait-for |(get-in (call "session.snapshot" {:id (kid :id) :shape "state"}) [:isStreaming]) "the child's turn")
+    (call "subscribe" {:topic (string "agent/" sid "/recovered")})
+    (is= "failed" ((settled call (publish call sid "crash now")) :status))
+    (frames-until c |(string/has-suffix? "/recovered" ($ :event)))
+    (def relisted (wait-for |(let [[row] (call "session.children" {:id sid})]
+                               (when (= "failed" (get row :status)) row))
+                            "the relisted child"))
+    (is= [[(kid :id) "kid" "running"] [(kid :id) "kid" "failed"] false
+          @[[sid "active"] [(kid :id) "failed"]]]
+         [[(kid :id) (kid :name) (kid :status)] [(relisted :id) (relisted :name) (relisted :status)]
+          (get (call "session.snapshot" {:id (kid :id) :shape "state"}) :open)
+          (map |[($ :id) ($ :status)] (call "runtime.roster" {:root sid}))])))
 
 (remove-root)
 (report)

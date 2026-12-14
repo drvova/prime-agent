@@ -115,6 +115,7 @@
     "session.children" (fn [rt conn p] (runtime/children rt (need p :id)))
     "session.usage" (fn [rt conn p] (runtime/usage rt (need p :id)))
     "session.compact" (fn [rt conn p] (or (runtime/compact rt (need p :id) (p :focus)) {:replaced 0}))
+    "session.abort_compaction" (fn [rt conn p] {:aborted (truthy? (runtime/abort-compaction rt (need p :id)))})
     "session.autonomous" (fn [rt conn p] (runtime/autonomous-command rt (need p :id) (p :args)))
     "session.checkpoints" (fn [rt conn p] (runtime/checkpoint-list rt (need p :id)))
     "session.restore" (fn [rt conn p] (runtime/checkpoint-restore rt (need p :id) (need p :checkpoint)))
@@ -169,9 +170,10 @@
 (defn serve-lines
   ```Read requests from `next-line` and answer them via `send`, each on its own
   fiber (a long call does not hold up the next). `on-request` may intercept
-  one (returning a response) before dispatch. Returns at end of input.```
-  [rt next-line send &opt on-request name]
-  (def conn (make-conn send name))
+  one (returning a response) before dispatch. `conn` is the connection's
+  state (make-conn; a new one when nil). Returns at end of input.```
+  [rt next-line send &opt on-request conn]
+  (def conn (or conn (make-conn send)))
   (while (def line (next-line))
     (unless (empty? (string/trim line))
       (def req (try (json/decode line) ([err] {:bad (string err)})))
