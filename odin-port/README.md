@@ -1,0 +1,30 @@
+# Prime Odin + Janet migration
+
+Experimental first slice, not a replacement for the Rust release.
+
+## Build (Linux, initial target)
+
+Install Odin and a matching Janet development library (libjanet, discoverable by the system linker). From the repository root:
+
+    odin build odin-port -out:prime-odin
+    ./prime-odin odin-port/agent/bootstrap.janet odin-port/tests/smoke.janet
+
+The host evaluates files in one Janet environment; the smoke test exercises registration, invocation and live replacement of a capability. No model provider is connected yet. Run only trusted scripts: this prototype is not a sandbox.
+
+## Design
+
+Odin owns process lifecycle, transport, credentials, resource limits, storage and terminal rendering. Janet owns the mutable agent loop, context selection, extensions and behavioral policies. Replace RLM-specific orchestration rather than reproducing it; retain optional subagents as ordinary capabilities.
+
+Inspired by Nodecode's live definitions and generations (https://github.com/nodecode-ai/nodecode), but implement independent Janet modules. The native supervisor must retain authority over permissions, budgets, shutdown and activation of changes. Candidate code cannot modify these controls.
+
+## Migration gates
+
+1. Compile and test the embedded VM on Linux; verify ABI, GC roots and cleanup. Add Windows support after the ABI is verified.
+2. Port provider streaming and cancellation; preserve request/response fixtures from the Rust version.
+3. Implement the Janet agent loop and one eval tool, with isolated execution and scoped native capabilities.
+4. Add immutable event history, selective context eviction and exact recall.
+5. Implement generation storage: stage candidate definitions, validate in a separate restricted process, atomically activate approved generations, retain prior generation for rollback. Record evidence and regression results. Never treat evaluation success as proof of improvement.
+6. Port daemon, TUI, tools, MCP, settings and import of compatible session history. Scheme source and persisted VM state need explicit migration, not silent conversion.
+7. Benchmark against the original on identical models, tasks and budgets. Keep existing releases until parity and security gates pass.
+
+This initial slice has not been compiled in the authoring environment. It does not implement RSI persistence, sandboxing, providers, TUI, or daemon yet.
