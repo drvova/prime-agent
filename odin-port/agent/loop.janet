@@ -2,7 +2,7 @@
 # Evaluation is injected so an eventual native supervisor can enforce isolation.
 # The trusted test evaluator is NOT suitable for untrusted model code.
 (defn agent-turn [ctx provider evaluate prompt budget]
-  (assert (and (integer? budget) (> budget 0)) "positive step budget required")
+  (assert (and (int? budget) (> budget 0)) "positive step budget required")
   (record-entry ctx :user prompt)
   (var result {:status :budget :text "step budget exhausted"})
   (var finished false)

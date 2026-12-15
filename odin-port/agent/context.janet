@@ -11,7 +11,7 @@
   (entry 0))
 
 (defn recall-entry [ctx id]
-  (assert (and (integer? id) (<= 0 id) (< id (length (ctx :history)))) "invalid history id")
+  (assert (and (int? id) (<= 0 id) (< id (length (ctx :history)))) "invalid history id")
   (get (ctx :history) id))
 
 (defn evict-entry [ctx id]
