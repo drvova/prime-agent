@@ -3,15 +3,15 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import c "core:c"
 
-foreign import janet "system:janet"
+foreign import janet "libjanet.a"
 foreign janet {
     janet_init :: proc "c" () -> c.int ---
     janet_deinit :: proc "c" () ---
     janet_core_env :: proc "c" (replacements: rawptr) -> rawptr ---
     janet_dostring :: proc "c" (env: rawptr, source, path: cstring, out: rawptr) -> c.int ---
 }
-import c "core:c"
 
 main :: proc() {
     if janet_init() != 0 {
