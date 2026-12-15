@@ -26,8 +26,8 @@ main :: proc() {
         return
     }
     for path in os.args[1:] {
-        bytes, ok := os.read_entire_file(path)
-        if !ok {
+        bytes, err := os.read_entire_file(path, context.allocator)
+        if err != nil {
             fmt.eprintln("cannot read:", path)
             os.exit(1)
         }
