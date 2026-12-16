@@ -25,6 +25,6 @@
             (try
               [:ok (string (evaluate text))]
               ([err] [:error (string err)])))
-          (record-entry ctx :tool (string (outcome 0) " " (outcome 1))))
+          (record-entry ctx :tool (string (if (= :ok (outcome 0)) ":ok " ":error ") (outcome 1))))
         (error "unsupported provider response kind"))))
   result)

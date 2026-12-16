@@ -14,7 +14,8 @@
 (var cursor 0)
 (defn provider [history]
   (when (= cursor 2)
-    (assert (= ":ok 42" ((last history) 2))))
+    (def actual ((last history) 2))
+    (assert (= ":ok 42" actual) (string "unexpected evaluation result: " actual)))
   (def reply (replies cursor))
   (++ cursor)
   reply)
@@ -30,4 +31,5 @@
 (def stopped (agent-turn error-context always-eval trusted-eval "test budget" 2))
 (assert (= :budget (stopped :status)))
 (assert (= 5 (length (error-context :history))))
+(assert (= ":error expected" ((last (visible-history error-context)) 2)))
 (print "Agent loop and exact recall tests passed")
