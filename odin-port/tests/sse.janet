@@ -13,5 +13,11 @@
 (assert (= "partial" ((first (sse-feed state "\n")) :data)))
 (assert (= "" ((first (sse-feed state "data:\n\n")) :data)))
 (assert (try (do (sse-feed (new-sse 4) "12345") false) ([err] true)))
-(assert (try (do (sse-feed (new-sse 8) "data: aa\ndata: bb\ndata: cc\n") false) ([err] true)))
+# Eight payload bytes (including separators) are allowed; the ninth is not.
+(def bounded (new-sse 8))
+(assert (= 0 (length (sse-feed bounded "data: aa\ndata: bb\ndata: cc\n"))))
+(assert (= "aa\nbb\ncc" ((first (sse-feed bounded "\n")) :data)))
+(def overflow (new-sse 8))
+(sse-feed overflow "data: aa\ndata: bb\ndata: cc\n")
+(assert (try (do (sse-feed overflow "data:\n") false) ([err] true)))
 (print "Shared SSE framing fixtures passed")
