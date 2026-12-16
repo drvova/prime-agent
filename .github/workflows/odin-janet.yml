@@ -36,3 +36,5 @@ jobs:
         run: ./prime-odin odin-port/agent/bootstrap.janet odin-port/tests/smoke.janet
       - name: Agent loop and context tests
         run: ./prime-odin odin-port/agent/bootstrap.janet odin-port/agent/context.janet odin-port/agent/loop.janet odin-port/tests/agent.janet
+      - name: Shared provider contract fixtures
+        run: ./prime-odin odin-port/agent/contracts.janet odin-port/agent/providers.janet odin-port/tests/providers.janet
