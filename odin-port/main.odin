@@ -26,6 +26,7 @@ main :: proc() {
 		root = "." if file_mode || dir_err != nil else dir
 	}
 	load_approval_settings()
+	load_web_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
 		os.exit(2)

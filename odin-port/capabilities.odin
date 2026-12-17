@@ -10,6 +10,7 @@ package main
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
+//   web     {:web true} also allows public web reads (web.odin), independent of access
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.
@@ -40,9 +41,10 @@ Policy :: struct {
 	access:  Access,
 	hosted:  [dynamic]string,
 	jobs:    [dynamic]^Job, // background commands (jobs.odin)
+	web:     bool,          // {:web true}: public web reads (web.odin)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -56,6 +58,7 @@ MAX_WALK_DEPTH :: 32
 parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.root_fd = -1
 	policy.jobs = make([dynamic]^Job)
+	policy.web = janet_truthy(jfield(limits, "web")) != 0
 	hosted := jfield(limits, "hosted")
 	if janet_type(hosted) != .Nil {
 		names: [^]Janet
@@ -255,7 +258,7 @@ perform :: proc(policy: ^Policy, payload: string, deadline: time.Time) -> (ok: b
 	switch op {
 	case "job-list": want = 0
 	case "job-start", "job-cancel": want = 1
-	case "write", "find", "bash", "job-status", "job-wait": want = 2
+	case "write", "find", "bash", "job-status", "job-wait", "fetch": want = 2
 	case "read", "edit", "grep": want = 3
 	}
 	if want != len(args) do return false, "unknown capability request"
@@ -263,6 +266,10 @@ perform :: proc(policy: ^Policy, payload: string, deadline: time.Time) -> (ok: b
 	switch op {
 	case "write", "edit": level = .Write
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
+	}
+	if op == "fetch" {
+		if !policy.web do return false, "refused: this session may not use the web"
+		return web_fetch(args[0], args[1], deadline)
 	}
 	if refusal := needs(policy^, level); refusal != "" do return false, refusal
 	switch op {

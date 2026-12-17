@@ -48,6 +48,9 @@
     (var cell-env nil)
     (fn session-eval [source]
       (unless cell-env (set cell-env (table/setproto @{} trusted-env)))
+      # Called natively without an environment; dynamic bindings (:peg-grammar, ...)
+      # resolve through the trusted one.
+      (fiber/setenv (fiber/current) (table/setproto @{} trusted-env))
       (def output @"")
       (def reply
         (with-dyns [:out output :err output]

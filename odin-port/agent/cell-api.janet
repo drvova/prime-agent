@@ -61,3 +61,40 @@
     (def [id state] (string/split " " line 0 3))
     {:job (scan-number id) :status state
      :command (string/slice line (+ (length id) (length state) 2))}))
+
+(defn- fetch [url max-bytes]
+  (def reply (request "fetch" url max-bytes))
+  (def [status content-type final-url cut] (string/split "\n" reply 0 5))
+  {:status (scan-number status) :content-type content-type :final-url final-url :whole (= cut "whole")
+   :body (string/slice reply (+ 4 (length status) (length content-type) (length final-url) (length cut)))})
+
+(defn web-read
+  "Reads a URL as readable text: {:url :final-url :status :title :content-type :text
+  :links :truncated}. HTML is made readable; other text is returned as sent."
+  [source &named max-chars]
+  (def url (if (dictionary? source) (source :url) source))
+  (def page (fetch url (* 4 (or max-chars 20000))))
+  (def type (string/ascii-lower (page :content-type)))
+  (def readable
+    (cond
+      (or (string/find "html" type) (and (empty? type) (string/find "<html" (page :body))))
+      (html->text (page :body))
+      (or (string/has-prefix? "text/" type) (string/find "json" type) (string/find "xml" type) (empty? type))
+      {:text (page :body) :links []}
+      {:text (string "[" type " content, " (length (page :body)) " bytes, not shown]") :links []}))
+  (def text (readable :text))
+  (def limit (or max-chars 20000))
+  {:url url :final-url (page :final-url) :status (page :status) :content-type (page :content-type)
+   :title (readable :title)
+   :links (map |{:text ($ :text) :url (resolve-url (page :final-url) ($ :url))} (readable :links))
+   :truncated (or (not (page :whole)) (> (length text) limit))
+   :text (string/slice text 0 (min limit (length text)))})
+
+(defn web-search
+  "Searches the web: {:provider :sources [{:title :url :snippet}] :text}."
+  [query &named num-results]
+  (def page (fetch (string "https://html.duckduckgo.com/html/?q=" (url-encode query)) 2000000))
+  (def sources (take (or num-results 10) (duckduckgo-results (page :body))))
+  {:provider "duckduckgo" :sources sources
+   :text (string/join (seq [[i s] :pairs sources]
+                        (string (+ i 1) ". " (s :title) "\n   " (s :url) "\n   " (s :snippet))) "\n")})

@@ -8,6 +8,7 @@ export PRIME_CREDENTIAL_BINDINGS="PRIME_TEST_KEY=http://127.0.0.1:$PRIME_TEST_PO
 # Test-only approvals: answered without a terminal, keyed by a throwaway approval key.
 KEYS=$(mktemp -d)
 trap 'rm -rf "$KEYS"' EXIT
+export PRIME_WEB_ALLOW_LOOPBACK=yes  # the web fixtures are served on loopback
 export PRIME_APPROVE_WITHOUT_TTY=yes PRIME_APPROVAL_KEY_FILE="$KEYS/approval.key"
 mapfile -t MODULES < agent/MODULES  # the single declaration of load order
 tests=("$@")

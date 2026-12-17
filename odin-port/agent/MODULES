@@ -1,6 +1,7 @@
 agent/bootstrap.janet
 agent/contracts.janet
 agent/json.janet
+agent/html.janet
 agent/sse.janet
 agent/model.janet
 agent/providers.janet

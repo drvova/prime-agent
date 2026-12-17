@@ -68,6 +68,11 @@
       "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
       "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
       "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
+      "/page" (respond conn "200 OK" "text/html; charset=utf-8"
+                       `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
+                       `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
+      "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
+      "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
       "/drip/chat/completions"
       (do (respond conn "200 OK" "text/event-stream")
         (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
