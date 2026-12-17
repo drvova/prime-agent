@@ -124,6 +124,10 @@
 (tui-key ed :up)
 (assert (deep= [:switch "other"] (tui-key ed :enter)))
 (assert (nil? (ed :picker)))
+# Session names in the list are escaped like everything else on screen.
+(put ed :picker @{:items @["evil\e]52;c;eA==\a\e[2J"] :index 0})
+(assert (not (string/find "\e]52" (string (tui-frame (tui-render ed))))) "session names cannot inject escapes")
+(put ed :picker nil)
 
 # End to end: `prime-odin tui` with its in-process daemon, against the fixture server.
 (def port (or (os/getenv "PRIME_TEST_PORT") "18471"))

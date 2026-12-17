@@ -18,6 +18,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
+import "core:unicode/utf8"
 
 native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
@@ -135,15 +136,32 @@ approval_token :: proc(content_hash: string) -> string {
 	return string(hex.encode(tag[:], context.temp_allocator))
 }
 
-// Control bytes are shown escaped so the reviewer sees exactly what is approved.
+// Everything that could act on a terminal is shown escaped so the reviewer sees exactly
+// what is approved: C0/C1 controls (except the summary's own newlines), DEL, bidi
+// controls and invalid UTF-8.
 @(private = "file")
 printable :: proc(text: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	for ch in transmute([]u8)text {
-		if ch == '\n' || (ch >= 0x20 && ch != 0x7f) do strings.write_byte(&b, ch)
-		else do fmt.sbprintf(&b, "\\x%02x", ch)
+	for i := 0; i < len(text); {
+		r, n := utf8.decode_rune_in_string(text[i:])
+		switch {
+		case r == utf8.RUNE_ERROR && n <= 1: fmt.sbprintf(&b, "\\x%02x", text[i])
+		case r == '\n': strings.write_byte(&b, '\n')
+		case r < 0x20 || r == 0x7f: fmt.sbprintf(&b, "\\x%02x", r)
+		case 0x80 <= r && r <= 0x9f, 0x202a <= r && r <= 0x202e, 0x2066 <= r && r <= 0x2069, r == 0x200e, r == 0x200f:
+			fmt.sbprintf(&b, "\\u%04x", r)
+		case: strings.write_string(&b, text[i:i + n])
+		}
+		i += n
 	}
 	return strings.to_string(b)
+}
+
+// One line of untrusted text inside a summary: its newlines are shown, not followed.
+one_line :: proc(text: string) -> string {
+	s, _ := strings.replace_all(text, "\n", "\\n", context.temp_allocator)
+	s, _ = strings.replace_all(s, "\r", "\\r", context.temp_allocator)
+	return s
 }
 
 Answer :: enum {
@@ -161,9 +179,28 @@ ask_human :: proc(summary: string) -> Answer {
 		return .No_User
 	}
 	defer os.close(tty)
-	fmt.fprintf(tty, "%s\nType yes to approve: ", printable(summary))
-	answer: [16]u8
-	n, _ := os.read(tty, answer[:])
+	// The answer is a whole line typed after the question: keys typed ahead are discarded
+	// and the terminal is in line mode (with echo) even if a full-screen client set it raw.
+	fd := posix.FD(os.fd(tty))
+	saved: posix.termios
+	cooked := posix.tcgetattr(fd, &saved) == .OK
+	if cooked {
+		line := saved
+		line.c_iflag += {.ICRNL}
+		line.c_oflag += {.OPOST}
+		line.c_lflag += {.ICANON, .ECHO, .ISIG}
+		posix.tcsetattr(fd, .TCSAFLUSH, &line)
+	} else do posix.tcflush(fd, .TCIFLUSH)
+	fmt.fprintf(tty, "\n%s\nType yes to approve: ", printable(summary))
+	answer: [256]u8
+	n := 0
+	for n < len(answer) {
+		got, read_err := os.read(tty, answer[n:])
+		if read_err != nil || got <= 0 do break
+		n += got
+		if strings.contains_rune(string(answer[:n]), '\n') do break
+	}
+	if cooked do posix.tcsetattr(fd, .TCSANOW, &saved)
 	return .Yes if strings.trim_space(string(answer[:n])) == "yes" else .No
 }
 

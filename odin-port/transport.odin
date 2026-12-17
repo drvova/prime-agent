@@ -222,8 +222,6 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 				curl.easy_setopt(e, .CUSTOMREQUEST, strings.clone_to_cstring(method, context.temp_allocator))
 			}
 			curl.multi_add_handle(t.multi, e)
-			// A fresh start clears an interrupt aimed at earlier work.
-			if len(transfers) == 0 do sync.atomic_store(&cancel_requested, false)
 			next_transfer += 1
 			id = next_transfer
 			transfers[id] = t
@@ -297,4 +295,13 @@ native_credential_bound :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	origin, origin_ok := url_origin(url)
 	bound := name_ok && url_ok && origin_ok && origin_allowed(origin) && credential_bound(name, origin)
 	return janet_wrap_boolean(bound ? 1 : 0)
+}
+
+// An interrupt cancels the turn it lands in; only a new turn forgets it, so a Ctrl-C that
+// lands between two transfers or cells of a turn is not lost.
+native_turn_start :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 0)
+	sync.atomic_store(&cancel_requested, false)
+	return janet_wrap_nil()
 }

@@ -38,4 +38,9 @@
 (assert (fails? |(define-protocol registry :extra {:request identity :decode identity
   :auth {:header "a" :prefix ""} :extra true})))
 (assert (= 2 (length (registry :providers))))
+# Model ids are catalog-style: a model-chosen name cannot rewrite the request path.
+(each bad ["../../admin#" "m?x=1" "a b" "/abs" "" "m#frag" "a/../b"]
+  (assert (fails? |(provider-request registry :one (merge req {:model bad}))) bad))
+(each good ["gpt-5" "anthropic/claude-opus-4.5" "llama3.1:8b" "models/gemini-2.5-pro" "x@y+z"]
+  (provider-request registry :one (merge req {:model good})))
 (print "Shared provider registry fixtures passed")

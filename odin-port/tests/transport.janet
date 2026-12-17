@@ -102,7 +102,11 @@
   (each i [0 1]
     (assert (< (counts i) 500) "the transfers ran concurrently")
     (assert (= :cancelled (get-in outcomes [i :failure :kind])) (string/format "%q" (outcomes i))))
-  (assert (= :stop ((provider-call registry :local request) :stop)) "an interrupt does not outlive its transfers")
+  # The interrupt cancels the rest of its turn, and only its turn.
+  (assert (= :cancelled (get-in (provider-call registry :local request) [:failure :kind]))
+          "an interrupt between transfers of a turn is not lost")
+  (native/turn-start)
+  (assert (= :stop ((provider-call registry :local request) :stop)) "a new turn forgets the interrupt")
 
   # Transport failures are retryable values, not exceptions.
   (define-provider registry {:id :down :protocol :openai-chat :endpoint "http://127.0.0.1:1/v1"})

@@ -81,6 +81,7 @@
   (def ctx (agent :context))
   (def budget (agent :budget))
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
+  (native/turn-start)
   (record-entry ctx {:role :user :content [{:type :text :text prompt}]})
   (var result nil)
   (var total nil)

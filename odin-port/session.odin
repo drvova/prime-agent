@@ -201,7 +201,6 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	header := strings.concatenate({strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(source)), 10), "\n"}, context.temp_allocator)
 	to := posix.FD(os.fd(s.to))
 	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
-	sync.atomic_store(&cancel_requested, false)
 	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) do return failed(id, .Closed)
 	return continue_cell(id, s)
 }

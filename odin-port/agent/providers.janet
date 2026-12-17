@@ -96,7 +96,16 @@
     :body body})
 
 # Transport-ready streaming request for a validated model request.
+# Model ids reach URL paths (Gemini) and bodies: catalog-style ids only, so a
+# model-chosen name cannot steer an authenticated request to another path.
+(def- model-id-peg
+  (peg/compile ~(* (range "az" "AZ" "09") (any (+ (range "az" "AZ" "09") (set "._:/@+-"))) -1)))
+
+(defn model-id? [x]
+  (and (string? x) (<= (length x) 200) (not (string/find ".." x)) (truthy? (peg/match model-id-peg x))))
+
 (defn provider-request [registry id input]
+  (assert (model-id? (get input :model)) "invalid model id")
   (def [cell protocol] (provider-cell registry id))
   (def request (model-request input))
   (def info (or (provider-model registry id (request :model)) {}))

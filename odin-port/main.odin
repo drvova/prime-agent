@@ -97,6 +97,7 @@ Native :: struct {
 NATIVES :: [?]Native {
 	{"native/http-open", native_http_open, "(native/http-open request)\n\nStarts one HTTP transfer; secrets are injected natively."},
 	{"native/http-read", native_http_read, "(native/http-read id)\n\nAdvances a transfer without blocking: {:status :data :done :error? :cancelled?}."},
+	{"native/turn-start", native_turn_start, "(native/turn-start)\n\nStarts a turn: an interrupt aimed at earlier work no longer applies."},
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},

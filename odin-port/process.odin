@@ -142,7 +142,6 @@ native_process_send :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	// SEND_TIMEOUT and end on SIGINT.
 	rest := transmute([]u8)data
 	stop := time.time_add(time.now(), SEND_TIMEOUT)
-	sync.atomic_store(&cancel_requested, false)
 	sync.atomic_store(&cell_active, true)
 	defer sync.atomic_store(&cell_active, false)
 	for len(rest) > 0 {
@@ -164,7 +163,6 @@ native_process_line :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	h := helper_of(argv[0])
 	if h == nil || !jis(argv[1], .Number) do janet_panic("native/process-line: expected (id seconds) of an open process")
 	deadline := time.time_add(time.now(), time.Duration(clamp(janet_unwrap_number(argv[1]), 0, 3600) * f64(time.Second)))
-	sync.atomic_store(&cancel_requested, false)
 	sync.atomic_store(&cell_active, true)
 	defer sync.atomic_store(&cell_active, false)
 	chunk: [64 * 1024]u8

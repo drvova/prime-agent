@@ -76,19 +76,20 @@
 # stdout, tool activity and the summary on stderr.
 (defn- show [message]
   (case (message :type)
-    "text" (do (prin (message :delta)) (flush))
-    "tool" (eprint "\n[" (message :name) "]")
+    "text" (do (prin (tui-sanitize (message :delta))) (flush))
+    "tool" (eprint "\n[" (tui-sanitize (message :name)) "]")
     "tool-result" (let [text (or (message :text) "")
                         short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
-                    (eprint "[" (message :name) (if (message :error) " failed" "") "] " short))
+                    (eprint "[" (tui-sanitize (message :name)) (if (message :error) " failed" "") "] "
+                            (tui-sanitize short)))
     "done" (let [u (message :usage)]
              (print)
              (def cost (get-in u [:cost :total]))
              (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
                      " cache " (u :cache-read) "/" (u :cache-write)
                      (if cost (string/format "; cost $%.4f" cost) "") "]")
-             (when (message :error) (eprint "error: " (message :error))))
-    "error" (eprint "error: " (message :error))
+             (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
+    "error" (eprint "error: " (tui-sanitize (message :error)))
     nil))
 
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
@@ -178,7 +179,7 @@
 (defn- sessions-command [args]
   (def [options _] (parse-options args [:socket]))
   (def reply (daemon-request (socket-path options) {:type "sessions"} show))
-  (each s (or (reply :sessions) []) (print (s :name) "  " (s :model) "  " (s :cwd)))
+  (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
   (if (= "sessions" (reply :type)) 0 1))
 
 # The daemon runs in this process: a model transfer blocks the event loop, so keys are
@@ -196,8 +197,10 @@
                          (try (daemon-handle daemon request on-message)
                            ([err] (on-message {:type "error" :error (string err)}))))
               :saved-sessions (fn [] (seq [file :in (os/dir (base :sessions-dir))
-                                           :when (string/has-suffix? ".jdn" file)]
-                                       (string/slice file 0 -5)))})))
+                                           :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
+                                           :when (and (string/has-suffix? ".jdn" file)
+                                                      (peg/match '(* (some (+ (range "az" "09") "-")) -1) name))]
+                                       name))})))
 
 (defn- models-command [args]
   (def [options _] (parse-options args [:provider]))

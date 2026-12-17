@@ -41,7 +41,15 @@
   (assert (string/find "not :phase" (refusal `(todo {:id "1" :phase "x"} :merge true)`)))
   (assert (string/find "needs at least one" (refusal `(todo [] :merge true)`)))
   (value `(todo [{:id "k" :text "kept" :status "in_progress"}])`)
+  # Unchanged lists are not rewritten, so repeating a call cannot grow the log.
+  (def size (length (slurp log)))
+  (value `(todo [{:id "k" :text "kept" :status "in_progress"}])`)
+  (assert (= size (length (slurp log))) "an unchanged list is not appended again")
   (close-eval-session s)
+  # The encoded list is capped (non-ASCII text grows when written).
+  (assert (fails? |(set-todos (new-context) {:items (seq [i :range [0 100]]
+                                                       {:id (string i) :text (string/repeat "\xC3\xA9" 249)})}))
+          "an oversized todo list is refused")
 
   # The list survives a reload of the session's log.
   (def reloaded (open-context log))

@@ -43,7 +43,11 @@
   id)
 
 # The session todo list (agent/todo.janet): persisted before it takes effect.
+(def- max-todo-record (* 64 1024))
+
 (defn set-todos [ctx list]
+  (when (deep= list (ctx :todos)) (break list))
+  (assert (<= (length (string/format "%j" list)) max-todo-record) "the todo list is too large to keep")
   (persist ctx [:todos list])
   (put ctx :todos list)
   list)

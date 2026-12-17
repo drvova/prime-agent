@@ -328,13 +328,13 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 	if len(changes) == 0 do return true, reply_json(Reply{"restored", 0})
 	question := strings.builder_make(context.temp_allocator)
 	strings.write_string(&question, "The agent wants to restore workspace checkpoint \"")
-	strings.write_string(&question, row.label)
+	strings.write_string(&question, one_line(row.label))
 	strings.write_string(&question, "\", which rewrites or removes ")
 	strings.write_int(&question, len(changes))
 	strings.write_string(&question, " path(s):")
 	for change in changes[:min(len(changes), QUESTION_PATHS)] {
 		strings.write_string(&question, "\n  ")
-		strings.write_string(&question, change.path)
+		strings.write_string(&question, one_line(change.path))
 	}
 	if len(changes) > QUESTION_PATHS {
 		strings.write_string(&question, "\n  ... and ")

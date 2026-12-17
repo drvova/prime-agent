@@ -428,7 +428,7 @@
       [["\e[1m" "Sessions — Enter switches, Esc closes"]
        ;(seq [[k name] :pairs (picker :items) :when (< k (- body-height 1))]
           [(if (= k (picker :index)) (styles :selected) "")
-           (tui-truncate (string (if (= name (state :session)) "* " "  ") name) width)])]
+           (tui-truncate (string (if (= name (state :session)) "* " "  ") (tui-sanitize name)) width)])]
       (let [lines (transcript-lines state width)
             scroll (min (state :scroll) (max 0 (- (length lines) body-height)))
             end (- (length lines) scroll)]
