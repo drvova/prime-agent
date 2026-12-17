@@ -1,7 +1,11 @@
 package main
 
 // Native host: owns process lifecycle, the Janet VM, transport and credential policy.
-// Evaluates the given Janet files in one environment, then runs the event loop.
+//   prime-odin file.janet...       evaluates the files in one environment (tests, scripts)
+//   prime-odin <command> args...   loads the agent from the root and runs (cli-main args)
+// The root holds agent/MODULES and agent/cli.janet: $PRIME_ROOT, else the executable's
+// directory in command mode and the working directory in file mode. Janet sees it as
+// prime/root.
 import libc "core:c/libc"
 import "core:fmt"
 import "core:os"
@@ -12,8 +16,14 @@ main :: proc() {
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) < 2 {
-		fmt.println("usage: prime-odin <Janet source> [more source files...]")
+		fmt.println("usage: prime-odin <command> [args...] | prime-odin <file.janet>...")
 		return
+	}
+	file_mode := strings.has_suffix(os.args[1], ".janet")
+	root := os.get_env("PRIME_ROOT", context.allocator)
+	if root == "" {
+		dir, dir_err := os.get_executable_directory(context.allocator)
+		root = "." if file_mode || dir_err != nil else dir
 	}
 	load_approval_settings()
 	if !load_credential_bindings() {
@@ -24,7 +34,6 @@ main :: proc() {
 		fmt.eprintln("libcurl initialization failed")
 		os.exit(1)
 	}
-	defer curl.global_cleanup()
 	libc.signal(libc.SIGINT, interrupt)
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
@@ -33,17 +42,42 @@ main :: proc() {
 		fmt.eprintln("Janet initialization failed")
 		os.exit(1)
 	}
-	defer janet_deinit()
 	env := janet_core_env(nil)
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
+	janet_def(env, "prime/root", jstring(root), "Directory holding agent/.")
 
-	for path in os.args[1:] {
-		if !evaluate_file(env, path) {
-			libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
-			os.exit(1)
-		}
-	}
+	status := run_files(env) if file_mode else run_cli(env, root)
+	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
+	janet_deinit()
+	curl.global_cleanup()
+	os.exit(status)
+}
+
+run_files :: proc(env: ^Janet_Table) -> int {
+	for path in os.args[1:] do if !evaluate_file(env, path) do return 1
 	janet_loop()
+	return 0
+}
+
+run_cli :: proc(env: ^Janet_Table, root: string) -> int {
+	modules, modules_err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}), context.allocator)
+	if modules_err != nil {
+		fmt.eprintln("cannot read agent/MODULES under", root, "(set PRIME_ROOT)")
+		return 2
+	}
+	for line in strings.split_lines(strings.trim_space(string(modules)), context.allocator) {
+		if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
+	}
+	if !evaluate_file(env, strings.concatenate({root, "/agent/cli.janet"})) do return 1
+	args := janet_array(i32(len(os.args) - 1))
+	for arg in os.args[1:] do janet_array_push(args, jstring(arg))
+	janet_def(env, "prime/args", janet_wrap_array(args), nil)
+	// cli-main runs on the event loop; its result is the exit status.
+	if janet_dostring(env, "(def prime/status @[1]) (ev/call (fn [] (put prime/status 0 (cli-main prime/args))))", "main", nil) != 0 do return 1
+	janet_loop()
+	status: Janet
+	janet_dostring(env, "(get prime/status 0)", "main", &status)
+	return int(janet_unwrap_number(status)) if janet_type(status) == .Number else 1
 }
 
 Native :: struct {

@@ -2,7 +2,10 @@
 # The native worker supplies the process boundary, the sandbox and the resource
 # limits; this module only frames the request and the reply.
 
-(def agent-modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
+# Trusted module files, resolved under the host's root when a worker is started.
+(def- root (or (get-in (curenv) ['prime/root :value]) "."))
+(defn agent-modules []
+  (map |(string root "/" $) (string/split "\n" (string/trim (slurp (string root "/agent/MODULES"))))))
 (def- max-output 65536)
 
 (defn- shown [value]
@@ -25,7 +28,7 @@
 # {:ok true :value s :output s} or {:ok false :error s :output s?}.
 # limits: {:cpu seconds :memory-mb n :wall seconds}, clamped natively.
 (defn isolated-eval [source &named limits modules]
-  (def run (native/isolate (or modules agent-modules) source (or limits {})))
+  (def run (native/isolate (or modules (agent-modules)) source (or limits {})))
   (def output (string/trimr (run :output)))
   (def reply (try (json-decode (last (string/split "\n" output))) ([_] nil)))
   (cond
@@ -49,7 +52,7 @@
   (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
 
 (defn open-eval-session [&named limits timeout modules]
-  @{:id nil :limits (or limits {}) :timeout (or timeout 30) :modules (or modules agent-modules)})
+  @{:id nil :limits (or limits {}) :timeout (or timeout 30) :modules (or modules (agent-modules))})
 
 # {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
 # After a reset the next cell starts a fresh session; the reply says so once.

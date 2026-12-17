@@ -95,4 +95,25 @@
   (restore-active store rebooted)
   (assert (= "3" (run (rebooted :tools) "add" {:a 1 :b 2})))
   (assert (nil? (get-in rebooted [:tools "mul"])))
+
+  # The model-facing tool stages and validates but never approves or activates.
+  (def model-tools @{})
+  (define-tool model-tools (proposal-tool store))
+  (defn propose [source expect]
+    (def reply (run-tool model-tools
+                 {:id "p" :name "propose-improvement"
+                  :arguments (json-decode (json-encode {:cell "math" :source source :rationale "model idea"
+                                                        :tests [{:name "adds" :source "((get-in runtime [:tools \"add\" :run]) {:a 2 :b 2})" :expect expect}]}))}))
+    (assert (not (reply :error)) (get-in reply [:content 0 :text]))
+    (json-decode (get-in reply [:content 0 :text])))
+  (def good (propose (cell-source add-tool "{:name \"one\" :description \"One\" :params [] :run (fn [_] 1)}") 4))
+  (assert (= "validated" (good :status)))
+  (assert (= :validated ((read-generation store (good :id)) :status)))
+  (assert (= "model" ((read-generation store (good :id)) :proposed-by)))
+  (assert (= v1 (active-generation store :math)) "proposing never activates")
+  (assert (fails? |(activate-generation store runtime (good :id))) "unapproved proposal cannot activate")
+  (def bad (propose (cell-source add-tool) 5))
+  (assert (= "rejected" (bad :status)))
+  (assert ((run-tool model-tools {:id "p" :name "propose-improvement"
+                                  :arguments {:cell "../x" :source "1" :rationale "r" :tests []}}) :error))
   (print "Generation lifecycle fixtures passed"))

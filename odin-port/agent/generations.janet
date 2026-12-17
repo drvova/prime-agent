@@ -182,3 +182,26 @@
     (def id (last stack))
     (declare-cell runtime (load-cell store id))
     (start-cell runtime cell-id)))
+
+# The model-facing side of RSI: stage a candidate and validate it in isolation.
+# It never approves or activates; that needs the operator (`prime generations`).
+(defn proposal-tool [store &named proposed-by limits]
+  {:name "propose-improvement"
+   :description (string "Propose a new version of a behaviour cell. It is staged and validated "
+                        "in isolation against its tests and the regression suite; a human "
+                        "must approve it before it can be activated.")
+   :params [[:cell :string true "cell id, lowercase letters, digits and dashes"]
+            [:source :string true "Janet source evaluating to the cell declaration"]
+            [:rationale :string true "why this change is an improvement"]
+            [:tests :array true "[{name, source, expect}]: source is evaluated with `cell` and `runtime` bound; its JSON value must equal expect"]]
+   :run (fn [args]
+          (def id (stage-generation store {:cell (keyword (args :cell)) :source (args :source)
+                                           :rationale (args :rationale)
+                                           :proposed-by (or proposed-by "model")
+                                           :tests (args :tests)}))
+          (def manifest (validate-generation store id :limits limits))
+          (json-encode {:id id :status (manifest :status)
+                        :results (get-in manifest [:evidence :results])
+                        :next (if (= :validated (manifest :status))
+                                "awaiting human approval"
+                                "rejected; revise and propose again")}))})

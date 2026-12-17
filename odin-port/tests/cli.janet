@@ -1,0 +1,70 @@
+# The command-line entry point, run as a separate host process against the loopback
+# fixture server: a streamed turn on a durable session, model listing, generations.
+(def port (or (os/getenv "PRIME_TEST_PORT") "18471"))
+(def origin (string "http://127.0.0.1:" port))
+(def data (string (or (os/getenv "TMPDIR") "/tmp") "/prime-cli-" (os/time) "-"
+                  (math/floor (* 1e9 (math/random)))))
+(defn remove-tree [p]
+  (when (= :directory (os/stat p :mode))
+    (each name (os/dir p) (remove-tree (string p "/" name)))
+    (os/rmdir p))
+  (when (os/stat p) (os/rm p)))
+
+# The host removed these from its own environment at startup; the child gets them explicitly.
+(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret"
+                "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
+                "PRIME_APPROVE_WITHOUT_TTY" "no" "HOME" data})
+(defn prime [& args]
+  (def proc (os/spawn [(os/getenv "PRIME_ODIN") ;args] :pe (merge child-env {:out :pipe :err :pipe})))
+  (def out (:read (proc :out) :all))
+  (def err (:read (proc :err) :all))
+  {:exit (os/proc-wait proc) :out (string (or out "")) :err (string (or err ""))})
+
+(def server (os/spawn [(os/getenv "PRIME_ODIN") "agent/json.janet" "tests/http-server.janet"] :p))
+(defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree data))
+  (var ready false)
+  (for attempt 0 200
+    (unless ready
+      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (unless ready (os/sleep 0.025))))
+  (assert ready "fixture server did not start")
+  (os/mkdir data)
+  (spit (string data "/providers.jdn")
+        (string/format "%j" [{:id :local :protocol :openai-chat :endpoint (string origin "/v1")
+                              :credential "PRIME_TEST_KEY"}
+                             {:id :overflow :protocol :openai-chat :endpoint (string origin "/overflow")
+                              :credential "PRIME_TEST_KEY"}]))
+
+  # A turn streams the answer to stdout and persists the session.
+  (def offline-registry (standard-registry))
+  (define-provider offline-registry {:id :local :protocol :openai-chat :endpoint origin})
+  (def offline (provider-stream offline-registry :local))
+  (feed-all offline (read-fixture "openai-chat-reasoning.sse"))
+  (def answer (text-of ((stream-finish offline) :content)))
+  (def first-run (prime "run" "--provider" "local" "--model" "glm" "--session" "demo" "what" "is" "7*8?"))
+  (assert (= 0 (first-run :exit)) (first-run :err))
+  (assert (string/find answer (first-run :out)) (first-run :out))
+  (assert (string/find "[complete; 1 steps" (first-run :err)) (first-run :err))
+  (def log (string data "/sessions/demo.jdn"))
+  (assert (= 2 (length ((open-context log) :history))))
+  (assert (= "what is 7*8?" (get-in (recall-entry (open-context log) 0) [:message :content 0 :text])))
+  (def second-run (prime "run" "--provider" "local" "--model" "glm" "--session" "demo" "again"))
+  (assert (= 0 (second-run :exit)) (second-run :err))
+  (assert (= 4 (length ((open-context log) :history))) "the session resumes from its log")
+
+  # Failures are reported with a non-zero exit, not a crash.
+  (def refused (prime "run" "--provider" "overflow" "--model" "m" "--session" "demo" "hi"))
+  (assert (= 1 (refused :exit)))
+  (assert (string/find "error: " (refused :err)) (refused :err))
+  (assert (= 1 ((prime "run" "--provider" "local" "--model" "m" "--session" "../x" "hi") :exit)))
+  (assert (= 2 ((prime "bogus") :exit)))
+  (assert (= 1 ((prime "run" "--nope" "x" "hi") :exit)))
+
+  (def models (prime "models" "--provider" "local"))
+  (assert (= "glm-5.3-flash\nglm-5.3\n" (models :out)) (models :err))
+
+  # Generations: list and a declined approval (no terminal in tests).
+  (def listed (prime "generations" "list"))
+  (assert (= 0 (listed :exit)) (listed :err))
+  (assert (= 1 ((prime "generations" "approve" "math-1-abc") :exit)))
+  (print "Command-line fixtures passed"))

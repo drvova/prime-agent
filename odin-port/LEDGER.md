@@ -4,6 +4,8 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- CLI (`agent/cli.janet`, `main.odin`): `prime-odin run|models|generations`. The host resolves its root natively (`$PRIME_ROOT`, else the executable's directory), loads `agent/MODULES` from it and runs `(cli-main args)` on the event loop; `.janet` arguments keep the script mode. `run` streams a turn on a durable session (`$PRIME_DATA/sessions/<name>.jdn`) with the eval session, recall and `propose-improvement` tools plus restored active generations; optional `providers.jdn` adds provider cells (credentials still bound natively). `generations` is the operator path: list, show, approve (terminal only), activate, rollback. Tested end to end as a child process against the loopback server.
+- `propose-improvement` tool (`proposal-tool`): stages and validates a candidate in isolation and reports results; it cannot approve or activate.
 - Durable history and context budget (`agent/context.janet`, `native/append`): a context opened on a log appends one JDN record per change (`[:entry id message meta]`, `[:hide id]`, `[:show id]`) with a native append+fsync before applying it; `open-context` replays it (data only, never evaluated), re-validating messages and ids, ignoring a torn final line and refusing any other malformed record. `fit-context` hides the oldest tool results until the estimated projection fits a token budget, never touching the step in progress; the `recall` tool returns the exact hidden message. Agents apply it with `:context-budget`.
 - Persistent sandboxed eval sessions (`session.odin`, `agent/isolation.janet`): `native/session-open|eval|close` keep one sandboxed worker per session; cells travel as length frames and replies carry a per-session random nonce, so cell output cannot forge a reply. Each cell has a wall clock; timeout, crash, resource exhaustion, oversized or forged replies and SIGINT end the worker, and the next cell starts a fresh session with an explicit notice. `session-evaluator` makes it the `eval` tool's backend. Host natives are declared once in the `NATIVES` table (workers bind each to `native_unavailable`).
 - Security review fixes (independent adversarial review, 11 findings, 8 confirmed by exploit): secrets snapshotted natively and removed from the environment at startup; method allowlist and reserved framing/routing/proxy headers; proxies disabled per transfer; nested transfers and yields refused in `native/http`; `COPYPOSTFIELDS`; worker output read natively through one capped pipe (1 MiB, worker killed on overflow); temp input created only after validation; generation tests are `{:source :expect}` judged in the host so a candidate cannot forge passes; cell names/ids restricted before becoming paths; approvals are native HMAC tokens minted only by `native/confirm` (terminal, or the startup-only test switch) and verified natively at activation; control bytes escaped in the terminal summary. Each confirmed exploit is now a regression test.
@@ -43,7 +45,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 - Validation measures correctness against fixtures only; quality/resource benchmarks (Rust parity) are not yet part of the evidence.
 
 - The host's own agent code still runs with the full Janet core environment; only `isolated-eval` is sandboxed.
-- Module paths are relative to `odin-port/`; an installed layout needs a native install-root resolution.
+- Model proposals are not rate-limited; a model can fill the generations store with staged candidates.
 - `Janet` is modelled as a NaN-boxed u64; non-NaN-box targets (e.g. 32-bit, Windows builds) need a different ABI shim.
 
 - Model-specific quirks (Anthropic adaptive-thinking ids, Gemini thinking budgets) live in protocol tables; they belong in model catalog metadata once one exists.
@@ -56,5 +58,6 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Next
 
-1. Generation tooling for the model: a `propose-improvement` tool that stages (never approves) candidates, and an operator CLI to review/approve/rollback.
-2. CLI running a real streamed turn on a durable session; gateway/daemon, CLI and TUI projections; MCP.
+1. Remaining built-in tools from the Rust release (files, shell, search) behind native permission policy.
+2. MCP client, gateway/daemon and TUI projections.
+3. Parity, performance and security validation against the Rust release (roadmap step 8).

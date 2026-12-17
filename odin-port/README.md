@@ -9,7 +9,15 @@ Install Odin, libcurl (development package) and a static Janet library copied to
     odin build odin-port -out:prime-odin -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
     PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
 
-The host evaluates files in one Janet environment. `run-tests.sh` declares the module load order once and runs each test in a fresh VM. Run only trusted scripts: this prototype is not a sandbox. Progress and decisions are tracked in `LEDGER.md`.
+Run a turn (the binary finds `agent/` next to itself, or under `$PRIME_ROOT`; state lives under `$PRIME_DATA`, default `~/.local/share/prime`):
+
+    PRIME_ROOT=odin-port ./prime-odin run --provider anthropic --model claude-opus-5-5 --session work "summarize this repo"
+    PRIME_ROOT=odin-port ./prime-odin models --provider openai
+    PRIME_ROOT=odin-port ./prime-odin generations list | show ID | approve ID | activate ID | rollback CELL
+
+The model can propose behaviour changes (`propose-improvement`); they are validated in isolation and only an operator at a terminal can approve and activate them.
+
+Given `.janet` files instead of a command, the host evaluates them in one Janet environment. `run-tests.sh` declares the module load order once and runs each test in a fresh VM. Run only trusted scripts: this prototype is not a sandbox. Progress and decisions are tracked in `LEDGER.md`.
 
 ## Design
 
@@ -27,4 +35,4 @@ Inspired by Nodecode's live definitions and generations (https://github.com/node
 6. Port daemon, TUI, tools, MCP, settings and import of compatible session history. Scheme source and persisted VM state need explicit migration, not silent conversion.
 7. Benchmark against the original on identical models, tasks and budgets. Keep existing releases until parity and security gates pass.
 
-Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) and cells, native libcurl transport with native credential bindings, the agent loop with tools, exact-recall context, cell lifecycle and hooks, a sandboxed evaluation worker, and approved, versioned generations with rollback. Not yet: persistent sandboxed eval sessions, session persistence, gateway/daemon, CLI/TUI, MCP, and parity benchmarks against the Rust release. See `LEDGER.md`.
+Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) and cells, native libcurl transport with native credential bindings, the agent loop with tools, exact-recall context, cell lifecycle and hooks, a sandboxed evaluation worker and persistent sandboxed eval sessions, durable session history with a context budget, approved versioned generations with rollback, and a CLI. Not yet: gateway/daemon, TUI, MCP, and parity benchmarks against the Rust release. See `LEDGER.md`.
