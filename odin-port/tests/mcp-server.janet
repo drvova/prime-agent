@@ -1,0 +1,30 @@
+# A stdio MCP server for tests: (prime-odin agent/json.janet tests/mcp-server.janet).
+# Logs a non-protocol line, pings the client before answering, and pages its tools.
+(defn send [message] (print (json-encode (merge {:jsonrpc "2.0"} message))) (flush))
+(def tools [{:name "add" :description "Add" :inputSchema {:type "object" :properties {:a {:type "number"} :b {:type "number"}}}}
+            {:name "fail" :description "Always fails" :inputSchema {:type "object"}}
+            {:name "env" :description "Reads MCP_FIXTURE" :inputSchema {:type "object"}}])
+(print "starting fixture server")
+(flush)
+(var pinged false)
+(while (def line (file/read stdin :line))
+  (def message (json-decode line))
+  (def id (message :id))
+  (case (message :method)
+    "initialize" (do
+                   (send {:id "srv-ping" :method "ping"})
+                   (send {:method "notifications/message" :params {:level "info" :data "hello"}})
+                   (send {:id id :result {:protocolVersion "2025-06-18" :capabilities {:tools {}}
+                                          :serverInfo {:name "fixture" :version "1"}}}))
+    "tools/list" (if (get-in message [:params :cursor])
+                   (send {:id id :result {:tools (array/slice tools 2)}})
+                   (send {:id id :result {:tools (array/slice tools 0 2) :nextCursor "p2"}}))
+    "tools/call" (let [args (get-in message [:params :arguments])]
+                   (case (get-in message [:params :name])
+                     "add" (send {:id id :result {:content [{:type "text" :text "sum"}]
+                                                  :structuredContent {:sum (+ (args :a) (args :b))}}})
+                     "fail" (send {:id id :result {:isError true :content [{:type "text" :text "it broke"}]}})
+                     "env" (send {:id id :result {:content [{:type "text" :text (or (os/getenv "MCP_FIXTURE") "unset")}]}})
+                     (send {:id id :error {:code -32602 :message "unknown tool"}})))
+    nil (when (= id "srv-ping") (set pinged true))
+    nil))

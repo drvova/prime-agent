@@ -11,6 +11,7 @@ agent/protocols/anthropic.janet
 agent/protocols/gemini.janet
 agent/cells/providers.janet
 agent/transport.janet
+agent/mcp.janet
 agent/lifecycle.janet
 agent/context.janet
 agent/loop.janet

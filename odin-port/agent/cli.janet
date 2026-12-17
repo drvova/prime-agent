@@ -6,7 +6,7 @@
 #   models --provider id
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
-# (durable history), generations/ (versioned behaviour) and an optional providers.jdn:
+# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
 # extra provider cells, e.g. a local endpoint, as a JDN list of declarations. Their
 # credentials are still only sent to origins bound in native policy.
 
@@ -76,12 +76,13 @@
   (def store (open-store))
   (def runtime (new-runtime registry))
   (restore-active store runtime)
-  (def agent (open-agent {:registry registry :provider provider :model model :store store :runtime runtime
+  (def mcp (load-mcp (string (data-dir) "/mcp.json")))
+  (def agent (open-agent {:mcp mcp :registry registry :provider provider :model model :store store :runtime runtime
                           :log (string (data-dir "sessions") "/" session-name ".jdn")
                           :root (os/cwd) :access access :web web
                           :steps (integer-option options :steps 24)
                           :context-budget (integer-option options :context-budget 100000)}))
-  (defer ((agent :close))
+  (defer (do ((agent :close)) (mcp-close mcp))
     (def result ((agent :run) (string/join words " ") print-event))
     (print)
     (def u (result :usage))

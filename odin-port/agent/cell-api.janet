@@ -117,3 +117,15 @@
                prompt-or-tasks))
   (def rows (json-decode (request "rlm-spawn" (json-encode tasks))))
   (if single (first rows) rows))
+
+(defn mcp-list
+  "What MCP servers offer. Without a server: the configured server names
+  (:kind \"connections\"). With one: its tools, or one tool's schema with :tool."
+  [&opt server &named kind tool]
+  (json-decode (request "mcp-list" server (or kind (if server "tools" "connections")) tool)))
+
+(defn mcp-call
+  "Calls an MCP tool with arguments (a struct/table); returns its structured content,
+  text or content blocks. A result the server flags as an error raises."
+  [server tool &opt arguments]
+  (json-decode (request "mcp-call" server tool (json-encode (or arguments {})))))

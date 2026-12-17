@@ -14,6 +14,6 @@ mapfile -t MODULES < agent/MODULES  # the single declaration of load order
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(tests/*.janet)
 for test in "${tests[@]}"; do
-  case "$test" in tests/support.janet|tests/http-server.janet) continue ;; esac
+  case "$test" in tests/support.janet|tests/http-server.janet|tests/mcp-server.janet) continue ;; esac
   "$HOST" "${MODULES[@]}" tests/support.janet "$test"
 done

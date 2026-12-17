@@ -5,7 +5,8 @@
 #
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
-#          :steps n :context-budget n :depth n :max-depth n :deadline t?}
+#          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?}
+# MCP servers run with the user's authority, so cells reach them only with :shell access.
 
 (def default-system-prompt
   `You are Prime Agent, working in the user's directory through one tool, eval, which runs
@@ -18,6 +19,7 @@ cell these functions reach the system (paths are relative to the working directo
   (web-search query) (web-read url :max-chars n)
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
   (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
+  (mcp-list) -> MCP servers; (mcp-list server) -> its tools; (mcp-call server tool {args})
 A refusal means the session's access does not allow the call. Earlier tool results may be
 hidden to save context; the recall tool returns one by its entry id. To improve your own
 behaviour, use propose-improvement; a human reviews every proposal.`)
@@ -71,6 +73,7 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config)})
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
+    (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp))))
     (def session (open-eval-session :handlers handlers
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)}))
