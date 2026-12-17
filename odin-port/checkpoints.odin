@@ -350,9 +350,15 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 	case .No: return true, reply_json(Reply{"declined", 0})
 	case .Yes:
 	}
-	for change in changes {
-		if failure := restore_path(policy, change); failure != "" {
-			return false, strings.concatenate({"cannot restore ", change.path, ": ", failure}, context.temp_allocator)
+	// Remove obsolete regular files before writing targets: a file may have
+	// become a directory (or vice versa) since the snapshot.
+	for phase in 0..<2 {
+		for change in changes {
+			_, write := change.target.?
+			if write != (phase == 1) do continue
+			if failure := restore_path(policy, change); failure != "" {
+				return false, strings.concatenate({"cannot restore ", change.path, ": ", failure}, context.temp_allocator)
+			}
 		}
 	}
 	return true, reply_json(Reply{"restored", len(changes)})

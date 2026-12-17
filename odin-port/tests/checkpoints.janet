@@ -54,6 +54,17 @@
   (assert (= "secret" (string (slurp (string outside "/secret.txt")))))
   (assert (deep= @["secret.txt"] (os/dir outside)) "a symlink out of the root is not followed")
 
+  # Both file/directory transitions must remove obsolete files before writes.
+  (os/rm (string root "/run.sh"))
+  (os/mkdir (string root "/run.sh"))
+  (spit (string root "/run.sh/child") "obsolete")
+  (os/rm (string root "/src/a.txt"))
+  (os/rmdir (string root "/src"))
+  (spit (string root "/src") "obsolete")
+  (value writer `(checkpoint :restore (c :id))`)
+  (assert (= "one\n" (string (slurp (string root "/src/a.txt")))))
+  (assert (= "#!/bin/sh\n" (string (slurp (string root "/run.sh")))))
+
   # Restore never writes through a symlink that now leads out of the root.
   (value writer `(fs-write "sub/f.txt" "inside")`)
   (value writer `(def d (checkpoint "with sub"))`)
