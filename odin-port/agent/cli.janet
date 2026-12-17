@@ -9,6 +9,7 @@
 #   serve [--socket path]: the daemon (agent/daemon.janet), default $PRIME_DATA/daemon.sock
 #   ask [--socket path] (run's options) prompt...: one turn on a daemon session
 #   sessions [--socket path]: the daemon's open sessions
+#   tui (run's options): full-screen client of an in-process daemon (agent/tui.janet)
 #   models --provider id
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
@@ -26,6 +27,7 @@
   prime-odin serve [--socket PATH]
   prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no] PROMPT...
   prime-odin sessions [--socket PATH]
+  prime-odin tui --provider ID --model M [--session NAME] [--access A] [--web yes|no]
   prime-odin models --provider ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
 
@@ -179,6 +181,24 @@
   (each s (or (reply :sessions) []) (print (s :name) "  " (s :model) "  " (s :cwd)))
   (if (= "sessions" (reply :type)) 0 1))
 
+# The daemon runs in this process: a model transfer blocks the event loop, so keys are
+# not read during a turn; Ctrl-C raises SIGINT there, which cancels it natively.
+(defn- tui-command [args]
+  (def [options _] (parse-options args turn-option-names))
+  (def turn (turn-config options))
+  (def base (base-config))
+  (def daemon (new-daemon base))
+  (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+    (tui-run {:session (turn :session) :provider (string (turn :provider)) :model (turn :model)
+              :prompt {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
+                       :access (string (turn :access)) :web (turn :web)}
+              :request (fn [request on-message]
+                         (try (daemon-handle daemon request on-message)
+                           ([err] (on-message {:type "error" :error (string err)}))))
+              :saved-sessions (fn [] (seq [file :in (os/dir (base :sessions-dir))
+                                           :when (string/has-suffix? ".jdn" file)]
+                                       (string/slice file 0 -5)))})))
+
 (defn- models-command [args]
   (def [options _] (parse-options args [:provider]))
   (def models (provider-list-models (load-registry) (keyword (assert (options :provider) "--provider required"))))
@@ -214,6 +234,7 @@
       "serve" (serve-command (array/slice args 1))
       "ask" (ask-command (array/slice args 1))
       "sessions" (sessions-command (array/slice args 1))
+      "tui" (tui-command (array/slice args 1))
       "models" (models-command (array/slice args 1))
       "generations" (generations-command (array/slice args 1))
       (do (eprint usage-text) 2))

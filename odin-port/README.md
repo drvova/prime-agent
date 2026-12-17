@@ -13,12 +13,15 @@ Run a turn, chat, or serve sessions (the binary finds `agent/` next to itself, o
 
     PRIME_ROOT=odin-port ./prime-odin run --provider anthropic --model claude-opus-5-5 --session work "summarize this repo"
     PRIME_ROOT=odin-port ./prime-odin chat --provider openai --model gpt-5 --session work
+    PRIME_ROOT=odin-port ./prime-odin tui --provider openai --model gpt-5 --session work
     PRIME_ROOT=odin-port ./prime-odin serve &   # user-only Unix socket, JSON lines
     PRIME_ROOT=odin-port ./prime-odin ask --provider openai --model gpt-5 --session work "what changed?"
     PRIME_ROOT=odin-port ./prime-odin models --provider openai
     PRIME_ROOT=odin-port ./prime-odin generations list | show ID | approve ID | activate ID | rollback CELL
 
-The model works through one `eval` tool whose cells run in a sandboxed worker and reach the system through natively enforced functions: `fs-*`, `bash` and background jobs, `web-read`/`web-search`/`web-crawl`, the session `todo` list, workspace `checkpoint`s, `rlm-query`/`rlm-spawn` subagents and `mcp-list`/`mcp-call` (servers from `$PRIME_DATA/mcp.json`). `--access none|read|write|shell` (default `shell`) and `--web yes|no` set the reach.
+`tui` is a full-screen client of an in-process daemon: streamed answer, dimmed thinking, collapsed tool results and a status line (session, model, state, tokens). Enter sends, Ctrl-J or Alt-Enter adds a line, Up/Down move between lines and through history, Page Up/Down scroll, Ctrl-O (or `/sessions`) lists sessions and `/session NAME` switches; Ctrl-C cancels a running turn and exits when idle. Model output is shown with every control character escaped.
+
+The model works through one `eval` tool whose cells run in a sandboxed worker and reach the system through natively enforced functions: `fs-*`, `bash` and background jobs, `web-read`/`web-search`, `rlm-query`/`rlm-spawn` subagents and `mcp-list`/`mcp-call` (servers from `$PRIME_DATA/mcp.json`). `--access none|read|write|shell` (default `shell`) and `--web yes|no` set the reach.
 
 The model can propose behaviour changes (`propose-improvement`); they are validated in isolation and only an operator at a terminal can approve and activate them.
 

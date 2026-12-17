@@ -1,0 +1,126 @@
+package main
+
+// Terminal primitives for the full-screen UI (agent/tui.janet). Janet renders; the host
+// only owns the terminal: raw mode on the alternate screen, restored on every exit path
+// (normal return, SIGINT exit, SIGTERM, SIGHUP), the window size and resize notices.
+//   (native/terminal :raw|:signals|:restore) -> whether stdin and stdout are a terminal.
+//     :raw reads every key, Ctrl-C included, as bytes; :signals (during a turn, when keys
+//     are not read) is raw but Ctrl-C raises SIGINT, which only cancels: the active
+//     transfer or cell stops, and the process never exits on it; :restore leaves both.
+//   (native/terminal-size) -> [columns rows], or nil when stdout is not a terminal
+//   (native/terminal-read) -> bytes from stdin | nil at end of input | :resize
+import "base:runtime"
+import c "core:c"
+import libc "core:c/libc"
+import "core:sync"
+import "core:sys/linux"
+import "core:sys/posix"
+
+@(private = "file")
+TERMINAL_ENTER :: "\x1b[?1049h\x1b[?2004h" // alternate screen, bracketed paste
+@(private = "file")
+TERMINAL_LEAVE :: "\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l"
+
+@(private = "file")
+saved_termios: posix.termios
+@(private = "file")
+terminal_entered: bool
+@(private = "file")
+terminal_resized: bool
+
+// Async-signal-safe; a no-op unless raw mode is active.
+terminal_restore :: proc "contextless" () {
+	if !sync.atomic_exchange(&terminal_entered, false) do return
+	posix.tcsetattr(0, .TCSANOW, &saved_termios)
+	linux.write(1, transmute([]u8)string(TERMINAL_LEAVE))
+}
+
+@(private = "file")
+terminate :: proc "c" (sig: c.int) {
+	terminal_restore()
+	libc._Exit(128 + sig)
+}
+
+@(private = "file")
+cancel_turn :: proc "c" (sig: c.int) {
+	sync.atomic_store(&cancel_requested, true)
+}
+
+@(private = "file")
+resized :: proc "c" (sig: c.int) {
+	sync.atomic_store(&terminal_resized, true)
+}
+
+native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	mode := argv[0]
+	signals := mode == jkeyword("signals")
+	if mode == jkeyword("restore") {
+		libc.fflush(libc.stdout)
+		terminal_restore()
+		libc.signal(libc.SIGINT, interrupt)
+		return janet_wrap_boolean(1)
+	}
+	if !signals && mode != jkeyword("raw") do janet_panic("native/terminal: expected :raw, :signals or :restore")
+	if !posix.isatty(0) || !posix.isatty(1) do return janet_wrap_boolean(0)
+	if !sync.atomic_load(&terminal_entered) {
+		if posix.tcgetattr(0, &saved_termios) != .OK do return janet_wrap_boolean(0)
+		libc.signal(libc.SIGTERM, terminate)
+		libc.signal(1 /* SIGHUP */, terminate)
+		libc.signal(28 /* SIGWINCH */, resized)
+		libc.fflush(libc.stdout)
+		sync.atomic_store(&terminal_entered, true)
+		linux.write(1, transmute([]u8)string(TERMINAL_ENTER))
+	}
+	raw := saved_termios
+	raw.c_iflag -= {.BRKINT, .ICRNL, .INPCK, .ISTRIP, .IXON}
+	raw.c_oflag -= {.OPOST}
+	raw.c_cflag += {.CS8}
+	raw.c_lflag -= {.ECHO, .ICANON, .IEXTEN, .ISIG}
+	if signals {
+		// Only Ctrl-C signals; suspending or quitting would strand the terminal raw.
+		raw.c_lflag += {.ISIG}
+		raw.c_cc[.VQUIT] = 0
+		raw.c_cc[.VSUSP] = 0
+	}
+	libc.signal(libc.SIGINT, signals ? cancel_turn : interrupt)
+	raw.c_cc[.VMIN] = 1
+	raw.c_cc[.VTIME] = 0
+	// TCSANOW keeps keys typed ahead of the switch.
+	return janet_wrap_boolean(posix.tcsetattr(0, .TCSANOW, &raw) == .OK ? 1 : 0)
+}
+
+native_terminal_size :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 0)
+	Winsize :: struct {
+		rows, columns, x, y: u16,
+	}
+	size: Winsize
+	if linux.ioctl(1, linux.TIOCGWINSZ, uintptr(&size)) != 0 || size.columns == 0 || size.rows == 0 {
+		return janet_wrap_nil()
+	}
+	pair := janet_array(2)
+	janet_array_push(pair, janet_wrap_integer(i32(size.columns)))
+	janet_array_push(pair, janet_wrap_integer(i32(size.rows)))
+	return janet_wrap_array(pair)
+}
+
+native_terminal_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 0)
+	buffer: [4096]u8
+	for {
+		// Polling in short slices notices a resize even if it lands just before poll.
+		if sync.atomic_exchange(&terminal_resized, false) do return jkeyword("resize")
+		fds := [1]linux.Poll_Fd{{fd = 0, events = {.IN}}}
+		ready, poll_err := linux.poll(fds[:], 200)
+		if poll_err == .EINTR || (poll_err == .NONE && ready == 0) do continue
+		if poll_err != .NONE do return janet_wrap_nil()
+		n, err := linux.read(0, buffer[:])
+		if err == .EINTR || err == .EAGAIN do continue
+		if err != .NONE || n == 0 do return janet_wrap_nil()
+		return jstring(string(buffer[:n]))
+	}
+}

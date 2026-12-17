@@ -31,7 +31,10 @@ transfers_open: i32
 
 // SIGINT cancels every open transfer and the running cell; with neither it exits as usual.
 interrupt :: proc "c" (sig: c.int) {
-	if sync.atomic_load(&transfers_open) == 0 && !sync.atomic_load(&cell_active) do libc._Exit(130)
+	if sync.atomic_load(&transfers_open) == 0 && !sync.atomic_load(&cell_active) {
+		terminal_restore()
+		libc._Exit(130)
+	}
 	sync.atomic_store(&cancel_requested, true)
 }
 

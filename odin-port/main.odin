@@ -54,6 +54,7 @@ main :: proc() {
 
 	status := run_files(env) if file_mode else run_cli(env, root)
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
+	terminal_restore()
 	janet_deinit()
 	curl.global_cleanup()
 	os.exit(status)
@@ -112,6 +113,9 @@ NATIVES :: [?]Native {
 	{"native/append", native_append, "(native/append path bytes)\n\nDurably appends to path (created 0600)."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
+	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
+	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},
+	{"native/terminal-read", native_terminal_read, "(native/terminal-read)\n\nBytes from stdin, nil at end of input, or :resize."},
 }
 
 evaluate_file :: proc(env: ^Janet_Table, path: string) -> bool {

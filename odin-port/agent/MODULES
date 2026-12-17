@@ -21,3 +21,4 @@ agent/isolation.janet
 agent/generations.janet
 agent/assembly.janet
 agent/daemon.janet
+agent/tui.janet
