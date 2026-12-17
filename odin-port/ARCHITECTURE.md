@@ -30,4 +30,4 @@ Approved Janet source definitions are versioned with provenance, tests and expli
 
 For each slice, identify the owner and contract, implement one real behavior, exercise success/error/cleanup paths, and validate CI. Reuse existing Rust fixtures where relevant but do not recreate the Rust dependency graph. Keep main untouched and do not claim feature parity until essential workflows pass. No speculative abstractions: introduce shared machinery when multiple concrete consumers require it.
 
-Next: executable contract and registration lifecycle primitives, provider registry with shared protocol fixtures and generic native transport; then remaining context, persistence, gateway and clients. Keep modules small and co-locate tests with their ownership boundaries.
+Parity is checked by fixtures recorded from the Rust implementation (`tests/parity.janet`); deviations are listed there explicitly. Progress, measurements and open issues live in `LEDGER.md`.

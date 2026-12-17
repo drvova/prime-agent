@@ -9,11 +9,16 @@ Install Odin, libcurl (development package) and a static Janet library copied to
     odin build odin-port -out:prime-odin -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
     PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
 
-Run a turn (the binary finds `agent/` next to itself, or under `$PRIME_ROOT`; state lives under `$PRIME_DATA`, default `~/.local/share/prime`):
+Run a turn, chat, or serve sessions (the binary finds `agent/` next to itself, or under `$PRIME_ROOT`; state lives under `$PRIME_DATA`, default `~/.local/share/prime`):
 
     PRIME_ROOT=odin-port ./prime-odin run --provider anthropic --model claude-opus-5-5 --session work "summarize this repo"
+    PRIME_ROOT=odin-port ./prime-odin chat --provider openai --model gpt-5 --session work
+    PRIME_ROOT=odin-port ./prime-odin serve &   # user-only Unix socket, JSON lines
+    PRIME_ROOT=odin-port ./prime-odin ask --provider openai --model gpt-5 --session work "what changed?"
     PRIME_ROOT=odin-port ./prime-odin models --provider openai
     PRIME_ROOT=odin-port ./prime-odin generations list | show ID | approve ID | activate ID | rollback CELL
+
+The model works through one `eval` tool whose cells run in a sandboxed worker and reach the system through natively enforced functions: `fs-*`, `bash` and background jobs, `web-read`/`web-search`, `rlm-query`/`rlm-spawn` subagents and `mcp-list`/`mcp-call` (servers from `$PRIME_DATA/mcp.json`). `--access none|read|write|shell` (default `shell`) and `--web yes|no` set the reach.
 
 The model can propose behaviour changes (`propose-improvement`); they are validated in isolation and only an operator at a terminal can approve and activate them.
 
@@ -35,4 +40,4 @@ Inspired by Nodecode's live definitions and generations (https://github.com/node
 6. Port daemon, TUI, tools, MCP, settings and import of compatible session history. Scheme source and persisted VM state need explicit migration, not silent conversion.
 7. Benchmark against the original on identical models, tasks and budgets. Keep existing releases until parity and security gates pass.
 
-Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) and cells, native libcurl transport with native credential bindings, the agent loop with tools, exact-recall context, cell lifecycle and hooks, a sandboxed evaluation worker and persistent sandboxed eval sessions, durable session history with a context budget, approved versioned generations with rollback, and a CLI. Not yet: gateway/daemon, TUI, MCP, and parity benchmarks against the Rust release. See `LEDGER.md`.
+Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) with request and decode parity against recorded Rust fixtures, provider cells, native libcurl transport with native credential bindings, the agent loop, exact-recall context with durable history and a budget, cell lifecycle and hooks, sandboxed eval sessions with native file/shell/job/web capabilities, subagents, an MCP stdio client, approved versioned generations with rollback, a CLI with chat, and a Unix-socket daemon. Not yet: token streaming through the daemon, a full TUI, browser automation and crawl, and end-to-end task benchmarks against the Rust release. See `LEDGER.md`.
