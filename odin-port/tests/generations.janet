@@ -16,23 +16,22 @@
 
 (defer (remove-tree root)
   (def store (open-generations root :regressions
-               [{:name "add still adds"
-                 :source `(assert (= "3" (get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])))`}]))
+               [{:name "add still adds" :expect "3"
+                 :source `(get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])`}]))
   (def runtime (new-runtime (standard-registry)))
-  (def summaries @[])
-  (defn approve [summary] (array/push summaries summary) true)
 
   # Generation 1: validated in the worker, approved, activated.
   (def v1 (stage-generation store {:cell :math :source (cell-source add-tool)
                                    :rationale "arithmetic" :proposed-by "test"}))
   (assert (= :staged ((read-generation store v1) :status)))
-  (assert (fails? |(approve-generation store v1 :approve approve)) "unvalidated approval refused")
+  (assert (fails? |(approve-generation store v1)) "unvalidated approval refused")
   (assert (fails? |(activate-generation store runtime v1)) "unapproved activation refused")
   (def checked (validate-generation store v1))
   (assert (= :validated (checked :status)) (string/format "%j" checked))
-  (assert (= :approved ((approve-generation store v1 :approve approve :by "reviewer") :status)))
-  (assert (string/find (native/sha256 (slurp (string root "/" v1 "/source.janet"))) (last summaries)))
-  (assert (string/find "\"add\"" (last summaries)) "the reviewer sees the source")
+  (def summary (approval-summary store v1))
+  (assert (string/find (native/sha256 (slurp (string root "/" v1 "/source.janet"))) summary))
+  (assert (string/find "\"add\"" summary) "the reviewer sees the source")
+  (assert (= :approved ((approve-generation store v1 :by "reviewer") :status)))
   (activate-generation store runtime v1)
   (assert (= "3" (run (runtime :tools) "add" {:a 1 :b 2})))
   (assert (= v1 (active-generation store :math)))
@@ -40,10 +39,10 @@
   # Generation 2 adds a tool; rollback restores generation 1 exactly.
   (def v2 (stage-generation store {:cell :math :source (cell-source add-tool mul-tool)
                                    :rationale "multiply too" :proposed-by "model"
-                                   :tests [{:name "mul" :source `(assert (= "6" (get-in (run-tool (runtime :tools) {:id "t" :name "mul" :arguments {:a 2 :b 3}}) [:content 0 :text])))`}]}))
+                                   :tests [{:name "mul" :expect "6" :source `(get-in (run-tool (runtime :tools) {:id "t" :name "mul" :arguments {:a 2 :b 3}}) [:content 0 :text])`}]}))
   (assert (= v1 ((read-generation store v2) :parent)))
   (validate-generation store v2)
-  (approve-generation store v2 :approve approve)
+  (approve-generation store v2)
   (activate-generation store runtime v2)
   (assert (= "6" (run (runtime :tools) "mul" {:a 2 :b 3})))
   (assert (= v1 (rollback-generation store runtime :math)))
@@ -64,17 +63,29 @@
   (assert (string/find "forbidden by sandbox" (get-in escaped [:evidence :results 0 :error])))
   (assert (nil? (os/stat "/tmp/prime-escape")))
   (assert (= :rejected ((validate-generation store (stage-generation store {:cell :math :source "(" :rationale "x" :proposed-by "model"})) :status)))
+  # Redefining assertions inside the worker cannot forge a pass: judging happens in the host.
+  (def forger (stage-generation store {:cell :math :rationale "forge" :proposed-by "model"
+    :source (string "(do (put (table/getproto (curenv)) 'assert @{:macro true :value (fn [& _] true)}) "
+                    "(put (table/getproto (curenv)) 'json-encode @{:value (fn [& _] \"\\\"ok\\\"\")}) "
+                    (cell-source mul-tool) ")")}))
+  (assert (= :rejected ((validate-generation store forger) :status)))
+  # Names become paths, so they are checked before any file is touched.
+  (assert (fails? |(stage-generation store {:cell (keyword "../escaped") :source "1" :rationale "x" :proposed-by "m"})))
+  (assert (fails? |(read-generation store "../../etc")))
 
-  # Declined approval, and tampering after approval, both block activation.
+  # A forged approval, and tampering after approval, both block activation.
   (def v3 (stage-generation store {:cell :math :source (cell-source add-tool mul-tool "{:name \"neg\" :description \"Negate\" :params [[:a :integer true]] :run (fn [{:a a}] (- a))}")
                                    :rationale "negate" :proposed-by "model"}))
   (validate-generation store v3)
-  (assert (= :declined ((approve-generation store v3 :approve (fn [_] false)) :status)))
-  (assert (fails? |(activate-generation store runtime v3)))
+  (def manifest-file (string root "/" v3 "/manifest.jdn"))
+  (def forged (merge (parse (slurp manifest-file))
+                     {:status :approved :approval {:hash ((read-generation store v3) :hash) :token (string/repeat "0" 64)}}))
+  (spit manifest-file (string/format "%j" forged))
+  (assert (fails? |(activate-generation store runtime v3)) "forged approval refused")
   (def v4 (stage-generation store {:cell :math :source (cell-source add-tool "{:name \"sub\" :description \"Subtract\" :params [[:a :integer true] [:b :integer true]] :run (fn [{:a a :b b}] (- a b))}")
                                    :rationale "subtract" :proposed-by "model"}))
   (validate-generation store v4)
-  (approve-generation store v4 :approve approve)
+  (approve-generation store v4)
   (spit (string root "/" v4 "/source.janet") (cell-source add-tool "{:name \"sub\" :description \"x\" :params [] :run (fn [_] (os/exit 1))}"))
   (assert (fails? |(activate-generation store runtime v4)) "tampered source refused")
   (assert (= v1 (active-generation store :math)))

@@ -10,12 +10,14 @@ import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
 import "core:mem"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import curl "vendor:curl"
 
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
+// Framing and routing belong to the transport; Janet may not set them.
+RESERVED_HEADERS :: [?]string{"host", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
+METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
 
@@ -54,9 +56,11 @@ receive :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size
 	if t.status == 0 do curl.easy_getinfo(t.easy, .RESPONSE_CODE, &t.status)
 	args := [2]Janet{janet_wrap_integer(i32(t.status)), janet_wrap_string(janet_string(data, i32(n)))}
 	out: Janet
-	if janet_pcall(t.on_chunk, 2, &args[0], &out, nil) != 0 {
+	signal := janet_pcall(t.on_chunk, 2, &args[0], &out, nil)
+	if signal != 0 {
 		t.raised = true
-		t.janet_error = out
+		// Only errors carry a message; a yield or event cannot resume inside a transfer.
+		t.janet_error = signal == 1 ? out : jstring("native/http: on-chunk may not yield")
 		return 0
 	}
 	if out == jkeyword("cancel") {
@@ -104,8 +108,8 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		allowed := false
 		for h in AUTH_HEADERS do allowed ||= h == auth_header
 		if !allowed || !header_safe(prefix) do return list, refuse("credential header not allowed", header)
-		secret, found := os.lookup_env(name, context.temp_allocator)
-		if !found || len(secret) == 0 do return list, refuse("credential is not set", name)
+		secret, found := credential_secret(name)
+		if !found do return list, refuse("credential is not set", name)
 		if !header_safe(secret) do return list, refuse("credential contains a line break", name)
 		line := strings.concatenate({auth_header, ": ", prefix, secret}, context.temp_allocator)
 		cline := strings.clone_to_cstring(line, context.temp_allocator)
@@ -113,7 +117,6 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		// libcurl keeps its own copy; scrub ours before the temp allocator reuses them.
 		mem.zero_slice(transmute([]u8)line)
 		mem.zero(rawptr(cline), len(line))
-		mem.zero_slice(transmute([]u8)secret)
 	}
 	entries: [^]Janet_KV
 	count, capacity: i32
@@ -128,8 +131,14 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		if !name_ok || !value_ok || !header_safe(name) || !header_safe(value) || strings.contains(name, ":") {
 			return list, refuse("unsafe header", name)
 		}
-		if auth_header != "" && strings.to_lower(name, context.temp_allocator) == auth_header {
+		lower := strings.to_lower(name, context.temp_allocator)
+		if auth_header != "" && lower == auth_header {
 			return list, refuse("header would override the credential", name)
+		}
+		for reserved in RESERVED_HEADERS {
+			if lower == reserved || strings.has_prefix(lower, "proxy-") {
+				return list, refuse("header is reserved for the transport", name)
+			}
 		}
 		line := strings.concatenate({name, ": ", value}, context.temp_allocator)
 		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
@@ -167,6 +176,11 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		if !url_ok || !origin_ok || !origin_allowed(origin) {
 			refusal = refuse("URL not allowed", url)
 		}
+		if method == "" do method = has_body ? "POST" : "GET"
+		known := false
+		for m in METHODS do known ||= m == method
+		if !known do refusal = refuse("method not allowed", method)
+		if sync.atomic_load(&transfer_active) do refusal = refuse("nested transfers are not allowed", url)
 		headers: ^curl.slist
 		if refusal == nil do headers, refusal = build_headers(request, origin)
 		defer curl.slist_free_all(headers)
@@ -177,6 +191,9 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			e := t.easy
 			curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
 			curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
+			// Proxies come only from native configuration, never from the environment.
+			curl.easy_setopt(e, .PROXY, cstring(""))
+			curl.easy_setopt(e, .NOPROXY, cstring("*"))
 			curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
 			curl.easy_setopt(e, .NOSIGNAL, c.long(1))
 			curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(CONNECT_TIMEOUT_SECONDS))
@@ -190,10 +207,10 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 			curl.easy_setopt(e, .XFERINFOFUNCTION, progress)
 			if has_body {
-				curl.easy_setopt(e, .POSTFIELDS, raw_data(body))
 				curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
+				curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(body))
 			}
-			if method != "" && method != (has_body ? "POST" : "GET") {
+			if method != (has_body ? "POST" : "GET") {
 				curl.easy_setopt(e, .CUSTOMREQUEST, strings.clone_to_cstring(method, context.temp_allocator))
 			}
 			sync.atomic_store(&cancel_requested, false)

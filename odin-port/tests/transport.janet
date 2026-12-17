@@ -32,6 +32,20 @@
   (assert (has-value? seen :text))
 
   # Credentials are injected natively, never visible to Janet, and never misdirected.
+  (assert (nil? (os/getenv "PRIME_TEST_KEY")) "secrets leave the process environment at startup")
+  (assert (nil? (os/getenv "PRIME_CREDENTIAL_BINDINGS")))
+  (def probe {:url (string origin "/echo") :credential "PRIME_TEST_KEY"
+              :auth {:header "authorization" :prefix "Bearer "}})
+  (assert (fails? |(native/http (merge probe {:method "GET /x HTTP/1.1\r\nHost: evil"}) (fn [_ _] nil))))
+  (assert (fails? |(native/http (merge probe {:method "TRACE"}) (fn [_ _] nil))))
+  (each reserved ["Host" "Content-Length" "Transfer-Encoding" "Proxy-Authorization"]
+    (assert (fails? |(native/http (merge probe {:headers {reserved "x"}}) (fn [_ _] nil))) reserved))
+  (assert (fails? |(native/http probe (fn [_ _] (native/http probe (fn [_ _] nil))))) "no nested transfers")
+  (os/setenv "http_proxy" "http://127.0.0.1:1")
+  (def echoed @"")
+  (assert (= 200 ((native/http probe (fn [_ chunk] (buffer/push echoed chunk) nil)) :status)) "proxy env ignored")
+  (os/setenv "http_proxy" nil)
+  (assert (= "Bearer test-secret" ((json-decode echoed) :authorization)))
   (assert (native/credential-bound? "PRIME_TEST_KEY" (string origin "/anything")))
   (assert (not (native/credential-bound? "PRIME_TEST_KEY" "https://example.com")))
   (assert (not (native/credential-bound? "OPENAI_API_KEY" origin)))

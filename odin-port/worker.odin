@@ -2,7 +2,7 @@ package main
 
 // Isolated evaluation. (native/isolate files source limits) runs untrusted Janet source
 // in a fresh worker process of this executable and returns
-// {:exit n :signal n :stdout s :stderr s}. The worker:
+// {:exit n :signal n :output s :exceeded bool} (stdout and stderr, capped). The worker:
 //   - inherits no environment (no credentials) and has no transport natives,
 //   - is bounded by CPU, address-space, file-size and wall-clock limits,
 //   - loads the given trusted files, then enables janet_sandbox for everything but
@@ -69,30 +69,52 @@ native_isolate :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			if !ok do refusal = "native/isolate: files must be strings"
 			append(&command, strings.clone(path, context.temp_allocator))
 		}
-		input, err := os.create_temp_file("", "prime-isolate-*")
-		if refusal == nil && err != nil do refusal = "native/isolate: cannot create input file"
-		if refusal == nil {
-			input_name := strings.clone(os.name(input), context.temp_allocator)
-			defer os.remove(input_name)
-			defer os.close(input)
-			os.write_string(input, source)
-			os.seek(input, 0, .Start)
-			state, stdout, stderr, exec_err := os.process_exec(
-				{command = command[:], env = {"PRIME_WORKER=1"}, stdin = input}, context.temp_allocator)
-			if exec_err != nil {
-				refusal = "native/isolate: cannot start worker"
-			} else {
-				t := janet_table(4)
-				janet_table_put(t, jkeyword("exit"), janet_wrap_integer(i32(state.exit_code)))
-				janet_table_put(t, jkeyword("signal"), janet_wrap_integer(i32(state.signal)))
-				janet_table_put(t, jkeyword("stdout"), jstring(string(stdout)))
-				janet_table_put(t, jkeyword("stderr"), jstring(string(stderr)))
-				result = janet_wrap_table(t)
-			}
-		}
+		if refusal == nil do result, refusal = run_worker(command[:], source)
 	}
 	if refusal != nil do janet_panic(refusal)
 	return result
+}
+
+MAX_WORKER_OUTPUT :: 1024 * 1024
+
+// Runs the worker with source on stdin; stdout and stderr share one pipe read with a
+// byte cap, and a worker that exceeds it is killed.
+@(private = "file")
+run_worker :: proc(command: []string, source: string) -> (result: Janet, refusal: cstring) {
+	input, err := os.create_temp_file("", "prime-isolate-*")
+	if err != nil do return result, "native/isolate: cannot create input file"
+	input_name := strings.clone(os.name(input), context.temp_allocator)
+	defer os.remove(input_name)
+	defer os.close(input)
+	os.write_string(input, source)
+	os.seek(input, 0, .Start)
+	r, w, pipe_err := os.pipe()
+	if pipe_err != nil do return result, "native/isolate: cannot create pipe"
+	defer os.close(r)
+	process, start_err := os.process_start(
+		{command = command, env = {"PRIME_WORKER=1"}, stdin = input, stdout = w, stderr = w})
+	os.close(w)
+	if start_err != nil do return result, "native/isolate: cannot start worker"
+	output := make([dynamic]u8, context.temp_allocator)
+	chunk: [64 * 1024]u8
+	exceeded := false
+	for {
+		n, read_err := os.read(r, chunk[:])
+		if n > 0 && len(output) + n > MAX_WORKER_OUTPUT {
+			exceeded = true
+			_ = os.process_kill(process)
+			break
+		}
+		append(&output, ..chunk[:n])
+		if read_err != nil || n == 0 do break
+	}
+	state, _ := os.process_wait(process)
+	t := janet_table(4)
+	janet_table_put(t, jkeyword("exit"), janet_wrap_integer(i32(state.exit_code)))
+	janet_table_put(t, jkeyword("signal"), janet_wrap_integer(i32(state.signal)))
+	janet_table_put(t, jkeyword("output"), jstring(string(output[:])))
+	janet_table_put(t, jkeyword("exceeded"), janet_wrap_boolean(exceeded ? 1 : 0))
+	return janet_wrap_table(t), nil
 }
 
 // Entry point of `prime-odin --worker cpu memory-mb wall trusted-file...` (source on stdin).
@@ -115,7 +137,7 @@ worker_main :: proc(args: []string) -> int {
 	env := janet_core_env(nil)
 	// Trusted modules may name host natives; in a worker each one refuses.
 	for name in ([?]cstring{"native/http", "native/credential-bound?", "native/isolate", "native/sha256",
-		"native/write-atomic", "native/confirm"}) {
+		"native/write-atomic", "native/confirm", "native/approved?"}) {
 		janet_def(env, name, janet_wrap_cfunction(native_unavailable), "Unavailable in an isolated worker.")
 	}
 	for path in args[3:] {

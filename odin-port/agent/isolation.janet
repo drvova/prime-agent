@@ -26,10 +26,11 @@
 # limits: {:cpu seconds :memory-mb n :wall seconds}, clamped natively.
 (defn isolated-eval [source &named limits modules]
   (def run (native/isolate (or modules agent-modules) source (or limits {})))
-  (def lines (string/split "\n" (string/trimr (run :stdout))))
-  (def reply (try (json-decode (last lines)) ([_] nil)))
+  (def output (string/trimr (run :output)))
+  (def reply (try (json-decode (last (string/split "\n" output))) ([_] nil)))
   (cond
+    (run :exceeded) {:ok false :error "output limit exceeded"}
     (and (dictionary? reply) (= 0 (run :exit))) (table/to-struct reply)
     (pos? (run :signal)) {:ok false :error (get signals (run :signal) (string "signal " (run :signal)))}
     {:ok false :error (string "worker failed (exit " (run :exit) "): "
-                              (string/slice (run :stderr) 0 (min 2000 (length (run :stderr)))))}))
+                              (string/slice output (max 0 (- (length output) 2000))))}))

@@ -5,6 +5,10 @@ cd "$(dirname "$0")"
 HOST=$(realpath "${PRIME_ODIN:-../prime-odin}")
 export PRIME_ODIN=$HOST PRIME_TEST_PORT=${PRIME_TEST_PORT:-18471} PRIME_TEST_KEY=test-secret
 export PRIME_CREDENTIAL_BINDINGS="PRIME_TEST_KEY=http://127.0.0.1:$PRIME_TEST_PORT"
+# Test-only approvals: answered without a terminal, keyed by a throwaway approval key.
+KEYS=$(mktemp -d)
+trap 'rm -rf "$KEYS"' EXIT
+export PRIME_APPROVE_WITHOUT_TTY=yes PRIME_APPROVAL_KEY_FILE="$KEYS/approval.key"
 mapfile -t MODULES < agent/MODULES  # the single declaration of load order
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(tests/*.janet)

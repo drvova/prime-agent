@@ -4,9 +4,12 @@ package main
 // the origins it is bound to, whatever URL Janet asks for. Bindings come from
 // these defaults and PRIME_CREDENTIAL_BINDINGS ("NAME=origin,origin;NAME=origin"),
 // read once at startup so evaluated code cannot widen them.
-// Secrets are read from the environment variable named by the reference.
+// At startup each bound secret is copied from the environment variable of the same
+// name into native memory and removed from the process environment, so Janet code
+// (os/getenv, os/environ) and child processes never see it.
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import curl "vendor:curl"
 
 @(private = "file")
@@ -31,6 +34,8 @@ AUTH_HEADERS :: [?]string{"authorization", "x-api-key", "x-goog-api-key", "api-k
 
 @(private = "file")
 bindings: map[string][dynamic]string
+@(private = "file")
+secrets: map[string]string
 
 @(private = "file")
 bind :: proc(name, url: string) -> bool {
@@ -52,7 +57,18 @@ load_credential_bindings :: proc() -> bool {
 			if !bind(strings.trim_space(name), strings.trim_space(origin)) do return false
 		}
 	}
+	for name in bindings {
+		if value, found := os.lookup_env(name, context.allocator); found && len(value) > 0 {
+			secrets[name] = value
+		}
+		posix.unsetenv(strings.clone_to_cstring(name, context.temp_allocator))
+	}
+	posix.unsetenv("PRIME_CREDENTIAL_BINDINGS")
 	return true
+}
+
+credential_secret :: proc(name: string) -> (string, bool) {
+	return secrets[name]
 }
 
 credential_bound :: proc(name, origin: string) -> bool {

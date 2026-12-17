@@ -3,16 +3,20 @@ package main
 // Durable-storage and approval primitives for versioned behaviour (generations).
 //   (native/sha256 bytes)          -> lowercase hex digest
 //   (native/write-atomic path s)   -> true; temp file, fsync, rename, fsync directory
-//   (native/confirm summary)       -> true only if a human types "yes" on the controlling
-//                                    terminal. Stdin and model output cannot answer, and
-//                                    isolated workers do not have this native.
+//   (native/confirm summary hash)  -> approval token only if a human types "yes" on the
+//                                    controlling terminal. Stdin and model output cannot
+//                                    answer, and isolated workers do not have this native.
+//   (native/approved? hash token)  -> whether the token was minted for that hash
 import "base:runtime"
+import "core:crypto"
 import "core:crypto/hash"
+import "core:crypto/hmac"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 
 native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
@@ -59,16 +63,96 @@ native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_boolean(1)
 }
 
+// Approval tokens: HMAC-SHA256 over the approved content hash, keyed by a native
+// secret (PRIME_APPROVAL_KEY_FILE, default ~/.config/prime/approval.key, created 0600).
+// Only native/confirm mints a token, after the human answers; Janet can store and
+// present a token but not produce one without reading the key file.
+@(private = "file")
+approval_key: [32]u8
+@(private = "file")
+approval_key_loaded: bool
+// Test-only: PRIME_APPROVE_WITHOUT_TTY=yes|no answers confirmations when there is no
+// terminal. Snapshotted at startup, so evaluated code cannot set it.
+@(private = "file")
+unattended_answer: string
+
+load_approval_settings :: proc() {
+	unattended_answer = os.get_env("PRIME_APPROVE_WITHOUT_TTY", context.allocator)
+	posix.unsetenv("PRIME_APPROVE_WITHOUT_TTY")
+}
+
+@(private = "file")
+load_approval_key :: proc() -> bool {
+	if approval_key_loaded do return true
+	file := os.get_env("PRIME_APPROVAL_KEY_FILE", context.temp_allocator)
+	if file == "" {
+		home := os.get_env("HOME", context.temp_allocator)
+		if home == "" do return false
+		dir := strings.concatenate({home, "/.config/prime"}, context.temp_allocator)
+		os.make_directory_all(dir)
+		file = strings.concatenate({dir, "/approval.key"}, context.temp_allocator)
+	}
+	if data, err := os.read_entire_file(file, context.temp_allocator); err == nil && len(data) == len(approval_key) {
+		copy(approval_key[:], data)
+	} else {
+		crypto.rand_bytes(approval_key[:])
+		f, create_err := os.open(file, {.Write, .Create, .Excl}, {.Read_User, .Write_User})
+		if create_err != nil do return false
+		written, write_err := os.write(f, approval_key[:])
+		os.close(f)
+		if write_err != nil || written != len(approval_key) do return false
+	}
+	approval_key_loaded = true
+	return true
+}
+
+@(private = "file")
+approval_token :: proc(content_hash: string) -> string {
+	tag: [32]u8
+	hmac.sum(.SHA256, tag[:], transmute([]u8)content_hash, approval_key[:])
+	return string(hex.encode(tag[:], context.temp_allocator))
+}
+
+// Control bytes are shown escaped so the reviewer sees exactly what is approved.
+@(private = "file")
+printable :: proc(text: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for ch in transmute([]u8)text {
+		if ch == '\n' || (ch >= 0x20 && ch != 0x7f) do strings.write_byte(&b, ch)
+		else do fmt.sbprintf(&b, "\\x%02x", ch)
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+human_approves :: proc(summary: string) -> bool {
+	tty, err := os.open("/dev/tty", {.Read, .Write})
+	if err != nil do return unattended_answer == "yes"
+	defer os.close(tty)
+	fmt.fprintf(tty, "%s\nType yes to approve: ", printable(summary))
+	answer: [16]u8
+	n, _ := os.read(tty, answer[:])
+	return strings.trim_space(string(answer[:n])) == "yes"
+}
+
+// (native/confirm summary content-hash) -> approval token, or nil when declined.
 native_confirm :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 1)
-	summary, _ := jbytes(argv[0])
-	tty, err := os.open("/dev/tty", {.Read, .Write})
-	if err != nil do return janet_wrap_boolean(0)
-	defer os.close(tty)
-	fmt.fprintf(tty, "%s\nType yes to approve: ", summary)
-	answer: [16]u8
-	n, _ := os.read(tty, answer[:])
-	return janet_wrap_boolean(strings.trim_space(string(answer[:n])) == "yes" ? 1 : 0)
+	janet_fixarity(argc, 2)
+	summary, summary_ok := jbytes(argv[0])
+	content_hash, hash_ok := jbytes(argv[1])
+	if !summary_ok || !hash_ok || !load_approval_key() || !human_approves(summary) do return janet_wrap_nil()
+	return jstring(approval_token(content_hash))
+}
+
+// (native/approved? content-hash token) -> whether token was minted for content-hash.
+native_approved :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 2)
+	content_hash, hash_ok := jbytes(argv[0])
+	token, token_ok := jbytes(argv[1])
+	valid := hash_ok && token_ok && load_approval_key() && approval_token(content_hash) == token
+	return janet_wrap_boolean(valid ? 1 : 0)
 }

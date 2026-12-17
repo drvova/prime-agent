@@ -34,5 +34,7 @@
 (def hog (isolated-eval "(def b @\"\") (forever (buffer/push b (string/repeat \"x\" 1000000)))"
                         :limits {:memory-mb 64 :wall 20}))
 (assert (not (hog :ok)) (string/format "%j" hog))
+(assert (= "output limit exceeded"
+           ((isolated-eval `(file/write stdout (string/repeat "x" 2000000))`) :error)))
 (assert (= "ok" ((isolated-eval `"ok"`) :value)) "host still usable after limits")
 (print "Isolated worker fixtures passed")

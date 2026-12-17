@@ -14,6 +14,7 @@ main :: proc() {
 		fmt.println("usage: prime-odin <Janet source> [more source files...]")
 		return
 	}
+	load_approval_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
 		os.exit(2)
@@ -41,10 +42,15 @@ main :: proc() {
 	janet_def(env, "native/write-atomic", janet_wrap_cfunction(native_write_atomic),
 		"(native/write-atomic path bytes)\n\nDurably replaces path.")
 	janet_def(env, "native/confirm", janet_wrap_cfunction(native_confirm),
-		"(native/confirm summary)\n\nAsks the human on the controlling terminal; true only for yes.")
+		"(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil.")
+	janet_def(env, "native/approved?", janet_wrap_cfunction(native_approved),
+		"(native/approved? hash token)\n\nWhether token approves hash.")
 
 	for path in os.args[1:] {
-		if !evaluate_file(env, path) do os.exit(1)
+		if !evaluate_file(env, path) {
+			libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
+			os.exit(1)
+		}
 	}
 	janet_loop()
 }

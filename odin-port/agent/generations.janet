@@ -5,18 +5,26 @@
 # -> approved, and only an approved generation whose source still matches its
 # approved hash can be activated. Candidate code never runs in the host before
 # approval: validation happens in the sandboxed worker, against the candidate's own
-# tests plus the store's fixed regression fixtures. Approval comes from an approver
-# outside the candidate (by default a human at the terminal, native/confirm).
+# tests plus the store's fixed regression fixtures. A test is {:name :source :expect}:
+# the worker only reports what each source evaluated to and the host compares it with
+# the expectation, which never enters the worker, so a candidate cannot forge a pass
+# by redefining assertions. Approval is a native token minted by native/confirm after
+# a human approves on the terminal; activation verifies it natively.
 #
 # Layout: <root>/<id>/source.janet, <root>/<id>/manifest.jdn, and <root>/active.jdn
 # mapping each cell to its activation history (last is active), the single record
 # of what is active. Every file is written atomically by the native store.
 
+(def- name-peg (peg/compile ~(* (range "az") (any (+ (range "az" "09") "-")) -1)))
+(defn- cell-name? [x] (and (keyword? x) (truthy? (peg/match name-peg x))))
+# Ids and cell names become path segments: lowercase letters, digits and dashes only.
+(def- id-peg (peg/compile ~(* (some (+ (range "az" "09") "-")) -1)))
+
 (def proposal-fields
-  [[:cell keyword? true] [:source string? true] [:rationale string? true]
+  [[:cell cell-name? true] [:source string? true] [:rationale string? true]
    [:proposed-by string? true] [:tests indexed? false]])
 
-(def test-fields [[:name string? true] [:source string? true]])
+(def test-fields [[:name string? true] [:source string? true] [:expect (fn [_] true) true]])
 
 (defn open-generations [root &named regressions]
   (os/mkdir root)
@@ -28,6 +36,7 @@
 (defn- write-jdn [file value] (native/write-atomic file (string/format "%j" value)))
 
 (defn read-generation [store id]
+  (assert (and (string? id) (peg/match id-peg id)) (string "invalid generation id " id))
   (def manifest (read-jdn (path store id "manifest.jdn")))
   (assert manifest (string "unknown generation " id))
   manifest)
@@ -61,9 +70,10 @@
   id)
 
 # Runs in the sandboxed worker: the candidate must evaluate to a cell declaration
-# that starts in a fresh runtime; each test runs with `cell` and `runtime` bound.
-(defn validate-candidate [source tests]
-  (def results @[])
+# that starts in a fresh runtime; each test source runs with `cell` and `runtime`
+# bound and its value is reported. Judging happens in the host.
+(defn observe-candidate [source tests]
+  (def observations @[])
   (try
     (do
       (def cell (eval-string source (table/setproto @{} (curenv))))
@@ -73,19 +83,36 @@
       (assert (nil? (started :error)) (started :error))
       (each test tests
         (def env (table/setproto @{'cell @{:value cell} 'runtime @{:value runtime}} (curenv)))
-        (array/push results
-          (try (do (eval-string (test :source) env) {:name (test :name) :ok true})
-            ([err] {:name (test :name) :ok false :error (string err)})))))
-    ([err] (array/push results {:name "load" :ok false :error (string err)})))
-  (json-encode results))
+        (array/push observations
+          (try {:name (test :name) :value (json-encode (eval-string (test :source) env))}
+            ([err] {:name (test :name) :error (string err)})))))
+    ([err] (array/push observations {:name "load" :error (string err)})))
+  (json-encode observations))
 
+(defn- judge [tests observations]
+  (def seen (tabseq [o :in observations] (o :name) o))
+  (def load-error (get-in seen ["load" :error]))
+  (seq [test :in tests]
+    (def observed (get seen (test :name)))
+    (def expected (json-encode (test :expect)))
+    (cond
+      load-error {:name (test :name) :ok false :error load-error}
+      (nil? observed) {:name (test :name) :ok false :error "no observation"}
+      (observed :error) {:name (test :name) :ok false :error (observed :error)}
+      (= expected (observed :value)) {:name (test :name) :ok true}
+      {:name (test :name) :ok false :error (string "expected " expected ", observed " (observed :value))})))
+
+# Validation needs at least one test; with none the candidate is rejected.
 (defn validate-generation [store id &named limits]
   (def manifest (read-generation store id))
   (assert (= :staged (manifest :status)) "only staged generations are validated")
   (def tests @[;(manifest :tests) ;(store :regressions)])
-  (def program (string/format "(validate-candidate %j %j)" (verified-source store manifest) tests))
+  (def probes (map |{:name ($ :name) :source ($ :source)} tests))
+  (def program (string/format "(observe-candidate %j %j)" (verified-source store manifest) probes))
   (def run (isolated-eval program :limits limits))
-  (def results (if (run :ok) (json-decode (run :value)) @[{:name "worker" :ok false :error (run :error)}]))
+  (def observations (or (and (run :ok) (try (json-decode (run :value)) ([_] nil)))
+                        @[{:name "load" :error (or (run :error) "malformed observations")}]))
+  (def results (judge tests observations))
   (def passed (and (not (empty? results)) (all |($ :ok) results)))
   (update-manifest store id {:status (if passed :validated :rejected)
                              :evidence {:results results :validated-at (os/time)}}))
@@ -99,23 +126,21 @@
           "Validation: " (length (filter |($ :ok) results)) "/" (length results) " passed\n"
           "--- source ---\n" (verified-source store manifest) "--- end source ---"))
 
-# approve receives the summary and returns true to approve; it defaults to a human
-# at the controlling terminal. The approved hash pins exactly what was reviewed.
-(defn approve-generation [store id &named approve by]
+# A human reviews the summary on the terminal; the native token pins the reviewed hash.
+(defn approve-generation [store id &named by]
   (def manifest (read-generation store id))
   (assert (= :validated (manifest :status)) "only validated generations can be approved")
-  (def summary (approval-summary store id))
-  (if ((or approve native/confirm) summary)
+  (if-let [token (native/confirm (approval-summary store id) (manifest :hash))]
     (update-manifest store id {:status :approved
-                               :approval {:hash (manifest :hash) :by (or by "terminal")
-                                          :at (os/time)}})
+                               :approval {:hash (manifest :hash) :token token
+                                          :by (or by "terminal") :at (os/time)}})
     (update-manifest store id {:status :declined})))
 
 (defn- load-cell [store id]
   (def manifest (read-generation store id))
   (assert (= :approved (manifest :status)) (string "generation " id " is not approved"))
-  (assert (= (manifest :hash) (get-in manifest [:approval :hash]))
-          (string "generation " id " approval does not cover its source"))
+  (assert (native/approved? (manifest :hash) (get-in manifest [:approval :token] ""))
+          (string "generation " id " has no valid approval for its source"))
   (def cell (eval-string (verified-source store manifest) (table/setproto @{} (curenv))))
   (assert (= (manifest :cell) (get cell :id)) "generation declares a different cell")
   cell)

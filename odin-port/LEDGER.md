@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Security review fixes (independent adversarial review, 11 findings, 8 confirmed by exploit): secrets snapshotted natively and removed from the environment at startup; method allowlist and reserved framing/routing/proxy headers; proxies disabled per transfer; nested transfers and yields refused in `native/http`; `COPYPOSTFIELDS`; worker output read natively through one capped pipe (1 MiB, worker killed on overflow); temp input created only after validation; generation tests are `{:source :expect}` judged in the host so a candidate cannot forge passes; cell names/ids restricted before becoming paths; approvals are native HMAC tokens minted only by `native/confirm` (terminal, or the startup-only test switch) and verified natively at activation; control bytes escaped in the terminal summary. Each confirmed exploit is now a regression test.
 - RSI generations (`agent/generations.janet`, `store.odin`): candidate cell source staged with provenance, rationale and SHA-256; validated only in the sandboxed worker against its own tests plus the store's fixed regression fixtures; explicit approval by an approver outside the candidate (default: human typing "yes" on `/dev/tty` via `native/confirm`) pins the reviewed hash; activation re-verifies hash and approval, swaps the running cell and restarts the previous one on failure; rollback and boot restore use `active.jdn` (the single record of what is active), written with `native/write-atomic` (temp, fsync, rename, directory fsync). Tests cover regressions, sandbox escapes, malformed candidates, declined approval, post-approval tampering, rollback and restore.
 - Isolated evaluation (`worker.odin`, `agent/isolation.janet`): `native/isolate` runs untrusted source in a fresh worker process of the host with an empty environment, no transport natives, rlimits (CPU with SIGXCPU grace, address space, file size, core) and a wall-clock alarm, after loading trusted modules and enabling `janet_sandbox` (everything except in-process compilation). Tests probe filesystem, subprocess, env, exit, network, FFI, module loading and host natives, plus CPU, wall-clock and memory exhaustion.
 - Module load order lives in `agent/MODULES`, read by the test runner and the worker.
@@ -25,11 +26,16 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 - Error classification is shared, not per protocol: all supported dialects nest messages under `error.message`.
 - Protocol decoders key blocks with `:block`; the accumulator owns block creation so dialects stay stateless apart from small per-stream flags.
 - JSON stays in Janet until profiling shows it matters; the native ABI stays small.
+- Approval is a native capability (HMAC token over the content hash), not a Janet flag; Janet stores and presents tokens but cannot mint them.
 - Credential→origin bindings live natively and are intentionally separate from Janet cells (security policy must not derive from mutable definitions); a test asserts every standard cell is bound.
 - Transport failures are values (retryable); policy violations raise.
 - Usage counts are disjoint (input excludes cache reads/writes; output includes reasoning), matching the Rust accounting.
 
 ## Open issues
+
+- Residual approval risk: host Janet can read the approval key file (same user, full filesystem access); moving trusted agent code under a restricted environment, or the key into an OS keyring, closes it.
+- A worker's reply is the last output line; a candidate cannot exit 0 early (sandboxed `os/exit`), but a nonce-framed reply channel would make this explicit.
+- Loopback credential bindings (tests) trust whatever listens on that port.
 
 - Approved generations run in the host with the full Janet environment; the approval summary shows the full source, but host-side capability restriction for activated cells is future work.
 - Validation measures correctness against fixtures only; quality/resource benchmarks (Rust parity) are not yet part of the evidence.
