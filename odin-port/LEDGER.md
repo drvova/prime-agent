@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- RSI generations (`agent/generations.janet`, `store.odin`): candidate cell source staged with provenance, rationale and SHA-256; validated only in the sandboxed worker against its own tests plus the store's fixed regression fixtures; explicit approval by an approver outside the candidate (default: human typing "yes" on `/dev/tty` via `native/confirm`) pins the reviewed hash; activation re-verifies hash and approval, swaps the running cell and restarts the previous one on failure; rollback and boot restore use `active.jdn` (the single record of what is active), written with `native/write-atomic` (temp, fsync, rename, directory fsync). Tests cover regressions, sandbox escapes, malformed candidates, declined approval, post-approval tampering, rollback and restore.
 - Isolated evaluation (`worker.odin`, `agent/isolation.janet`): `native/isolate` runs untrusted source in a fresh worker process of the host with an empty environment, no transport natives, rlimits (CPU with SIGXCPU grace, address space, file size, core) and a wall-clock alarm, after loading trusted modules and enabling `janet_sandbox` (everything except in-process compilation). Tests probe filesystem, subprocess, env, exit, network, FFI, module loading and host natives, plus CPU, wall-clock and memory exhaustion.
 - Module load order lives in `agent/MODULES`, read by the test runner and the worker.
 - Cell lifecycle and keyed around-hooks (`agent/lifecycle.janet`): validated cell declarations, scoped registrations with newest-first unwind on failed start/stop, idempotent stop, dependency ordering with cycle/unknown refusal, settings contracts, `:model-request` and `:tool` hook points (native authorization is deliberately not hookable). Tools are cell contributions; the loop runs through a runtime's hooks when present.
@@ -30,6 +31,9 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Open issues
 
+- Approved generations run in the host with the full Janet environment; the approval summary shows the full source, but host-side capability restriction for activated cells is future work.
+- Validation measures correctness against fixtures only; quality/resource benchmarks (Rust parity) are not yet part of the evidence.
+
 - The host's own agent code still runs with the full Janet core environment; only `isolated-eval` is sandboxed. The model-facing `eval` tool needs a persistent sandboxed session (state across cells) rather than one-shot workers.
 - Module paths are relative to `odin-port/`; an installed layout needs a native install-root resolution.
 - `Janet` is modelled as a NaN-boxed u64; non-NaN-box targets (e.g. 32-bit, Windows builds) need a different ABI shim.
@@ -44,7 +48,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Next
 
-1. RSI generations: stage candidate cell source, validate in the isolated worker against fixed regression fixtures, require explicit human approval, activate atomically, retain previous generations for rollback, record provenance and evidence.
-2. Persistent sandboxed eval session for the model-facing `eval` tool.
-3. Context budget policy (evict by token estimate, recall tool) and durable event history.
+1. Persistent sandboxed eval session for the model-facing `eval` tool.
+2. Context budget policy (evict by token estimate, recall tool) and durable event history.
+3. Generation tooling for the model: a `propose-improvement` tool that stages (never approves) candidates, and an operator CLI to review/approve/rollback.
 4. Session persistence, gateway/daemon, CLI and TUI projections; MCP.

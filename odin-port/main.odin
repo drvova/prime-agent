@@ -37,6 +37,11 @@ main :: proc() {
 		"(native/credential-bound? name url)\n\nWhether native policy sends credential name to url.")
 	janet_def(env, "native/isolate", janet_wrap_cfunction(native_isolate),
 		"(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process.")
+	janet_def(env, "native/sha256", janet_wrap_cfunction(native_sha256), "(native/sha256 bytes)")
+	janet_def(env, "native/write-atomic", janet_wrap_cfunction(native_write_atomic),
+		"(native/write-atomic path bytes)\n\nDurably replaces path.")
+	janet_def(env, "native/confirm", janet_wrap_cfunction(native_confirm),
+		"(native/confirm summary)\n\nAsks the human on the controlling terminal; true only for yes.")
 
 	for path in os.args[1:] {
 		if !evaluate_file(env, path) do os.exit(1)

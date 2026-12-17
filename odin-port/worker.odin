@@ -114,7 +114,8 @@ worker_main :: proc(args: []string) -> int {
 	defer janet_deinit()
 	env := janet_core_env(nil)
 	// Trusted modules may name host natives; in a worker each one refuses.
-	for name in ([?]cstring{"native/http", "native/credential-bound?", "native/isolate"}) {
+	for name in ([?]cstring{"native/http", "native/credential-bound?", "native/isolate", "native/sha256",
+		"native/write-atomic", "native/confirm"}) {
 		janet_def(env, name, janet_wrap_cfunction(native_unavailable), "Unavailable in an isolated worker.")
 	}
 	for path in args[3:] {
