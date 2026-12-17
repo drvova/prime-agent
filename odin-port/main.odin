@@ -9,6 +9,7 @@ import "core:strings"
 import curl "vendor:curl"
 
 main :: proc() {
+	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) < 2 {
 		fmt.println("usage: prime-odin <Janet source> [more source files...]")
 		return
@@ -34,21 +35,26 @@ main :: proc() {
 		"(native/http request on-chunk)\n\nStreams one HTTP request; secrets are injected natively.")
 	janet_def(env, "native/credential-bound?", janet_wrap_cfunction(native_credential_bound),
 		"(native/credential-bound? name url)\n\nWhether native policy sends credential name to url.")
+	janet_def(env, "native/isolate", janet_wrap_cfunction(native_isolate),
+		"(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process.")
 
 	for path in os.args[1:] {
-		bytes, err := os.read_entire_file(path, context.allocator)
-		if err != nil {
-			fmt.eprintln("cannot read:", path)
-			os.exit(1)
-		}
-		source := strings.clone_to_cstring(string(bytes))
-		name := strings.clone_to_cstring(path)
-		// A null result pointer is supported by janet_dostring.
-		status := janet_dostring(env, source, name, nil)
-		delete(bytes)
-		delete(source)
-		delete(name)
-		if status != 0 do os.exit(1)
+		if !evaluate_file(env, path) do os.exit(1)
 	}
 	janet_loop()
+}
+
+evaluate_file :: proc(env: ^Janet_Table, path: string) -> bool {
+	bytes, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintln("cannot read:", path)
+		return false
+	}
+	defer delete(bytes)
+	source := strings.clone_to_cstring(string(bytes))
+	defer delete(source)
+	name := strings.clone_to_cstring(path)
+	defer delete(name)
+	// A null result pointer is supported by janet_dostring.
+	return janet_dostring(env, source, name, nil) == 0
 }

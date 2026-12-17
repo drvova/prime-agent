@@ -4,6 +4,9 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Isolated evaluation (`worker.odin`, `agent/isolation.janet`): `native/isolate` runs untrusted source in a fresh worker process of the host with an empty environment, no transport natives, rlimits (CPU with SIGXCPU grace, address space, file size, core) and a wall-clock alarm, after loading trusted modules and enabling `janet_sandbox` (everything except in-process compilation). Tests probe filesystem, subprocess, env, exit, network, FFI, module loading and host natives, plus CPU, wall-clock and memory exhaustion.
+- Module load order lives in `agent/MODULES`, read by the test runner and the worker.
+- Cell lifecycle and keyed around-hooks (`agent/lifecycle.janet`): validated cell declarations, scoped registrations with newest-first unwind on failed start/stop, idempotent stop, dependency ordering with cycle/unknown refusal, settings contracts, `:model-request` and `:tool` hook points (native authorization is deliberately not hookable). Tools are cell contributions; the loop runs through a runtime's hooks when present.
 - Agent orchestration on normalized messages (`agent/loop.janet`): tools declared once (typed contract fields derive JSON schema and argument validation), tool execution with error results, retry/backoff for retryable failures without content, step budget, summed usage, `on-event` streaming. Context stores full normalized messages with exact recall; the projection keeps tool calls paired and replaces hidden results with a recall stub. Verified end to end: agent → protocol → native transport → loopback server → tool → answer.
 - Native transport (`transport.odin`, `credentials.odin`, `janet.odin`): libcurl streaming exposed as `native/http`; credentials resolved and injected natively only for origins bound in the native table (+ startup-only `PRIME_CREDENTIAL_BINDINGS`), auth-header allowlist, no header override/CRLF injection, HTTPS except loopback, no redirects, response-size/stall/connect limits, SIGINT and `:cancel` cancellation. `provider-call` / `provider-list-models` (`agent/transport.janet`) turn every outcome into an assistant message or classified failure. End-to-end tests against a loopback Janet fixture server; host now runs the Janet event loop.
 - Provider cells (`agent/cells/providers.janet`): 14 declarations over 4 shared protocols; overrides are data or one small `:shape` (e.g. `max_tokens` for older endpoints). `standard-registry` builds the registry.
@@ -27,7 +30,8 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Open issues
 
-- The full Janet core environment (os/getenv, file IO, os/spawn) is visible to agent code, so the credential boundary only guards trusted code against misdirection; untrusted evaluation needs a restricted environment.
+- The host's own agent code still runs with the full Janet core environment; only `isolated-eval` is sandboxed. The model-facing `eval` tool needs a persistent sandboxed session (state across cells) rather than one-shot workers.
+- Module paths are relative to `odin-port/`; an installed layout needs a native install-root resolution.
 - `Janet` is modelled as a NaN-boxed u64; non-NaN-box targets (e.g. 32-bit, Windows builds) need a different ABI shim.
 
 - Model-specific quirks (Anthropic adaptive-thinking ids, Gemini thinking budgets) live in protocol tables; they belong in model catalog metadata once one exists.
@@ -35,10 +39,12 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 - `contract-decode` derives JSON schema for typed fields but does not apply defaults yet.
 - No cost/pricing model yet (Rust `calculate_cost`, reported OpenRouter cost).
 - No automatic context eviction policy yet (token budget → evict oldest tool results); primitives exist.
-- The bootstrap capability table and agent tool tables are separate; fold both into cell contributions with the lifecycle work.
+- The bootstrap capability table predates cells; fold it into cell contributions or remove it.
+- Built-in provider cells are plain declarations, not lifecycle cells yet.
 
 ## Next
 
-1. Cell lifecycle (registration scope with unwind) and keyed around-hooks.
-2. Restricted Janet environment for untrusted evaluation (no os/file/env access), enforced natively; make it the eval tool's default.
+1. RSI generations: stage candidate cell source, validate in the isolated worker against fixed regression fixtures, require explicit human approval, activate atomically, retain previous generations for rollback, record provenance and evidence.
+2. Persistent sandboxed eval session for the model-facing `eval` tool.
 3. Context budget policy (evict by token estimate, recall tool) and durable event history.
+4. Session persistence, gateway/daemon, CLI and TUI projections; MCP.

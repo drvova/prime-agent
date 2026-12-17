@@ -1,19 +1,12 @@
 # Agent orchestration over normalized messages.
 #
-# A tool is {:name s :description s :params contract-fields :run (fn [args] text)};
-# its JSON schema and argument validation both derive from :params.
+# Tools are declared with define-tool (agent/lifecycle.janet).
 # An agent is {:context ctx :call (fn [request on-event] assistant-message) :model s
-#              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?}.
+#              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
+#              :runtime rt?}.
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
-
-(def tool-fields [[:name string? true] [:description string? true]
-                  [:params indexed? true] [:run function? true]])
-
-(defn define-tool [tools declaration]
-  (def tool (contract-decode tool-fields declaration))
-  (contract-schema (tool :params))
-  (put tools (tool :name) tool)
-  (tool :name))
+# With a :runtime, model calls and tool runs pass through its :model-request and
+# :tool hooks, and its tools are used when :tools is absent.
 
 # The model-facing evaluator; isolation is the injected evaluate function's job.
 (defn eval-tool [evaluate]
@@ -56,11 +49,16 @@
       (set message reply)))
   message)
 
+(defn- tools-of [agent] (or (agent :tools) (get-in agent [:runtime :tools])))
+
+(defn- extended [agent key base & args]
+  (if-let [runtime (agent :runtime)] (run-hook runtime key base ;args) (base ;args)))
+
 (defn- request-for [agent]
   (def request @{:model (agent :model) :messages (visible-messages (agent :context))})
   (each key [:system :max-tokens :temperature :reasoning]
     (when (agent key) (put request key (agent key))))
-  (unless (empty? (agent :tools)) (put request :tools (tool-specs (agent :tools))))
+  (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
   request)
 
 # Runs one user turn to completion, a failure or the step budget.
@@ -75,7 +73,8 @@
   (var step 0)
   (while (and (nil? result) (< step budget))
     (++ step)
-    (def message (call-model agent (request-for agent) on-event))
+    (def message (extended agent :model-request (partial call-model agent)
+                           (request-for agent) on-event))
     (set total (add-usage total (message :usage)))
     (unless (empty? (message :content))
       (record-entry ctx {:role :assistant :content (message :content)}
@@ -83,7 +82,8 @@
     (case (message :stop)
       :tool-use (each block (message :content)
                   (when (= :tool-call (block :type))
-                    (record-entry ctx (run-tool (agent :tools) block))))
+                    (record-entry ctx (extended agent :tool (partial run-tool (tools-of agent))
+                                                block))))
       :stop (set result {:status :complete :message message})
       :length (set result {:status :length :message message})
       (set result {:status (message :stop) :message message :failure (message :failure)})))

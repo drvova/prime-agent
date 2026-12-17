@@ -1,0 +1,38 @@
+# Untrusted source runs in a sandboxed worker process; every escape route is refused natively.
+(def ok (isolated-eval "(def x 40) (print \"side\") (+ x 2)"))
+(assert (deep= {:ok true :value "42" :output "side\n"} ok) (string/format "%j" ok))
+(assert (= "hi" ((isolated-eval `(string "h" "i")`) :value)))
+# Trusted modules are visible: candidates can use the agent's own vocabulary.
+(assert (= `{"a":1}` ((isolated-eval `(json-encode {:a 1})`) :value)))
+(def failed (isolated-eval "(error \"nope\")"))
+(assert (deep= {:ok false :error "nope" :output ""} failed) (string/format "%j" failed))
+(assert (not ((isolated-eval "(+ 1") :ok)))
+
+(defn refused? [source]
+  (def reply (isolated-eval source))
+  (and (not (reply :ok)) reply))
+(each escape [`(slurp "agent/MODULES")`
+              `(spit "/tmp/prime-isolation-escape" "x")`
+              `(os/execute ["true"] :p)`
+              `(os/spawn ["true"] :p)`
+              `(os/getenv "PATH")`
+              `(os/setenv "X" "1")`
+              `(os/exit 0)`
+              `(net/connect "127.0.0.1" "1")`
+              `(file/open "/etc/hostname")`
+              `(native/http {:url "https://example.com"} (fn [_ _]))`
+              `(native/isolate [] "1" {})`
+              `(require "spork")`
+              `(ffi/native)`]
+  (assert (refused? escape) (string "escape not refused: " escape)))
+
+# Resource limits end runaway candidates without affecting the host.
+(def spin (isolated-eval "(forever)" :limits {:cpu 1 :wall 5}))
+(assert (= "CPU limit exceeded" (spin :error)) (string/format "%j" spin))
+(def sleepy (isolated-eval "(while true (ev/sleep 1))" :limits {:wall 1}))
+(assert (not (sleepy :ok)))
+(def hog (isolated-eval "(def b @\"\") (forever (buffer/push b (string/repeat \"x\" 1000000)))"
+                        :limits {:memory-mb 64 :wall 20}))
+(assert (not (hog :ok)) (string/format "%j" hog))
+(assert (= "ok" ((isolated-eval `"ok"`) :value)) "host still usable after limits")
+(print "Isolated worker fixtures passed")
