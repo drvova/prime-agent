@@ -34,3 +34,48 @@
     (pos? (run :signal)) {:ok false :error (get signals (run :signal) (string "signal " (run :signal)))}
     {:ok false :error (string "worker failed (exit " (run :exit) "): "
                               (string/slice output (max 0 (- (length output) 2000))))}))
+
+# Persistent sessions: the model-facing eval keeps definitions across cells.
+(var- session-env nil)
+
+# Runs inside the session worker for each cell; returns the JSON reply text.
+(defn session-eval [source]
+  (unless session-env (set session-env (table/setproto @{} (curenv))))
+  (def output @"")
+  (def reply
+    (with-dyns [:out output :err output]
+      (try {:ok true :value (shown (eval-string source session-env))}
+        ([err] {:ok false :error (shown err)}))))
+  (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
+
+(defn open-eval-session [&named limits timeout modules]
+  @{:id nil :limits (or limits {}) :timeout (or timeout 30) :modules (or modules agent-modules)})
+
+# {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
+# After a reset the next cell starts a fresh session; the reply says so once.
+(defn eval-cell [session source]
+  (def fresh (nil? (session :id)))
+  (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
+  (def run (native/session-eval (session :id) source (session :timeout)))
+  (def reply
+    (if (run :reply)
+      (table/to-struct (json-decode (run :reply)))
+      (do (put session :id nil)
+        {:ok false :reset true :cancelled (run :cancelled)
+         :error (string (run :error) "; session state was reset")})))
+  (if (and fresh (session :started))
+    (merge reply {:notice "a new session started; earlier definitions are gone"})
+    (do (put session :started true) reply)))
+
+(defn close-eval-session [session]
+  (when (session :id) (native/session-close (session :id)) (put session :id nil)))
+
+# Adapts a session to eval-tool: printed output then the value; failures raise so the
+# tool result is marked as an error.
+(defn session-evaluator [session]
+  (fn [code]
+    (def reply (eval-cell session code))
+    (def text (string (if (reply :notice) (string "[" (reply :notice) "]\n") "")
+                      (or (reply :output) "")
+                      (if (reply :ok) (reply :value) (reply :error))))
+    (if (reply :ok) text (error text))))

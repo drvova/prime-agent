@@ -21,14 +21,13 @@ METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
 
-@(private = "file")
 cancel_requested: bool
 @(private = "file")
 transfer_active: bool
 
-// SIGINT cancels the active transfer; with none active it exits as usual.
+// SIGINT cancels the active transfer or cell; with neither active it exits as usual.
 interrupt :: proc "c" (sig: c.int) {
-	if !sync.atomic_load(&transfer_active) do libc._Exit(130)
+	if !sync.atomic_load(&transfer_active) && !sync.atomic_load(&cell_active) do libc._Exit(130)
 	sync.atomic_store(&cancel_requested, true)
 }
 

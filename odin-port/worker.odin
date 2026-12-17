@@ -37,7 +37,6 @@ limit :: proc(limits: Janet, name: cstring, default, ceiling: int) -> int {
 	return clamp(n, 1, ceiling)
 }
 
-@(private = "file")
 cap_resource :: proc(resource: posix.Resource, value: u64, grace: u64 = 0) -> bool {
 	r := posix.rlimit{rlim_cur = posix.rlim_t(value), rlim_max = posix.rlim_t(value + grace)}
 	return posix.setrlimit(resource, &r) == .OK
@@ -132,22 +131,26 @@ worker_main :: proc(args: []string) -> int {
 
 	source, err := os.read_entire_file_from_file(os.stdin, context.allocator)
 	if err != nil do return 2
-	if janet_init() != 0 do return 2
-	defer janet_deinit()
-	env := janet_core_env(nil)
-	// Trusted modules may name host natives; in a worker each one refuses.
-	for name in ([?]cstring{"native/http", "native/credential-bound?", "native/isolate", "native/sha256",
-		"native/write-atomic", "native/confirm", "native/approved?"}) {
-		janet_def(env, name, janet_wrap_cfunction(native_unavailable), "Unavailable in an isolated worker.")
-	}
-	for path in args[3:] {
-		if !evaluate_file(env, path) do return 2
-	}
+	env, ok := sandboxed_env(args[3:])
+	if !ok do return 2
 	janet_def(env, "worker/source", jstring(string(source)), "Untrusted source for worker-main.")
-	janet_sandbox(JANET_SANDBOX_ALL & ~u32(JANET_SANDBOX_COMPILE))
 	status := janet_dostring(env, "(worker-main worker/source)", "worker", nil)
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
 	return status == 0 ? 0 : 1
+}
+
+// A Janet VM with the trusted files loaded, every host native refusing, and the
+// sandbox enabled for everything but in-process compilation. Lives until exit.
+sandboxed_env :: proc(files: []string) -> (^Janet_Table, bool) {
+	if janet_init() != 0 do return nil, false
+	env := janet_core_env(nil)
+	// Trusted modules may name host natives; in a worker each one refuses.
+	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
+	for path in files {
+		if !evaluate_file(env, path) do return nil, false
+	}
+	janet_sandbox(JANET_SANDBOX_ALL & ~u32(JANET_SANDBOX_COMPILE))
+	return env, true
 }
 
 native_unavailable :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
