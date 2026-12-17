@@ -4,6 +4,8 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Provider cells (`agent/cells/providers.janet`): 14 declarations over 4 shared protocols; overrides are data or one small `:shape` (e.g. `max_tokens` for older endpoints). `standard-registry` builds the registry.
+- OpenAI Responses, Anthropic Messages and Gemini protocols with golden request bodies, SSE fixtures (chunk sizes 1/7/full), usage, stop/error mapping, replay of reasoning/thinking signatures and model discovery. Tool-call blocks carry an optional `:signature` (Gemini 3).
 - OpenAI Chat Completions protocol: request construction for every role/block kind, streamed text, reasoning and tool-call normalization, usage accounting, finish-reason mapping, in-band errors, model discovery. Verified against the recorded Rust stream fixture at 1/7/64/full-byte chunking.
 - Shared model vocabulary (`agent/model.janet`): request contract, normalized events, accumulator, usage, HTTP error classification, SSE→JSON→decode stream pipeline.
 - JSON codec in Janet (PEG decode, deterministic sorted-key encode).
@@ -21,12 +23,14 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Open issues
 
+- Model-specific quirks (Anthropic adaptive-thinking ids, Gemini thinking budgets) live in protocol tables; they belong in model catalog metadata once one exists.
+- Deferred from Rust: OAuth/Claude-Code mode, tool-call id sanitizing, Responses message-id replay, xAI/service-tier specifics, explicit "thinking disabled" for reasoning models (needs model metadata), max_tokens capping by catalog.
 - `contract-decode` refuses unknown fields but does not apply defaults or derive schemas yet.
 - No cost/pricing model yet (Rust `calculate_cost`, reported OpenRouter cost).
 - Agent loop still uses the scripted `{:kind :eval|:final}` provider contract; not yet driven by normalized assistant messages.
 
 ## Next
 
-1. OpenAI Responses, Anthropic Messages and Gemini protocols with fixtures.
-2. Provider cells (OpenAI, OpenRouter, Anthropic, Gemini, compatible endpoints) as declarations.
-3. Native Odin HTTP/TLS streaming transport with credential injection, connected through a minimal Janet ABI.
+1. Native Odin HTTP/TLS streaming transport with credential injection, connected through a minimal Janet ABI.
+2. Drive the agent loop with normalized assistant messages and tool calls.
+3. Cell lifecycle (registration scope with unwind) and keyed around-hooks.

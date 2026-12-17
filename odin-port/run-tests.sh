@@ -7,7 +7,8 @@ HOST=${PRIME_ODIN:-../prime-odin}
 MODULES=(
   agent/bootstrap.janet agent/contracts.janet agent/json.janet agent/sse.janet
   agent/model.janet agent/providers.janet
-  agent/protocols/openai-chat.janet
+  agent/protocols/openai-chat.janet agent/protocols/openai-responses.janet
+  agent/protocols/anthropic.janet agent/protocols/gemini.janet agent/cells/providers.janet
   agent/context.janet agent/loop.janet
 )
 tests=("$@")

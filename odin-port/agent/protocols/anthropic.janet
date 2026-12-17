@@ -1,0 +1,158 @@
+# Anthropic Messages dialect (POST /v1/messages, streaming).
+# Paths carry the /v1 version: provider cells name the bare host, e.g. "https://api.anthropic.com".
+
+# The Rust request default: catalog max output capped at 32k (no catalog here).
+(def- default-max-tokens 32000)
+(def- thinking-budget {:low 2048 :medium 8192 :high 16384})
+(def- ephemeral {:type "ephemeral"})
+
+# Model id fragments: adaptive models take an effort instead of a thinking budget;
+# always-on models also reject sampling params.
+(def- adaptive-models
+  ["opus-4-6" "opus-4.6" "opus-4-7" "opus-4.7" "opus-4-8" "opus-4.8" "opus-5"
+   "sonnet-4-6" "sonnet-4.6" "sonnet-5" "haiku-5" "fable-5" "mythos-5" "mythos-preview"])
+(def- always-on-models ["fable-5" "mythos-5" "mythos-preview" "opus-5-5" "opus-5.5"])
+(defn- model-in? [fragments model] (some |(string/find $ model) fragments))
+
+(defn- image-block [block]
+  {:type "image" :source {:type "base64" :media_type (block :mime) :data (block :data)}})
+
+(defn- user-block [block]
+  (case (block :type)
+    :text (unless (empty? (string/trim (block :text))) {:type "text" :text (block :text)})
+    :image (image-block block)))
+
+(defn- assistant-block [block]
+  (def signature (or (block :signature) ""))
+  (case (block :type)
+    :text (unless (empty? (string/trim (block :text))) {:type "text" :text (block :text)})
+    # Claude rejects unsigned thinking, so it is dropped rather than replayed.
+    :thinking (cond
+                (block :redacted) {:type "redacted_thinking" :data signature}
+                (not (empty? (string/trim signature)))
+                {:type "thinking" :thinking (block :text) :signature signature})
+    :tool-call {:type "tool_use" :id (block :id) :name (block :name) :input (block :arguments)}))
+
+(defn- tool-result-content [blocks]
+  (if (all |(= :text ($ :type)) blocks)
+    (string/join (map |($ :text) blocks) "\n")
+    (let [out (map |(if (= :text ($ :type)) {:type "text" :text ($ :text)} (image-block $)) blocks)]
+      (if (some |(= :text ($ :type)) blocks) out
+        [{:type "text" :text "(see attached image)"} ;out]))))
+
+# Consecutive tool results share one user message.
+(defn- anthropic-messages-of [messages]
+  (def out @[])
+  (var results nil)
+  (each m messages
+    (if (= :tool-result (m :role))
+      (do
+        (unless results
+          (set results @[])
+          (array/push out {:role "user" :content results}))
+        (array/push results {:type "tool_result" :tool_use_id (m :id)
+                             :content (tool-result-content (m :content))
+                             :is_error (truthy? (m :error))}))
+      (let [user (= :user (m :role))
+            content (keep (if user user-block assistant-block) (m :content))]
+        (set results nil)
+        (unless (empty? content)
+          (array/push out {:role (if user "user" "assistant") :content content})))))
+  out)
+
+(defn- with-cache [x] (merge x {:cache_control ephemeral}))
+
+# Default short cache retention: one breakpoint on the system prompt (or the last
+# tool without one) and one on the last user message.
+(defn- anthropic-request [request]
+  (def model (request :model))
+  (def messages (anthropic-messages-of (request :messages)))
+  (def tail (last messages))
+  (when (= "user" (get tail :role))
+    (def content (tail :content))
+    (put content (dec (length content)) (with-cache (last content))))
+  (def body @{:model model :messages messages :stream true
+              :max_tokens (or (request :max-tokens) default-max-tokens)})
+  (def headers @{"anthropic-version" "2023-06-01"})
+  (when (request :system)
+    (put body :system [(with-cache {:type "text" :text (request :system)})]))
+  (when (request :tools)
+    (def tools (map |@{:name ($ :name) :description ($ :description) :eager_input_streaming true
+                       :input_schema {:type "object"
+                                      :properties (get-in $ [:parameters :properties] {})
+                                      :required (get-in $ [:parameters :required] [])}}
+                    (request :tools)))
+    (unless (request :system) (put tools (dec (length tools)) (with-cache (last tools))))
+    (put body :tools tools))
+  (def reasoning (request :reasoning))
+  (cond
+    (and reasoning (model-in? adaptive-models model))
+    (do (put body :thinking {:type "adaptive" :display "summarized"})
+      (put body :output_config {:effort (string reasoning)}))
+    reasoning
+    (let [budget (thinking-budget reasoning)]
+      (put body :thinking {:type "enabled" :budget_tokens budget :display "summarized"})
+      (put body :max_tokens (+ (body :max_tokens) budget))
+      (put headers "anthropic-beta" "interleaved-thinking-2025-05-14")))
+  (when (and (request :temperature) (not reasoning) (not (model-in? always-on-models model)))
+    (put body :temperature (request :temperature)))
+  {:path "/v1/messages" :body body :headers headers})
+
+(def- usage-fields
+  {:input_tokens :input :output_tokens :output
+   :cache_read_input_tokens :cache-read :cache_creation_input_tokens :cache-write})
+
+(defn- partial-usage [raw]
+  (tabseq [[wire field] :pairs usage-fields :when (number? (raw wire))] field (raw wire)))
+
+(def- anthropic-stop
+  {"end_turn" [:stop] "stop_sequence" [:stop] "pause_turn" [:stop] "max_tokens" [:length]
+   "tool_use" [:tool-use] "refusal" [:error "Provider stop_reason: refusal"]
+   "sensitive" [:error "Provider stop_reason: sensitive"]})
+
+# The stop reason arrives on message_delta but only counts once message_stop confirms it.
+(defn- anthropic-decode [state event name]
+  (def out @[])
+  (def k (event :index))
+  (def start (or (event :content_block) {}))
+  (def delta (or (event :delta) {}))
+  (if (or (= name "error") (= (event :type) "error"))
+    (array/push out {:type :error :message (error-message-of (json-encode event))})
+    (case (event :type)
+      "message_start"
+      (let [message (or (event :message) {})]
+        (array/push out {:type :meta :id (message :id) :model (message :model)})
+        (when (dictionary? (message :usage))
+          (array/push out {:type :usage :usage (partial-usage (message :usage))})))
+      "content_block_start"
+      (case (start :type)
+        "tool_use" (array/push out {:type :tool-call :block k :id (start :id) :name (start :name)})
+        "redacted_thinking" (array/push out {:type :thinking :delta "" :signature (start :data)
+                                             :redacted true :block k}))
+      "content_block_delta"
+      (case (delta :type)
+        "text_delta" (array/push out {:type :text :delta (delta :text) :block k})
+        "thinking_delta" (array/push out {:type :thinking :delta (delta :thinking) :block k})
+        "signature_delta" (array/push out {:type :thinking :delta "" :signature (delta :signature)
+                                           :block k})
+        "input_json_delta" (array/push out {:type :tool-call :block k :delta (delta :partial_json)}))
+      "message_delta"
+      (do
+        (when-let [reason (delta :stop_reason)]
+          (put state :stop (get anthropic-stop reason
+                                [:error (string "Unhandled stop reason: " reason)])))
+        (when (dictionary? (event :usage))
+          (array/push out {:type :usage :usage (partial-usage (event :usage))})))
+      "message_stop"
+      (let [[reason message] (or (state :stop) [:stop])]
+        (array/push out {:type :stop :reason reason :message message}))))
+  out)
+
+(defn anthropic-models [payload]
+  (map |{:id ($ :id) :name ($ :display_name)} (payload :data)))
+
+# The models list pages at 20 by default; one page of 1000 covers the catalog.
+(def anthropic-messages
+  {:request anthropic-request :decode anthropic-decode
+   :auth {:header "x-api-key" :prefix ""}
+   :models-path "/v1/models?limit=1000" :parse-models anthropic-models})

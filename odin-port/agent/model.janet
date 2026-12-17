@@ -18,7 +18,7 @@
 (def thinking-block [[:type keyword? true] [:text string? true]
                      [:signature string? false] [:redacted boolean? false]])
 (def tool-call-block [[:type keyword? true] [:id string? true] [:name string? true]
-                      [:arguments dictionary? true]])
+                      [:arguments dictionary? true] [:signature string? false]])
 
 (def message-contracts
   {:user [[:role keyword? true] [:content (blocks-of :text text-block :image image-block) true]]
@@ -53,6 +53,10 @@
 
 (defn model-request [input] (contract-decode request-fields input))
 
+(defn data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
+
+(defn nonempty [x] (when (and (string? x) (not= "" x)) x))
+
 (defn text-of [blocks]
   (string/join (seq [b :in blocks :when (= :text (b :type))] (b :text))))
 
@@ -66,7 +70,7 @@
 #   {:type :meta :id s :model s}
 #   {:type :text :delta s :block k?}
 #   {:type :thinking :delta s :signature s? :redacted bool? :block k?}
-#   {:type :tool-call :block k? :id s? :name s? :delta s?}
+#   {:type :tool-call :block k? :id s? :name s? :delta s? :signature s?}
 #   {:type :usage :usage partial-usage}      fields present overwrite earlier values
 #   {:type :stop :reason :stop|:length|:tool-use|:error :message s?}
 #   {:type :error :message s}
@@ -105,6 +109,7 @@
     :tool-call (let [block (open-block acc :tool-call (event :block))]
                  (when (and (= "" (block :id)) (event :id)) (put block :id (event :id)))
                  (when (and (= "" (block :name)) (event :name)) (put block :name (event :name)))
+                 (when (event :signature) (put block :signature (event :signature)))
                  (when (event :delta)
                    (def args (or (get (acc :arguments) block) @""))
                    (buffer/push-string args (event :delta))

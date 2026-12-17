@@ -1,7 +1,5 @@
 # OpenAI Chat Completions dialect, shared by every compatible provider cell.
 
-(defn- data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
-
 (defn- chat-user-content [blocks]
   (if (all |(= :text ($ :type)) blocks)
     (text-of blocks)
@@ -53,8 +51,6 @@
   {"stop" [:stop] "end" [:stop] "length" [:length] "tool_calls" [:tool-use]
    "function_call" [:tool-use]
    "content_filter" [:error "Provider finish_reason: content_filter"]})
-
-(defn- nonempty [x] (and (string? x) (not= "" x) x))
 
 (defn- chat-decode [state chunk _]
   (def out @[])
