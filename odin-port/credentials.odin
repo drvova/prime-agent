@@ -7,8 +7,10 @@ package main
 // At startup each bound secret is copied from the environment variable of the same
 // name into native memory and removed from the process environment, so Janet code
 // (os/getenv, os/environ) and child processes never see it.
+import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sys/linux"
 import "core:sys/posix"
 import curl "vendor:curl"
 
@@ -61,10 +63,26 @@ load_credential_bindings :: proc() -> bool {
 		if value, found := os.lookup_env(name, context.allocator); found && len(value) > 0 {
 			secrets[name] = value
 		}
-		posix.unsetenv(strings.clone_to_cstring(name, context.temp_allocator))
+		scrub_env(name)
 	}
-	posix.unsetenv("PRIME_CREDENTIAL_BINDINGS")
+	scrub_env("PRIME_CREDENTIAL_BINDINGS")
+	// Children run as the same user: without this they could read the secrets from the
+	// host's memory (/proc/<host>/mem) where ptrace is permitted. Reset by execve.
+	linux.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
 	return true
+}
+
+@(private = "file")
+PR_SET_DUMPABLE :: 4
+
+// Removes a variable from the environment and zeroes its value where it lives, since
+// the kernel serves the original block to any same-user process (/proc/<pid>/environ).
+scrub_env :: proc(name: string) {
+	cname := strings.clone_to_cstring(name, context.temp_allocator)
+	if value := posix.getenv(cname); value != nil {
+		mem.zero(rawptr(value), len(value))
+	}
+	posix.unsetenv(cname)
 }
 
 credential_secret :: proc(name: string) -> (string, bool) {

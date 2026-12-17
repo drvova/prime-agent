@@ -2,7 +2,7 @@ package main
 
 // Background shell jobs of an eval session (shell access). Each job is a shell in its
 // own process group whose output a reader thread collects (the newest MAX_JOB_OUTPUT
-// bytes are kept). A job runs until everything holding its output ends, it is
+// bytes are kept). A job runs until its shell exits (its group is then killed), it is
 // cancelled, or its session ends, which kills every job it started.
 //   job-start command        -> job id
 //   job-status id tail-lines -> "running" | "exited <status>", newline, output
@@ -14,6 +14,7 @@ import c "core:c"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
@@ -29,34 +30,62 @@ Job :: struct {
 	mutex:   sync.Mutex,
 	buffer:  [dynamic]u8,
 	dropped: int,
-	done:    bool,
+	done:     bool,
+	stopping: bool,
 	status:  c.int,
 	reader:  ^thread.Thread,
 }
 
 @(private = "file")
+JOB_DRAIN :: time.Second
+
+// The job ends when its shell exits, as a foreground shell does: the group is killed and
+// output already written is drained (until quiet, EOF or JOB_DRAIN), so a descendant that
+// left the group and keeps the pipe open cannot keep the job, or its session, alive.
+@(private = "file")
 collect :: proc(job: ^Job) {
 	chunk: [16 * 1024]u8
-	for {
-		n := posix.read(job.output, &chunk[0], len(chunk))
-		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do break
-		sync.mutex_lock(&job.mutex)
-		append(&job.buffer, ..chunk[:n])
-		if over := len(job.buffer) - MAX_JOB_OUTPUT; over > 0 {
-			remove_range(&job.buffer, 0, over)
-			job.dropped += over
+	exited: time.Time
+	for !sync.atomic_load(&job.stopping) {
+		pfd := posix.pollfd{fd = job.output, events = {.IN}}
+		ready := posix.poll(&pfd, 1, 50)
+		if ready < 0 && posix.errno() == .EINTR do continue
+		if ready > 0 {
+			n := posix.read(job.output, &chunk[0], len(chunk))
+			if n < 0 && posix.errno() == .EINTR do continue
+			if n <= 0 do break
+			sync.mutex_lock(&job.mutex)
+			append(&job.buffer, ..chunk[:n])
+			if over := len(job.buffer) - MAX_JOB_OUTPUT; over > 0 {
+				remove_range(&job.buffer, 0, over)
+				job.dropped += over
+			}
+			sync.mutex_unlock(&job.mutex)
+			if exited != {} && time.since(exited) > JOB_DRAIN do break
+			continue
 		}
-		sync.mutex_unlock(&job.mutex)
+		if ready < 0 || exited != {} do break
+		if leader_exited(job.pid) {
+			exited = time.now()
+			posix.kill(-job.pid, .SIGKILL) // the leader is a zombie: its group id is still ours
+		}
 	}
-	// The leader is not reaped yet, so its group id cannot have been reused.
-	posix.kill(-job.pid, .SIGKILL) // nothing of a finished job outlives it
+	// Reaped under the lock, so a cancel never signals a group id that may be reused.
+	sync.mutex_lock(&job.mutex)
+	posix.kill(-job.pid, .SIGKILL)
 	status: c.int
 	for posix.waitpid(job.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
-	sync.mutex_lock(&job.mutex)
 	job.status = status
 	job.done = true
 	sync.mutex_unlock(&job.mutex)
+}
+
+// Whether the leader has exited, without reaping it.
+@(private = "file")
+leader_exited :: proc(pid: posix.pid_t) -> bool {
+	info: linux.Sig_Info
+	err := linux.waitid(.PID, linux.Id(pid), &info, {.WEXITED, .WNOHANG, .WNOWAIT}, nil)
+	return err == .NONE && info.pid != 0
 }
 
 job_start :: proc(policy: ^Policy, command: string) -> (bool, string) {
@@ -167,6 +196,7 @@ job_list :: proc(policy: ^Policy) -> (bool, string) {
 // Kills every job and waits for its reader, which reaps it.
 end_jobs :: proc(jobs: [dynamic]^Job) {
 	for job in jobs {
+		sync.atomic_store(&job.stopping, true)
 		sync.mutex_lock(&job.mutex)
 		if !job.done do posix.kill(-job.pid, .SIGKILL)
 		sync.mutex_unlock(&job.mutex)

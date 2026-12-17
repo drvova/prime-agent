@@ -213,11 +213,14 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id := i32(janet_unwrap_number(argv[0]))
 	text, text_ok := jbytes(argv[2])
 	s, found := sessions[id]
-	if !text_ok || !jis(argv[0], .Number) || len(text) > MAX_REQUEST do janet_panic("native/session-answer: expected (id ok text)")
+	if !text_ok || !jis(argv[0], .Number) do janet_panic("native/session-answer: expected (id ok text)")
 	if !found do return not_running()
 	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
 	s.awaiting = false
-	if !answer(s, janet_truthy(argv[1]) != 0, text) do return failed(id, .Closed)
+	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
+	ok := janet_truthy(argv[1]) != 0
+	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
+	if !answer(s, ok, text) do return failed(id, .Closed)
 	return continue_cell(id, s)
 }
 

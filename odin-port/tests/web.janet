@@ -31,6 +31,8 @@
   (assert (= "\"[application/octet-stream content, 3 bytes, not shown]\""
              ((cell (string `(string/format "%j" ((web-read "` origin `/binary") :text))`)) :value)))
   (each url ["http://10.255.255.1/" "http://169.254.169.254/latest/meta-data" "http://[::ffff:10.0.0.1]/"
+             "http://[::127.0.0.1]/" "http://[::ffff:0:127.0.0.1]/" "http://[2002:a00:1::1]/"
+             "http://[fec0::1]/"
              "http://192.168.1.1/" "http://0.0.0.0/" (string origin "/to-private")]
     (def started (os/clock))
     (def reply (cell (string `(web-read "` url `")`)))

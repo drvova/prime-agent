@@ -74,6 +74,10 @@
   (assert (= "{:exit 3 :output \"\"}" (value shell `(bash "exit 3")`)))
   (assert (= "{:exit 0 :output \"\\n\"}" (value shell `(bash "echo $PRIME_TEST_KEY")`))
           "provider secrets never reach commands")
+  # Nor the host's original environment block or memory, which same-user children could read.
+  (assert (= "{:exit 0 :output \"0\\n\"}"
+             (value shell `(bash "cat /proc/$PPID/environ /proc/$PPID/mem 2>/dev/null | grep -ac test-secret || true")`))
+          "secrets are not readable through /proc")
   (def started (os/clock))
   (assert (string/find "timed out" (refusal shell `(bash "sleep 30" :timeout 200)`)))
   (value shell `(bash "sleep 30 & echo started")`)
@@ -95,8 +99,14 @@
   (assert (= "true" (value jobs `(job-cancel slow)`)))
   (assert (= "-9" (value jobs `((job-wait slow 5) :exit-code)`)))
   (value jobs `(bash "sleep 1; touch never" :background true)`)
-  (assert (= "3" (value jobs `(length (job-list))`)))
+  # A job ends with its shell even if a detached descendant keeps its output open,
+  # and that descendant cannot hold up the session's end.
+  (value jobs `(def detached (bash "setsid sleep 30 & echo started" :background true))`)
+  (assert (= "false" (value jobs `((job-wait detached 5) :running)`)))
+  (assert (= "4" (value jobs `(length (job-list))`)))
+  (def closing (os/clock))
   (close-eval-session jobs)
+  (assert (< (- (os/clock) closing) 3) "closing a session does not wait for detached processes")
   (os/sleep 1.5)
   (assert (nil? (os/stat (string root "/never"))) "a session's jobs end with it")
   (def reader (session :write))

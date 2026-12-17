@@ -47,10 +47,15 @@ public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
 	zero_prefix := true
 	for i in 0 ..< 10 do if a[i] != 0 do zero_prefix = false
 	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4({a[12], a[13], a[14], a[15]})
-	if zero_prefix && a[10] == 0 && a[11] == 0 && a[12] == 0 && a[13] == 0 && a[14] == 0 {
-		return a[15] == 1 && allow_loopback // ::1; :: and IPv4-compatible forms are refused
+	if zero_prefix && a[10] == 0 && a[11] == 0 {
+		// ::/96 holds :: and the IPv4-compatible forms, all refused; ::1 is loopback.
+		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && allow_loopback
 	}
 	switch {
+	case a == {0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, a[12], a[13], a[14], a[15]}: return false // IPv4-translated
+	case a[0] == 0x20 && a[1] == 0x02: return public_ipv4({a[2], a[3], a[4], a[5]}) // 6to4 embeds IPv4
+	case a[0] == 0x20 && a[1] == 0x01 && a[2] == 0 && a[3] == 0: return false // Teredo
+	case a[0] == 0xFE && a[1] & 0xC0 == 0xC0: return false // site-local (deprecated)
 	case a[0] & 0xFE == 0xFC: return false // unique local
 	case a[0] == 0xFE && a[1] & 0xC0 == 0x80: return false // link-local
 	case a[0] == 0xFF: return false // multicast
@@ -96,7 +101,10 @@ collect_body :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c
 	n := int(size * count)
 	keep := min(n, f.limit - len(f.body))
 	if keep > 0 do append(&f.body, ..data[:keep])
-	if keep < n do f.too_large = true // the rest is dropped; the reply says it was cut
+	if keep < n {
+		f.too_large = true // the transfer stops; the reply says the body was cut
+		return 0
+	}
 	return c.size_t(n)
 }
 
@@ -140,6 +148,7 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	case f.blocked: return false, "refused: the address is not on the public internet"
 	case sync.atomic_load(&cancel_requested): return false, "cancelled"
 	case code == .E_ABORTED_BY_CALLBACK: return false, "the cell's time ran out"
+	case code == .E_WRITE_ERROR && f.too_large:
 	case code != .E_OK:
 		detail := string(cstring(&error_buffer[0]))
 		return false, strings.concatenate({"request failed: ", detail if detail != "" else string(curl.easy_strerror(code))})

@@ -76,6 +76,8 @@
   (each agent (values (daemon :agents)) ((agent :close)))
   (table/clear (daemon :agents)))
 
+(def- max-request (* 1024 1024))
+
 (defn- serve-connection [daemon conn]
   (defer (:close conn)
     (def pending @"")
@@ -88,12 +90,19 @@
           (defn reply [message] (:write conn (string (json-encode message) "\n")))
           (try (daemon-handle daemon (json-decode line) reply)
             ([err] (reply {:type "error" :error (string err)}))))
-        (unless (:read conn 65536 pending) (break))))))
+        (do
+          (when (> (length pending) max-request)
+            (:write conn (string (json-encode {:type "error" :error "request too large"}) "\n"))
+            (break))
+          (unless (:read conn 65536 pending) (break)))))))
 
 # Listens on path (created user-only) until the process ends.
 (defn daemon-serve [daemon path]
   (when (os/stat path) (os/rm path))
-  (def server (net/listen :unix path))
+  # The socket is created user-only, so no other user can connect before it is served.
+  (def previous (os/umask 8r077))
+  (def server (try (net/listen :unix path) ([err] (os/umask previous) (error err))))
+  (os/umask previous)
   (os/chmod path 8r600)
   (net/accept-loop server |(serve-connection daemon $)))
 

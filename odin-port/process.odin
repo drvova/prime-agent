@@ -89,8 +89,8 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 @(private = "file")
 start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
 	input, output: [2]posix.FD
-	if posix.pipe(&input) != .OK do return 0, "native/process-open: cannot create pipes"
-	if posix.pipe(&output) != .OK {
+	if !cloexec_pipe(&input) do return 0, "native/process-open: cannot create pipes"
+	if !cloexec_pipe(&output) {
 		posix.close(input[0])
 		posix.close(input[1])
 		return 0, "native/process-open: cannot create pipes"
@@ -114,8 +114,8 @@ start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
 		posix.close(output[0])
 		return 0, "native/process-open: cannot start process"
 	}
-	posix.fcntl(input[1], .SETFD, c.int(posix.FD_CLOEXEC))
-	posix.fcntl(output[0], .SETFD, c.int(posix.FD_CLOEXEC))
+	// Non-blocking, so a write never waits longer than the poll that preceded it.
+	posix.fcntl(input[1], .SETFL, posix.fcntl(input[1], .GETFL) | c.int(posix.O_NONBLOCK))
 	next_helper += 1
 	h := new(Helper)
 	h^ = {pid = pid, to = input[1], from = output[0], pending = make([dynamic]u8)}
@@ -129,16 +129,29 @@ helper_of :: proc(x: Janet) -> ^Helper {
 	return helpers[i32(janet_unwrap_number(x))]
 }
 
+@(private = "file")
+SEND_TIMEOUT :: 30 * time.Second
+
 native_process_send :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 2)
 	h := helper_of(argv[0])
 	data, ok := jbytes(argv[1])
 	if h == nil || !ok do janet_panic("native/process-send: expected (id bytes) of an open process")
+	// A process that stops reading cannot hold the host: writes wait at most
+	// SEND_TIMEOUT and end on SIGINT.
 	rest := transmute([]u8)data
+	stop := time.time_add(time.now(), SEND_TIMEOUT)
+	sync.atomic_store(&cancel_requested, false)
+	sync.atomic_store(&cell_active, true)
+	defer sync.atomic_store(&cell_active, false)
 	for len(rest) > 0 {
+		if sync.atomic_load(&cancel_requested) do janet_panic("native/process-send: cancelled")
+		if time.diff(time.now(), stop) <= 0 do janet_panic("native/process-send: the process is not reading")
+		pfd := posix.pollfd{fd = h.to, events = {.OUT}}
+		if posix.poll(&pfd, 1, 100) <= 0 do continue
 		n := posix.write(h.to, raw_data(rest), c.size_t(len(rest)))
-		if n < 0 && posix.errno() == .EINTR do continue
+		if n < 0 && (posix.errno() == .EINTR || posix.errno() == .EAGAIN) do continue
 		if n <= 0 do janet_panic("native/process-send: the process is gone")
 		rest = rest[n:]
 	}

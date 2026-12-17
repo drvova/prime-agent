@@ -10,9 +10,14 @@ import libc "core:c/libc"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/linux"
 import curl "vendor:curl"
 
 main :: proc() {
+	// Workers keep only stdin, stdout and stderr of whatever the host held open.
+	if len(os.args) > 1 && (os.args[1] == "--worker" || os.args[1] == "--session") {
+		linux.close_range(3, max(linux.Fd), {})
+	}
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) < 2 {

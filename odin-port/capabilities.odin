@@ -513,9 +513,17 @@ grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.T
 
 // Starts /bin/sh -c command in root as the leader of a new process group, stdin from
 // /dev/null, stdout and stderr into the returned pipe, no host descriptors.
+// A pipe whose ends no other child inherits (dup2 onto 0-2 clears the flag in a child).
+cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
+	raw: [2]linux.Fd
+	if linux.pipe2(&raw, {.CLOEXEC}) != .NONE do return false
+	fds^ = {posix.FD(raw[0]), posix.FD(raw[1])}
+	return true
+}
+
 spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
 	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK do return -1, -1
+	if !cloexec_pipe(&fds) do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	dir := strings.clone_to_cstring(policy.root, context.temp_allocator)
 	pid := posix.fork()
