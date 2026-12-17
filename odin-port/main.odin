@@ -62,6 +62,7 @@ NATIVES :: [?]Native {
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
 	{"native/sha256", native_sha256, "(native/sha256 bytes)"},
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
+	{"native/append", native_append, "(native/append path bytes)\n\nDurably appends to path (created 0600)."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
 }

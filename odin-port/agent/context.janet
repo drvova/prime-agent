@@ -1,16 +1,30 @@
 # Append-only history of normalized messages with exact recall by entry id.
 # Visibility is separate: the model sees a projection that keeps every visible
 # tool call paired with a result, replacing hidden results with a recall stub.
+#
+# A context opened with a log path is durable: every change is one JDN record per
+# line ([:entry id message meta], [:hide id], [:show id]) appended and fsynced
+# natively before it takes effect, and open-context rebuilds the context by
+# replaying the log. A torn final line (crash mid-append) is ignored; any other
+# malformed record refuses the log.
 
-(defn new-context []
-  @{:history @[] :hidden @{}})
+(defn new-context [&opt log]
+  @{:history @[] :hidden @{} :log log})
+
+(defn- persist [ctx record]
+  (when (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
+
+(defn- push-entry [ctx id message meta]
+  (contract-decode (get message-contracts (message :role)) message)
+  (assert (= id (length (ctx :history))) "history ids must be consecutive")
+  (array/push (ctx :history) {:id id :message message :meta meta})
+  id)
 
 (defn record-entry [ctx message &opt meta]
+  (def id (length (ctx :history)))
   (contract-decode (get message-contracts (message :role)) message)
-  (def history (ctx :history))
-  (def id (length history))
-  (array/push history {:id id :message message :meta meta})
-  id)
+  (persist ctx [:entry id message meta])
+  (push-entry ctx id message meta))
 
 (defn recall-entry [ctx id]
   (assert (and (int? id) (<= 0 id) (< id (length (ctx :history)))) "invalid history id")
@@ -18,13 +32,34 @@
 
 (defn evict-entry [ctx id]
   (recall-entry ctx id)
+  (persist ctx [:hide id])
   (put (ctx :hidden) id true)
   id)
 
 (defn restore-entry [ctx id]
   (recall-entry ctx id)
+  (persist ctx [:show id])
   (put (ctx :hidden) id nil)
   id)
+
+(defn- replay [ctx record]
+  (assert (indexed? record) "malformed history record")
+  (match (tuple ;record)
+    [:entry id message meta] (push-entry ctx id message meta)
+    [:hide id] (do (recall-entry ctx id) (put (ctx :hidden) id true))
+    [:show id] (do (recall-entry ctx id) (put (ctx :hidden) id nil))
+    _ (error "malformed history record")))
+
+(defn open-context [log]
+  (def ctx (new-context))
+  (when (os/stat log)
+    (def lines (string/split "\n" (slurp log)))
+    # The text after the final newline is a torn append, or empty.
+    (each line (array/slice lines 0 -2)
+      (def values (try (parse-all line) ([_] nil)))
+      (assert (= 1 (length (or values []))) "malformed history record")
+      (replay ctx (values 0))))
+  (put ctx :log log))
 
 (defn visible-entries [ctx]
   (filter |(not (get (ctx :hidden) ($ :id))) (ctx :history)))
@@ -56,3 +91,33 @@
             (when (and result (get (ctx :hidden) (result :id)))
               (array/push out (stub b (result :id)))))))))
   out)
+
+# Budget policy: a rough size estimate (JSON bytes / 4) is enough to keep the
+# projection under a model's window; providers report exact usage afterwards.
+(defn estimate-tokens [messages]
+  (math/ceil (/ (sum (map |(length (json-encode $)) messages)) 4)))
+
+# Hides the oldest visible tool results until the projection fits budget.
+# Results after the latest assistant message (the step in progress) are kept,
+# and nothing else is hidden: the history itself is never shortened.
+# Returns the ids hidden.
+(defn fit-context [ctx budget]
+  (def history (ctx :history))
+  (def current (or (find-index |(= :assistant (get-in $ [:message :role])) (reverse history)) 0))
+  (def protected-from (- (length history) current 1))
+  (def hidden @[])
+  (var candidates
+    (seq [entry :in (visible-entries ctx)
+          :when (and (= :tool-result (get-in entry [:message :role]))
+                     (< (entry :id) protected-from))]
+      (entry :id)))
+  (while (and (not (empty? candidates)) (> (estimate-tokens (visible-messages ctx)) budget))
+    (array/push hidden (evict-entry ctx (first candidates)))
+    (set candidates (slice candidates 1)))
+  hidden)
+
+# The model-facing way back to hidden content: the exact recorded message.
+(defn recall-tool [ctx]
+  {:name "recall" :description "Return the exact recorded message for a history entry id."
+   :params [[:entry :integer true "history entry id shown in a hidden-result stub"]]
+   :run (fn [args] (json-encode ((recall-entry ctx (args :entry)) :message)))})

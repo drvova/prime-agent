@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Durable history and context budget (`agent/context.janet`, `native/append`): a context opened on a log appends one JDN record per change (`[:entry id message meta]`, `[:hide id]`, `[:show id]`) with a native append+fsync before applying it; `open-context` replays it (data only, never evaluated), re-validating messages and ids, ignoring a torn final line and refusing any other malformed record. `fit-context` hides the oldest tool results until the estimated projection fits a token budget, never touching the step in progress; the `recall` tool returns the exact hidden message. Agents apply it with `:context-budget`.
 - Persistent sandboxed eval sessions (`session.odin`, `agent/isolation.janet`): `native/session-open|eval|close` keep one sandboxed worker per session; cells travel as length frames and replies carry a per-session random nonce, so cell output cannot forge a reply. Each cell has a wall clock; timeout, crash, resource exhaustion, oversized or forged replies and SIGINT end the worker, and the next cell starts a fresh session with an explicit notice. `session-evaluator` makes it the `eval` tool's backend. Host natives are declared once in the `NATIVES` table (workers bind each to `native_unavailable`).
 - Security review fixes (independent adversarial review, 11 findings, 8 confirmed by exploit): secrets snapshotted natively and removed from the environment at startup; method allowlist and reserved framing/routing/proxy headers; proxies disabled per transfer; nested transfers and yields refused in `native/http`; `COPYPOSTFIELDS`; worker output read natively through one capped pipe (1 MiB, worker killed on overflow); temp input created only after validation; generation tests are `{:source :expect}` judged in the host so a candidate cannot forge passes; cell names/ids restricted before becoming paths; approvals are native HMAC tokens minted only by `native/confirm` (terminal, or the startup-only test switch) and verified natively at activation; control bytes escaped in the terminal summary. Each confirmed exploit is now a regression test.
 - RSI generations (`agent/generations.janet`, `store.odin`): candidate cell source staged with provenance, rationale and SHA-256; validated only in the sandboxed worker against its own tests plus the store's fixed regression fixtures; explicit approval by an approver outside the candidate (default: human typing "yes" on `/dev/tty` via `native/confirm`) pins the reviewed hash; activation re-verifies hash and approval, swaps the running cell and restarts the previous one on failure; rollback and boot restore use `active.jdn` (the single record of what is active), written with `native/write-atomic` (temp, fsync, rename, directory fsync). Tests cover regressions, sandbox escapes, malformed candidates, declined approval, post-approval tampering, rollback and restore.
@@ -49,12 +50,11 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 - Deferred from Rust: OAuth/Claude-Code mode, tool-call id sanitizing, Responses message-id replay, xAI/service-tier specifics, explicit "thinking disabled" for reasoning models (needs model metadata), max_tokens capping by catalog.
 - `contract-decode` derives JSON schema for typed fields but does not apply defaults yet.
 - No cost/pricing model yet (Rust `calculate_cost`, reported OpenRouter cost).
-- No automatic context eviction policy yet (token budget → evict oldest tool results); primitives exist.
+- The context budget uses a byte estimate (JSON/4); a per-model tokenizer or provider count would tighten it.
 - The bootstrap capability table predates cells; fold it into cell contributions or remove it.
 - Built-in provider cells are plain declarations, not lifecycle cells yet.
 
 ## Next
 
-1. Context budget policy (evict by token estimate, recall tool) and durable event history.
-2. Generation tooling for the model: a `propose-improvement` tool that stages (never approves) candidates, and an operator CLI to review/approve/rollback.
-3. Session persistence, gateway/daemon, CLI and TUI projections; MCP.
+1. Generation tooling for the model: a `propose-improvement` tool that stages (never approves) candidates, and an operator CLI to review/approve/rollback.
+2. CLI running a real streamed turn on a durable session; gateway/daemon, CLI and TUI projections; MCP.

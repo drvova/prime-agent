@@ -3,6 +3,7 @@ package main
 // Durable-storage and approval primitives for versioned behaviour (generations).
 //   (native/sha256 bytes)          -> lowercase hex digest
 //   (native/write-atomic path s)   -> true; temp file, fsync, rename, fsync directory
+//   (native/append path bytes)     -> true; append-only write then fsync (created 0600)
 //   (native/confirm summary hash)  -> approval token only if a human types "yes" on the
 //                                    controlling terminal. Stdin and model output cannot
 //                                    answer, and isolated workers do not have this native.
@@ -58,6 +59,29 @@ native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		data, data_ok := jbytes(argv[1])
 		if !path_ok || !data_ok do failed = "native/write-atomic: expected (path bytes)"
 		else if !write_atomic(path, data) do failed = "native/write-atomic: write failed"
+	}
+	if failed != nil do janet_panic(failed)
+	return janet_wrap_boolean(1)
+}
+
+@(private = "file")
+append_durable :: proc(path, data: string) -> bool {
+	f, err := os.open(path, {.Write, .Append, .Create}, {.Read_User, .Write_User})
+	if err != nil do return false
+	defer os.close(f)
+	written, write_err := os.write_string(f, data)
+	return write_err == nil && written == len(data) && os.sync(f) == nil
+}
+
+native_append :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	failed: cstring
+	{
+		janet_fixarity(argc, 2)
+		path, path_ok := jbytes(argv[0])
+		data, data_ok := jbytes(argv[1])
+		if !path_ok || !data_ok do failed = "native/append: expected (path bytes)"
+		else if !append_durable(path, data) do failed = "native/append: write failed"
 	}
 	if failed != nil do janet_panic(failed)
 	return janet_wrap_boolean(1)
