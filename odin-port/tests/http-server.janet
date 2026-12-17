@@ -51,6 +51,18 @@
                "text/plain" "")
       "/cut/chat/completions"
       (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
+      "/agent/chat/completions"
+      (let [body (json-decode (req :body))
+            result (find |(= "tool" ($ :role)) (body :messages))
+            delta (if result
+                    {:content (string "The sum is " (result :content) ".")}
+                    {:tool_calls [{:index 0 :id "call_1" :type "function"
+                                   :function {:name "add" :arguments "{\"a\": 40, \"b\": 2}"}}]})]
+        (respond conn "200 OK" "text/event-stream"
+                 (string "data: " (json-encode {:id "a" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")
+                 (string "data: " (json-encode {:id "a" :choices [{:index 0 :delta {}
+                                                :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
+                 "data: [DONE]\n\n"))
       "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
       "/drip/chat/completions"
       (do (respond conn "200 OK" "text/event-stream")

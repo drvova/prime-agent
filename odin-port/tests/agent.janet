@@ -1,35 +1,94 @@
+# Agent loop over normalized messages with a scripted model.
+(defn text-message [text] {:role :user :content [{:type :text :text text}]})
+(defn assistant [stop & content]
+  {:role :assistant :content content :stop stop :usage (usage :input 10 :output 2)})
+(defn call [id name args] {:type :tool-call :id id :name name :arguments args})
+
+# Exact recall survives eviction; the projection keeps tool calls paired.
 (def ctx (new-context))
-(def first-id (record-entry ctx :user "retain exact text"))
+(def first-id (record-entry ctx (text-message "retain exact text")))
 (evict-entry ctx first-id)
-(assert (= 0 (length (visible-history ctx))))
-(assert (= "retain exact text" ((recall-entry ctx first-id) 2)))
+(assert (empty? (visible-messages ctx)))
+(assert (= "retain exact text" (get-in (recall-entry ctx first-id) [:message :content 0 :text])))
 (restore-entry ctx first-id)
-(assert (= 1 (length (visible-history ctx))))
+(assert (= 1 (length (visible-messages ctx))))
+(def call-id (record-entry ctx {:role :assistant :content [(call "c1" "eval" {:code "1"})]}))
+(def result-id (record-entry ctx {:role :tool-result :id "c1" :name "eval"
+                                   :content [{:type :text :text "a very long result"}]}))
+(evict-entry ctx result-id)
+(def stubbed (last (visible-messages ctx)))
+(assert (= "c1" (stubbed :id)))
+(assert (string/find (string "recall history entry " result-id) (get-in stubbed [:content 0 :text])))
+(assert (= "a very long result" (get-in (recall-entry ctx result-id) [:message :content 0 :text])))
+(evict-entry ctx call-id)
+(assert (= 1 (length (visible-messages ctx))) "orphaned results are not projected")
+(assert (fails? |(record-entry ctx {:role :user :content "not blocks"})))
 
-# Scripted provider exercises the real agent control flow without network keys.
-(def replies @[
-  {:kind :eval :text "(def learned 41)"}
-  {:kind :eval :text "(+ learned 1)"}
-  {:kind :final :text "done"}])
-(var cursor 0)
-(defn provider [history]
-  (when (= cursor 2)
-    (def actual ((last history) 2))
-    (assert (= ":ok 42" actual) (string "unexpected evaluation result: " actual)))
-  (def reply (replies cursor))
-  (++ cursor)
-  reply)
-
+# Tool declarations derive both schema and validation.
+(def tools @{})
+(define-tool tools {:name "add" :description "Add two integers"
+                    :params [[:a :integer true "left"] [:b :integer true]]
+                    :run (fn [{:a a :b b}] (+ a b))})
 (def env (table/clone (curenv)))
-(defn trusted-eval [source] (eval-string source env))
-(def result (agent-turn ctx provider trusted-eval "learn a value" 4))
-(assert (= :complete (result :status)))
-(assert (= "done" (result :text)))
+(define-tool tools (eval-tool |(eval-string $ env)))
+(assert (= (string `[{"description":"Add two integers","name":"add","parameters":{"additionalProperties":false,`
+  `"properties":{"a":{"description":"left","type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},`
+  `{"description":"Evaluate Janet source and return the result.","name":"eval","parameters":{"additionalProperties":false,`
+  `"properties":{"code":{"description":"Janet source to evaluate","type":"string"}},"required":["code"],"type":"object"}}]`)
+  (json-encode (tool-specs tools))))
+(assert (= "5" (get-in (run-tool tools (call "x" "add" {:a 2 :b 3})) [:content 0 :text])))
+(assert ((run-tool tools (call "x" "add" {:a 2})) :error))
+(assert ((run-tool tools (call "x" "add" {:a 2 :b 3 :c 4})) :error))
+(assert ((run-tool tools (call "x" "missing" {})) :error))
 
-(def error-context (new-context))
-(defn always-eval [history] {:kind :eval :text "(error :expected)"})
-(def stopped (agent-turn error-context always-eval trusted-eval "test budget" 2))
-(assert (= :budget (stopped :status)))
-(assert (= 5 (length (error-context :history))))
-(assert (= ":error expected" ((last (visible-history error-context)) 2)))
+# A scripted model drives a multi-step turn: eval, add, then answer.
+(def requests @[])
+(def replies @[(assistant :tool-use (call "t1" "eval" {:code "(def learned 41)"}))
+               (assistant :tool-use {:type :text :text "adding"} (call "t2" "add" {:a 41 :b 1})
+                          (call "t3" "eval" {:code "(error :expected)"}))
+               (assistant :stop {:type :text :text "42"})])
+(defn scripted [request on-event]
+  (array/push requests request)
+  (def reply (replies (dec (length requests))))
+  (when on-event (each block (reply :content) (on-event block)))
+  reply)
+(def agent @{:context (new-context) :call scripted :model "m" :system "be exact"
+             :tools tools :budget 5})
+(def seen @[])
+(def outcome (agent-turn agent "learn and add" :on-event |(array/push seen $)))
+(assert (= :complete (outcome :status)))
+(assert (= 3 (outcome :steps)))
+(assert (= "42" (get-in outcome [:message :content 0 :text])))
+(assert (deep= (usage :input 30 :output 6) (outcome :usage)))
+(assert (= 5 (length seen)))
+(def final-request (last requests))
+(assert (= "be exact" (final-request :system)))
+(assert (= 2 (length (final-request :tools))))
+(def results (filter |(= :tool-result ($ :role)) (final-request :messages)))
+(assert (= ["41" "42"] (tuple ;(map |(get-in $ [:content 0 :text]) (array/slice results 0 2)))))
+(assert ((last results) :error))
+(assert (= "expected" (get-in (last results) [:content 0 :text])))
+# Every request is valid for the shared protocol layer.
+(each request requests (model-request request))
+
+# Budget, failures and retries.
+(defn looping [request on-event] (assistant :tool-use (call "l" "add" {:a 1 :b 1})))
+(def budget (agent-turn @{:context (new-context) :call looping :model "m" :tools tools :budget 2} "loop"))
+(assert (= :budget (budget :status)))
+(assert (= 2 (budget :steps)))
+(var attempts 0)
+(defn flaky [request on-event]
+  (if (< (++ attempts) 3)
+    {:role :assistant :content [] :stop :error :usage (usage)
+     :failure {:kind :rate-limit :retryable true} :error-message "slow down"}
+    (assistant :stop {:type :text :text "ok"})))
+(def retried (agent-turn @{:context (new-context) :call flaky :model "m" :tools @{} :budget 1
+                           :retries 2 :backoff 0} "retry"))
+(assert (= :complete (retried :status)))
+(assert (= 3 attempts))
+(set attempts 0)
+(def gave-up (agent-turn @{:context (new-context) :call flaky :model "m" :tools @{} :budget 1
+                           :retries 1 :backoff 0} "retry"))
+(assert (= :error (gave-up :status)))
+(assert (= :rate-limit (get-in gave-up [:failure :kind])))
 (print "Agent loop and exact recall tests passed")

@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Agent orchestration on normalized messages (`agent/loop.janet`): tools declared once (typed contract fields derive JSON schema and argument validation), tool execution with error results, retry/backoff for retryable failures without content, step budget, summed usage, `on-event` streaming. Context stores full normalized messages with exact recall; the projection keeps tool calls paired and replaces hidden results with a recall stub. Verified end to end: agent → protocol → native transport → loopback server → tool → answer.
 - Native transport (`transport.odin`, `credentials.odin`, `janet.odin`): libcurl streaming exposed as `native/http`; credentials resolved and injected natively only for origins bound in the native table (+ startup-only `PRIME_CREDENTIAL_BINDINGS`), auth-header allowlist, no header override/CRLF injection, HTTPS except loopback, no redirects, response-size/stall/connect limits, SIGINT and `:cancel` cancellation. `provider-call` / `provider-list-models` (`agent/transport.janet`) turn every outcome into an assistant message or classified failure. End-to-end tests against a loopback Janet fixture server; host now runs the Janet event loop.
 - Provider cells (`agent/cells/providers.janet`): 14 declarations over 4 shared protocols; overrides are data or one small `:shape` (e.g. `max_tokens` for older endpoints). `standard-registry` builds the registry.
 - OpenAI Responses, Anthropic Messages and Gemini protocols with golden request bodies, SSE fixtures (chunk sizes 1/7/full), usage, stop/error mapping, replay of reasoning/thinking signatures and model discovery. Tool-call blocks carry an optional `:signature` (Gemini 3).
@@ -31,12 +32,13 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 - Model-specific quirks (Anthropic adaptive-thinking ids, Gemini thinking budgets) live in protocol tables; they belong in model catalog metadata once one exists.
 - Deferred from Rust: OAuth/Claude-Code mode, tool-call id sanitizing, Responses message-id replay, xAI/service-tier specifics, explicit "thinking disabled" for reasoning models (needs model metadata), max_tokens capping by catalog.
-- `contract-decode` refuses unknown fields but does not apply defaults or derive schemas yet.
+- `contract-decode` derives JSON schema for typed fields but does not apply defaults yet.
 - No cost/pricing model yet (Rust `calculate_cost`, reported OpenRouter cost).
-- Agent loop still uses the scripted `{:kind :eval|:final}` provider contract; not yet driven by normalized assistant messages.
+- No automatic context eviction policy yet (token budget → evict oldest tool results); primitives exist.
+- The bootstrap capability table and agent tool tables are separate; fold both into cell contributions with the lifecycle work.
 
 ## Next
 
-1. Drive the agent loop with normalized assistant messages and tool calls.
-2. Cell lifecycle (registration scope with unwind) and keyed around-hooks.
-3. Restricted Janet environment for untrusted evaluation (no os/file/env access), enforced natively.
+1. Cell lifecycle (registration scope with unwind) and keyed around-hooks.
+2. Restricted Janet environment for untrusted evaluation (no os/file/env access), enforced natively; make it the eval tool's default.
+3. Context budget policy (evict by token estimate, recall tool) and durable event history.

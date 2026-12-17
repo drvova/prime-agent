@@ -66,4 +66,17 @@
   (assert (= :transport (get-in down [:failure :kind])))
   (assert (deep= {:models @[{:id "glm-5.3-flash"} {:id "glm-5.3"}]}
                  (provider-list-models registry :local)))
+
+  # A full agent turn crosses the native transport twice: tool call, then answer.
+  (define-provider registry {:id :agent :protocol :openai-chat :endpoint (string origin "/agent")
+                             :credential "PRIME_TEST_KEY"})
+  (def tools @{})
+  (define-tool tools {:name "add" :description "Add" :params [[:a :integer true] [:b :integer true]]
+                      :run (fn [{:a a :b b}] (+ a b))})
+  (def agent @{:context (new-context) :call |(provider-call registry :agent $0 :on-event $1)
+               :model "m" :tools tools :budget 4})
+  (def turn (agent-turn agent "add 40 and 2"))
+  (assert (= :complete (turn :status)) (string/format "%j" turn))
+  (assert (= "The sum is 42." (get-in turn [:message :content 0 :text])))
+  (assert (= 2 (turn :steps)))
   (print "Native transport end-to-end fixtures passed"))
