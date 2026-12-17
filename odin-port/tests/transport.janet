@@ -1,0 +1,69 @@
+# End-to-end: Janet protocol layer -> native libcurl transport -> loopback fixture server.
+# run-tests.sh binds PRIME_TEST_KEY to the loopback origin and sets its secret natively.
+(def port (or (os/getenv "PRIME_TEST_PORT") "18471"))
+(def origin (string "http://127.0.0.1:" port))
+(def server (os/spawn [(os/getenv "PRIME_ODIN") "agent/json.janet" "tests/http-server.janet"] :p))
+(defer (do (os/proc-kill server) (os/proc-wait server))
+  (var ready false)
+  (for attempt 0 200
+    (unless ready
+      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (unless ready (os/sleep 0.025))))
+  (assert ready "fixture server did not start")
+
+  (def registry (standard-registry))
+  (each [id path] [[:local "/v1"] [:limited "/limited"] [:overflow "/overflow"]
+                   [:redirect "/redirect"] [:cut "/cut"] [:drip "/drip"]]
+    (define-provider registry {:id id :protocol :openai-chat :endpoint (string origin path)
+                               :credential "PRIME_TEST_KEY"}))
+  (define-provider registry {:id :anonymous :protocol :openai-chat :endpoint (string origin "/v1")})
+  (define-provider registry {:id :stolen :protocol :openai-chat :endpoint (string origin "/v1")
+                             :credential "OPENAI_API_KEY"})
+  (def request {:model "glm" :messages [{:role :user :content [{:type :text :text "7*8?"}]}]})
+
+  # Streams the recorded fixture through real sockets and matches the offline decode.
+  (def seen @[])
+  (def message (provider-call registry :local request :on-event |(array/push seen ($ :type))))
+  (def offline (provider-stream registry :local))
+  (feed-all offline (read-fixture "openai-chat-reasoning.sse"))
+  (assert (deep= (stream-finish offline) message))
+  (assert (= :stop (message :stop)))
+  (assert (has-value? seen :thinking))
+  (assert (has-value? seen :text))
+
+  # Credentials are injected natively, never visible to Janet, and never misdirected.
+  (assert (native/credential-bound? "PRIME_TEST_KEY" (string origin "/anything")))
+  (assert (not (native/credential-bound? "PRIME_TEST_KEY" "https://example.com")))
+  (assert (not (native/credential-bound? "OPENAI_API_KEY" origin)))
+  (assert (fails? |(provider-call registry :stolen request)))
+  (def anonymous (provider-call registry :anonymous request))
+  (assert (= :auth (get-in anonymous [:failure :kind])))
+  (assert (= "Incorrect API key provided" (anonymous :error-message)))
+  (assert (fails? |(native/http {:url (string origin "/echo") :credential "PRIME_TEST_KEY"
+                                 :auth {:header "x-evil" :prefix ""}} (fn [_ _] nil))))
+
+  # HTTP failures are classified once; redirects are never followed.
+  (def limited (provider-call registry :limited request))
+  (assert (= :rate-limit (get-in limited [:failure :kind])))
+  (assert (get-in limited [:failure :retryable]))
+  (assert (= :context-overflow (get-in (provider-call registry :overflow request) [:failure :kind])))
+  (def redirected (provider-call registry :redirect request))
+  (assert (= 302 (get-in redirected [:failure :status])))
+
+  # Truncated streams keep partial content; cancellation stops an endless stream.
+  (def cut (provider-call registry :cut request))
+  (assert (= :error (cut :stop)))
+  (assert (> (length (cut :content)) 0))
+  (var deltas 0)
+  (def stopped (provider-call registry :drip request
+                              :on-event |(when (= :text ($ :type)) (when (= 5 (++ deltas)) :cancel))))
+  (assert (= :aborted (stopped :stop)))
+  (assert (= "xxxxx" (get-in stopped [:content 0 :text])))
+
+  # Transport failures are retryable values, not exceptions.
+  (define-provider registry {:id :down :protocol :openai-chat :endpoint "http://127.0.0.1:1/v1"})
+  (def down (provider-call registry :down request))
+  (assert (= :transport (get-in down [:failure :kind])))
+  (assert (deep= {:models @[{:id "glm-5.3-flash"} {:id "glm-5.3"}]}
+                 (provider-list-models registry :local)))
+  (print "Native transport end-to-end fixtures passed"))

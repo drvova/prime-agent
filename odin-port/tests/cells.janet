@@ -26,4 +26,10 @@
 (assert (= "Prime" (((provider-request registry :openrouter request) :headers) "x-title")))
 (assert (nil? ((provider-request registry :ollama request) :credential)))
 (assert (= "x-api-key" (((provider-request registry :minimax request) :auth) :header)))
+# Native credential bindings are maintained separately from cells by design;
+# every standard cell must be bound so the two never drift apart silently.
+(each cell provider-cells
+  (when (cell :credential)
+    (assert (native/credential-bound? (cell :credential) (cell :endpoint))
+            (string "credential not natively bound: " (cell :id)))))
 (print "Standard provider cell fixtures passed")

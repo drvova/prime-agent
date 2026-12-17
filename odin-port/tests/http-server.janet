@@ -1,0 +1,61 @@
+# Loopback HTTP fixture server for transport tests: (prime-odin tests/http-server.janet).
+# Close-delimited HTTP/1.1 responses; one request per connection.
+(def port (or (os/getenv "PRIME_TEST_PORT") "18471"))
+(def fixture (string (slurp "tests/fixtures/openai-chat-reasoning.sse")))
+
+(defn- read-request [conn]
+  (def buf @"")
+  (var head-end nil)
+  (while (and (nil? head-end) (:read conn 4096 buf))
+    (set head-end (string/find "\r\n\r\n" buf)))
+  (when head-end
+    (def head (string/slice buf 0 head-end))
+    (def [start & lines] (string/split "\r\n" head))
+    (def headers @{})
+    (each line lines
+      (def colon (string/find ":" line))
+      (put headers (string/ascii-lower (string/slice line 0 colon))
+           (string/trim (string/slice line (+ colon 1)))))
+    (def size (scan-number (get headers "content-length" "0")))
+    (while (< (- (length buf) head-end 4) size) (:read conn 4096 buf))
+    (def [method path] (string/split " " start))
+    {:method method :path path :headers headers :body (string/slice buf (+ head-end 4))}))
+
+(defn- respond [conn status type & chunks]
+  (:write conn (string "HTTP/1.1 " status "\r\nContent-Type: " type "\r\nConnection: close\r\n\r\n"))
+  (each chunk chunks (:write conn chunk) (ev/sleep 0.001)))
+
+(defn- handle [conn]
+  (defer (:close conn)
+    (def req (read-request conn))
+    (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
+    (case (req :path)
+      "/ready" (respond conn "200 OK" "text/plain" "ok")
+      "/v1/chat/completions"
+      (cond
+        (not authorized) (respond conn "401 Unauthorized" "application/json"
+                                  `{"error":{"message":"Incorrect API key provided"}}`)
+        (not= "POST" (req :method)) (respond conn "405 Method Not Allowed" "text/plain" "")
+        (respond conn "200 OK" "text/event-stream"
+                 ;(seq [i :range [0 (length fixture) 97]]
+                    (string/slice fixture i (min (length fixture) (+ i 97))))))
+      "/v1/models" (respond conn "200 OK" "application/json"
+                            `{"object":"list","data":[{"id":"glm-5.3-flash"},{"id":"glm-5.3"}]}`)
+      "/limited/chat/completions"
+      (respond conn "429 Too Many Requests" "application/json" `{"error":{"message":"slow down"}}`)
+      "/overflow/chat/completions"
+      (respond conn "400 Bad Request" "application/json"
+               `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`)
+      "/redirect/chat/completions"
+      (respond conn (string "302 Found\r\nLocation: http://127.0.0.1:" port "/v1/chat/completions")
+               "text/plain" "")
+      "/cut/chat/completions"
+      (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
+      "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
+      "/drip/chat/completions"
+      (do (respond conn "200 OK" "text/event-stream")
+        (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
+                 (ev/sleep 0.01)))
+      (respond conn "404 Not Found" "text/plain" "missing"))))
+
+(net/server "127.0.0.1" port (fn [conn] (try (handle conn) ([_] nil))))

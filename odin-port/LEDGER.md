@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Native transport (`transport.odin`, `credentials.odin`, `janet.odin`): libcurl streaming exposed as `native/http`; credentials resolved and injected natively only for origins bound in the native table (+ startup-only `PRIME_CREDENTIAL_BINDINGS`), auth-header allowlist, no header override/CRLF injection, HTTPS except loopback, no redirects, response-size/stall/connect limits, SIGINT and `:cancel` cancellation. `provider-call` / `provider-list-models` (`agent/transport.janet`) turn every outcome into an assistant message or classified failure. End-to-end tests against a loopback Janet fixture server; host now runs the Janet event loop.
 - Provider cells (`agent/cells/providers.janet`): 14 declarations over 4 shared protocols; overrides are data or one small `:shape` (e.g. `max_tokens` for older endpoints). `standard-registry` builds the registry.
 - OpenAI Responses, Anthropic Messages and Gemini protocols with golden request bodies, SSE fixtures (chunk sizes 1/7/full), usage, stop/error mapping, replay of reasoning/thinking signatures and model discovery. Tool-call blocks carry an optional `:signature` (Gemini 3).
 - OpenAI Chat Completions protocol: request construction for every role/block kind, streamed text, reasoning and tool-call normalization, usage accounting, finish-reason mapping, in-band errors, model discovery. Verified against the recorded Rust stream fixture at 1/7/64/full-byte chunking.
@@ -19,9 +20,14 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 - Error classification is shared, not per protocol: all supported dialects nest messages under `error.message`.
 - Protocol decoders key blocks with `:block`; the accumulator owns block creation so dialects stay stateless apart from small per-stream flags.
 - JSON stays in Janet until profiling shows it matters; the native ABI stays small.
+- Credential→origin bindings live natively and are intentionally separate from Janet cells (security policy must not derive from mutable definitions); a test asserts every standard cell is bound.
+- Transport failures are values (retryable); policy violations raise.
 - Usage counts are disjoint (input excludes cache reads/writes; output includes reasoning), matching the Rust accounting.
 
 ## Open issues
+
+- The full Janet core environment (os/getenv, file IO, os/spawn) is visible to agent code, so the credential boundary only guards trusted code against misdirection; untrusted evaluation needs a restricted environment.
+- `Janet` is modelled as a NaN-boxed u64; non-NaN-box targets (e.g. 32-bit, Windows builds) need a different ABI shim.
 
 - Model-specific quirks (Anthropic adaptive-thinking ids, Gemini thinking budgets) live in protocol tables; they belong in model catalog metadata once one exists.
 - Deferred from Rust: OAuth/Claude-Code mode, tool-call id sanitizing, Responses message-id replay, xAI/service-tier specifics, explicit "thinking disabled" for reasoning models (needs model metadata), max_tokens capping by catalog.
@@ -31,6 +37,6 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Next
 
-1. Native Odin HTTP/TLS streaming transport with credential injection, connected through a minimal Janet ABI.
-2. Drive the agent loop with normalized assistant messages and tool calls.
-3. Cell lifecycle (registration scope with unwind) and keyed around-hooks.
+1. Drive the agent loop with normalized assistant messages and tool calls.
+2. Cell lifecycle (registration scope with unwind) and keyed around-hooks.
+3. Restricted Janet environment for untrusted evaluation (no os/file/env access), enforced natively.
