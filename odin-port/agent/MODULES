@@ -18,3 +18,4 @@ agent/loop.janet
 agent/isolation.janet
 agent/generations.janet
 agent/assembly.janet
+agent/daemon.janet

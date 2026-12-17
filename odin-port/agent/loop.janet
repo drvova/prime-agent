@@ -67,6 +67,8 @@
   (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
   request)
 
+# on-event receives the model's stream events and {:type :tool-result :name :result}
+# after each tool runs.
 # Runs one user turn to completion, a failure, the step budget or the agent's :deadline
 # (an (os/clock :monotonic) time, checked before each model request).
 # Returns {:status :complete|:length|:error|:aborted|:budget|:timeout :message m? :usage u}.
@@ -92,8 +94,9 @@
     (case (message :stop)
       :tool-use (each block (message :content)
                   (when (= :tool-call (block :type))
-                    (record-entry ctx (extended agent :tool (partial run-tool (tools-of agent))
-                                                block))))
+                    (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
+                    (record-entry ctx result)
+                    (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
       :stop (set result {:status :complete :message message})
       :length (set result {:status :length :message message})
       (set result {:status (message :stop) :message message :failure (message :failure)})))

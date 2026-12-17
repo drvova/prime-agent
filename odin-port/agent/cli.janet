@@ -3,6 +3,10 @@
 #       [--access none|read|write|shell] [--web yes|no] prompt...
 #     Cells reach the working directory with the given access (default shell, as the
 #     owner of the Rust release has); the policy is enforced natively.
+#   chat (same options as run, no prompt): an interactive session; Ctrl-C stops a turn
+#   serve [--socket path]: the daemon (agent/daemon.janet), default $PRIME_DATA/daemon.sock
+#   ask [--socket path] (run's options) prompt...: one turn on a daemon session
+#   sessions [--socket path]: the daemon's open sessions
 #   models --provider id
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
@@ -14,6 +18,10 @@
   `usage:
   prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
                  [--access none|read|write|shell] [--web yes|no] PROMPT...
+  prime-odin chat --provider ID --model M [run's options]
+  prime-odin serve [--socket PATH]
+  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no] PROMPT...
+  prime-odin sessions [--socket PATH]
   prime-odin models --provider ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
 
@@ -55,41 +63,109 @@
     (each d declarations (define-provider r d)))
   r)
 
-(defn- print-event [event]
-  (case (event :type)
-    :text (do (prin (event :delta)) (flush))
-    :tool-call (when (event :name) (eprin "\n[tool " (event :name) "]\n"))
+# Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
+# stdout, tool activity and the summary on stderr.
+(defn- show [message]
+  (case (message :type)
+    "text" (do (prin (message :delta)) (flush))
+    "tool" (eprint "\n[" (message :name) "]")
+    "tool-result" (let [text (or (message :text) "")
+                        short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
+                    (eprint "[" (message :name) (if (message :error) " failed" "") "] " short))
+    "done" (let [u (message :usage)]
+             (print)
+             (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
+                     " cache " (u :cache-read) "/" (u :cache-write) "]")
+             (when (message :error) (eprint "error: " (message :error))))
+    "error" (eprint "error: " (message :error))
     nil))
 
-(defn- run-command [args]
-  (def [options words] (parse-options args [:provider :model :session :steps :context-budget :access :web]))
-  (def web (not= "no" (options :web)))
+(def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
+
+(defn- turn-config [options]
   (def access (keyword (or (options :access) "shell")))
   (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
-  (def provider (keyword (assert (options :provider) "--provider required")))
-  (def model (assert (options :model) "--model required"))
-  (assert (not (empty? words)) "prompt required")
   (def session-name (or (options :session) "default"))
   (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
           "session names use lowercase letters, digits and dashes")
+  {:provider (keyword (assert (options :provider) "--provider required"))
+   :model (assert (options :model) "--model required")
+   :session session-name :access access :web (not= "no" (options :web))
+   :steps (integer-option options :steps 24)
+   :context-budget (integer-option options :context-budget 100000)})
+
+# The shared configuration of every agent this process opens.
+(defn- base-config []
   (def registry (load-registry))
   (def store (open-store))
   (def runtime (new-runtime registry))
   (restore-active store runtime)
-  (def mcp (load-mcp (string (data-dir) "/mcp.json")))
-  (def agent (open-agent {:mcp mcp :registry registry :provider provider :model model :store store :runtime runtime
-                          :log (string (data-dir "sessions") "/" session-name ".jdn")
-                          :root (os/cwd) :access access :web web
-                          :steps (integer-option options :steps 24)
-                          :context-budget (integer-option options :context-budget 100000)}))
-  (defer (do ((agent :close)) (mcp-close mcp))
-    (def result ((agent :run) (string/join words " ") print-event))
-    (print)
-    (def u (result :usage))
-    (eprint "[" (result :status) "; " (result :steps) " steps; tokens in " (u :input)
-            " out " (u :output) " cache " (u :cache-read) "/" (u :cache-write) "]")
-    (when-let [failure (result :failure)] (eprint "error: " (failure :message)))
-    (if (= :complete (result :status)) 0 1)))
+  {:registry registry :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
+   :sessions-dir (data-dir "sessions")})
+
+(defn- with-local-agent [options f]
+  (def turn (turn-config options))
+  (def base (base-config))
+  (def agent (open-agent (merge base turn {:root (os/cwd)
+                                           :log (string (base :sessions-dir) "/" (turn :session) ".jdn")})))
+  (defer (do ((agent :close)) (mcp-close (base :mcp)))
+    (f agent)))
+
+(defn- local-turn [agent prompt]
+  (def result ((agent :run) prompt |(when-let [m (event-message $)] (show m))))
+  (show {:type "done" :status (string (result :status)) :usage (result :usage)
+         :error (get-in result [:failure :message])})
+  result)
+
+(defn- run-command [args]
+  (def [options words] (parse-options args turn-option-names))
+  (assert (not (empty? words)) "prompt required")
+  (with-local-agent options
+    (fn [agent] (if (= :complete ((local-turn agent (string/join words " ")) :status)) 0 1))))
+
+(defn- chat-command [args]
+  (def [options _] (parse-options args turn-option-names))
+  (with-local-agent options
+    (fn [agent]
+      (eprint "Prime Agent — session " (or (options :session) "default") ". /exit to leave, Ctrl-C stops a turn.")
+      (forever
+        (def line (getline "> "))
+        (when (or (nil? line) (empty? line)) (break))
+        (def prompt (string/trim line))
+        (cond
+          (= prompt "/exit") (break)
+          (empty? prompt) nil
+          (local-turn agent prompt)))
+      0)))
+
+(defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
+
+(defn- serve-command [args]
+  (def [options _] (parse-options args [:socket]))
+  (def base (base-config))
+  (def daemon (new-daemon base))
+  (def path (socket-path options))
+  (eprint "serving on " path)
+  (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+    (daemon-serve daemon path))
+  0)
+
+(defn- ask-command [args]
+  (def [options words] (parse-options args [:socket ;turn-option-names]))
+  (assert (not (empty? words)) "prompt required")
+  (def turn (turn-config options))
+  (def last (daemon-request (socket-path options)
+                            {:type "prompt" :session (turn :session) :text (string/join words " ")
+                             :cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
+                             :access (string (turn :access)) :web (turn :web)}
+                            show))
+  (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
+
+(defn- sessions-command [args]
+  (def [options _] (parse-options args [:socket]))
+  (def reply (daemon-request (socket-path options) {:type "sessions"} show))
+  (each s (or (reply :sessions) []) (print (s :name) "  " (s :model) "  " (s :cwd)))
+  (if (= "sessions" (reply :type)) 0 1))
 
 (defn- models-command [args]
   (def [options _] (parse-options args [:provider]))
@@ -122,6 +198,10 @@
   (try
     (case (first args)
       "run" (run-command (array/slice args 1))
+      "chat" (chat-command (array/slice args 1))
+      "serve" (serve-command (array/slice args 1))
+      "ask" (ask-command (array/slice args 1))
+      "sessions" (sessions-command (array/slice args 1))
       "models" (models-command (array/slice args 1))
       "generations" (generations-command (array/slice args 1))
       (do (eprint usage-text) 2))

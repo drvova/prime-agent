@@ -37,6 +37,8 @@
                              {:id :overflow :protocol :openai-chat :endpoint (string origin "/overflow")
                               :credential "PRIME_TEST_KEY"}
                              {:id :cell :protocol :openai-chat :endpoint (string origin "/cell")
+                              :credential "PRIME_TEST_KEY"}
+                             {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                               :credential "PRIME_TEST_KEY"}]))
 
   # A turn streams the answer to stdout and persists the session.
@@ -48,7 +50,7 @@
   (def first-run (prime "run" "--provider" "local" "--model" "glm" "--session" "demo" "what" "is" "7*8?"))
   (assert (= 0 (first-run :exit)) (first-run :err))
   (assert (string/find answer (first-run :out)) (first-run :out))
-  (assert (string/find "[complete; 1 steps" (first-run :err)) (first-run :err))
+  (assert (string/find "[complete; tokens" (first-run :err)) (first-run :err))
   (def log (string data "/sessions/demo.jdn"))
   (assert (= 2 (length ((open-context log) :history))))
   (assert (= "what is 7*8?" (get-in (recall-entry (open-context log) 0) [:message :content 0 :text])))
@@ -77,7 +79,35 @@
   (assert (= 0 (writing :exit)) (string (writing :out) (writing :err)))
   (assert (os/stat (string work "/made.txt")) (string (writing :out) (writing :err)))
   (assert (= "made" (string (slurp (string work "/made.txt")))))
-  (assert (string/find "[tool eval]" (writing :err)))
+  (assert (string/find "[eval]" (writing :err)) (writing :err))
+
+  # chat reads prompts until /exit, keeping one session (and its eval kernel).
+  (def chat-proc (os/spawn [(os/getenv "PRIME_ODIN") "chat" "--provider" "script" "--model" "m" "--session" "chat"]
+                           :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+  (:write (chat-proc :in) "RUN:(def x 41)\nRUN:(+ x 1)\n/exit\n")
+  (:close (chat-proc :in))
+  (def chat-out (string (:read (chat-proc :out) :all)))
+  (:read (chat-proc :err) :all)
+  (assert (= 0 (os/proc-wait chat-proc)))
+  (assert (string/find "saw: 42" chat-out) chat-out)
+
+  # The daemon serves turns over a user-only socket and keeps sessions alive.
+  (def socket (string data "/d.sock"))
+  (def daemon (os/spawn [(os/getenv "PRIME_ODIN") "serve" "--socket" socket] :pe (merge child-env {:err :pipe})))
+  (defer (do (os/proc-kill daemon) (os/proc-wait daemon))
+    (var up false)
+    (for attempt 0 400 (unless up (set up (truthy? (os/stat socket))) (unless up (os/sleep 0.025))))
+    (assert up "daemon did not start")
+    (assert (= "rw-------" (os/stat socket :permissions)))
+    (defn ask [& words] (prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "d" ;words))
+    (def first-ask (ask "RUN:(def y 41)"))
+    (assert (= 0 (first-ask :exit)) (string (first-ask :out) (first-ask :err)))
+    (def second (ask "RUN:(+ y 1)"))
+    (assert (string/find "saw: 42" (second :out)) (string (second :out) (second :err)))
+    (assert (= 8 (length ((open-context (string data "/sessions/d.jdn")) :history))) "both turns are in the durable log")
+    (def listed-sessions (prime "sessions" "--socket" socket))
+    (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
+    (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit))))
 
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))
