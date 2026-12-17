@@ -40,31 +40,46 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (when (reply :failure) (error (string "rlm-query: " (get-in reply [:failure :message]))))
     (text-of (reply :content))))
 
-# Children run one after another within the cell's remaining time, each on a fresh
-# in-memory context with the parent's reach (never more) one level deeper.
+(def- spawn-parallelism 4)
+
+(defn- run-child [config seconds name task]
+  (def child (open-agent (merge config {:context nil :log nil :depth (+ 1 (config :depth))
+                                        :model (or (task :model) (config :model))
+                                        :deadline (remaining config seconds)})))
+  (defer ((child :close))
+    (def result ((child :run) (task :prompt)))
+    {:name name
+     :status (case (result :status) :complete "done" :aborted "cancelled" (string (result :status)))
+     :answer (when (result :message) (text-of (get-in result [:message :content])))
+     :error (get-in result [:failure :message])}))
+
+# Children run concurrently (at most spawn-parallelism at once) within the cell's
+# remaining time, each on a fresh in-memory context with the parent's reach (never
+# more) one level deeper. Results keep the order of the tasks.
 (defn- spawn-handler [config]
   (fn [[tasks-json] seconds]
     (def tasks (json-decode tasks-json))
     (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "rlm-spawn: 1 to 6 tasks")
     (def names @{})
-    (json-encode
+    (def results
       (seq [task :in tasks]
         (def name (task :name))
         (cond
           (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
           (names name) {:name name :status "refused" :error "an earlier task has this name"}
-          (do
-            (put names name true)
-            (def child (open-agent (merge config {:context nil :log nil :depth (+ 1 (config :depth))
-                                                  :model (or (task :model) (config :model))
-                                                  :deadline (remaining config seconds)})))
-            (defer ((child :close))
-              (def result (try ((child :run) (task :prompt)) ([err] {:status :error :failure {:message (string err)}})))
-              (def answer (when (result :message) (text-of (get-in result [:message :content]))))
-              {:name name
-               :status (case (result :status) :complete "done" :aborted "cancelled" (string (result :status)))
-               :answer answer
-               :error (get-in result [:failure :message])})))))))
+          (do (put names name true) nil))))
+    (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
+    (def finished (ev/chan))
+    (def workers (min spawn-parallelism (length queue)))
+    (repeat workers
+      (ev/go (fn []
+               (while (def i (array/pop queue))
+                 (def task (tasks i))
+                 (put results i (try (run-child config seconds (task :name) task)
+                                  ([err] {:name (task :name) :status "error" :error (string err)}))))
+               (ev/give finished true))))
+    (repeat workers (ev/take finished))
+    (json-encode results)))
 
 (set open-agent
   (fn open-agent [config]

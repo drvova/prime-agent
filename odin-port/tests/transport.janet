@@ -7,7 +7,7 @@
   (var ready false)
   (for attempt 0 200
     (unless ready
-      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
       (unless ready (os/sleep 0.025))))
   (assert ready "fixture server did not start")
 
@@ -36,14 +36,17 @@
   (assert (nil? (os/getenv "PRIME_CREDENTIAL_BINDINGS")))
   (def probe {:url (string origin "/echo") :credential "PRIME_TEST_KEY"
               :auth {:header "authorization" :prefix "Bearer "}})
-  (assert (fails? |(native/http (merge probe {:method "GET /x HTTP/1.1\r\nHost: evil"}) (fn [_ _] nil))))
-  (assert (fails? |(native/http (merge probe {:method "TRACE"}) (fn [_ _] nil))))
+  (assert (fails? |(http-stream (merge probe {:method "GET /x HTTP/1.1\r\nHost: evil"}) (fn [_ _] nil))))
+  (assert (fails? |(http-stream (merge probe {:method "TRACE"}) (fn [_ _] nil))))
   (each reserved ["Host" "Content-Length" "Transfer-Encoding" "Proxy-Authorization"]
-    (assert (fails? |(native/http (merge probe {:headers {reserved "x"}}) (fn [_ _] nil))) reserved))
-  (assert (fails? |(native/http probe (fn [_ _] (native/http probe (fn [_ _] nil))))) "no nested transfers")
+    (assert (fails? |(http-stream (merge probe {:headers {reserved "x"}}) (fn [_ _] nil))) reserved))
+  (def open-ids (seq [_ :range [0 32]] (native/http-open probe)))
+  (assert (fails? |(native/http-open probe)) "at most 32 open transfers")
+  (each id open-ids (native/http-close id))
+  (native/http-close (first open-ids)) # closing is idempotent
   (os/setenv "http_proxy" "http://127.0.0.1:1")
   (def echoed @"")
-  (assert (= 200 ((native/http probe (fn [_ chunk] (buffer/push echoed chunk) nil)) :status)) "proxy env ignored")
+  (assert (= 200 ((http-stream probe (fn [_ chunk] (buffer/push echoed chunk) nil)) :status)) "proxy env ignored")
   (os/setenv "http_proxy" nil)
   (assert (= "Bearer test-secret" ((json-decode echoed) :authorization)))
   (assert (native/credential-bound? "PRIME_TEST_KEY" (string origin "/anything")))
@@ -53,7 +56,7 @@
   (def anonymous (provider-call registry :anonymous request))
   (assert (= :auth (get-in anonymous [:failure :kind])))
   (assert (= "Incorrect API key provided" (anonymous :error-message)))
-  (assert (fails? |(native/http {:url (string origin "/echo") :credential "PRIME_TEST_KEY"
+  (assert (fails? |(http-stream {:url (string origin "/echo") :credential "PRIME_TEST_KEY"
                                  :auth {:header "x-evil" :prefix ""}} (fn [_ _] nil))))
 
   # HTTP failures are classified once; redirects are never followed.
@@ -73,6 +76,33 @@
                               :on-event |(when (= :text ($ :type)) (when (= 5 (++ deltas)) :cancel))))
   (assert (= :aborted (stopped :stop)))
   (assert (= "xxxxx" (get-in stopped [:content 0 :text])))
+
+  # Transfers overlap: each stream's progress is observed by the other while both run
+  # (one after the other, the first would reach its bound of 500 deltas alone). Once
+  # both have streamed, SIGINT cancels every open transfer.
+  (def counts @[0 0])
+  (def outcomes @[nil nil])
+  (def finished (ev/chan))
+  (var interrupted false)
+  (def pid (first (string/split " " (slurp "/proc/self/stat"))))
+  (each i [0 1]
+    (ev/go (fn []
+             (put outcomes i
+                  (provider-call registry :drip request
+                                 :on-event (fn [event]
+                                             (when (= :text (event :type)) (put counts i (+ 1 (counts i))))
+                                             (when (and (not interrupted) (all |(>= $ 3) counts))
+                                               (set interrupted true)
+                                               (os/execute ["kill" "-INT" pid] :p))
+                                             (when (>= (counts i) 500) :cancel))))
+             (ev/give finished true))))
+  (ev/take finished)
+  (ev/take finished)
+  (assert interrupted)
+  (each i [0 1]
+    (assert (< (counts i) 500) "the transfers ran concurrently")
+    (assert (= :cancelled (get-in outcomes [i :failure :kind])) (string/format "%q" (outcomes i))))
+  (assert (= :stop ((provider-call registry :local request) :stop)) "an interrupt does not outlive its transfers")
 
   # Transport failures are retryable values, not exceptions.
   (define-provider registry {:id :down :protocol :openai-chat :endpoint "http://127.0.0.1:1/v1"})

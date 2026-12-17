@@ -20,7 +20,8 @@
               `(os/exit 0)`
               `(net/connect "127.0.0.1" "1")`
               `(file/open "/etc/hostname")`
-              `(native/http {:url "https://example.com"} (fn [_ _]))`
+              `(native/http-open {:url "https://example.com"})`
+              `(http-stream {:url "https://example.com"} (fn [_ _]))`
               `(native/isolate [] "1" {})`
               `(require "spork")`
               `(ffi/native)`]

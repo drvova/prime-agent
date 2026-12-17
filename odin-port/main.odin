@@ -94,7 +94,9 @@ Native :: struct {
 
 // The whole native ABI offered to Janet. Workers bind every name to a refusal.
 NATIVES :: [?]Native {
-	{"native/http", native_http, "(native/http request on-chunk)\n\nStreams one HTTP request; secrets are injected natively."},
+	{"native/http-open", native_http_open, "(native/http-open request)\n\nStarts one HTTP transfer; secrets are injected natively."},
+	{"native/http-read", native_http_read, "(native/http-read id)\n\nAdvances a transfer without blocking: {:status :data :done :error? :cancelled?}."},
+	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},

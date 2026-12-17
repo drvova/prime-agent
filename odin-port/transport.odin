@@ -1,11 +1,14 @@
 package main
 
-// Generic streaming HTTP transport exposed to Janet as (native/http request on-chunk).
-//
-// request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}}
-// on-chunk: (fn [status bytes]) called per received body chunk; returning :cancel aborts.
-// Returns {:status n} or {:status n :error message :cancelled bool} for transport failures.
-// Policy violations (bad URL, unbound credential, unsafe header) raise a Janet error.
+// Streaming HTTP transfers driven from the Janet event loop (curl multi, one per transfer):
+//   (native/http-open request) -> id; policy violations (bad URL, unbound credential,
+//        unsafe header or method) raise a Janet error.
+//        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}}
+//   (native/http-read id) -> {:status n :data bytes :done bool :error s? :cancelled bool?}
+//        advances the transfer without blocking and returns the bytes received since the
+//        last read; a finished transfer reports its outcome once and is released.
+//   (native/http-close id) -> nil; aborts and releases (idempotent).
+// agent/transport.janet drives these from a fiber, so other fibers run while it streams.
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
@@ -15,6 +18,7 @@ import "core:sync"
 import curl "vendor:curl"
 
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
+MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
 RESERVED_HEADERS :: [?]string{"host", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
 METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -23,24 +27,30 @@ STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
 
 cancel_requested: bool
 @(private = "file")
-transfer_active: bool
+transfers_open: i32
 
-// SIGINT cancels the active transfer or cell; with neither active it exits as usual.
+// SIGINT cancels every open transfer and the running cell; with neither it exits as usual.
 interrupt :: proc "c" (sig: c.int) {
-	if !sync.atomic_load(&transfer_active) && !sync.atomic_load(&cell_active) do libc._Exit(130)
+	if sync.atomic_load(&transfers_open) == 0 && !sync.atomic_load(&cell_active) do libc._Exit(130)
 	sync.atomic_store(&cancel_requested, true)
 }
 
+@(private = "file")
 Transfer :: struct {
-	easy:          ^curl.CURL,
-	on_chunk:      ^Janet_Function,
-	status:        c.long,
-	received:      int,
-	cancelled:     bool,
-	too_large:     bool,
-	raised:        bool,
-	janet_error:   Janet,
+	multi:        ^curl.CURLM,
+	easy:         ^curl.CURL,
+	headers:      ^curl.slist,
+	status:       c.long,
+	received:     int,
+	pending:      [dynamic]u8, // received since the last read
+	too_large:    bool,
+	error_buffer: [curl.ERROR_SIZE]u8,
 }
+
+@(private = "file")
+transfers: map[i32]^Transfer
+@(private = "file")
+next_transfer: i32
 
 @(private = "file")
 receive :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size_t {
@@ -52,20 +62,7 @@ receive :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size
 		t.too_large = true
 		return 0
 	}
-	if t.status == 0 do curl.easy_getinfo(t.easy, .RESPONSE_CODE, &t.status)
-	args := [2]Janet{janet_wrap_integer(i32(t.status)), janet_wrap_string(janet_string(data, i32(n)))}
-	out: Janet
-	signal := janet_pcall(t.on_chunk, 2, &args[0], &out, nil)
-	if signal != 0 {
-		t.raised = true
-		// Only errors carry a message; a yield or event cannot resume inside a transfer.
-		t.janet_error = signal == 1 ? out : jstring("native/http: on-chunk may not yield")
-		return 0
-	}
-	if out == jkeyword("cancel") {
-		t.cancelled = true
-		return 0
-	}
+	append(&t.pending, ..data[:n])
 	return c.size_t(n)
 }
 
@@ -146,26 +143,33 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 }
 
 @(private = "file")
-result_table :: proc(t: ^Transfer, message: string) -> Janet {
-	result := janet_table(4)
-	janet_table_put(result, jkeyword("status"), janet_wrap_integer(i32(t.status)))
-	if message != "" {
-		janet_table_put(result, jkeyword("error"), jstring(message))
-		janet_table_put(result, jkeyword("cancelled"), janet_wrap_boolean(t.cancelled ? 1 : 0))
-	}
-	return janet_wrap_table(result)
+release :: proc(id: i32) {
+	t, found := transfers[id]
+	if !found do return
+	delete_key(&transfers, id)
+	curl.multi_remove_handle(t.multi, t.easy)
+	curl.easy_cleanup(t.easy)
+	curl.multi_cleanup(t.multi)
+	curl.slist_free_all(t.headers)
+	delete(t.pending)
+	free(t)
+	sync.atomic_sub(&transfers_open, 1)
 }
 
-native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+@(private = "file")
+transfer_arg :: proc(argv: [^]Janet, name: cstring) -> i32 {
+	if !jis(argv[0], .Number) do janet_panic(name)
+	return i32(janet_unwrap_number(argv[0]))
+}
+
+native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	janet_fixarity(argc, 2)
-	on_chunk := janet_getfunction(argv, 1)
+	janet_fixarity(argc, 1)
 	request := argv[0]
-	if !jis(request, .Table) && !jis(request, .Struct) do janet_panic("native/http: request must be a dictionary")
+	if !jis(request, .Table) && !jis(request, .Struct) do janet_panic("native/http-open: request must be a dictionary")
 
 	refusal: cstring
-	result: Janet
-	t := Transfer{on_chunk = on_chunk}
+	id: i32
 	{
 		defer free_all(context.temp_allocator)
 		url, url_ok := jbytes(jfield(request, "url"))
@@ -179,14 +183,16 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		known := false
 		for m in METHODS do known ||= m == method
 		if !known do refusal = refuse("method not allowed", method)
-		if sync.atomic_load(&transfer_active) do refusal = refuse("nested transfers are not allowed", url)
+		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", url)
 		headers: ^curl.slist
 		if refusal == nil do headers, refusal = build_headers(request, origin)
-		defer curl.slist_free_all(headers)
-		if refusal == nil {
-			error_buffer: [curl.ERROR_SIZE]u8
+		if refusal != nil {
+			curl.slist_free_all(headers)
+		} else {
+			t := new(Transfer)
+			t.headers = headers
 			t.easy = curl.easy_init()
-			defer curl.easy_cleanup(t.easy)
+			t.multi = curl.multi_init()
 			e := t.easy
 			curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
 			curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
@@ -200,9 +206,9 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .LOW_SPEED_TIME, c.long(STALL_SECONDS))
 			curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 			curl.easy_setopt(e, .HTTPHEADER, headers)
-			curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
+			curl.easy_setopt(e, .ERRORBUFFER, &t.error_buffer[0])
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
-			curl.easy_setopt(e, .WRITEDATA, &t)
+			curl.easy_setopt(e, .WRITEDATA, t)
 			curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 			curl.easy_setopt(e, .XFERINFOFUNCTION, progress)
 			if has_body {
@@ -212,30 +218,70 @@ native_http :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			if method != (has_body ? "POST" : "GET") {
 				curl.easy_setopt(e, .CUSTOMREQUEST, strings.clone_to_cstring(method, context.temp_allocator))
 			}
-			sync.atomic_store(&cancel_requested, false)
-			sync.atomic_store(&transfer_active, true)
-			code := curl.easy_perform(e)
-			sync.atomic_store(&transfer_active, false)
-			if t.status == 0 do curl.easy_getinfo(e, .RESPONSE_CODE, &t.status)
-			message := ""
-			switch {
-			case t.raised:
-			case code == .E_OK:
-			case t.too_large:
-				message = "response exceeds the native size limit"
-			case t.cancelled || code == .E_ABORTED_BY_CALLBACK:
-				t.cancelled = true
-				message = "cancelled"
-			case:
-				detail := string(cstring(&error_buffer[0]))
-				message = detail != "" ? detail : string(curl.easy_strerror(code))
-			}
-			if !t.raised do result = result_table(&t, message)
+			curl.multi_add_handle(t.multi, e)
+			// A fresh start clears an interrupt aimed at earlier work.
+			if len(transfers) == 0 do sync.atomic_store(&cancel_requested, false)
+			next_transfer += 1
+			id = next_transfer
+			transfers[id] = t
+			sync.atomic_add(&transfers_open, 1)
 		}
 	}
 	if refusal != nil do janet_panic(refusal)
-	if t.raised do janet_panicv(t.janet_error)
-	return result
+	return janet_wrap_integer(id)
+}
+
+native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	id := transfer_arg(argv, "native/http-read: transfer id expected")
+	t, found := transfers[id]
+	if !found do janet_panic("native/http-read: unknown transfer")
+	running: c.int
+	curl.multi_perform(t.multi, &running)
+	done := false
+	code := curl.code.E_OK
+	left: c.int
+	for msg := curl.multi_info_read(t.multi, &left); msg != nil; msg = curl.multi_info_read(t.multi, &left) {
+		if msg.msg == .DONE {
+			done = true
+			code = msg.data.result
+		}
+	}
+	if t.status == 0 do curl.easy_getinfo(t.easy, .RESPONSE_CODE, &t.status)
+	result := janet_table(6)
+	janet_table_put(result, jkeyword("status"), janet_wrap_integer(i32(t.status)))
+	janet_table_put(result, jkeyword("data"), janet_wrap_string(janet_string(raw_data(t.pending), i32(len(t.pending)))))
+	clear(&t.pending)
+	janet_table_put(result, jkeyword("done"), janet_wrap_boolean(done ? 1 : 0))
+	if done {
+		message := ""
+		cancelled := false
+		switch {
+		case code == .E_OK:
+		case t.too_large:
+			message = "response exceeds the native size limit"
+		case code == .E_ABORTED_BY_CALLBACK:
+			cancelled = true
+			message = "cancelled"
+		case:
+			detail := string(cstring(&t.error_buffer[0]))
+			message = detail != "" ? detail : string(curl.easy_strerror(code))
+		}
+		if message != "" {
+			janet_table_put(result, jkeyword("error"), jstring(message))
+			janet_table_put(result, jkeyword("cancelled"), janet_wrap_boolean(cancelled ? 1 : 0))
+		}
+		release(id)
+	}
+	return janet_wrap_table(result)
+}
+
+native_http_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	release(transfer_arg(argv, "native/http-close: transfer id expected"))
+	return janet_wrap_nil()
 }
 
 // (native/credential-bound? name url): whether the native policy would send the secret.

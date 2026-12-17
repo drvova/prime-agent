@@ -19,7 +19,7 @@
   (var ready false)
   (for attempt 0 200
     (unless ready
-      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
       (unless ready (os/sleep 0.025))))
   (assert ready "fixture server did not start")
 

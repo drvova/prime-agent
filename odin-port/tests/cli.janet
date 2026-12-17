@@ -27,7 +27,7 @@
   (var ready false)
   (for attempt 0 200
     (unless ready
-      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
       (unless ready (os/sleep 0.025))))
   (assert ready "fixture server did not start")
   (os/mkdir data)
@@ -39,6 +39,8 @@
                              {:id :cell :protocol :openai-chat :endpoint (string origin "/cell")
                               :credential "PRIME_TEST_KEY"}
                              {:id :script :protocol :openai-chat :endpoint (string origin "/script")
+                              :credential "PRIME_TEST_KEY"}
+                             {:id :gate :protocol :openai-chat :endpoint (string origin "/gate")
                               :credential "PRIME_TEST_KEY"}]))
 
   # A turn streams the answer to stdout and persists the session.
@@ -107,7 +109,19 @@
     (assert (= 8 (length ((open-context (string data "/sessions/d.jdn")) :history))) "both turns are in the durable log")
     (def listed-sessions (prime "sessions" "--socket" socket))
     (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
-    (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit))))
+    (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit)))
+
+    # Deltas reach the client while the model's response is still streaming: the fixture
+    # holds its response after the first delta until the client, having seen it, opens it.
+    (def streamed @[])
+    (def done (daemon-request socket {:type "prompt" :session "g" :text "hi" :cwd work :provider "gate" :model "m"}
+                              (fn [message]
+                                (when (= "text" (message :type))
+                                  (array/push streamed (message :delta))
+                                  (when (= 1 (length streamed))
+                                    (http-stream {:url (string origin "/gate-open")} (fn [_ _] nil)))))))
+    (assert (= "complete" (done :status)) (string/format "%q" done))
+    (assert (deep= @["first " "opened"] streamed) (string/format "%q" streamed)))
 
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))

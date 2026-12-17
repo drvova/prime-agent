@@ -10,7 +10,7 @@
   (var ready false)
   (for attempt 0 200
     (unless ready
-      (set ready (= 200 ((native/http {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
       (unless ready (os/sleep 0.025))))
   (assert ready "fixture server did not start")
   (os/mkdir root)
@@ -35,6 +35,11 @@
                  (answer nil `RUN:(rlm-spawn "RUN:(+ 1 2)" :name "kid")`)))
   (def [_ rows] (answer nil `RUN:(map |($ :status) (rlm-spawn [{:name "a" :prompt "x"} {:name "a" :prompt "y"} {:name "b"}]))`))
   (assert (= `saw: @["done" "refused" "refused"]` rows))
+
+  # A list of children runs concurrently: each child's model call is held by the fixture
+  # until the other's has arrived.
+  (def [_ paired] (answer nil `RUN:(map |($ :answer) (rlm-spawn [{:name "a" :prompt "x" :model "pair"} {:name "b" :prompt "y" :model "pair"}]))`))
+  (assert (= `saw: @["together" "together"]` paired) paired)
 
   # Children have the parent's reach, never more, and stop at the depth limit.
   (def [_ write-child] (answer {:access :read} `RUN:((rlm-spawn "RUN:(fs-write \"made\" \"x\")" :name "w") :answer)`))

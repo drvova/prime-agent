@@ -21,9 +21,12 @@
     (def [method path] (string/split " " start))
     {:method method :path path :headers headers :body (string/slice buf (+ head-end 4))}))
 
+(defn- respond-more [conn & chunks]
+  (each chunk chunks (:write conn chunk) (ev/sleep 0.001)))
+
 (defn- respond [conn status type & chunks]
   (:write conn (string "HTTP/1.1 " status "\r\nContent-Type: " type "\r\nConnection: close\r\n\r\n"))
-  (each chunk chunks (:write conn chunk) (ev/sleep 0.001)))
+  (respond-more conn ;chunks))
 
 # One tool call, then a text answer quoting the tool result.
 (defn- tool-turn [conn req tool arguments prefix]
@@ -39,8 +42,19 @@
                                           :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
            "data: [DONE]\n\n"))
 
-# A model driven by its prompt: "RUN:<code>" calls eval with the code, a tool result is
+# A model driven by its prompt (model "pair" excepted, see paired-turn): "RUN:<code>" calls eval with the code, a tool result is
 # answered with "saw: <result>", anything else with "echo: <text>".
+# Model "pair": each request waits (up to ~5 s) until two have arrived, then answers
+# "together" (or "alone"), so concurrent callers can prove they overlapped.
+(def- pair @{:arrived 0})
+(defn- paired-turn [conn]
+  (put pair :arrived (+ 1 (pair :arrived)))
+  (for _ 0 500 (when (< (pair :arrived) 2) (ev/sleep 0.01)))
+  (respond conn "200 OK" "text/event-stream"
+           (string "data: " (json-encode {:id "p" :model "pair" :choices [{:index 0 :delta {:content (if (>= (pair :arrived) 2) "together" "alone")}
+                                                                          :finish_reason "stop"}]}) "\n\n")
+           "data: [DONE]\n\n"))
+
 (defn- scripted-turn [conn req]
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
@@ -58,12 +72,27 @@
                                           :finish_reason (if (delta :tool_calls) "tool_calls" "stop")}]}) "\n\n")
            "data: [DONE]\n\n"))
 
+# A response held open after its first delta until /gate-open arrives (or ~5 s pass),
+# so a client can prove it saw the delta while the response was still streaming.
+(def- gate @{:open false})
+(defn- gated-turn [conn]
+  (put gate :open false)
+  (defn delta [text]
+    (string "data: " (json-encode {:id "g" :model "m" :choices [{:index 0 :delta {:content text}}]}) "\n\n"))
+  (respond conn "200 OK" "text/event-stream" (delta "first "))
+  (for _ 0 500 (unless (gate :open) (ev/sleep 0.01)))
+  (respond-more conn (delta (if (gate :open) "opened" "timed out"))
+                (string "data: " (json-encode {:id "g" :choices [{:index 0 :delta {} :finish_reason "stop"}]}) "\n\n")
+                "data: [DONE]\n\n"))
+
 (defn- handle [conn]
   (defer (:close conn)
     (def req (read-request conn))
     (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
     (case (req :path)
       "/ready" (respond conn "200 OK" "text/plain" "ok")
+      "/gate/chat/completions" (gated-turn conn)
+      "/gate-open" (do (put gate :open true) (respond conn "200 OK" "text/plain" "ok"))
       "/v1/chat/completions"
       (cond
         (not authorized) (respond conn "401 Unauthorized" "application/json"
@@ -86,7 +115,9 @@
       (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
       "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
       "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
-      "/script/chat/completions" (scripted-turn conn req)
+      "/script/chat/completions" (if (= "pair" ((json-decode (req :body)) :model))
+                                   (paired-turn conn)
+                                   (scripted-turn conn req))
       "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
       "/page" (respond conn "200 OK" "text/html; charset=utf-8"
                        `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`

@@ -1,9 +1,10 @@
 # The daemon: keeps named agents (their context and their eval session) alive between
 # prompts and serves turns to clients over a Unix socket that only the user can reach.
-# Turns run one at a time. Protocol, one JSON object per line:
+# Turns (and closes) run one at a time; each model delta is written to the client as it
+# arrives. Protocol, one JSON object per line:
 #   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
 #       "access":"read|write|shell"?,"web":bool?}
-#   <- {"type":"text","delta":s} {"type":"tool","name":s}
+#   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"done","status":s,"usage":{...},"error":s?}
 #   -> {"type":"sessions"}          <- {"type":"sessions","sessions":[{name,cwd,model}]}
@@ -17,6 +18,7 @@
 (defn event-message [event]
   (case (event :type)
     :text {:type "text" :delta (event :delta)}
+    :thinking (when (event :delta) {:type "thinking" :delta (event :delta)})
     :tool-call (when (event :name) {:type "tool" :name (event :name)})
     :tool-result {:type "tool-result" :name (event :name) :error (truthy? (get-in event [:result :error]))
                   :text (text-of (get-in event [:result :content]))}
@@ -24,7 +26,12 @@
 
 (defn new-daemon [config]
   # config: {:registry :store :runtime :mcp :sessions-dir} shared by every session
-  @{:config config :agents @{}})
+  # :turn holds a token while a turn or close runs; other connections wait for it.
+  @{:config config :agents @{} :turn (ev/chan 1)})
+
+(defn- one-at-a-time [daemon f]
+  (ev/give (daemon :turn) true)
+  (defer (ev/take (daemon :turn)) (f)))
 
 (defn- agent-for [daemon request]
   (def name (request :session))
@@ -47,29 +54,24 @@
 (defn daemon-handle [daemon request reply]
   (case (request :type)
     "prompt"
-    (let [agent (agent-for daemon request)
-          # Model events arrive inside a native transfer, where socket writes cannot
-          # yield; they are queued and flushed once it returns (at each tool result and
-          # at the end), so a client sees each model response whole.
-          queue @[]
-          flush (fn [] (each m queue (reply m)) (array/clear queue))
-          result ((agent :run) (assert (request :text) "text is required")
-                   (fn [event]
-                     (when-let [m (event-message event)] (array/push queue m))
-                     (when (= :tool-result (event :type)) (flush))))]
-      (flush)
-      (reply {:type "done" :status (string (result :status)) :usage (result :usage)
-              :error (get-in result [:failure :message])}))
+    (one-at-a-time daemon
+      (fn []
+        (def agent (agent-for daemon request))
+        (def result ((agent :run) (assert (request :text) "text is required")
+                      |(when-let [m (event-message $)] (reply m))))
+        (reply {:type "done" :status (string (result :status)) :usage (result :usage)
+                :error (get-in result [:failure :message])})))
     "sessions"
     (reply {:type "sessions"
             :sessions (seq [[name agent] :pairs (daemon :agents)]
                         {:name name :cwd (agent :cwd) :model (get-in agent [:agent :model])})})
     "close"
-    (do
-      (when-let [agent (get-in daemon [:agents (request :session)])]
-        ((agent :close))
-        (put (daemon :agents) (request :session) nil))
-      (reply {:type "closed"}))
+    (one-at-a-time daemon
+      (fn []
+        (when-let [agent (get-in daemon [:agents (request :session)])]
+          ((agent :close))
+          (put (daemon :agents) (request :session) nil))
+        (reply {:type "closed"})))
     (error (string "unknown request type " (request :type)))))
 
 (defn daemon-close [daemon]

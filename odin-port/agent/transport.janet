@@ -1,6 +1,26 @@
-# Connects the shared protocol layer to a transport (native/http by default):
+# Connects the shared protocol layer to a transport (http-stream by default):
 # (transport http-request on-chunk) -> {:status n :error s? :cancelled bool?}.
 # Every outcome is an assistant message; failures keep any partial content.
+
+(def- idle-seconds 0.005)
+
+# One HTTP transfer driven from the calling fiber: the native side (transport.odin)
+# enforces every policy and limit and never blocks, so other fibers run while this
+# one waits. on-chunk sees (status bytes) per arrival; returning :cancel aborts.
+# Policy violations raise.
+(defn http-stream [request on-chunk]
+  (def id (native/http-open request))
+  (defer (native/http-close id)
+    (var outcome nil)
+    (while (nil? outcome)
+      (def r (native/http-read id))
+      (def data (r :data))
+      (if (and (not (empty? data)) (= :cancel (on-chunk (r :status) data)))
+        (set outcome {:status (r :status) :error "cancelled" :cancelled true})
+        (if (r :done)
+          (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled)})
+          (ev/sleep (if (empty? data) idle-seconds 0)))))
+    outcome))
 
 (def- max-error-body 65536)
 
@@ -24,7 +44,7 @@
   (def error-body @"")
   (var cancel false)
   (def outcome
-    ((or transport native/http) (provider-request registry id request)
+    ((or transport http-stream) (provider-request registry id request)
      (fn [status chunk]
        (if (< status 300)
          (each event (stream-feed stream chunk)
@@ -36,7 +56,7 @@
 # Model discovery: {:models [...]} or {:failure classified-error}.
 (defn provider-list-models [registry id &named transport]
   (def body @"")
-  (def outcome ((or transport native/http) (provider-models-request registry id)
+  (def outcome ((or transport http-stream) (provider-models-request registry id)
                 (fn [_ chunk] (buffer/push body chunk) nil)))
   (cond
     (outcome :error) {:failure {:kind :transport :message (outcome :error) :retryable true}}

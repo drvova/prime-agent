@@ -8,7 +8,7 @@
   (assert (= "41" ((eval-cell session "learned") :value)) "an error keeps the session")
   (assert (string/find "forbidden by sandbox" ((eval-cell session `(slurp "agent/MODULES")`) :error)))
   (assert (string/find "forbidden by sandbox" ((eval-cell session `(os/getenv "PATH")`) :error)))
-  (assert (string/find "unavailable" ((eval-cell session `(native/http {} (fn [_ _]))`) :error)))
+  (assert (string/find "unavailable" ((eval-cell session `(native/http-open {})`) :error)))
 
   # Forged reply frames are detected: stray channel output ends the session.
   (def forged (eval-cell session `(file/write stdout "0000 2\n{}") (file/flush stdout) 1`))
