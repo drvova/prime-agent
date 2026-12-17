@@ -25,6 +25,20 @@
   (:write conn (string "HTTP/1.1 " status "\r\nContent-Type: " type "\r\nConnection: close\r\n\r\n"))
   (each chunk chunks (:write conn chunk) (ev/sleep 0.001)))
 
+# One tool call, then a text answer quoting the tool result.
+(defn- tool-turn [conn req tool arguments prefix]
+  (def body (json-decode (req :body)))
+  (def result (find |(= "tool" ($ :role)) (body :messages)))
+  (def delta (if result
+               {:content (string prefix (result :content) ".")}
+               {:tool_calls [{:index 0 :id "call_1" :type "function"
+                              :function {:name tool :arguments (json-encode arguments)}}]}))
+  (respond conn "200 OK" "text/event-stream"
+           (string "data: " (json-encode {:id "a" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")
+           (string "data: " (json-encode {:id "a" :choices [{:index 0 :delta {}
+                                          :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
+           "data: [DONE]\n\n"))
+
 (defn- handle [conn]
   (defer (:close conn)
     (def req (read-request conn))
@@ -51,18 +65,8 @@
                "text/plain" "")
       "/cut/chat/completions"
       (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
-      "/agent/chat/completions"
-      (let [body (json-decode (req :body))
-            result (find |(= "tool" ($ :role)) (body :messages))
-            delta (if result
-                    {:content (string "The sum is " (result :content) ".")}
-                    {:tool_calls [{:index 0 :id "call_1" :type "function"
-                                   :function {:name "add" :arguments "{\"a\": 40, \"b\": 2}"}}]})]
-        (respond conn "200 OK" "text/event-stream"
-                 (string "data: " (json-encode {:id "a" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")
-                 (string "data: " (json-encode {:id "a" :choices [{:index 0 :delta {}
-                                                :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
-                 "data: [DONE]\n\n"))
+      "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
+      "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
       "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
       "/drip/chat/completions"
       (do (respond conn "200 OK" "text/event-stream")

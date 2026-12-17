@@ -1,5 +1,8 @@
 # Command-line projection: `prime-odin <command> ...` calls (cli-main args).
-#   run --provider id --model m [--session name] [--steps n] [--context-budget tokens] prompt...
+#   run --provider id --model m [--session name] [--steps n] [--context-budget tokens]
+#       [--access none|read|write|shell] prompt...
+#     Cells reach the working directory with the given access (default shell, as the
+#     owner of the Rust release has); the policy is enforced natively.
 #   models --provider id
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
@@ -9,7 +12,8 @@
 
 (def- usage-text
   `usage:
-  prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS] PROMPT...
+  prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
+                 [--access none|read|write|shell] PROMPT...
   prime-odin models --provider ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
 
@@ -57,8 +61,21 @@
     :tool-call (when (event :name) (eprin "\n[tool " (event :name) "]\n"))
     nil))
 
+(def- system-prompt
+  `You are Prime Agent, working in the user's directory through one tool, eval, which runs
+Janet cells in a persistent sandboxed session. Definitions persist between cells. Inside a
+cell these functions reach the system (paths are relative to the working directory):
+  (fs-read path :start n :end n)   (fs-write path text)   (fs-edit path old new)
+  (fs-find :path dir :glob "*.janet")   (fs-grep regex :path dir :glob g)
+  (bash command :timeout ms) -> {:exit n :output s}
+A refusal means the session's access does not allow the call. Earlier tool results may be
+hidden to save context; the recall tool returns one by its entry id. To improve your own
+behaviour, use propose-improvement; a human reviews every proposal.`)
+
 (defn- run-command [args]
-  (def [options words] (parse-options args [:provider :model :session :steps :context-budget]))
+  (def [options words] (parse-options args [:provider :model :session :steps :context-budget :access]))
+  (def access (keyword (or (options :access) "shell")))
+  (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
   (def provider (keyword (assert (options :provider) "--provider required")))
   (def model (assert (options :model) "--model required"))
   (assert (not (empty? words)) "prompt required")
@@ -70,13 +87,13 @@
   (def runtime (new-runtime registry))
   (restore-active store runtime)
   (def ctx (open-context (string (data-dir "sessions") "/" session-name ".jdn")))
-  (def session (open-eval-session))
+  (def session (open-eval-session :limits {:root (os/cwd) :access access}))
   (def tools (merge (runtime :tools) @{}))
   (each tool [(eval-tool (session-evaluator session)) (recall-tool ctx) (proposal-tool store)]
     (define-tool tools tool))
   (defer (close-eval-session session)
     (def result
-      (agent-turn @{:context ctx :model model :tools tools :runtime runtime
+      (agent-turn @{:context ctx :model model :tools tools :runtime runtime :system system-prompt
                     :budget (integer-option options :steps 24) :retries 3
                     :context-budget (integer-option options :context-budget 100000)
                     :call (fn [request on-event] (provider-call registry provider request :on-event on-event))}

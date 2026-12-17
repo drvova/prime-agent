@@ -14,11 +14,13 @@
 (def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret"
                 "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
                 "PRIME_APPROVE_WITHOUT_TTY" "no" "HOME" data})
-(defn prime [& args]
-  (def proc (os/spawn [(os/getenv "PRIME_ODIN") ;args] :pe (merge child-env {:out :pipe :err :pipe})))
+(defn prime-in [dir & args]
+  (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` dir (os/getenv "PRIME_ODIN") ;args]
+                      :pe (merge child-env {:out :pipe :err :pipe})))
   (def out (:read (proc :out) :all))
   (def err (:read (proc :err) :all))
   {:exit (os/proc-wait proc) :out (string (or out "")) :err (string (or err ""))})
+(defn prime [& args] (prime-in (os/cwd) ;args))
 
 (def server (os/spawn [(os/getenv "PRIME_ODIN") "agent/json.janet" "tests/http-server.janet"] :p))
 (defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree data))
@@ -33,6 +35,8 @@
         (string/format "%j" [{:id :local :protocol :openai-chat :endpoint (string origin "/v1")
                               :credential "PRIME_TEST_KEY"}
                              {:id :overflow :protocol :openai-chat :endpoint (string origin "/overflow")
+                              :credential "PRIME_TEST_KEY"}
+                             {:id :cell :protocol :openai-chat :endpoint (string origin "/cell")
                               :credential "PRIME_TEST_KEY"}]))
 
   # A turn streams the answer to stdout and persists the session.
@@ -62,6 +66,18 @@
 
   (def models (prime "models" "--provider" "local"))
   (assert (= "glm-5.3-flash\nglm-5.3\n" (models :out)) (models :err))
+
+  # The model's cells act on the working directory with the access the operator chose.
+  (def work (string data "/work"))
+  (os/mkdir work)
+  (def read-only (prime-in work "run" "--provider" "cell" "--model" "m" "--session" "cells" "--access" "read" "go"))
+  (assert (string/find "may not write" (read-only :out)) (read-only :out))
+  (assert (nil? (os/stat (string work "/made.txt"))))
+  (def writing (prime-in work "run" "--provider" "cell" "--model" "m" "--session" "cells-write" "--access" "write" "go"))
+  (assert (= 0 (writing :exit)) (string (writing :out) (writing :err)))
+  (assert (os/stat (string work "/made.txt")) (string (writing :out) (writing :err)))
+  (assert (= "made" (string (slurp (string work "/made.txt")))))
+  (assert (string/find "[tool eval]" (writing :err)))
 
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))

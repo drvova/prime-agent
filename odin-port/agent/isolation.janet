@@ -51,15 +51,18 @@
         ([err] {:ok false :error (shown err)}))))
   (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
 
+# limits may grant capabilities natively: {:root dir :access :read|:write|:shell}
+# (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
 (defn open-eval-session [&named limits timeout modules]
-  @{:id nil :limits (or limits {}) :timeout (or timeout 30) :modules (or modules (agent-modules))})
+  @{:id nil :limits (or limits {}) :timeout (or timeout 30)
+    :modules [;(or modules (agent-modules)) (string root "/agent/cell-api.janet")]})
 
 # {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
 # After a reset the next cell starts a fresh session; the reply says so once.
-(defn eval-cell [session source]
+(defn eval-cell [session source &opt timeout]
   (def fresh (nil? (session :id)))
   (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
-  (def run (native/session-eval (session :id) source (session :timeout)))
+  (def run (native/session-eval (session :id) source (or timeout (session :timeout))))
   (def reply
     (if (run :reply)
       (table/to-struct (json-decode (run :reply)))
@@ -76,8 +79,8 @@
 # Adapts a session to eval-tool: printed output then the value; failures raise so the
 # tool result is marked as an error.
 (defn session-evaluator [session]
-  (fn [code]
-    (def reply (eval-cell session code))
+  (fn [code &opt timeout]
+    (def reply (eval-cell session code timeout))
     (def text (string (if (reply :notice) (string "[" (reply :notice) "]\n") "")
                       (or (reply :output) "")
                       (if (reply :ok) (reply :value) (reply :error))))

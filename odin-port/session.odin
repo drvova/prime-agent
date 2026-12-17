@@ -8,9 +8,16 @@ package main
 // exceeds either, crashes the worker, breaks the framing or is cancelled ends the
 // session, and the next evaluation starts a fresh one.
 //
-//   (native/session-open files limits)    -> session id   limits: {:memory-mb n}
+//   (native/session-open files limits)    -> session id
+//        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
 //   (native/session-eval id source secs)  -> {:reply s} | {:error s :reset true :cancelled bool}
 //   (native/session-close id)             -> nil
+//
+// While a cell runs, the worker may send capability requests (`cap/call` in the
+// worker); the host performs each under the session's policy (capabilities.odin)
+// within the cell's wall clock and answers on the worker's stdin.
+//   worker -> host  "<nonce> <len>\n<reply>"  or  "<nonce> call <len>\n<request>"
+//   host -> worker  "<len>\n<source>"         or  "ok|error <len>\n<result>"
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
@@ -33,6 +40,7 @@ Session :: struct {
 	to:      ^os.File,
 	from:    ^os.File,
 	nonce:   string,
+	policy:  Policy,
 }
 
 @(private = "file")
@@ -51,6 +59,7 @@ end_session :: proc(id: i32) {
 	os.close(s.from)
 	_, _ = os.process_wait(s.process)
 	delete(s.nonce)
+	delete(s.policy.root)
 	free(s)
 }
 
@@ -78,6 +87,8 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id: i32
 	{
 		defer free_all(context.temp_allocator)
+		policy, policy_refusal := parse_policy(argv[1])
+		refusal = policy_refusal
 		nonce_bytes: [16]u8
 		crypto.rand_bytes(nonce_bytes[:])
 		nonce := string(hex.encode(nonce_bytes[:], context.allocator))
@@ -111,12 +122,13 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			next_session += 1
 			id = next_session
 			s := new(Session)
-			s^ = {process = process, to = in_w, from = out_r, nonce = nonce}
+			s^ = {process = process, to = in_w, from = out_r, nonce = nonce, policy = policy}
 			sessions[id] = s
 		} else {
-			os.close(in_w)
-			os.close(out_r)
+			if in_w != nil do os.close(in_w)
+			if out_r != nil do os.close(out_r)
 			delete(nonce)
+			delete(policy.root)
 		}
 	}
 	if refusal != nil do janet_panic(refusal)
@@ -128,40 +140,46 @@ Eval_Failure :: enum {
 	None, Timeout, Cancelled, Closed, Protocol, Too_Large,
 }
 
-// Reads one "<nonce> <len>\n<reply>" frame before the deadline.
+MAX_REQUEST :: 2 * MAX_CELL_SOURCE
+
+// Reads one reply or capability request frame from the worker before the deadline.
 @(private = "file")
-read_reply :: proc(s: ^Session, deadline: time.Time) -> (reply: string, failure: Eval_Failure) {
+read_frame :: proc(s: ^Session, deadline: time.Time) -> (body: string, request: bool, failure: Eval_Failure) {
 	buffer := make([dynamic]u8, context.temp_allocator)
 	fd := posix.FD(os.fd(s.from))
 	chunk: [64 * 1024]u8
 	want := -1
-	body := 0
+	start := 0
 	for {
 		if want < 0 {
 			if newline := strings.index_byte(string(buffer[:]), '\n'); newline >= 0 {
 				header := string(buffer[:newline])
 				prefix := strings.concatenate({s.nonce, " "}, context.temp_allocator)
-				if !strings.has_prefix(header, prefix) do return "", .Protocol
-				n, ok := strconv.parse_int(header[len(prefix):], 10)
-				if !ok || n < 0 do return "", .Protocol
-				if n > MAX_REPLY do return "", .Too_Large
-				want, body = n, newline + 1
+				if !strings.has_prefix(header, prefix) do return "", false, .Protocol
+				size := header[len(prefix):]
+				if strings.has_prefix(size, "call ") {
+					request, size = true, size[len("call "):]
+				}
+				n, ok := strconv.parse_int(size, 10)
+				if !ok || n < 0 do return "", false, .Protocol
+				if n > (MAX_REQUEST if request else MAX_REPLY) do return "", false, .Too_Large
+				want, start = n, newline + 1
 			} else if len(buffer) > len(s.nonce) + 32 {
-				return "", .Protocol
+				return "", false, .Protocol
 			}
 		}
-		if want >= 0 && len(buffer) - body >= want {
-			if len(buffer) - body > want do return "", .Protocol
-			return string(buffer[body:body + want]), .None
+		if want >= 0 && len(buffer) - start >= want {
+			if len(buffer) - start > want do return "", false, .Protocol
+			return string(buffer[start:start + want]), request, .None
 		}
-		if sync.atomic_load(&cancel_requested) do return "", .Cancelled
+		if sync.atomic_load(&cancel_requested) do return "", false, .Cancelled
 		remaining := time.diff(time.now(), deadline)
-		if remaining <= 0 do return "", .Timeout
+		if remaining <= 0 do return "", false, .Timeout
 		pfd := posix.pollfd{fd = fd, events = {.IN}}
 		ready := posix.poll(&pfd, 1, c.int(min(time.duration_milliseconds(remaining) + 1, 100)))
 		if ready <= 0 do continue
 		n := posix.read(fd, &chunk[0], len(chunk))
-		if n <= 0 do return "", .Closed
+		if n <= 0 do return "", false, .Closed
 		append(&buffer, ..chunk[:n])
 	}
 }
@@ -190,7 +208,22 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) {
 		failure = .Closed
 	} else {
-		reply, failure = read_reply(s, time.time_add(time.now(), time.Duration(seconds * f64(time.Second))))
+		deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
+		for {
+			body: string
+			request: bool
+			body, request, failure = read_frame(s, deadline)
+			if failure != .None || !request {
+				reply = body
+				break
+			}
+			ok, result := perform(s.policy, body, deadline)
+			answer := strings.concatenate({"ok " if ok else "error ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(result)), 10), "\n"}, context.temp_allocator)
+			if !write_all(to, transmute([]u8)answer) || !write_all(to, transmute([]u8)result) {
+				failure = .Closed
+				break
+			}
+		}
 	}
 	sync.atomic_store(&cell_active, false)
 	if failure == .None {
@@ -247,6 +280,50 @@ read_exact :: proc(fd: posix.FD, n: int) -> ([]u8, bool) {
 	return data, true
 }
 
+@(private = "file")
+channel_nonce: string
+
+// Worker side of a capability request: one frame out, one answer in. Raises the
+// host's refusal or failure as the cell's error.
+native_cap_call :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	failure: Janet
+	result: Janet
+	{
+		defer free_all(context.temp_allocator)
+		fields := make([]string, argc, context.temp_allocator)
+		for i in 0 ..< argc {
+			text, ok := jbytes(argv[i])
+			if !ok {
+				failure = jstring("cap/call: arguments must be strings")
+				break
+			}
+			fields[i] = text
+		}
+		if failure == 0 && argc > 0 {
+			payload := encode_fields(fields)
+			header := strings.concatenate({channel_nonce, " call ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(payload)), 10), "\n"}, context.temp_allocator)
+			libc.fflush(libc.stdout)
+			answer, size: string
+			answered := write_all(1, transmute([]u8)header) && write_all(1, transmute([]u8)payload)
+			if answered do answer, answered = read_line(0, 40)
+			ok := strings.has_prefix(answer, "ok ")
+			if answered do size = answer[3:] if ok else strings.trim_prefix(answer, "error ")
+			n, n_ok := strconv.parse_int(size, 10)
+			body: []u8
+			if answered && n_ok && n >= 0 do body, answered = read_exact(0, n)
+			if !answered || !n_ok do posix._exit(3) // the channel is gone; the host resets the session
+			if ok do result = jstring(string(body))
+			else do failure = jstring(string(body))
+			delete(body)
+		} else if failure == 0 {
+			failure = jstring("cap/call: expected an operation")
+		}
+	}
+	if failure != 0 do janet_panicv(failure)
+	return result
+}
+
 // Entry point of `prime-odin --session memory-mb trusted-file...`; nonce then frames on stdin.
 session_main :: proc(args: []string) -> int {
 	if len(args) < 1 do return 2
@@ -258,8 +335,8 @@ session_main :: proc(args: []string) -> int {
 	}
 	nonce, nonce_ok := read_line(0, 64)
 	if !nonce_ok do return 2
-	nonce = strings.clone(nonce)
-	env, env_ok := sandboxed_env(args[1:])
+	channel_nonce = strings.clone(nonce)
+	env, env_ok := sandboxed_env(args[1:], {{"cap/call", native_cap_call, "(cap/call op & args)\n\nAsks the host to perform a capability under the session policy."}})
 	if !env_ok do return 2
 	for {
 		defer free_all(context.temp_allocator)
@@ -278,7 +355,7 @@ session_main :: proc(args: []string) -> int {
 		}
 		// Stray C stdio output goes first, so the parent sees it as a protocol violation.
 		libc.fflush(libc.stdout)
-		frame := strings.concatenate({nonce, " ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(reply)), 10), "\n", reply}, context.temp_allocator)
+		frame := strings.concatenate({channel_nonce, " ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(reply)), 10), "\n", reply}, context.temp_allocator)
 		if !write_all(1, transmute([]u8)frame) do return 0
 	}
 }

@@ -34,7 +34,8 @@
 (assert (= (string `[{"description":"Add two integers","name":"add","parameters":{"additionalProperties":false,`
   `"properties":{"a":{"description":"left","type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},`
   `{"description":"Evaluate Janet source and return the result.","name":"eval","parameters":{"additionalProperties":false,`
-  `"properties":{"code":{"description":"Janet source to evaluate","type":"string"}},"required":["code"],"type":"object"}}]`)
+  `"properties":{"code":{"description":"Janet source to evaluate","type":"string"},`
+  `"timeout":{"description":"seconds this cell may run (1-600)","type":"integer"}},"required":["code"],"type":"object"}}]`)
   (json-encode (tool-specs tools))))
 (assert (= "5" (get-in (run-tool tools (call "x" "add" {:a 2 :b 3})) [:content 0 :text])))
 (assert ((run-tool tools (call "x" "add" {:a 2})) :error))

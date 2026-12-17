@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- Cell capabilities (`capabilities.odin`, `agent/cell-api.janet`), following the Rust surface (one `eval` tool; the system is reached through functions inside cells): `fs-read`, `fs-write`, `fs-edit`, `fs-find`, `fs-grep`, `bash`. A session worker sends a request frame over its nonce channel; the host performs it natively under a policy fixed at `native/session-open` (`{:root dir :access :none|:read|:write|:shell}`), within the cell's wall clock. Paths are checked lexically, then with symlinks resolved, against the root before anything is touched; missing parents of a write are created only under it. `bash` runs `/bin/sh -c` in the root in its own process group (stdin /dev/null, output capped, group killed when the shell exits, on timeout, deadline or SIGINT) with the host environment, from which provider secrets were already removed. The CLI grants the working directory with `--access` (default `shell`, the Rust owner's reach). `eval` takes a per-cell `timeout`.
 - CLI (`agent/cli.janet`, `main.odin`): `prime-odin run|models|generations`. The host resolves its root natively (`$PRIME_ROOT`, else the executable's directory), loads `agent/MODULES` from it and runs `(cli-main args)` on the event loop; `.janet` arguments keep the script mode. `run` streams a turn on a durable session (`$PRIME_DATA/sessions/<name>.jdn`) with the eval session, recall and `propose-improvement` tools plus restored active generations; optional `providers.jdn` adds provider cells (credentials still bound natively). `generations` is the operator path: list, show, approve (terminal only), activate, rollback. Tested end to end as a child process against the loopback server.
 - `propose-improvement` tool (`proposal-tool`): stages and validates a candidate in isolation and reports results; it cannot approve or activate.
 - Durable history and context budget (`agent/context.janet`, `native/append`): a context opened on a log appends one JDN record per change (`[:entry id message meta]`, `[:hide id]`, `[:show id]`) with a native append+fsync before applying it; `open-context` replays it (data only, never evaluated), re-validating messages and ids, ignoring a torn final line and refusing any other malformed record. `fit-context` hides the oldest tool results until the estimated projection fits a token budget, never touching the step in progress; the `recall` tool returns the exact hidden message. Agents apply it with `:context-budget`.
@@ -37,6 +38,8 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Open issues
 
+- Cell capabilities cover files, search and shell; web, MCP, subagents, todo, worktrees, checkpoints and background jobs from the Rust kernel API are not ported yet. Shell commands are not confined to the root (as in Rust); `:write` without `:shell` is the confined mode.
+- Untrusted-turn policy (Rust's trust gate) maps to `:read`; nothing in the port starts untrusted turns yet.
 - Residual approval risk: host Janet can read the approval key file (same user, full filesystem access); moving trusted agent code under a restricted environment, or the key into an OS keyring, closes it.
 - One-shot workers (`isolated-eval`) still take the last output line as the reply; sessions use nonce framing.
 - Loopback credential bindings (tests) trust whatever listens on that port.
@@ -58,6 +61,5 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Next
 
-1. Remaining built-in tools from the Rust release (files, shell, search) behind native permission policy.
-2. MCP client, gateway/daemon and TUI projections.
-3. Parity, performance and security validation against the Rust release (roadmap step 8).
+1. Remaining kernel API (web, background jobs, subagents) and MCP client, gateway/daemon and TUI projections.
+2. Parity, performance and security validation against the Rust release (roadmap step 8).

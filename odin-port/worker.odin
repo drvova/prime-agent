@@ -141,11 +141,12 @@ worker_main :: proc(args: []string) -> int {
 
 // A Janet VM with the trusted files loaded, every host native refusing, and the
 // sandbox enabled for everything but in-process compilation. Lives until exit.
-sandboxed_env :: proc(files: []string) -> (^Janet_Table, bool) {
+sandboxed_env :: proc(files: []string, extra: []Native = nil) -> (^Janet_Table, bool) {
 	if janet_init() != 0 do return nil, false
 	env := janet_core_env(nil)
 	// Trusted modules may name host natives; in a worker each one refuses.
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
+	for n in extra do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
 	for path in files {
 		if !evaluate_file(env, path) do return nil, false
 	}

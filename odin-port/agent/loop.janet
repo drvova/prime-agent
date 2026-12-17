@@ -12,8 +12,12 @@
 # The model-facing evaluator; isolation is the injected evaluate function's job.
 (defn eval-tool [evaluate]
   {:name "eval" :description "Evaluate Janet source and return the result."
-   :params [[:code :string true "Janet source to evaluate"]]
-   :run (fn [args] (evaluate (args :code)))})
+   :params [[:code :string true "Janet source to evaluate"]
+            [:timeout :integer false "seconds this cell may run (1-600)"]]
+   :run (fn [args]
+          (if-let [t (args :timeout)]
+            (evaluate (args :code) (min 600 (max 1 t)))
+            (evaluate (args :code))))})
 
 (defn tool-specs [tools]
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]
