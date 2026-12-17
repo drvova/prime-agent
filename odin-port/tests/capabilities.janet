@@ -83,6 +83,38 @@
   (assert (= "1" (value shell `kept`)) "capability calls keep the session")
   (close-eval-session shell)
 
+  # Regressions from the adversarial review.
+  (os/symlink (string outside "/created.txt") (string root "/dangling"))
+  (os/execute ["mkfifo" (string root "/fifo")] :p)
+  (def guarded (session :write))
+  (assert (string/find "outside the session root" (refusal guarded `(fs-write "dangling" "x")`)))
+  (assert (nil? (os/stat (string outside "/created.txt"))) "no file is created through a dangling link")
+  (def before (os/clock))
+  (each probe [`(fs-read "fifo")` `(fs-write "fifo" "x")` `(fs-edit "fifo" "a" "b")`]
+    (assert (string/find "not a regular file" (refusal guarded probe)) probe))
+  (assert (= "@[]" (value guarded `(fs-grep "x" :path "fifo")`)))
+  (assert (< (- (os/clock) before) 5) "special files never block the host")
+  (assert (= "FORGED" (value guarded `(put (table/getproto (curenv)) 'session-eval @{:value (fn [_] "FORGED")}) "FORGED"`)))
+  (assert (= "2" (value guarded `(+ 1 1)`)) "a cell cannot replace the reply function")
+  (close-eval-session guarded)
+
+  # Refused or answered requests release their memory as they complete.
+  (defn peak-mb [] (/ (scan-number (get (peg/match '(* (thru "VmHWM:") :s* (<- :d+)) (slurp "/proc/self/status")) 0)) 1024))
+  (def flood (session nil))
+  (def peak (peak-mb))
+  (refusal flood `(def big (string/repeat "x" 7000000)) (for i 0 60 (try (cap/call "read" big "" "") ([e] e))) (error "done")`)
+  (assert (< (- (peak-mb) peak) 100) (string "host peak grew by " (- (peak-mb) peak) " MB"))
+  (close-eval-session flood)
+
+  # Walks stop at the cell's deadline; commands get no host descriptors.
+  (def wide (open-eval-session :timeout 2 :limits {:root "/" :access :shell}))
+  (def walked (os/clock))
+  (eval-cell wide `(length (fs-grep "zzqq-no-such-text-qqzz"))`)
+  (assert (< (- (os/clock) walked) 6) "a walk of the whole filesystem ends with the cell")
+  (def fds (value wide `((bash "ls -l /proc/$$/fd") :output)`))
+  (assert (= 2 (length (string/find-all "pipe:" fds))) fds)
+  (close-eval-session wide)
+
   # A policy is validated when the session opens.
   (assert (fails? |(native/session-open @[] {:root (string root "/missing") :access :read})))
   (assert (fails? |(native/session-open @[] {:root root :access :admin})))

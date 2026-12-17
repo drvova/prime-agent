@@ -44,6 +44,8 @@ foreign janet {
 	janet_array :: proc(capacity: i32) -> rawptr ---
 	janet_array_push :: proc(array: rawptr, x: Janet) ---
 	janet_wrap_array :: proc(x: rawptr) -> Janet ---
+	janet_unwrap_function :: proc(x: Janet) -> ^Janet_Function ---
+	janet_gcroot :: proc(root: Janet) ---
 
 	janet_unwrap_number :: proc(x: Janet) -> f64 ---
 	janet_wrap_nil :: proc() -> Janet ---

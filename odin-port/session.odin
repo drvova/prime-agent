@@ -59,7 +59,7 @@ end_session :: proc(id: i32) {
 	os.close(s.from)
 	_, _ = os.process_wait(s.process)
 	delete(s.nonce)
-	delete(s.policy.root)
+	release_policy(s.policy)
 	free(s)
 }
 
@@ -128,7 +128,7 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			if in_w != nil do os.close(in_w)
 			if out_r != nil do os.close(out_r)
 			delete(nonce)
-			delete(policy.root)
+			release_policy(policy)
 		}
 	}
 	if refusal != nil do janet_panic(refusal)
@@ -202,7 +202,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	header := strings.concatenate({strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(source)), 10), "\n"}, context.temp_allocator)
 	to := posix.FD(os.fd(s.to))
 	failure := Eval_Failure.None
-	reply: string
+	reply: Janet
 	sync.atomic_store(&cancel_requested, false)
 	sync.atomic_store(&cell_active, true)
 	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) {
@@ -210,16 +210,19 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	} else {
 		deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
 		for {
-			body: string
-			request: bool
-			body, request, failure = read_frame(s, deadline)
-			if failure != .None || !request {
-				reply = body
+			// Each request's memory is released once it is answered.
+			scope := runtime.default_temp_allocator_temp_begin()
+			defer runtime.default_temp_allocator_temp_end(scope)
+			body, request, frame_failure := read_frame(s, deadline)
+			failure = frame_failure
+			if failure != .None do break
+			if !request {
+				reply = jstring(body)
 				break
 			}
-			ok, result := perform(s.policy, body, deadline)
-			answer := strings.concatenate({"ok " if ok else "error ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(result)), 10), "\n"}, context.temp_allocator)
-			if !write_all(to, transmute([]u8)answer) || !write_all(to, transmute([]u8)result) {
+			ok, answer := perform(s.policy, body, deadline)
+			head := strings.concatenate({"ok " if ok else "error ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(answer)), 10), "\n"}, context.temp_allocator)
+			if !write_all(to, transmute([]u8)head) || !write_all(to, transmute([]u8)answer) {
 				failure = .Closed
 				break
 			}
@@ -227,7 +230,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	}
 	sync.atomic_store(&cell_active, false)
 	if failure == .None {
-		janet_table_put(result, jkeyword("reply"), jstring(reply))
+		janet_table_put(result, jkeyword("reply"), reply)
 		return janet_wrap_table(result)
 	}
 	end_session(id)
@@ -338,6 +341,11 @@ session_main :: proc(args: []string) -> int {
 	channel_nonce = strings.clone(nonce)
 	env, env_ok := sandboxed_env(args[1:], {{"cap/call", native_cap_call, "(cap/call op & args)\n\nAsks the host to perform a capability under the session policy."}})
 	if !env_ok do return 2
+	// Resolved once, before any cell runs: a cell may rebind names in its environment
+	// but cannot replace the function that frames its replies.
+	evaluate: Janet
+	if janet_dostring(env, "session-eval", "session", &evaluate) != 0 || !jis(evaluate, .Function) do return 2
+	janet_gcroot(evaluate)
 	for {
 		defer free_all(context.temp_allocator)
 		header, more := read_line(0, 32)
@@ -346,11 +354,11 @@ session_main :: proc(args: []string) -> int {
 		if !n_ok || n < 0 || n > MAX_CELL_SOURCE do return 2
 		source, source_ok := read_exact(0, n)
 		if !source_ok do return 2
-		janet_def(env, "session/source", jstring(string(source)), "Cell source for session-eval.")
+		arg := jstring(string(source))
 		delete(source)
 		out: Janet
 		reply := `{"ok":false,"error":"session-eval failed"}`
-		if janet_dostring(env, "(session-eval session/source)", "session", &out) == 0 {
+		if janet_pcall(janet_unwrap_function(evaluate), 1, &arg, &out, nil) == 0 {
 			if text, is_text := jbytes(out); is_text do reply = strings.clone(text, context.temp_allocator)
 		}
 		// Stray C stdio output goes first, so the parent sees it as a protocol violation.

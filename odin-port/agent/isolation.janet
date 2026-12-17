@@ -39,17 +39,21 @@
                               (string/slice output (max 0 (- (length output) 2000))))}))
 
 # Persistent sessions: the model-facing eval keeps definitions across cells.
-(var- session-env nil)
-
-# Runs inside the session worker for each cell; returns the JSON reply text.
-(defn session-eval [source]
-  (unless session-env (set session-env (table/setproto @{} (curenv))))
-  (def output @"")
-  (def reply
-    (with-dyns [:out output :err output]
-      (try {:ok true :value (shown (eval-string source session-env))}
-        ([err] {:ok false :error (shown err)}))))
-  (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
+# Runs inside the session worker for each cell; returns the JSON reply text. The
+# worker resolves this function once, and the cell environment lives in its closure,
+# so a cell cannot take over the reply channel or swap its own environment.
+(def- trusted-env (curenv))
+(def session-eval
+  (do
+    (var cell-env nil)
+    (fn session-eval [source]
+      (unless cell-env (set cell-env (table/setproto @{} trusted-env)))
+      (def output @"")
+      (def reply
+        (with-dyns [:out output :err output]
+          (try {:ok true :value (shown (eval-string source cell-env))}
+            ([err] {:ok false :error (shown err)}))))
+      (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))))
 
 # limits may grant capabilities natively: {:root dir :access :read|:write|:shell}
 # (see capabilities.odin); the cell reaches them through agent/cell-api.janet.

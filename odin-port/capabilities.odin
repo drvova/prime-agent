@@ -8,9 +8,13 @@ package main
 //   access  :none   nothing (the default)
 //           :read   read, find, grep under root
 //           :write  also write and edit under root
-//           :shell  also run shell commands (which are not confined to root)
+//           :shell  also run shell commands; a command has the user's full authority
+//                   and is not confined to root (as in the Rust release)
 //
-// Paths are resolved against root, symlinks included, and must stay inside it.
+// Every file operation goes through a descriptor of the root: paths are first checked
+// lexically, then opened with openat2(RESOLVE_BENEATH), so no symlink, `..` or race
+// reaches outside it, and only regular files are read or written. Directory walks
+// never follow symlinks and stop at the cell's deadline or on cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
 import c "core:c"
 import "core:os"
@@ -18,6 +22,7 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:text/regex"
 import "core:time"
@@ -27,104 +32,142 @@ Access :: enum u8 {
 }
 
 Policy :: struct {
-	root:   string, // resolved, without trailing slash (except "/")
-	access: Access,
+	root:    string, // resolved, without trailing slash (except "/")
+	root_fd: linux.Fd,
+	access:  Access,
 }
 
 MAX_READ_FILE :: 64 * 1024 * 1024
+MAX_GREP_FILE :: 8 * 1024 * 1024
 MAX_CAP_OUTPUT :: 256 * 1024
 MAX_LISTED :: 2000
 MAX_MATCHES :: 1000
+MAX_VISITED :: 200_000
 MAX_WALK_DEPTH :: 32
 
 // {:root path :access :read|:write|:shell}; no root means no capabilities.
 parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
+	policy.root_fd = -1
 	root, has_root := jbytes(jfield(limits, "root"))
 	access := jfield(limits, "access")
-	if !has_root do return {access = .None}, nil
-	resolved := posix.realpath(strings.clone_to_cstring(root, context.temp_allocator))
-	if resolved == nil do return {}, "capability root does not exist"
-	defer posix.free(rawptr(resolved))
-	policy.root = strings.clone(string(resolved))
-	switch {
-	case janet_type(access) == .Nil: policy.access = .Read
-	case janet_type(access) != .Keyword: return {}, "access must be :none, :read, :write or :shell"
-	}
-	if janet_type(access) == .Keyword {
+	if !has_root do return policy, nil
+	policy.access = .Read
+	if janet_type(access) != .Nil {
 		name, _ := jbytes(access)
-		switch name {
-		case "none": policy.access = .None
-		case "read": policy.access = .Read
-		case "write": policy.access = .Write
-		case "shell": policy.access = .Shell
-		case: return {}, "access must be :none, :read, :write or :shell"
+		switch {
+		case janet_type(access) != .Keyword: return policy, "access must be :none, :read, :write or :shell"
+		case name == "none": policy.access = .None
+		case name == "read": policy.access = .Read
+		case name == "write": policy.access = .Write
+		case name == "shell": policy.access = .Shell
+		case: return policy, "access must be :none, :read, :write or :shell"
 		}
 	}
+	resolved := posix.realpath(strings.clone_to_cstring(root, context.temp_allocator))
+	if resolved == nil do return policy, "capability root does not exist"
+	defer posix.free(rawptr(resolved))
+	fd, err := linux.openat(linux.AT_FDCWD, resolved, {.PATH, .DIRECTORY, .CLOEXEC})
+	if err != .NONE do return policy, "capability root is not a directory"
+	policy.root = strings.clone(string(resolved))
+	policy.root_fd = fd
 	return policy, nil
 }
+
+release_policy :: proc(policy: Policy) {
+	if policy.root_fd >= 0 do linux.close(policy.root_fd)
+	delete(policy.root)
+}
+
+@(private = "file")
+OUTSIDE :: "path is outside the session root"
 
 @(private = "file")
 inside :: proc(root, path: string) -> bool {
 	return root == "/" || path == root || strings.has_prefix(path, root) && len(path) > len(root) && path[len(root)] == '/'
 }
 
+// The path relative to root, decided lexically before anything is looked up.
 @(private = "file")
-real :: proc(path: string) -> (string, bool) {
-	resolved := posix.realpath(strings.clone_to_cstring(path, context.temp_allocator))
-	if resolved == nil do return "", false
-	defer posix.free(rawptr(resolved))
-	return strings.clone(string(resolved), context.temp_allocator), true
-}
-
-// The path as written, made absolute and cleaned; it must name a place inside root
-// before anything about it is looked up, so nothing outside is even probed.
-@(private = "file")
-lexical :: proc(policy: Policy, path: string) -> (string, bool) {
+relative :: proc(policy: Policy, path: string) -> (string, string) {
 	joined := path if filepath.is_abs(path) else strings.concatenate({policy.root, "/", path}, context.temp_allocator)
 	cleaned, _ := filepath.clean(joined, context.temp_allocator)
-	return cleaned, inside(policy.root, cleaned)
+	if !inside(policy.root, cleaned) do return "", OUTSIDE
+	if cleaned == policy.root do return ".", ""
+	return cleaned[len(policy.root) + (0 if policy.root == "/" else 1):], ""
 }
 
-// An existing path inside root, symlinks resolved.
 @(private = "file")
-existing :: proc(policy: Policy, path: string) -> (string, string) {
-	joined, within := lexical(policy, path)
-	if !within do return "", "path is outside the session root"
-	resolved, ok := real(joined)
-	if !ok do return "", "no such file or directory"
-	if !inside(policy.root, resolved) do return "", "path is outside the session root"
-	return resolved, ""
+Open_How :: struct {
+	flags, mode, resolve: u64,
 }
-
-// A writable path inside root: an existing regular file, or a new one whose nearest
-// existing ancestor is inside root (missing directories are created).
 @(private = "file")
-writable :: proc(policy: Policy, path: string) -> (string, string) {
-	cleaned, within := lexical(policy, path)
-	if !within do return "", "path is outside the session root"
-	if resolved, ok := real(cleaned); ok {
-		if !inside(policy.root, resolved) do return "", "path is outside the session root"
-		if os.is_dir(resolved) do return "", "path is a directory"
-		return resolved, ""
+RESOLVE_NO_MAGICLINKS :: 0x02
+@(private = "file")
+RESOLVE_BENEATH :: 0x08
+
+// Opens rel beneath the root descriptor; symlinks resolve only within it.
+@(private = "file")
+beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 = 0) -> (linux.Fd, string) {
+	how := Open_How{flags = u64(transmute(u32)(flags + {.CLOEXEC})), mode = mode, resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS}
+	name := strings.clone_to_cstring(rel, context.temp_allocator)
+	ret := linux.syscall(linux.SYS_openat2, policy.root_fd, rawptr(name), &how, size_of(how))
+	if ret >= 0 do return linux.Fd(ret), ""
+	#partial switch linux.Errno(-ret) {
+	case .EXDEV: return -1, OUTSIDE
+	case .ENOENT: return -1, "no such file or directory"
+	case .EISDIR: return -1, "path is a directory"
+	case .ENOTDIR: return -1, "a path component is not a directory"
+	case .ENXIO: return -1, "not a regular file"
+	case .EACCES, .EPERM: return -1, "permission denied"
+	case .ENOSYS: return -1, "this kernel cannot confine paths (openat2 is required)"
 	}
-	ancestor := cleaned
-	missing := make([dynamic]string, context.temp_allocator)
+	return -1, "cannot open path"
+}
+
+@(private = "file")
+file_stat :: proc(fd: linux.Fd) -> (linux.Stat, bool) {
+	st: linux.Stat
+	return st, linux.fstat(fd, &st) == .NONE
+}
+
+// The whole content of a regular file, at most limit bytes; the caller frees it.
+@(private = "file")
+read_regular :: proc(fd: linux.Fd, limit: int) -> ([]u8, string) {
+	st, ok := file_stat(fd)
+	if !ok || !linux.S_ISREG(st.mode) do return nil, "not a regular file"
+	if int(st.size) > limit do return nil, "file is too large"
+	data := make([dynamic]u8, 0, int(st.size) + 1)
+	chunk: [64 * 1024]u8
 	for {
-		parent := filepath.dir(ancestor)
-		append(&missing, filepath.base(ancestor))
-		if parent == ancestor do return "", "no existing parent directory"
-		ancestor = parent
-		if os.exists(ancestor) do break
+		n, err := linux.read(fd, chunk[:])
+		if err == .EINTR do continue
+		if err != .NONE {
+			delete(data)
+			return nil, "cannot read file"
+		}
+		if n == 0 do break
+		if len(data) + n > limit {
+			delete(data)
+			return nil, "file is too large"
+		}
+		append(&data, ..chunk[:n])
 	}
-	base, ok := real(ancestor)
-	if !ok || !inside(policy.root, base) do return "", "path is outside the session root"
-	target := base
-	#reverse for part, i in missing {
-		if part == ".." || part == "." do return "", "invalid path"
-		target = strings.concatenate({target, "/" if target != "/" else "", part}, context.temp_allocator)
-		if i > 0 && os.make_directory(target) != nil do return "", "cannot create directory"
+	return data[:], ""
+}
+
+@(private = "file")
+replace_content :: proc(fd: linux.Fd, data: string) -> bool {
+	if linux.ftruncate(fd, 0) != .NONE do return false
+	rest := transmute([]u8)data
+	offset: i64 = 0
+	for len(rest) > 0 {
+		n, err := linux.pwrite(fd, rest, offset)
+		if err == .EINTR do continue
+		if err != .NONE || n <= 0 do return false
+		rest = rest[n:]
+		offset += i64(n)
 	}
-	return target, ""
+	return true
 }
 
 @(private = "file")
@@ -186,8 +229,8 @@ perform :: proc(policy: Policy, payload: string, deadline: time.Time) -> (ok: bo
 	case "read": return read_lines(policy, args[0], args[1], args[2])
 	case "write": return write_file(policy, args[0], args[1])
 	case "edit": return edit_file(policy, args[0], args[1], args[2])
-	case "find": return find_files(policy, args[0], args[1])
-	case "grep": return grep_files(policy, args[0], args[1], args[2])
+	case "find": return find_files(policy, args[0], args[1], deadline)
+	case "grep": return grep_files(policy, args[0], args[1], args[2], deadline)
 	case "bash": return run_shell(policy, args[0], args[1], deadline)
 	}
 	return false, "unknown capability request"
@@ -195,13 +238,13 @@ perform :: proc(policy: Policy, payload: string, deadline: time.Time) -> (ok: bo
 
 @(private = "file")
 read_lines :: proc(policy: Policy, path, start_text, end_text: string) -> (bool, string) {
-	resolved, err := existing(policy, path)
+	rel, err := relative(policy, path)
 	if err != "" do return false, err
-	if os.is_dir(resolved) do return false, "path is a directory"
-	info, stat_err := os.stat(resolved, context.temp_allocator)
-	if stat_err != nil || info.size > MAX_READ_FILE do return false, "file is unreadable or too large"
-	data, read_err := os.read_entire_file(resolved, context.temp_allocator)
-	if read_err != nil do return false, "cannot read file"
+	fd, open_err := beneath(policy, rel, {.NONBLOCK})
+	if open_err != "" do return false, open_err
+	defer linux.close(fd)
+	data, read_err := read_regular(fd, MAX_READ_FILE)
+	if read_err != "" do return false, read_err
 	start := max(strconv.parse_int(start_text, 10) or_else 1, 1)
 	end := strconv.parse_int(end_text, 10) or_else max(int)
 	out := strings.builder_make(context.temp_allocator)
@@ -224,65 +267,68 @@ read_lines :: proc(policy: Policy, path, start_text, end_text: string) -> (bool,
 	return true, strings.to_string(out)
 }
 
+// Creates the missing directories of rel's parent, each beneath root.
+@(private = "file")
+make_parents :: proc(policy: Policy, rel: string) -> string {
+	parts := strings.split(rel, "/", context.temp_allocator)
+	prefix := "."
+	for part in parts[:len(parts) - 1] {
+		parent, err := beneath(policy, prefix, {.PATH, .DIRECTORY})
+		if err != "" do return err
+		made := linux.mkdirat(parent, strings.clone_to_cstring(part, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH})
+		linux.close(parent)
+		if made != .NONE && made != .EEXIST do return "cannot create directory"
+		prefix = strings.concatenate({prefix, "/", part}, context.temp_allocator)
+	}
+	return ""
+}
+
 @(private = "file")
 write_file :: proc(policy: Policy, path, text: string) -> (bool, string) {
-	target, err := writable(policy, path)
+	rel, err := relative(policy, path)
 	if err != "" do return false, err
-	if os.write_entire_file(target, text) != nil do return false, "cannot write file"
-	return true, target
+	if rel == "." do return false, "path is a directory"
+	fd, open_err := beneath(policy, rel, {.WRONLY, .CREAT, .NONBLOCK}, 0o644)
+	if open_err == "no such file or directory" {
+		if made := make_parents(policy, rel); made != "" do return false, made
+		fd, open_err = beneath(policy, rel, {.WRONLY, .CREAT, .NONBLOCK}, 0o644)
+	}
+	if open_err != "" do return false, open_err
+	defer linux.close(fd)
+	st, ok := file_stat(fd)
+	if !ok || !linux.S_ISREG(st.mode) do return false, "not a regular file"
+	if !replace_content(fd, text) do return false, "cannot write file"
+	return true, rel
 }
 
 @(private = "file")
 edit_file :: proc(policy: Policy, path, old, new: string) -> (bool, string) {
-	resolved, err := existing(policy, path)
-	if err != "" do return false, err
 	if old == "" do return false, "the text to replace is empty"
-	data, read_err := os.read_entire_file(resolved, context.temp_allocator)
-	if read_err != nil do return false, "cannot read file"
+	rel, err := relative(policy, path)
+	if err != "" do return false, err
+	fd, open_err := beneath(policy, rel, {.RDWR, .NONBLOCK})
+	if open_err != "" do return false, open_err
+	defer linux.close(fd)
+	data, read_err := read_regular(fd, MAX_READ_FILE)
+	if read_err != "" do return false, read_err
 	count := strings.count(string(data), old)
 	if count != 1 do return false, "the text to replace must occur exactly once" if count > 1 else "the text to replace was not found"
 	edited, _ := strings.replace(string(data), old, new, 1, context.temp_allocator)
 	// Rewritten in place, so the file keeps its mode and identity.
-	if os.write_entire_file(resolved, edited) != nil do return false, "cannot write file"
-	return true, resolved
-}
-
-// Walks regular files under a directory without following symlinked directories,
-// skipping .git; visit returns false to stop.
-@(private = "file")
-walk :: proc(dir: string, depth: int, visit: proc(path: string, data: rawptr) -> bool, data: rawptr) -> bool {
-	if depth > MAX_WALK_DEPTH do return true
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return true
-	for entry in entries {
-		path := strings.concatenate({dir, "/" if dir != "/" else "", entry.name}, context.temp_allocator)
-		#partial switch entry.type {
-		case .Directory:
-			if entry.name == ".git" do continue
-			if !walk(path, depth + 1, visit, data) do return false
-		case .Regular:
-			if !visit(path, data) do return false
-		}
-	}
-	return true
+	if !replace_content(fd, edited) do return false, "cannot write file"
+	return true, rel
 }
 
 @(private = "file")
 Search :: struct {
-	policy:  Policy,
-	glob:    string,
-	pattern: regex.Regular_Expression,
-	out:     strings.Builder,
-	count:   int,
-	full:    bool,
-}
-
-@(private = "file")
-shown_path :: proc(policy: Policy, path: string) -> string {
-	if policy.root != "/" && strings.has_prefix(path, policy.root) && len(path) > len(policy.root) {
-		return path[len(policy.root) + 1:]
-	}
-	return path
+	glob:     string,
+	pattern:  regex.Regular_Expression,
+	grep:     bool,
+	deadline: time.Time,
+	out:      strings.Builder,
+	count:    int,
+	visited:  int,
+	stopped:  string,
 }
 
 @(private = "file")
@@ -295,65 +341,122 @@ glob_matches :: proc(glob, path: string) -> bool {
 }
 
 @(private = "file")
-find_files :: proc(policy: Policy, path, glob: string) -> (bool, string) {
-	resolved, err := existing(policy, path if path != "" else ".")
-	if err != "" do return false, err
-	search := Search{policy = policy, glob = glob, out = strings.builder_make(context.temp_allocator)}
-	walk(resolved, 0, proc(path: string, data: rawptr) -> bool {
-		s := (^Search)(data)
-		if !glob_matches(s.glob, shown_path(s.policy, path)) do return true
-		if s.count == MAX_LISTED {
-			s.full = true
-			return false
-		}
-		strings.write_string(&s.out, shown_path(s.policy, path))
-		strings.write_byte(&s.out, '\n')
-		s.count += 1
-		return true
-	}, &search)
-	if search.full do strings.write_string(&search.out, "[more results; narrow the search]\n")
-	return true, strings.to_string(search.out)
+should_stop :: proc(s: ^Search) -> bool {
+	s.visited += 1
+	switch {
+	case s.stopped != "":
+	case sync.atomic_load(&cancel_requested): s.stopped = "[stopped: cancelled]\n"
+	case s.visited > MAX_VISITED: s.stopped = "[stopped: too many entries; narrow the path]\n"
+	case s.visited % 256 == 0 && time.diff(time.now(), s.deadline) <= 0: s.stopped = "[stopped: the cell's time ran out]\n"
+	}
+	return s.stopped != ""
 }
 
 @(private = "file")
-grep_files :: proc(policy: Policy, pattern, path, glob: string) -> (bool, string) {
-	resolved, err := existing(policy, path if path != "" else ".")
+grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
+	if !glob_matches(s.glob, shown) do return
+	context.allocator = context.temp_allocator
+	data, err := read_regular(fd, MAX_GREP_FILE)
+	if err != "" do return
+	defer delete(data, context.temp_allocator)
+	if strings.index_byte(string(data[:min(len(data), 8192)]), 0) >= 0 do return
+	text := string(data)
+	line := 0
+	for piece in strings.split_lines_iterator(&text) {
+		line += 1
+		_, matched := regex.match(s.pattern, piece, context.temp_allocator, context.temp_allocator)
+		if !matched do continue
+		if s.count == MAX_MATCHES || strings.builder_len(s.out) > MAX_CAP_OUTPUT {
+			s.stopped = "[more matches; narrow the search]\n"
+			return
+		}
+		strings.write_string(&s.out, shown)
+		strings.write_byte(&s.out, ':')
+		strings.write_int(&s.out, line)
+		strings.write_byte(&s.out, ':')
+		strings.write_string(&s.out, piece[:min(len(piece), 500)])
+		strings.write_byte(&s.out, '\n')
+		s.count += 1
+	}
+}
+
+// Visits regular files under an open directory without following symlinks.
+@(private = "file")
+walk :: proc(s: ^Search, dir: linux.Fd, prefix: string, depth: int) {
+	if depth > MAX_WALK_DEPTH do return
+	buffer: [32 * 1024]u8
+	for s.stopped == "" {
+		n, err := linux.getdents(dir, buffer[:])
+		if err != .NONE || n <= 0 do return
+		offset := 0
+		for entry in linux.dirent_iterate_buf(buffer[:n], &offset) {
+			name := linux.dirent_name(entry)
+			if name == "." || name == ".." || name == ".git" do continue
+			if should_stop(s) do return
+			shown := name if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
+			cname := strings.clone_to_cstring(name, context.temp_allocator)
+			st: linux.Stat
+			if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
+			if linux.S_ISDIR(st.mode) {
+				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
+				if open_err != .NONE do continue
+				walk(s, child, shown, depth + 1)
+				linux.close(child)
+			} else if linux.S_ISREG(st.mode) {
+				if s.grep {
+					file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+					if open_err != .NONE do continue
+					grep_file(s, file, shown)
+					linux.close(file)
+				} else if glob_matches(s.glob, shown) {
+					if s.count == MAX_LISTED {
+						s.stopped = "[more results; narrow the search]\n"
+						return
+					}
+					strings.write_string(&s.out, shown)
+					strings.write_byte(&s.out, '\n')
+					s.count += 1
+				}
+			}
+			if s.stopped != "" do return
+		}
+	}
+}
+
+// Walks or greps the path; a single regular file is searched directly.
+@(private = "file")
+search :: proc(policy: Policy, s: ^Search, path: string) -> (bool, string) {
+	rel, err := relative(policy, path if path != "" else ".")
 	if err != "" do return false, err
+	fd, open_err := beneath(policy, rel, {.NONBLOCK})
+	if open_err != "" do return false, open_err
+	defer linux.close(fd)
+	st, ok := file_stat(fd)
+	if !ok do return false, "cannot open path"
+	prefix := "" if rel == "." else rel
+	switch {
+	case linux.S_ISDIR(st.mode): walk(s, fd, prefix, 0)
+	case s.grep && linux.S_ISREG(st.mode): grep_file(s, fd, prefix)
+	case linux.S_ISREG(st.mode) && glob_matches(s.glob, prefix):
+		strings.write_string(&s.out, prefix)
+		strings.write_byte(&s.out, '\n')
+	}
+	if s.stopped != "" do strings.write_string(&s.out, s.stopped)
+	return true, strings.to_string(s.out)
+}
+
+@(private = "file")
+find_files :: proc(policy: Policy, path, glob: string, deadline: time.Time) -> (bool, string) {
+	s := Search{glob = glob, deadline = deadline, out = strings.builder_make(context.temp_allocator)}
+	return search(policy, &s, path)
+}
+
+@(private = "file")
+grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.Time) -> (bool, string) {
 	compiled, regex_err := regex.create(pattern, {}, context.temp_allocator, context.temp_allocator)
 	if regex_err != nil do return false, "invalid pattern"
-	search := Search{policy = policy, glob = glob, pattern = compiled, out = strings.builder_make(context.temp_allocator)}
-	visit :: proc(path: string, data: rawptr) -> bool {
-		s := (^Search)(data)
-		if !glob_matches(s.glob, shown_path(s.policy, path)) do return true
-		info, stat_err := os.stat(path, context.temp_allocator)
-		if stat_err != nil || info.size > 8 * 1024 * 1024 do return true
-		bytes, read_err := os.read_entire_file(path, context.temp_allocator)
-		if read_err != nil || strings.index_byte(string(bytes[:min(len(bytes), 8192)]), 0) >= 0 do return true
-		text := string(bytes)
-		line := 0
-		for piece in strings.split_lines_iterator(&text) {
-			line += 1
-			capture, matched := regex.match(s.pattern, piece, context.temp_allocator, context.temp_allocator)
-			_ = capture
-			if !matched do continue
-			if s.count == MAX_MATCHES || strings.builder_len(s.out) > MAX_CAP_OUTPUT {
-				s.full = true
-				return false
-			}
-			strings.write_string(&s.out, shown_path(s.policy, path))
-			strings.write_byte(&s.out, ':')
-			strings.write_int(&s.out, line)
-			strings.write_byte(&s.out, ':')
-			strings.write_string(&s.out, piece[:min(len(piece), 500)])
-			strings.write_byte(&s.out, '\n')
-			s.count += 1
-		}
-		return true
-	}
-	if os.is_dir(resolved) do walk(resolved, 0, visit, &search)
-	else do visit(resolved, &search)
-	if search.full do strings.write_string(&search.out, "[more matches; narrow the search]\n")
-	return true, strings.to_string(search.out)
+	s := Search{glob = glob, pattern = compiled, grep = true, deadline = deadline, out = strings.builder_make(context.temp_allocator)}
+	return search(policy, &s, path)
 }
 
 // /bin/sh -c command in root, in its own process group, stdin from /dev/null and
@@ -377,7 +480,7 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 		posix.dup2(null, 0)
 		posix.dup2(fds[1], 1)
 		posix.dup2(fds[1], 2)
-		posix.close(fds[0])
+		linux.close_range(3, max(linux.Fd), {}) // no host descriptor reaches the command
 		if posix.chdir(dir) != .OK do posix._exit(126)
 		posix.execv("/bin/sh", raw_data(argv[:]))
 		posix._exit(127)
