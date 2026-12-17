@@ -9,6 +9,7 @@ agent/protocols/openai-chat.janet
 agent/protocols/openai-responses.janet
 agent/protocols/anthropic.janet
 agent/protocols/gemini.janet
+agent/catalog.janet
 agent/cells/providers.janet
 agent/transport.janet
 agent/mcp.janet

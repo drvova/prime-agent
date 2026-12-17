@@ -1,5 +1,5 @@
 # Provider cells: identity, endpoint, credential reference, protocol and the
-# narrowest override each needs. Providers sharing a dialect share its protocol.
+# narrowest override each needs. Model metadata comes from agent/catalog.janet. Providers sharing a dialect share its protocol.
 
 (def protocols
   {:openai-chat openai-chat :openai-responses openai-responses
@@ -13,9 +13,13 @@
     (put body :max_tokens n))
   http)
 
-# Endpoints that reject the store flag (Rust: non-standard compat).
-(defn- without-store [http _]
-  (put (http :body) :store nil)
+# Endpoints that reject the store flag and the developer role (Rust: non-standard compat).
+(defn- non-standard [http _]
+  (def body (http :body))
+  (put body :store nil)
+  (def system (first (body :messages)))
+  (when (= "developer" (get system :role))
+    (put (body :messages) 0 (merge system {:role "system"})))
   http)
 
 # Endpoints that reject the strict field on tool functions.
@@ -38,20 +42,20 @@
     :credential "OPENROUTER_API_KEY" :headers {"x-title" "Prime"}}
    {:id :prime-inference :protocol :openai-chat :endpoint "https://api.pinference.ai/api/v1"
     :credential "PRIME_API_KEY"
-    :shape (shapes max-tokens-field without-store without-strict)}
+    :shape (shapes max-tokens-field non-standard without-strict)}
    {:id :deepseek :protocol :openai-chat :endpoint "https://api.deepseek.com"
-    :credential "DEEPSEEK_API_KEY" :shape without-store}
+    :credential "DEEPSEEK_API_KEY" :shape non-standard}
    {:id :groq :protocol :openai-chat :endpoint "https://api.groq.com/openai/v1"
     :credential "GROQ_API_KEY"}
    {:id :cerebras :protocol :openai-chat :endpoint "https://api.cerebras.ai/v1"
-    :credential "CEREBRAS_API_KEY" :shape without-store}
+    :credential "CEREBRAS_API_KEY" :shape non-standard}
    {:id :xai :protocol :openai-chat :endpoint "https://api.x.ai/v1" :credential "XAI_API_KEY"
-    :shape without-store}
+    :shape non-standard}
    {:id :together :protocol :openai-chat :endpoint "https://api.together.ai/v1"
     :credential "TOGETHER_API_KEY"}
    {:id :moonshotai :protocol :openai-chat :endpoint "https://api.moonshot.ai/v1"
     :credential "MOONSHOT_API_KEY"
-    :shape (shapes max-tokens-field without-store without-strict)}
+    :shape (shapes max-tokens-field non-standard without-strict)}
    {:id :minimax :protocol :anthropic-messages :endpoint "https://api.minimax.io/anthropic"
     :credential "MINIMAX_API_KEY"}
    {:id :zai :protocol :anthropic-messages :endpoint "https://api.z.ai/api/anthropic"
@@ -61,5 +65,6 @@
 (defn standard-registry []
   (def registry (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol registry id protocol))
-  (each cell provider-cells (define-provider registry cell))
+  (each cell provider-cells
+    (define-provider registry (merge {:models (get model-catalog (cell :id) {})} cell)))
   registry)

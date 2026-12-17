@@ -13,13 +13,34 @@
    [:models-path string? false]    # GET path for model discovery
    [:parse-models function? false]]) # (fn [payload] [{:id :name?}])
 
+# Model metadata a provider cell declares per model id. Protocols read it from the
+# request's :model-info; a model without an entry gets {} and each protocol's
+# conservative default.
+(def model-fields
+  [[:reasoning boolean? false]          # the model thinks
+   [:context |(and (int? $) (pos? $)) false]      # context window, tokens
+   [:max-output |(and (int? $) (pos? $)) false]   # largest output, tokens
+   # $ per million tokens: [input output cache-read cache-write]
+   [:cost |(and (indexed? $) (= 4 (length $)) (all |(and (number? $) (>= $ 0)) $)) false]
+   [:adaptive-thinking boolean? false]  # Anthropic: thinks by effort, not by budget
+   [:always-thinking boolean? false]    # Anthropic: thinks every turn, rejects sampling
+   [:developer-role boolean? false]])   # Chat: false when the model refuses that role
+
+(defn- models? [x]
+  (assert (dictionary? x) "models must map model ids to metadata")
+  (eachp [id info] x
+    (assert (string? id) "model ids are strings")
+    (contract-decode model-fields info))
+  true)
+
 (def provider-fields
   [[:id keyword? true] [:protocol keyword? true] [:endpoint string? true]
    [:credential string? false]     # credential reference resolved natively
    [:auth auth? false] [:headers dictionary? false]
+   [:models models? false]         # model id -> metadata (model-fields)
    [:shape function? false]])      # (fn [http-request model-request] http-request)
 
-(defn new-provider-registry [] @{:protocols @{} :providers @{}})
+(defn new-provider-registry [] @{:protocols @{} :providers @{} :models @{}})
 
 (defn define-protocol [registry id declaration]
   (assert (keyword? id))
@@ -37,7 +58,29 @@
   (assert (get (registry :protocols) (cell :protocol)) "unknown protocol")
   (assert (nil? (get (registry :providers) id)) "duplicate provider")
   (put (registry :providers) id cell)
+  (put (registry :models) id @{})
+  (merge-into ((registry :models) id) (or (cell :models) {}))
   id)
+
+# Adds or replaces model metadata of a defined provider.
+(defn define-models [registry id models]
+  (assert (get (registry :providers) id) (string "unknown provider " id))
+  (models? models)
+  (merge-into ((registry :models) id) models)
+  id)
+
+(defn provider-model [registry id model] (get-in registry [:models id model]))
+
+# Rust's request default (REQUEST_MAX_TOKENS_CAP): the catalog max output, capped.
+(def- default-output-cap 32000)
+
+# Cost of a usage in $ from the model's per-million prices (Rust calculate_cost).
+(defn usage-cost [info u]
+  (when-let [[input output read write] (get info :cost)]
+    (defn part [price tokens] (* (/ price 1e6) tokens))
+    (def cost @{:input (part input (u :input)) :output (part output (u :output))
+                :cache-read (part read (u :cache-read)) :cache-write (part write (u :cache-write))})
+    (put cost :total (+ (cost :input) (cost :output) (cost :cache-read) (cost :cache-write)))))
 
 (defn- provider-cell [registry id]
   (def cell (get (registry :providers) id))
@@ -56,6 +99,10 @@
 (defn provider-request [registry id input]
   (def [cell protocol] (provider-cell registry id))
   (def request (model-request input))
+  (def info (or (provider-model registry id (request :model)) {}))
+  (put request :model-info info)
+  (when (and (nil? (request :max-tokens)) (info :max-output))
+    (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))
   (def http (http-request cell protocol "POST" (wire :path) (wire :body)))
   (merge-into (http :headers) (or (wire :headers) {}))

@@ -12,7 +12,9 @@
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
 # (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
 # extra provider cells, e.g. a local endpoint, as a JDN list of declarations. Their
-# credentials are still only sent to origins bound in native policy.
+# credentials are still only sent to origins bound in native policy. A declaration of
+# only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
+#   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
 
 (def- usage-text
   `usage:
@@ -60,7 +62,10 @@
   (when (os/stat file)
     (def declarations (parse (slurp file)))
     (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
-    (each d declarations (define-provider r d)))
+    (each d declarations
+      (if (and (d :models) (nil? (d :protocol)))
+        (define-models r (d :id) (d :models))
+        (define-provider r d))))
   r)
 
 # Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
@@ -74,8 +79,10 @@
                     (eprint "[" (message :name) (if (message :error) " failed" "") "] " short))
     "done" (let [u (message :usage)]
              (print)
+             (def cost (get-in u [:cost :total]))
              (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
-                     " cache " (u :cache-read) "/" (u :cache-write) "]")
+                     " cache " (u :cache-read) "/" (u :cache-write)
+                     (if cost (string/format "; cost $%.4f" cost) "") "]")
              (when (message :error) (eprint "error: " (message :error))))
     "error" (eprint "error: " (message :error))
     nil))

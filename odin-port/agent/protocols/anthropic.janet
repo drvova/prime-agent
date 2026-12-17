@@ -1,18 +1,11 @@
 # Anthropic Messages dialect (POST /v1/messages, streaming).
 # Paths carry the /v1 version: provider cells name the bare host, e.g. "https://api.anthropic.com".
 
-# The Rust request default: catalog max output capped at 32k (no catalog here).
+# Output budget for models outside the catalog (provider-request sets the catalog's).
 (def- default-max-tokens 32000)
 (def- thinking-budget {:low 2048 :medium 8192 :high 16384})
+(def- min-thinking 1024)
 (def- ephemeral {:type "ephemeral"})
-
-# Model id fragments: adaptive models take an effort instead of a thinking budget;
-# always-on models also reject sampling params.
-(def- adaptive-models
-  ["opus-4-6" "opus-4.6" "opus-4-7" "opus-4.7" "opus-4-8" "opus-4.8" "opus-5"
-   "sonnet-4-6" "sonnet-4.6" "sonnet-5" "haiku-5" "fable-5" "mythos-5" "mythos-preview"])
-(def- always-on-models ["fable-5" "mythos-5" "mythos-preview" "opus-5-5" "opus-5.5"])
-(defn- model-in? [fragments model] (some |(string/find $ model) fragments))
 
 (defn- image-block [block]
   {:type "image" :source {:type "base64" :media_type (block :mime) :data (block :data)}})
@@ -69,8 +62,12 @@
 
 # Default short cache retention: one breakpoint on the system prompt (or the last
 # tool without one) and one on the last user message.
+# Model metadata (:model-info): adaptive models take an effort instead of a thinking
+# budget; always-thinking models also reject sampling params and a disabled thinking.
 (defn- anthropic-request [request]
   (def model (request :model))
+  (def info (or (request :model-info) {}))
+  (def adaptive (info :adaptive-thinking))
   (def messages (anthropic-messages-of (request :messages)))
   (def tail (last messages))
   (when (= "user" (get tail :role))
@@ -84,7 +81,7 @@
   (def headers @{"anthropic-version" "2023-06-01" "accept" "application/json"
                  "anthropic-dangerous-direct-browser-access" "true"})
   # Rust always asks for interleaved thinking on models without adaptive thinking.
-  (unless (model-in? adaptive-models model)
+  (unless adaptive
     (put headers "anthropic-beta" "interleaved-thinking-2025-05-14"))
   (when (request :system)
     (put body :system [(with-cache {:type "text" :text (request :system)})]))
@@ -97,15 +94,22 @@
     (unless (request :system) (put tools (dec (length tools)) (with-cache (last tools))))
     (put body :tools tools))
   (def reasoning (request :reasoning))
+  # The budget folds into max_tokens, capped by the model's max output (Rust
+  # adjust_max_tokens_for_thinking); a known non-reasoning model never thinks.
   (cond
-    (and reasoning (model-in? adaptive-models model))
+    (= false (info :reasoning)) nil
+    (and reasoning adaptive)
     (do (put body :thinking {:type "adaptive" :display "summarized"})
       (put body :output_config {:effort (string reasoning)}))
     reasoning
-    (let [budget (thinking-budget reasoning)]
+    (let [wanted (thinking-budget reasoning)
+          total (min (+ (body :max_tokens) wanted) (or (info :max-output) math/inf))
+          budget (if (<= total wanted) (max min-thinking (- total min-thinking)) wanted)]
       (put body :thinking {:type "enabled" :budget_tokens budget :display "summarized"})
-      (put body :max_tokens (+ (body :max_tokens) budget))))
-  (when (and (request :temperature) (not reasoning) (not (model-in? always-on-models model)))
+      (put body :max_tokens total))
+    (and (info :reasoning) (not (info :always-thinking)))
+    (put body :thinking {:type "disabled"}))
+  (when (and (request :temperature) (not reasoning) (not (info :always-thinking)))
     (put body :temperature (request :temperature)))
   {:path "/v1/messages" :body body :headers headers})
 

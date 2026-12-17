@@ -41,7 +41,9 @@
                              {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                               :credential "PRIME_TEST_KEY"}
                              {:id :gate :protocol :openai-chat :endpoint (string origin "/gate")
-                              :credential "PRIME_TEST_KEY"}]))
+                              :credential "PRIME_TEST_KEY"}
+                             # Model metadata for a declared provider: priced, so turns report cost.
+                             {:id :local :models {"glm" {:cost [1 2 0 0]}}}]))
 
   # A turn streams the answer to stdout and persists the session.
   (def offline-registry (standard-registry))
@@ -53,6 +55,7 @@
   (assert (= 0 (first-run :exit)) (first-run :err))
   (assert (string/find answer (first-run :out)) (first-run :out))
   (assert (string/find "[complete; tokens" (first-run :err)) (first-run :err))
+  (assert (string/find "; cost $" (first-run :err)) (first-run :err))
   (def log (string data "/sessions/demo.jdn"))
   (assert (= 2 (length ((open-context log) :history))))
   (assert (= "what is 7*8?" (get-in (recall-entry (open-context log) 0) [:message :content 0 :text])))

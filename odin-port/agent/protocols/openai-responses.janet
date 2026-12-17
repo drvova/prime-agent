@@ -44,9 +44,11 @@
 
 (defn- responses-request [request]
   (def input @[])
-  # Reasoning models take the system prompt in the developer role.
+  # Reasoning models take the system prompt in the developer role; a model missing
+  # from the catalog counts as reasoning when the request asks for reasoning.
+  (def reasons (get (or (request :model-info) {}) :reasoning (truthy? (request :reasoning))))
   (when (request :system)
-    (array/push input {:role (if (request :reasoning) "developer" "system")
+    (array/push input {:role (if reasons "developer" "system")
                        :content (request :system)}))
   (eachp [index m] (request :messages)
     (case (m :role)

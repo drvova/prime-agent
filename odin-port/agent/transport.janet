@@ -51,7 +51,10 @@
            (when (and on-event (= :cancel (on-event event))) (set cancel true)))
          (collect-errors error-body chunk))
        (when cancel :cancel))))
-  (settle (stream-finish stream) outcome error-body))
+  (def message (stream-finish stream))
+  (def cost (usage-cost (provider-model registry id (request :model)) (message :usage)))
+  (settle (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message)
+          outcome error-body))
 
 # Model discovery: {:models [...]} or {:failure classified-error}.
 (defn provider-list-models [registry id &named transport]

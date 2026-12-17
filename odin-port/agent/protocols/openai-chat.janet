@@ -37,7 +37,12 @@
 
 (defn- chat-request [request]
   (def messages @[])
-  (when (request :system) (array/push messages {:role "system" :content (request :system)}))
+  # Reasoning models take the system prompt in the developer role unless they refuse it.
+  (def info (or (request :model-info) {}))
+  (when (request :system)
+    (array/push messages {:role (if (and (info :reasoning) (not= false (info :developer-role)))
+                                  "developer" "system")
+                          :content (request :system)}))
   (each m (request :messages) (array/push messages (chat-message m)))
   (def body @{:model (request :model) :messages messages :stream true
               :stream_options {:include_usage true} :store false})

@@ -1,7 +1,8 @@
 (def registry (new-provider-registry))
 (define-protocol registry :anthropic-messages anthropic-messages)
 (define-provider registry {:id :anthropic :protocol :anthropic-messages
-  :endpoint "https://api.anthropic.com" :credential "ANTHROPIC_API_KEY"})
+  :endpoint "https://api.anthropic.com" :credential "ANTHROPIC_API_KEY"
+  :models (model-catalog :anthropic)})
 
 (def request
   {:model "claude-sonnet-4-5" :system "be brief" :temperature 0.5
@@ -40,7 +41,7 @@
   `{"source":{"data":"AAAA","media_type":"image/png","type":"base64"},"type":"image"}],"is_error":true,`
   `"tool_use_id":"toolu_2","type":"tool_result"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,`
   `"system":[{"cache_control":{"type":"ephemeral"},"text":"be brief","type":"text"}],"temperature":0.5,`
-  `"tools":[{"description":"Find","eager_input_streaming":true,"input_schema":{"properties":{"q":{"type":"string"}},`
+  `"thinking":{"type":"disabled"},"tools":[{"description":"Find","eager_input_streaming":true,"input_schema":{"properties":{"q":{"type":"string"}},`
   `"required":["q"],"type":"object"},"name":"lookup"}]}`)
   (http :body)) (http :body))
 
@@ -68,6 +69,23 @@
 (def [always-on] (body-for {:model "claude-opus-5-5" :temperature 0.2 :messages hello}))
 (assert (nil? (always-on :temperature)))
 (assert (nil? (always-on :thinking)))
+# The catalog's max output caps the default and the folded thinking budget (Rust
+# adjust_max_tokens_for_thinking); a budget that would fill it leaves room to answer.
+(define-models registry :anthropic {"claude-small" {:reasoning true :max-output 10000}})
+(def [small] (body-for {:model "claude-small" :reasoning :high :messages hello}))
+(assert (= 10000 (small :max_tokens)))
+(assert (= 8976 (get-in small [:thinking :budget_tokens])))
+(def [small-plain] (body-for {:model "claude-small" :messages hello}))
+(assert (= 10000 (small-plain :max_tokens)))
+# Models outside the catalog keep the defaults: 32k, thinking only when asked, the
+# interleaved-thinking beta, and the budget added without a cap.
+(def [unknown unknown-headers]
+  (body-for {:model "claude-new" :reasoning :low :temperature 0.2 :messages hello}))
+(assert (= (+ 32000 2048) (unknown :max_tokens)))
+(assert (= "interleaved-thinking-2025-05-14" (unknown-headers "anthropic-beta")))
+(def [unknown-plain] (body-for {:model "claude-new" :temperature 0.2 :messages hello}))
+(assert (nil? (unknown-plain :thinking)))
+(assert (= 0.2 (unknown-plain :temperature)))
 # Without a system prompt the last tool carries the tools breakpoint.
 (def [bare] (body-for {:model "claude-haiku-4-5" :messages hello
                        :tools [{:name "a" :description "A" :parameters {:type "object"}}
