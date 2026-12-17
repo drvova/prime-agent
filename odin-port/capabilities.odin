@@ -39,9 +39,10 @@ Policy :: struct {
 	root_fd: linux.Fd,
 	access:  Access,
 	hosted:  [dynamic]string,
+	jobs:    [dynamic]^Job, // background commands (jobs.odin)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -54,6 +55,7 @@ MAX_WALK_DEPTH :: 32
 // {:root path :access :read|:write|:shell}; no root means no capabilities.
 parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.root_fd = -1
+	policy.jobs = make([dynamic]^Job)
 	hosted := jfield(limits, "hosted")
 	if janet_type(hosted) != .Nil {
 		names: [^]Janet
@@ -92,6 +94,7 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 }
 
 release_policy :: proc(policy: Policy) {
+	end_jobs(policy.jobs)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
 	for name in policy.hosted do delete(name)
@@ -243,30 +246,37 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-perform :: proc(policy: Policy, payload: string, deadline: time.Time) -> (ok: bool, reply: string) {
+perform :: proc(policy: ^Policy, payload: string, deadline: time.Time) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
 	fields, valid := decode_fields(payload)
 	if !valid do return false, "malformed capability request"
 	op, args := fields[0], fields[1:]
 	want := -1
 	switch op {
-	case "write", "find", "bash": want = 2
+	case "job-list": want = 0
+	case "job-start", "job-cancel": want = 1
+	case "write", "find", "bash", "job-status", "job-wait": want = 2
 	case "read", "edit", "grep": want = 3
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
 	switch op {
 	case "write", "edit": level = .Write
-	case "bash": level = .Shell
+	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
 	}
-	if refusal := needs(policy, level); refusal != "" do return false, refusal
+	if refusal := needs(policy^, level); refusal != "" do return false, refusal
 	switch op {
-	case "read": return read_lines(policy, args[0], args[1], args[2])
-	case "write": return write_file(policy, args[0], args[1])
-	case "edit": return edit_file(policy, args[0], args[1], args[2])
-	case "find": return find_files(policy, args[0], args[1], deadline)
-	case "grep": return grep_files(policy, args[0], args[1], args[2], deadline)
-	case "bash": return run_shell(policy, args[0], args[1], deadline)
+	case "read": return read_lines(policy^, args[0], args[1], args[2])
+	case "write": return write_file(policy^, args[0], args[1])
+	case "edit": return edit_file(policy^, args[0], args[1], args[2])
+	case "find": return find_files(policy^, args[0], args[1], deadline)
+	case "grep": return grep_files(policy^, args[0], args[1], args[2], deadline)
+	case "bash": return run_shell(policy^, args[0], args[1], deadline)
+	case "job-start": return job_start(policy, args[0])
+	case "job-status": return job_status(policy, args[0], args[1])
+	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
+	case "job-cancel": return job_cancel(policy, args[0])
+	case "job-list": return job_list(policy)
 	}
 	return false, "unknown capability request"
 }
@@ -494,17 +504,11 @@ grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.T
 	return search(policy, &s, path)
 }
 
-// /bin/sh -c command in root, in its own process group, stdin from /dev/null and
-// stdout+stderr captured (first MAX_CAP_OUTPUT bytes kept). The group is killed when
-// the shell exits, at the timeout, the cell's deadline, or on cancellation.
-// Reply: "<exit status or -signal>\n<output>".
-@(private = "file")
-run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {
-	timeout_ms := clamp(strconv.parse_int(timeout_ms_text, 10) or_else 120_000, 1, 3_600_000)
-	stop := time.time_add(time.now(), time.Duration(timeout_ms) * time.Millisecond)
-	if time.diff(deadline, stop) > 0 do stop = deadline
+// Starts /bin/sh -c command in root as the leader of a new process group, stdin from
+// /dev/null, stdout and stderr into the returned pipe, no host descriptors.
+spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
 	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK do return false, "cannot create pipe"
+	if posix.pipe(&fds) != .OK do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	dir := strings.clone_to_cstring(policy.root, context.temp_allocator)
 	pid := posix.fork()
@@ -515,7 +519,7 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 		posix.dup2(null, 0)
 		posix.dup2(fds[1], 1)
 		posix.dup2(fds[1], 2)
-		linux.close_range(3, max(linux.Fd), {}) // no host descriptor reaches the command
+		linux.close_range(3, max(linux.Fd), {})
 		if posix.chdir(dir) != .OK do posix._exit(126)
 		posix.execv("/bin/sh", raw_data(argv[:]))
 		posix._exit(127)
@@ -523,8 +527,23 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	posix.close(fds[1])
 	if pid < 0 {
 		posix.close(fds[0])
-		return false, "cannot start shell"
+		return -1, -1
 	}
+	return pid, fds[0]
+}
+
+// /bin/sh -c command in root, in its own process group, stdin from /dev/null and
+// stdout+stderr captured (first MAX_CAP_OUTPUT bytes kept). The group is killed when
+// the shell exits, at the timeout, the cell's deadline, or on cancellation.
+// Reply: "<exit status or -signal>\n<output>".
+@(private = "file")
+run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {
+	timeout_ms := clamp(strconv.parse_int(timeout_ms_text, 10) or_else 120_000, 1, 3_600_000)
+	stop := time.time_add(time.now(), time.Duration(timeout_ms) * time.Millisecond)
+	if time.diff(deadline, stop) > 0 do stop = deadline
+	pid, output := spawn_shell(policy, command)
+	if pid < 0 do return false, "cannot start shell"
+	fds := [2]posix.FD{output, -1}
 	out := strings.builder_make(context.temp_allocator)
 	truncated := false
 	status: c.int

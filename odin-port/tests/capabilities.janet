@@ -83,6 +83,26 @@
   (assert (= "1" (value shell `kept`)) "capability calls keep the session")
   (close-eval-session shell)
 
+  # Background jobs: started at once, read while running, waited for, cancelled, and
+  # all killed when their session ends.
+  (def jobs (session :shell))
+  (assert (= "{:job 1}" (value jobs `(def j (bash "echo one; sleep 0.3; echo two" :background true))`)))
+  (assert (= "true" (value jobs `((job-status j) :running)`)))
+  (assert (= "{:exit-code 0 :job 1 :output \"one\\ntwo\\n\" :running false}" (value jobs `(job-wait j 5)`)))
+  (assert (= "{:exit-code 0 :job 1 :output \"two\\n\" :running false}" (value jobs `(job-status j :tail 1)`)))
+  (value jobs `(def slow (bash "sleep 30" :background true))`)
+  (assert (= "true" (value jobs `((job-wait slow 0.1) :running)`)))
+  (assert (= "true" (value jobs `(job-cancel slow)`)))
+  (assert (= "-9" (value jobs `((job-wait slow 5) :exit-code)`)))
+  (value jobs `(bash "sleep 1; touch never" :background true)`)
+  (assert (= "3" (value jobs `(length (job-list))`)))
+  (close-eval-session jobs)
+  (os/sleep 1.5)
+  (assert (nil? (os/stat (string root "/never"))) "a session's jobs end with it")
+  (def reader (session :write))
+  (assert (string/find "may not run" (refusal reader `(job-list)`)))
+  (close-eval-session reader)
+
   # Regressions from the adversarial review.
   (os/symlink (string outside "/created.txt") (string root "/dangling"))
   (os/execute ["mkfifo" (string root "/fifo")] :p)
