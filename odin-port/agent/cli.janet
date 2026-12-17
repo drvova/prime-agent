@@ -61,19 +61,6 @@
     :tool-call (when (event :name) (eprin "\n[tool " (event :name) "]\n"))
     nil))
 
-(def- system-prompt
-  `You are Prime Agent, working in the user's directory through one tool, eval, which runs
-Janet cells in a persistent sandboxed session. Definitions persist between cells. Inside a
-cell these functions reach the system (paths are relative to the working directory):
-  (fs-read path :start n :end n)   (fs-write path text)   (fs-edit path old new)
-  (fs-find :path dir :glob "*.janet")   (fs-grep regex :path dir :glob g)
-  (bash command :timeout ms) -> {:exit n :output s}; (bash command :background true) -> {:job id}
-  (job-status job :tail n) (job-wait job seconds) (job-cancel job) (job-list)
-  (web-search query) (web-read url :max-chars n)
-A refusal means the session's access does not allow the call. Earlier tool results may be
-hidden to save context; the recall tool returns one by its entry id. To improve your own
-behaviour, use propose-improvement; a human reviews every proposal.`)
-
 (defn- run-command [args]
   (def [options words] (parse-options args [:provider :model :session :steps :context-budget :access :web]))
   (def web (not= "no" (options :web)))
@@ -89,18 +76,13 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
   (def store (open-store))
   (def runtime (new-runtime registry))
   (restore-active store runtime)
-  (def ctx (open-context (string (data-dir "sessions") "/" session-name ".jdn")))
-  (def session (open-eval-session :limits {:root (os/cwd) :access access :web web}))
-  (def tools (merge (runtime :tools) @{}))
-  (each tool [(eval-tool (session-evaluator session)) (recall-tool ctx) (proposal-tool store)]
-    (define-tool tools tool))
-  (defer (close-eval-session session)
-    (def result
-      (agent-turn @{:context ctx :model model :tools tools :runtime runtime :system system-prompt
-                    :budget (integer-option options :steps 24) :retries 3
-                    :context-budget (integer-option options :context-budget 100000)
-                    :call (fn [request on-event] (provider-call registry provider request :on-event on-event))}
-                  (string/join words " ") :on-event print-event))
+  (def agent (open-agent {:registry registry :provider provider :model model :store store :runtime runtime
+                          :log (string (data-dir "sessions") "/" session-name ".jdn")
+                          :root (os/cwd) :access access :web web
+                          :steps (integer-option options :steps 24)
+                          :context-budget (integer-option options :context-budget 100000)}))
+  (defer ((agent :close))
+    (def result ((agent :run) (string/join words " ") print-event))
     (print)
     (def u (result :usage))
     (eprint "[" (result :status) "; " (result :steps) " steps; tokens in " (u :input)

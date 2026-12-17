@@ -16,3 +16,4 @@ agent/context.janet
 agent/loop.janet
 agent/isolation.janet
 agent/generations.janet
+agent/assembly.janet

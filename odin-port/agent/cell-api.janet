@@ -98,3 +98,22 @@
   {:provider "duckduckgo" :sources sources
    :text (string/join (seq [[i s] :pairs sources]
                         (string (+ i 1) ". " (s :title) "\n   " (s :url) "\n   " (s :snippet))) "\n")})
+
+(defn rlm-query
+  "One stateless question to this session's model; returns its answer. The model sees
+  only prompt and :context, never the conversation."
+  [prompt &named context max-tokens model]
+  (request "rlm-query" prompt context max-tokens model))
+
+(defn rlm-spawn
+  "Runs subagents one level deeper, each on its own context with this session's reach,
+  until they finish or this cell's time runs out. A prompt (with :name) returns one row;
+  a list of up to 6 {:name :prompt :model?} tasks returns a row per task. A row is
+  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}."
+  [prompt-or-tasks &named name model]
+  (def single (string? prompt-or-tasks))
+  (def tasks (if single
+               [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model}]
+               prompt-or-tasks))
+  (def rows (json-decode (request "rlm-spawn" (json-encode tasks))))
+  (if single (first rows) rows))

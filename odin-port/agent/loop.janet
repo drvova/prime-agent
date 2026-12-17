@@ -67,8 +67,9 @@
   (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
   request)
 
-# Runs one user turn to completion, a failure or the step budget.
-# Returns {:status :complete|:length|:error|:aborted|:budget :message m? :usage u}.
+# Runs one user turn to completion, a failure, the step budget or the agent's :deadline
+# (an (os/clock :monotonic) time, checked before each model request).
+# Returns {:status :complete|:length|:error|:aborted|:budget|:timeout :message m? :usage u}.
 (defn agent-turn [agent prompt &named on-event]
   (def ctx (agent :context))
   (def budget (agent :budget))
@@ -78,6 +79,9 @@
   (var total nil)
   (var step 0)
   (while (and (nil? result) (< step budget))
+    (when (and (agent :deadline) (>= (os/clock :monotonic) (agent :deadline)))
+      (set result {:status :timeout})
+      (break))
     (++ step)
     (def message (extended agent :model-request (partial call-model agent)
                            (request-for agent) on-event))

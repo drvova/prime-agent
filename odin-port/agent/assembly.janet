@@ -1,0 +1,89 @@
+# One place that assembles a working agent from configuration: its context, its
+# sandboxed eval session (with the natively enforced reach), its tools and the hosted
+# operations its cells may ask for (rlm-query, rlm-spawn). The CLI and subagents both
+# use it, so a child is built exactly like its parent, one level deeper.
+#
+# config: {:registry r :provider id :model m :context ctx? :log path? :root dir
+#          :access kw :web bool :store generations-store? :runtime rt? :system s?
+#          :steps n :context-budget n :depth n :max-depth n :deadline t?}
+
+(def default-system-prompt
+  `You are Prime Agent, working in the user's directory through one tool, eval, which runs
+Janet cells in a persistent sandboxed session. Definitions persist between cells. Inside a
+cell these functions reach the system (paths are relative to the working directory):
+  (fs-read path :start n :end n)   (fs-write path text)   (fs-edit path old new)
+  (fs-find :path dir :glob "*.janet")   (fs-grep regex :path dir :glob g)
+  (bash command :timeout ms) -> {:exit n :output s}; (bash command :background true) -> {:job id}
+  (job-status job :tail n) (job-wait job seconds) (job-cancel job) (job-list)
+  (web-search query) (web-read url :max-chars n)
+  (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
+  (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
+A refusal means the session's access does not allow the call. Earlier tool results may be
+hidden to save context; the recall tool returns one by its entry id. To improve your own
+behaviour, use propose-improvement; a human reviews every proposal.`)
+
+(var open-agent nil)
+
+(defn- remaining [config seconds]
+  (def until (+ (os/clock :monotonic) (max 1 (- seconds 1))))
+  (if (config :deadline) (min until (config :deadline)) until))
+
+(defn- query-handler [config]
+  (fn [[prompt context max-tokens model] seconds]
+    (def text (if (empty? context) prompt (string prompt "\n\n<context>\n" context "\n</context>")))
+    (def request {:model (if (empty? model) (config :model) model)
+                  :max-tokens (or (scan-number max-tokens) 4000)
+                  :messages [{:role :user :content [{:type :text :text text}]}]})
+    (def reply (provider-call (config :registry) (config :provider) request))
+    (when (reply :failure) (error (string "rlm-query: " (get-in reply [:failure :message]))))
+    (text-of (reply :content))))
+
+# Children run one after another within the cell's remaining time, each on a fresh
+# in-memory context with the parent's reach (never more) one level deeper.
+(defn- spawn-handler [config]
+  (fn [[tasks-json] seconds]
+    (def tasks (json-decode tasks-json))
+    (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "rlm-spawn: 1 to 6 tasks")
+    (def names @{})
+    (json-encode
+      (seq [task :in tasks]
+        (def name (task :name))
+        (cond
+          (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
+          (names name) {:name name :status "refused" :error "an earlier task has this name"}
+          (do
+            (put names name true)
+            (def child (open-agent (merge config {:context nil :log nil :depth (+ 1 (config :depth))
+                                                  :model (or (task :model) (config :model))
+                                                  :deadline (remaining config seconds)})))
+            (defer ((child :close))
+              (def result (try ((child :run) (task :prompt)) ([err] {:status :error :failure {:message (string err)}})))
+              (def answer (when (result :message) (text-of (get-in result [:message :content]))))
+              {:name name
+               :status (case (result :status) :complete "done" :aborted "cancelled" (string (result :status)))
+               :answer answer
+               :error (get-in result [:failure :message])})))))))
+
+(set open-agent
+  (fn open-agent [config]
+    (def depth (or (config :depth) 0))
+    (def config (merge {:depth depth :max-depth 2 :steps 24 :context-budget 100000} config))
+    (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
+    (def handlers @{"rlm-query" (query-handler config)})
+    (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
+    (def session (open-eval-session :handlers handlers
+                                    :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
+                                    :limits {:root (config :root) :access (config :access) :web (config :web)}))
+    (def runtime (config :runtime))
+    (def tools (merge (if runtime (runtime :tools) {}) @{}))
+    (define-tool tools (eval-tool (session-evaluator session)))
+    (define-tool tools (recall-tool ctx))
+    (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth))))
+    (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
+                 :system (or (config :system) default-system-prompt)
+                 :budget (config :steps) :retries 3 :context-budget (config :context-budget)
+                 :deadline (config :deadline)
+                 :call (fn [request on-event] (provider-call (config :registry) (config :provider) request :on-event on-event))})
+    @{:agent agent :context ctx :session session
+      :run (fn [prompt &opt on-event] (agent-turn agent prompt :on-event on-event))
+      :close (fn [] (close-eval-session session))}))

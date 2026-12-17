@@ -39,6 +39,25 @@
                                           :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
            "data: [DONE]\n\n"))
 
+# A model driven by its prompt: "RUN:<code>" calls eval with the code, a tool result is
+# answered with "saw: <result>", anything else with "echo: <text>".
+(defn- scripted-turn [conn req]
+  (def messages ((json-decode (req :body)) :messages))
+  (def last-message (last messages))
+  (def text (if (string? (last-message :content)) (last-message :content) ""))
+  (def delta
+    (cond
+      (= "tool" (last-message :role)) {:content (string "saw: " text)}
+      (string/has-prefix? "RUN:" text)
+      {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
+                     :function {:name "eval" :arguments (json-encode {:code (string/slice text 4)})}}]}
+      {:content (string "echo: " text)}))
+  (respond conn "200 OK" "text/event-stream"
+           (string "data: " (json-encode {:id "s" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")
+           (string "data: " (json-encode {:id "s" :choices [{:index 0 :delta {}
+                                          :finish_reason (if (delta :tool_calls) "tool_calls" "stop")}]}) "\n\n")
+           "data: [DONE]\n\n"))
+
 (defn- handle [conn]
   (defer (:close conn)
     (def req (read-request conn))
@@ -67,6 +86,7 @@
       (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
       "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
       "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
+      "/script/chat/completions" (scripted-turn conn req)
       "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
       "/page" (respond conn "200 OK" "text/html; charset=utf-8"
                        `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
