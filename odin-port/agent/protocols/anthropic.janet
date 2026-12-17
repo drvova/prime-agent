@@ -56,8 +56,13 @@
       (let [user (= :user (m :role))
             content (keep (if user user-block assistant-block) (m :content))]
         (set results nil)
+        # A lone text block travels as a plain string, as Rust sends text-only prompts.
         (unless (empty? content)
-          (array/push out {:role (if user "user" "assistant") :content content})))))
+          (array/push out {:role (if user "user" "assistant")
+                           :content (if (and user (one? (length content))
+                                             (= "text" ((first content) :type)))
+                                      ((first content) :text)
+                                      content)})))))
   out)
 
 (defn- with-cache [x] (merge x {:cache_control ephemeral}))
@@ -70,10 +75,17 @@
   (def tail (last messages))
   (when (= "user" (get tail :role))
     (def content (tail :content))
-    (put content (dec (length content)) (with-cache (last content))))
+    (if (string? content)
+      (put messages (dec (length messages))
+           {:role "user" :content [(with-cache {:type "text" :text content})]})
+      (put content (dec (length content)) (with-cache (last content)))))
   (def body @{:model model :messages messages :stream true
               :max_tokens (or (request :max-tokens) default-max-tokens)})
-  (def headers @{"anthropic-version" "2023-06-01"})
+  (def headers @{"anthropic-version" "2023-06-01" "accept" "application/json"
+                 "anthropic-dangerous-direct-browser-access" "true"})
+  # Rust always asks for interleaved thinking on models without adaptive thinking.
+  (unless (model-in? adaptive-models model)
+    (put headers "anthropic-beta" "interleaved-thinking-2025-05-14"))
   (when (request :system)
     (put body :system [(with-cache {:type "text" :text (request :system)})]))
   (when (request :tools)
@@ -92,8 +104,7 @@
     reasoning
     (let [budget (thinking-budget reasoning)]
       (put body :thinking {:type "enabled" :budget_tokens budget :display "summarized"})
-      (put body :max_tokens (+ (body :max_tokens) budget))
-      (put headers "anthropic-beta" "interleaved-thinking-2025-05-14")))
+      (put body :max_tokens (+ (body :max_tokens) budget))))
   (when (and (request :temperature) (not reasoning) (not (model-in? always-on-models model)))
     (put body :temperature (request :temperature)))
   {:path "/v1/messages" :body body :headers headers})

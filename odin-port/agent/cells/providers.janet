@@ -13,6 +13,20 @@
     (put body :max_tokens n))
   http)
 
+# Endpoints that reject the store flag (Rust: non-standard compat).
+(defn- without-store [http _]
+  (put (http :body) :store nil)
+  http)
+
+# Endpoints that reject the strict field on tool functions.
+(defn- without-strict [http _]
+  (when-let [tools ((http :body) :tools)]
+    (put (http :body) :tools
+         (map |(put-in (thaw $) [:function :strict] nil) tools)))
+  http)
+
+(defn- shapes [& fs] (fn [http request] (reduce |($1 $0 request) http fs)))
+
 (def provider-cells
   [{:id :openai :protocol :openai-responses :endpoint "https://api.openai.com/v1"
     :credential "OPENAI_API_KEY"}
@@ -23,18 +37,21 @@
    {:id :openrouter :protocol :openai-chat :endpoint "https://openrouter.ai/api/v1"
     :credential "OPENROUTER_API_KEY" :headers {"x-title" "Prime"}}
    {:id :prime-inference :protocol :openai-chat :endpoint "https://api.pinference.ai/api/v1"
-    :credential "PRIME_API_KEY" :shape max-tokens-field}
+    :credential "PRIME_API_KEY"
+    :shape (shapes max-tokens-field without-store without-strict)}
    {:id :deepseek :protocol :openai-chat :endpoint "https://api.deepseek.com"
-    :credential "DEEPSEEK_API_KEY"}
+    :credential "DEEPSEEK_API_KEY" :shape without-store}
    {:id :groq :protocol :openai-chat :endpoint "https://api.groq.com/openai/v1"
     :credential "GROQ_API_KEY"}
    {:id :cerebras :protocol :openai-chat :endpoint "https://api.cerebras.ai/v1"
-    :credential "CEREBRAS_API_KEY"}
-   {:id :xai :protocol :openai-chat :endpoint "https://api.x.ai/v1" :credential "XAI_API_KEY"}
+    :credential "CEREBRAS_API_KEY" :shape without-store}
+   {:id :xai :protocol :openai-chat :endpoint "https://api.x.ai/v1" :credential "XAI_API_KEY"
+    :shape without-store}
    {:id :together :protocol :openai-chat :endpoint "https://api.together.ai/v1"
     :credential "TOGETHER_API_KEY"}
    {:id :moonshotai :protocol :openai-chat :endpoint "https://api.moonshot.ai/v1"
-    :credential "MOONSHOT_API_KEY" :shape max-tokens-field}
+    :credential "MOONSHOT_API_KEY"
+    :shape (shapes max-tokens-field without-store without-strict)}
    {:id :minimax :protocol :anthropic-messages :endpoint "https://api.minimax.io/anthropic"
     :credential "MINIMAX_API_KEY"}
    {:id :zai :protocol :anthropic-messages :endpoint "https://api.z.ai/api/anthropic"

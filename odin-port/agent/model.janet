@@ -13,7 +13,7 @@
       (contract-decode fields block))
     true))
 
-(def text-block [[:type keyword? true] [:text string? true]])
+(def text-block [[:type keyword? true] [:text string? true] [:signature string? false]])
 (def image-block [[:type keyword? true] [:mime string? true] [:data string? true]])
 (def thinking-block [[:type keyword? true] [:text string? true]
                      [:signature string? false] [:redacted boolean? false]])
@@ -100,7 +100,8 @@
     :meta (do (put acc :id (or (acc :id) (event :id)))
             (put acc :model (or (acc :model) (event :model))))
     :text (let [block (open-block acc :text (event :block))]
-            (put block :text (string (block :text) (event :delta))))
+            (put block :text (string (block :text) (event :delta)))
+            (when (event :signature) (put block :signature (event :signature))))
     :thinking (let [block (open-block acc :thinking (event :block))]
                 (put block :text (string (block :text) (or (event :delta) "")))
                 (when (event :signature)

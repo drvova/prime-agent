@@ -23,6 +23,16 @@
 (assert (= 32 ((body-of :prime-inference) :max_tokens)))
 (assert (nil? ((body-of :prime-inference) :max_completion_tokens)))
 (assert (= 32 ((body-of :groq) :max_completion_tokens)))
+# Store and strict follow Rust's per-provider compatibility.
+(def tool-request (merge request {:tools [{:name "t" :description "d" :parameters {:type "object"}}]}))
+(def tool-body-of |(json-decode ((provider-request registry $ tool-request) :body)))
+(assert (= false ((tool-body-of :groq) :store)))
+(assert (= false (get-in (tool-body-of :groq) [:tools 0 :function :strict])))
+(each id [:deepseek :cerebras :xai :moonshotai :prime-inference]
+  (assert (nil? ((tool-body-of id) :store)) (string id)))
+(assert (= false (get-in (tool-body-of :deepseek) [:tools 0 :function :strict])))
+(each id [:moonshotai :prime-inference]
+  (assert (nil? (get-in (tool-body-of id) [:tools 0 :function :strict])) (string id)))
 (assert (= "Prime" (((provider-request registry :openrouter request) :headers) "x-title")))
 (assert (nil? ((provider-request registry :ollama request) :credential)))
 (assert (= "x-api-key" (((provider-request registry :minimax request) :auth) :header)))

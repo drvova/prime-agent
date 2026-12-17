@@ -36,18 +36,29 @@
         "event" (put state :event (if (= value "") "message" value))
         nil))))
 
+# Position of the next CR or LF at or after start, or the chunk length.
+(def- line-end (peg/compile ~(* (any (if-not (set "\r\n") 1)) ($))))
+
 (defn sse-feed [state chunk]
   (assert (string? chunk))
   (def out @[])
-  (each byte chunk
-    (def skip (and (state :skip-lf) (= byte 10)))
-    (put state :skip-lf false)
-    (unless skip
-      (if (or (= byte 10) (= byte 13))
-        (do
-          (sse-line state out)
-          (put state :skip-lf (= byte 13)))
-        (do
-          (assert (< (length (state :line)) (state :limit)) "SSE line too large")
-          (buffer/push-byte (state :line) byte)))))
+  (def n (length chunk))
+  (var i 0)
+  # A CR ending the previous chunk already ended its line; a following LF is its pair.
+  (when (and (state :skip-lf) (< 0 n) (= 10 (chunk 0))) (set i 1))
+  (put state :skip-lf false)
+  (while (< i n)
+    (def eol (first (peg/match line-end chunk i)))
+    (assert (<= (+ (length (state :line)) (- eol i)) (state :limit)) "SSE line too large")
+    (buffer/push-string (state :line) (string/slice chunk i eol))
+    (if (= eol n)
+      (set i n)
+      (do
+        (sse-line state out)
+        (def cr (= 13 (chunk eol)))
+        (set i (+ eol 1))
+        (when cr
+          (cond
+            (= i n) (put state :skip-lf true)
+            (= 10 (chunk i)) (++ i))))))
   out)

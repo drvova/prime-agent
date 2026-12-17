@@ -26,10 +26,12 @@
 (assert (= "ANTHROPIC_API_KEY" (http :credential)))
 (assert (deep= {:header "x-api-key" :prefix ""} (http :auth)))
 (assert (= "2023-06-01" (get-in http [:headers "anthropic-version"])))
-(assert (nil? (get-in http [:headers "anthropic-beta"])))
+# Rust asks for interleaved thinking on every model without adaptive thinking.
+(assert (= "interleaved-thinking-2025-05-14" (get-in http [:headers "anthropic-beta"])))
+(assert (= "true" (get-in http [:headers "anthropic-dangerous-direct-browser-access"])))
 # Blank text and unsigned thinking are dropped; consecutive tool results share one user
 # message, the last of which carries the conversation cache breakpoint.
-(assert (= (string `{"max_tokens":32000,"messages":[{"content":[{"text":"hi","type":"text"}],"role":"user"},`
+(assert (= (string `{"max_tokens":32000,"messages":[{"content":"hi","role":"user"},`
   `{"content":[{"signature":"sig","thinking":"hmm","type":"thinking"},{"data":"opaque","type":"redacted_thinking"},`
   `{"text":"calling","type":"text"},{"id":"toolu_1","input":{"q":"x"},"name":"lookup","type":"tool_use"},`
   `{"id":"toolu_2","input":{},"name":"lookup","type":"tool_use"}],"role":"assistant"},`

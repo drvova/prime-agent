@@ -11,13 +11,30 @@
   (def item (try (json-decode signature) ([_] nil)))
   (and (dictionary? item) (= "reasoning" (item :type)) item))
 
-(defn- assistant-items [message]
+# Text replays as a completed message item under its original id (the text block's
+# :signature), else msg_<history index> as Rust does. A tool call id "call|item"
+# carries both the call id and the item id.
+(defn- message-id [block index]
+  (def id (block :signature))
+  (if (and id (< 0 (length id) 65)) id (string "msg_" index)))
+
+(defn- function-call [block]
+  (def [call-id item-id] (string/split "|" (block :id) 0 2))
+  (def item @{:type "function_call" :call_id call-id :name (block :name)
+              :arguments (json-encode (block :arguments))})
+  (when (and item-id (not= "" item-id)) (put item :id item-id))
+  item)
+
+(defn- assistant-items [message index]
   (seq [b :in (message :content)
         :let [item (case (b :type)
                      :thinking (and (b :signature) (reasoning-item (b :signature)))
-                     :text (and (not= "" (b :text)) {:role "assistant" :content (b :text)})
-                     :tool-call {:type "function_call" :call_id (b :id) :name (b :name)
-                                 :arguments (json-encode (b :arguments))})]
+                     :text (and (not= "" (b :text))
+                                {:type "message" :role "assistant" :status "completed"
+                                 :id (message-id b index)
+                                 :content [{:type "output_text" :text (b :text)
+                                            :annotations []}]})
+                     :tool-call (function-call b))]
         :when item]
     item))
 
@@ -27,14 +44,17 @@
 
 (defn- responses-request [request]
   (def input @[])
-  (each m (request :messages)
+  # Reasoning models take the system prompt in the developer role.
+  (when (request :system)
+    (array/push input {:role (if (request :reasoning) "developer" "system")
+                       :content (request :system)}))
+  (eachp [index m] (request :messages)
     (case (m :role)
       :user (array/push input {:role "user" :content (input-parts (m :content))})
-      :assistant (array/concat input (assistant-items m))
+      :assistant (array/concat input (assistant-items m index))
       :tool-result (array/push input {:type "function_call_output" :call_id (m :id)
                                       :output (tool-output m)})))
   (def body @{:model (request :model) :input input :stream true :store false})
-  (when (request :system) (put body :instructions (request :system)))
   (when (request :tools)
     (put body :tools (map |{:type "function" :name ($ :name) :description ($ :description)
                             :parameters ($ :parameters) :strict false}
@@ -86,7 +106,9 @@
 
 (defn- responses-decode [state event _]
   (def out @[])
-  (def index (event :output_index))
+  # Events without an output_index belong to the item most recently added.
+  (when (= "response.output_item.added" (event :type)) (put state :current (event :output_index)))
+  (def index (if (nil? (event :output_index)) (state :current) (event :output_index)))
   (def block [:item index])
   (def seen (or (state :seen) ((put state :seen @{}) :seen)))
   (defn emit [kind delta &opt extra]
@@ -114,7 +136,7 @@
           rest (if (string/has-prefix? prior final) (string/slice final (length prior)) "")]
       (case (item :type)
         "reasoning" (emit :thinking rest {:signature (json-encode item)})
-        "message" (emit :text rest)
+        "message" (emit :text rest (when (item :id) {:signature (item :id)}))
         "function_call" (emit :tool-call rest {:id (item :call_id) :name (item :name)})))
     "response.completed" (finish out response "completed")
     "response.incomplete" (finish out response "incomplete")

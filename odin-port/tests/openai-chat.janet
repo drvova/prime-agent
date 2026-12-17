@@ -25,8 +25,8 @@
   `{"content":[{"text":"see","type":"text"},{"image_url":{"url":"data:image/png;base64,AAAA"},"type":"image_url"}],"role":"user"},`
   `{"content":"calling","role":"assistant","tool_calls":[{"function":{"arguments":"{\"q\":\"x\"}","name":"lookup"},"id":"call_1","type":"function"}]},`
   `{"content":"found","role":"tool","tool_call_id":"call_1"}],`
-  `"model":"gpt-test","reasoning_effort":"low","stream":true,"stream_options":{"include_usage":true},`
-  `"tools":[{"function":{"description":"Find","name":"lookup","parameters":{"type":"object"}},"type":"function"}]}`)
+  `"model":"gpt-test","reasoning_effort":"low","store":false,"stream":true,"stream_options":{"include_usage":true},`
+  `"tools":[{"function":{"description":"Find","name":"lookup","parameters":{"type":"object"},"strict":false},"type":"function"}]}`)
   (http :body)) (http :body))
 
 # Recorded stream from the Rust test suite, fed at several chunk sizes.
@@ -38,8 +38,14 @@
   (def message (stream-finish stream))
   (if reference (assert (deep= reference message)) (set reference message)))
 (def thinking (get-in reference [:content 0]))
-(def text (get-in reference [:content 1]))
-(assert (= 2 (length (reference :content))))
+(def details (get-in reference [:content 1]))
+(def text (get-in reference [:content 2]))
+(assert (= 3 (length (reference :content))))
+# reasoning_details survive as a redacted block carrying the Rust signature envelope.
+(assert (details :redacted))
+(def envelope (json-decode (details :signature)))
+(assert (= "openai-completions.reasoning_details.v1" (envelope :type)))
+(assert (= "reasoning.text" (get-in envelope [:details 0 :type])))
 (assert (= :thinking (thinking :type)))
 (assert (string/has-prefix? "The user wants a short sentence" (thinking :text)))
 (assert (= :text (text :type)))
@@ -76,6 +82,25 @@
 (assert (deep= @{} (call-b :arguments)))
 (assert (deep= {:input 70 :output 5 :cache-read 20 :cache-write 10 :reasoning 0 :total 105}
                (tool-message :usage)))
+
+# Details merge by index (text fragments concatenate) and replay on the next request,
+# so encrypted reasoning bound to a tool call reaches the provider again.
+(def detail-stream (provider-stream registry :openai))
+(feed-all detail-stream (string
+  (chunk {:reasoning_details [{:index 0 :type "reasoning.text" :text "a"}]})
+  (chunk {:reasoning_details [{:index 0 :text "b"}
+                              {:index 1 :type "reasoning.encrypted" :id "call_a" :data "x"}]})
+  (chunk {:tool_calls [{:index 0 :id "call_a" :function {:name "lookup" :arguments "{}"}}]})
+  (chunk {} "tool_calls")
+  (chunk {} "tool_calls")))
+(def detail-message (stream-finish detail-stream))
+(def replayed (json-decode ((provider-request registry :openai
+  {:model "m" :messages [{:role :user :content [{:type :text :text "q"}]}
+                         {:role :assistant :content (detail-message :content)}]}) :body)))
+(assert (deep= @[@{:index 0 :type "reasoning.text" :text "ab"}
+                 @{:index 1 :type "reasoning.encrypted" :id "call_a" :data "x"}]
+               (get-in replayed [:messages 1 :reasoning_details])))
+(assert (= "call_a" (get-in replayed [:messages 1 :tool_calls 0 :id])))
 
 # Truncated, filtered, malformed and in-band error streams.
 (def truncated (provider-stream registry :openai))

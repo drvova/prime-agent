@@ -25,15 +25,18 @@
 (assert (= "POST" (http :method)))
 (assert (= "https://api.openai.com/v1/responses" (http :url)))
 (assert (= "OPENAI_API_KEY" (http :credential)))
+# The system prompt is the first input item (developer role when reasoning); text
+# replays as a completed message item named after its history index without an id.
 (assert (= (string `{"include":["reasoning.encrypted_content"],"input":[`
+  `{"content":"be brief","role":"developer"},`
   `{"content":[{"text":"hi","type":"input_text"}],"role":"user"},`
   `{"content":[{"text":"see","type":"input_text"},{"detail":"auto","image_url":"data:image/png;base64,AAAA","type":"input_image"}],"role":"user"},`
   reasoning-signature ","
-  `{"content":"calling","role":"assistant"},`
+  `{"content":[{"annotations":[],"text":"calling","type":"output_text"}],"id":"msg_2","role":"assistant","status":"completed","type":"message"},`
   `{"arguments":"{\"q\":\"x\"}","call_id":"call_1","name":"lookup","type":"function_call"},`
   `{"call_id":"call_1","output":"found","type":"function_call_output"},`
   `{"call_id":"call_2","output":[{"detail":"auto","image_url":"data:image/png;base64,BBBB","type":"input_image"}],"type":"function_call_output"}],`
-  `"instructions":"be brief","max_output_tokens":64,"model":"gpt-test",`
+  `"max_output_tokens":64,"model":"gpt-test",`
   `"reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,`
   `"tools":[{"description":"Find","name":"lookup","parameters":{"type":"object"},"strict":false,"type":"function"}]}`)
   (http :body)) (http :body))
@@ -129,3 +132,22 @@
 (assert (deep= @[{:id "gpt-a"} {:id "gpt-b"}]
                (provider-models registry :openai `{"object":"list","data":[{"id":"gpt-a"},{"id":"gpt-b"}]}`)))
 (print "OpenAI Responses protocol fixtures passed")
+
+# A decoded message keeps its item id and replays under it; "call|item" splits in two.
+(def id-stream (provider-stream registry :openai))
+(stream-feed id-stream (string
+  "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_abc\"}}\n\n"
+  "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hi\"}\n\n"
+  "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"id\":\"msg_abc\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\n"))
+(def id-message (stream-finish id-stream))
+(assert (= 1 (length (id-message :content))))
+(assert (= "msg_abc" (get-in id-message [:content 0 :signature])))
+(def id-replay (json-decode ((provider-request registry :openai
+  {:model "m" :messages [{:role :assistant
+                          :content [;(id-message :content)
+                                    {:type :tool-call :id "call_9|fc_9" :name "f" :arguments {}}]}]})
+  :body)))
+(assert (= "msg_abc" (get-in id-replay [:input 0 :id])))
+(assert (deep= @{:type "function_call" :call_id "call_9" :id "fc_9" :name "f" :arguments "{}"}
+               (get-in id-replay [:input 1])))
+(print "Responses item id replay fixtures passed")
