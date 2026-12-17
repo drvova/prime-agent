@@ -1,8 +1,10 @@
 # Command-line projection: `prime-odin <command> ...` calls (cli-main args).
 #   run --provider id --model m [--session name] [--steps n] [--context-budget tokens]
-#       [--access none|read|write|shell] [--web yes|no] prompt...
+#       [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] prompt...
 #     Cells reach the working directory with the given access (default shell, as the
-#     owner of the Rust release has); the policy is enforced natively.
+#     owner of the Rust release has); the policy is enforced natively. Checkpoints a cell
+#     takes are kept under $PRIME_DATA/checkpoints/<session>; restoring one needs
+#     --restore-checkpoints yes and the user's yes on the terminal.
 #   chat (same options as run, no prompt): an interactive session; Ctrl-C stops a turn
 #   serve [--socket path]: the daemon (agent/daemon.janet), default $PRIME_DATA/daemon.sock
 #   ask [--socket path] (run's options) prompt...: one turn on a daemon session
@@ -19,7 +21,7 @@
 (def- usage-text
   `usage:
   prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
-                 [--access none|read|write|shell] [--web yes|no] PROMPT...
+                 [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] PROMPT...
   prime-odin chat --provider ID --model M [run's options]
   prime-odin serve [--socket PATH]
   prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no] PROMPT...
@@ -88,6 +90,7 @@
     nil))
 
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
+(def- local-option-names [;turn-option-names :restore-checkpoints])
 
 (defn- turn-config [options]
   (def access (keyword (or (options :access) "shell")))
@@ -108,13 +111,15 @@
   (def runtime (new-runtime registry))
   (restore-active store runtime)
   {:registry registry :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
-   :sessions-dir (data-dir "sessions")})
+   :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")})
 
 (defn- with-local-agent [options f]
   (def turn (turn-config options))
   (def base (base-config))
   (def agent (open-agent (merge base turn {:root (os/cwd)
-                                           :log (string (base :sessions-dir) "/" (turn :session) ".jdn")})))
+                                           :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
+                                           :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
+                                           :restore-checkpoints (= "yes" (options :restore-checkpoints))})))
   (defer (do ((agent :close)) (mcp-close (base :mcp)))
     (f agent)))
 
@@ -125,13 +130,13 @@
   result)
 
 (defn- run-command [args]
-  (def [options words] (parse-options args turn-option-names))
+  (def [options words] (parse-options args local-option-names))
   (assert (not (empty? words)) "prompt required")
   (with-local-agent options
     (fn [agent] (if (= :complete ((local-turn agent (string/join words " ")) :status)) 0 1))))
 
 (defn- chat-command [args]
-  (def [options _] (parse-options args turn-option-names))
+  (def [options _] (parse-options args local-option-names))
   (with-local-agent options
     (fn [agent]
       (eprint "Prime Agent — session " (or (options :session) "default") ". /exit to leave, Ctrl-C stops a turn.")

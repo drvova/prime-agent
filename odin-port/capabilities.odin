@@ -11,6 +11,8 @@ package main
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
 //   web     {:web true} also allows public web reads (web.odin), independent of access
+//   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
+//           dir (checkpoints.odin); taking and restoring need :write, listing :read
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.
@@ -42,9 +44,12 @@ Policy :: struct {
 	hosted:  [dynamic]string,
 	jobs:    [dynamic]^Job, // background commands (jobs.odin)
 	web:     bool,          // {:web true}: public web reads (web.odin)
+	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
+	no_checkpoints:      string, // why checkpoint requests are refused, when there is no store
+	restore_checkpoints: bool,   // {:restore-checkpoints true}: restore after the human confirms
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -93,6 +98,13 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	if err != .NONE do return policy, "capability root is not a directory"
 	policy.root = strings.clone(string(resolved))
 	policy.root_fd = fd
+	policy.no_checkpoints = NO_CHECKPOINT_STORE
+	if store, has_store := jbytes(jfield(limits, "checkpoints")); has_store {
+		resolved_store, unusable := check_store(policy, store)
+		if unusable == "" do policy.checkpoints = strings.clone(resolved_store)
+		else do policy.no_checkpoints = unusable
+		policy.restore_checkpoints = janet_truthy(jfield(limits, "restore-checkpoints")) != 0
+	}
 	return policy, nil
 }
 
@@ -100,6 +112,7 @@ release_policy :: proc(policy: Policy) {
 	end_jobs(policy.jobs)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
+	delete(policy.checkpoints)
 	for name in policy.hosted do delete(name)
 	delete(policy.hosted)
 }
@@ -122,7 +135,6 @@ hosted_request :: proc(policy: Policy, payload: string) -> []string {
 @(private = "file")
 OUTSIDE :: "path is outside the session root"
 
-@(private = "file")
 inside :: proc(root, path: string) -> bool {
 	return root == "/" || path == root || strings.has_prefix(path, root) && len(path) > len(root) && path[len(root)] == '/'
 }
@@ -147,7 +159,6 @@ RESOLVE_NO_MAGICLINKS :: 0x02
 RESOLVE_BENEATH :: 0x08
 
 // Opens rel beneath the root descriptor; symlinks resolve only within it.
-@(private = "file")
 beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 = 0) -> (linux.Fd, string) {
 	how := Open_How{flags = u64(transmute(u32)(flags + {.CLOEXEC})), mode = mode, resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS}
 	name := strings.clone_to_cstring(rel, context.temp_allocator)
@@ -165,14 +176,12 @@ beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 
 	return -1, "cannot open path"
 }
 
-@(private = "file")
 file_stat :: proc(fd: linux.Fd) -> (linux.Stat, bool) {
 	st: linux.Stat
 	return st, linux.fstat(fd, &st) == .NONE
 }
 
 // The whole content of a regular file, at most limit bytes; the caller frees it.
-@(private = "file")
 read_regular :: proc(fd: linux.Fd, limit: int) -> ([]u8, string) {
 	st, ok := file_stat(fd)
 	if !ok || !linux.S_ISREG(st.mode) do return nil, "not a regular file"
@@ -196,7 +205,6 @@ read_regular :: proc(fd: linux.Fd, limit: int) -> ([]u8, string) {
 	return data[:], ""
 }
 
-@(private = "file")
 replace_content :: proc(fd: linux.Fd, data: string) -> bool {
 	if linux.ftruncate(fd, 0) != .NONE do return false
 	rest := transmute([]u8)data
@@ -249,22 +257,24 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-perform :: proc(policy: ^Policy, payload: string, deadline: time.Time) -> (ok: bool, reply: string) {
+// The cell's deadline moves only by the time a human spends answering a question.
+perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
+	deadline := clock^
 	fields, valid := decode_fields(payload)
 	if !valid do return false, "malformed capability request"
 	op, args := fields[0], fields[1:]
 	want := -1
 	switch op {
-	case "job-list": want = 0
-	case "job-start", "job-cancel": want = 1
+	case "job-list", "checkpoint-list": want = 0
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch": want = 2
 	case "read", "edit", "grep": want = 3
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
 	switch op {
-	case "write", "edit": level = .Write
+	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
 	}
 	if op == "fetch" {
@@ -284,6 +294,9 @@ perform :: proc(policy: ^Policy, payload: string, deadline: time.Time) -> (ok: b
 	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
 	case "job-cancel": return job_cancel(policy, args[0])
 	case "job-list": return job_list(policy)
+	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
+	case "checkpoint-list": return checkpoint_list(policy^)
+	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock)
 	}
 	return false, "unknown capability request"
 }
@@ -320,7 +333,6 @@ read_lines :: proc(policy: Policy, path, start_text, end_text: string) -> (bool,
 }
 
 // Creates the missing directories of rel's parent, each beneath root.
-@(private = "file")
 make_parents :: proc(policy: Policy, rel: string) -> string {
 	parts := strings.split(rel, "/", context.temp_allocator)
 	prefix := "."

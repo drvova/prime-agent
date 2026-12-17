@@ -264,7 +264,7 @@ continue_cell :: proc(id: i32, s: ^Session) -> Janet {
 			s.awaiting = true
 			return janet_wrap_table(result)
 		}
-		ok, text := perform(&s.policy, body, s.deadline)
+		ok, text := perform(&s.policy, body, &s.deadline)
 		if !answer(s, ok, text) do return failed(id, .Closed)
 	}
 }

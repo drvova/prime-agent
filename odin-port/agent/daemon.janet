@@ -25,7 +25,8 @@
     nil))
 
 (defn new-daemon [config]
-  # config: {:registry :store :runtime :mcp :sessions-dir} shared by every session
+  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir} shared by every
+  # session. Checkpoints are taken but not restored: the daemon has no way to ask the user.
   # :turn holds a token while a turn or close runs; other connections wait for it.
   @{:config config :agents @{} :turn (ev/chan 1)})
 
@@ -46,7 +47,8 @@
         (def agent (open-agent (merge config
                                       {:provider (keyword (request :provider)) :model (request :model)
                                        :root cwd :access access :web (not= false (request :web))
-                                       :log (string (config :sessions-dir) "/" name ".jdn")})))
+                                       :log (string (config :sessions-dir) "/" name ".jdn")
+                                       :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))})))
         (put agent :cwd cwd)
         (put (daemon :agents) name agent)
         agent)))

@@ -3,13 +3,13 @@
 # tool call paired with a result, replacing hidden results with a recall stub.
 #
 # A context opened with a log path is durable: every change is one JDN record per
-# line ([:entry id message meta], [:hide id], [:show id]) appended and fsynced
+# line ([:entry id message meta], [:hide id], [:show id], [:todos list]) appended and fsynced
 # natively before it takes effect, and open-context rebuilds the context by
 # replaying the log. A torn final line (crash mid-append) is ignored; any other
 # malformed record refuses the log.
 
 (defn new-context [&opt log]
-  @{:history @[] :hidden @{} :log log})
+  @{:history @[] :hidden @{} :log log :todos {:items []}})
 
 (defn- persist [ctx record]
   (when (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
@@ -42,12 +42,19 @@
   (put (ctx :hidden) id nil)
   id)
 
+# The session todo list (agent/todo.janet): persisted before it takes effect.
+(defn set-todos [ctx list]
+  (persist ctx [:todos list])
+  (put ctx :todos list)
+  list)
+
 (defn- replay [ctx record]
   (assert (indexed? record) "malformed history record")
   (match (tuple ;record)
     [:entry id message meta] (push-entry ctx id message meta)
     [:hide id] (do (recall-entry ctx id) (put (ctx :hidden) id true))
     [:show id] (do (recall-entry ctx id) (put (ctx :hidden) id nil))
+    [:todos list] (do (assert (indexed? (get list :items)) "malformed history record") (put ctx :todos list))
     _ (error "malformed history record")))
 
 (defn open-context [log]

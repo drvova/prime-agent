@@ -124,6 +124,22 @@
                        `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
       "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
       "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
+      # A small site for web-crawl: /site/ links to a, b (and its fragment), a private
+      # page robots.txt disallows, a missing page, an off-site link and redirect; a links to c.
+      "/robots.txt" (respond conn "200 OK" "text/plain" "User-agent: *\nDisallow: /site/private\n")
+      "/site/" (respond conn "200 OK" "text/html"
+                        `<title>Home</title><a href="a">A</a> <a href="/site/b#top">B</a> <a href="b">B again</a>`
+                        `<a href="/site/private">P</a> <a href="/site/missing">M</a> <a href="/site/away">Away</a>`
+                        `<a href="http://example.invalid/x">X</a>`)
+      "/site/a" (respond conn "200 OK" "text/html" `<title>A</title><p>Page a.</p><a href="c">C</a>`)
+      "/site/b" (respond conn "200 OK" "text/html" `<title>B</title><p>Page b.</p>`)
+      "/site/c" (respond conn "200 OK" "text/html" `<title>C</title><p>Page c.</p>`)
+      "/site/private" (respond conn "200 OK" "text/html" `<title>Private</title>`)
+      "/site/away" (respond conn (string "302 Found\r\nLocation: http://localhost:" port "/page") "text/plain" "")
+      "/slow/" (respond conn "200 OK" "text/html" `<title>Slow</title><a href="1">1</a><a href="2">2</a><a href="3">3</a>`)
+      "/slow/1" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>1</title>`))
+      "/slow/2" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>2</title>`))
+      "/slow/3" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>3</title>`))
       "/drip/chat/completions"
       (do (respond conn "200 OK" "text/event-stream")
         (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")

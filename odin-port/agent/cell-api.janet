@@ -68,12 +68,9 @@
   {:status (scan-number status) :content-type content-type :final-url final-url :whole (= cut "whole")
    :body (string/slice reply (+ 4 (length status) (length content-type) (length final-url) (length cut)))})
 
-(defn web-read
-  "Reads a URL as readable text: {:url :final-url :status :title :content-type :text
-  :links :truncated}. HTML is made readable; other text is returned as sent."
-  [source &named max-chars]
-  (def url (if (dictionary? source) (source :url) source))
-  (def page (fetch url (* 4 (or max-chars 20000))))
+(defn- readable
+  "A fetched page as web-read shows it, its text cut at limit characters."
+  [url page limit]
   (def type (string/ascii-lower (page :content-type)))
   (def readable
     (cond
@@ -83,12 +80,158 @@
       {:text (page :body) :links []}
       {:text (string "[" type " content, " (length (page :body)) " bytes, not shown]") :links []}))
   (def text (readable :text))
-  (def limit (or max-chars 20000))
   {:url url :final-url (page :final-url) :status (page :status) :content-type (page :content-type)
    :title (readable :title)
    :links (map |{:text ($ :text) :url (resolve-url (page :final-url) ($ :url))} (readable :links))
    :truncated (or (not (page :whole)) (> (length text) limit))
    :text (string/slice text 0 (min limit (length text)))})
+
+(defn web-read
+  "Reads a URL as readable text: {:url :final-url :status :title :content-type :text
+  :links :truncated}. HTML is made readable; other text is returned as sent."
+  [source &named max-chars]
+  (def url (if (dictionary? source) (source :url) source))
+  (readable url (fetch url (* 4 (or max-chars 20000))) (or max-chars 20000)))
+
+# web-crawl (Rust: pa-core web_crawl/mod.rs, the kernel's web-crawl over HTTP).
+(def- crawl-limits {:max-pages [20 200] :max-depth [3 25] :max-chars [8000 200000] :timeout [20 600]})
+(def- crawl-total-chars 400000)
+(def- crawl-page-bytes 2000000)
+
+(defn- crawl-option [name value]
+  (def [default most] (crawl-limits name))
+  (cond
+    (nil? value) default
+    (and (number? value) (>= value 1) (or (= name :timeout) (int? value))) (min value most)
+    (errorf "web-crawl: %s must be a positive %s" name (if (= name :timeout) "number" "integer"))))
+
+(defn- url-parts
+  "[scheme authority path] of an absolute http(s) URL, or nil; the fragment is dropped."
+  [url]
+  (when-let [[scheme authority path]
+             (peg/match ~(* (/ (<- (* (set "hH") (set "tT") (set "tT") (set "pP") (? (set "sS")))) ,string/ascii-lower)
+                            "://" (<- (some (if-not (set "/?#") 1))) (<- (any (if-not "#" 1))))
+                        url)]
+    [scheme authority (if (empty? path) "/" path)]))
+
+# The host a same-site check compares (Rust's on_site): lowercase, no user, port or "www.".
+(defn- site-host [authority]
+  (def host (string/ascii-lower (last (string/split "@" authority))))
+  (def host (if (string/has-prefix? "[" host) (first (string/split "]" host)) (first (string/split ":" host))))
+  (if (string/has-prefix? "www." host) (string/slice host 4) host))
+
+# robots.txt rules for every agent ("*"): longest matching prefix wins, Allow on a tie.
+(defn- robots-rules [text]
+  (def rules @[])
+  (var applies false)
+  (var in-agents false)
+  (each line (string/split "\n" text)
+    (def line (string/trim (first (string/split "#" line))))
+    (when-let [colon (string/find ":" line)]
+      (def key (string/ascii-lower (string/trim (string/slice line 0 colon))))
+      (def value (string/trim (string/slice line (+ colon 1))))
+      (case key
+        "user-agent" (do (unless in-agents (set applies false))
+                       (set in-agents true)
+                       (when (= value "*") (set applies true)))
+        "allow" (do (set in-agents false) (when (and applies (not (empty? value))) (array/push rules [value true])))
+        "disallow" (do (set in-agents false) (when (and applies (not (empty? value))) (array/push rules [value false])))
+        (set in-agents false))))
+  rules)
+
+(defn- robots-allow? [rules path]
+  (var best nil)
+  (each [prefix allow] rules
+    (when (and (string/has-prefix? prefix path)
+               (or (nil? best) (> (length prefix) (length (best 0)))
+                   (and (= (length prefix) (length (best 0))) allow)))
+      (set best [prefix allow])))
+  (if best (best 1) true))
+
+(defn web-crawl
+  "Crawls a site from a URL (or {:url}): {:url :pages :failed :truncated :notes :text}.
+  Each page has web-read's shape; :text is the index. Same host only (:subdomains true
+  adds its subdomains), robots.txt honoured, at most :max-pages (default 20, at most
+  200) pages :max-depth (default 3) links deep. :include / :exclude are PEG patterns
+  (a plain string matches as a substring) a followed URL must / must not contain;
+  :max-chars cuts each page (default 8000); :timeout is the whole crawl's deadline in
+  seconds (default 20, at most 600) and must fit in the cell's own timeout."
+  [source &named max-pages max-depth max-chars subdomains include exclude timeout]
+  (def raw (string/trim (cond (string? source) source
+                              (and (dictionary? source) (string? (source :url))) (source :url)
+                              (error "web-crawl: the source must be a URL or carry one under :url"))))
+  (def start (if (string/find "://" raw) raw (string "https://" raw)))
+  (def parts (url-parts start))
+  (unless parts (errorf "web-crawl crawls http(s) URLs; got %j" raw))
+  (def [scheme authority _] parts)
+  (def max-pages (crawl-option :max-pages max-pages))
+  (def max-depth (crawl-option :max-depth max-depth))
+  (def max-chars (crawl-option :max-chars max-chars))
+  (def deadline (+ (os/time) (crawl-option :timeout timeout)))
+  (def include (when include (if (indexed? include) include [include])))
+  (def exclude (when exclude (if (indexed? exclude) exclude [exclude])))
+  (def host (site-host authority))
+  (defn on-site? [url]
+    (when-let [[_ a _] (url-parts url)]
+      (def h (site-host a))
+      (or (= h host) (and subdomains (string/has-suffix? (string "." host) h)))))
+  # Errors that end the crawl rather than one page: a refused session, cancellation.
+  (defn get-page [url]
+    (try (fetch url crawl-page-bytes)
+      ([err] (if (or (string/has-prefix? "refused: this session" err) (= err "cancelled")) (error err) err))))
+  (def robots (let [page (get-page (string scheme "://" authority "/robots.txt"))]
+                (if (and (dictionary? page) (= 200 (page :status))) (robots-rules (page :body)) [])))
+  (def pages @[])
+  (def failed @[])
+  (def notes @[])
+  (def queue @[[(string scheme "://" authority (parts 2)) 0]])
+  (def seen @{((queue 0) 0) true})
+  (var chars 0)
+  (var deadline-hit false)
+  (while (and (not (empty? queue)) (< (length pages) max-pages))
+    (when (>= (os/time) deadline) (set deadline-hit true) (break))
+    (def [url depth] (first queue))
+    (array/remove queue 0)
+    (when (robots-allow? robots ((url-parts url) 2))
+      (def page (get-page url))
+      (cond
+        (= page "the cell's time ran out") (do (set deadline-hit true) (break))
+        (string? page) (array/push notes (string url ": " page))
+        (not (<= 200 (page :status) 299)) (array/push failed {:url url :status (page :status)})
+        (not (on-site? (page :final-url)))
+        (array/push notes (string url " redirected off the site to " (page :final-url) "; not kept"))
+        (let [read (readable url page max-chars)
+              size (length (read :text))]
+          (if (<= (+ chars size) crawl-total-chars)
+            (do (+= chars size) (array/push pages read))
+            (let [note (string "past the crawl's " crawl-total-chars "-char output budget: read it with web-read")]
+              (array/push pages (merge read {:text note :truncated true}))))
+          (when (< depth max-depth)
+            (each link (read :links)
+              (def target (when-let [[s a p] (url-parts (or (link :url) ""))] (string s "://" a p)))
+              (when (and target (not (seen target)) (on-site? target)
+                         (or (nil? include) (some |(peg/find $ target) include))
+                         (not (and exclude (some |(peg/find $ target) exclude))))
+                (put seen target true)
+                (array/push queue [target (+ depth 1)]))))))))
+  (when deadline-hit
+    (array/push notes (string "stopped at the deadline; pass a longer :timeout or a narrower :include")))
+  (def reached-limit (and (>= (length pages) max-pages) (not (empty? queue))))
+  (when reached-limit
+    (array/push notes (string "stopped at max-pages: " max-pages "; pass a larger one (at most 200) for more")))
+  (when (and (empty? pages) (empty? failed) (not deadline-hit))
+    (errorf "web-crawl read no page of %s: the site refused or robots.txt disallows it%s" start
+            (if (empty? notes) "" (string " (" (string/join notes "; ") ")"))))
+  (def truncated (or deadline-hit reached-limit))
+  {:url start :pages pages :failed failed :truncated truncated :notes notes
+   :text (string/join
+           [(string "Crawled " (length pages) " page" (if (= 1 (length pages)) "" "s") " from " start
+                    " (http)" (if truncated ", truncated" ""))
+            ;(seq [[i p] :pairs pages]
+               (string (+ i 1) ". " (or (p :title) "(untitled)") " - " (p :final-url) " (" (length (p :text)) " chars)"))
+            ;(map |(string "Failed: " ($ :url) " (HTTP " ($ :status) ")") failed)
+            ;(map |(string "Note: " $) notes)]
+           "\n")})
 
 (defn web-search
   "Searches the web: {:provider :sources [{:title :url :snippet}] :text}."
@@ -129,3 +272,43 @@
   text or content blocks. A result the server flags as an error raises."
   [server tool &opt arguments]
   (json-decode (request "mcp-call" server tool (json-encode (or arguments {})))))
+
+(defn todo
+  "The session todo list, {:items [{:id :text :status :note :phase}]}. Without items:
+  the current list. With items (each a string or {:text :id :status :note :phase}, or a
+  phase {:phase name :items [...]}): replaces the list (empty clears it). Statuses are
+  \"pending\" \"in_progress\" \"done\" \"dropped\"; one item is in progress at a time.
+  With :merge true, each change ({:id or :task, then :status :text :note}; note \"\"
+  clears it) patches the item it names; a batch with one bad change changes nothing."
+  [&opt items &named merge]
+  (cond
+    (and merge (nil? items)) (error "todo: merge: needs at least one item to change")
+    (nil? items) (json-decode (request "todo" "get" ""))
+    merge
+    (let [changes (if (dictionary? items) [items] items)]
+      (when (empty? changes) (error "todo: merge: needs at least one item to change"))
+      (each change changes
+        (unless (and (dictionary? change) (or (change :id) (change :task)))
+          (error "todo: with merge: each change is a struct with the :id or :task of the item it changes"))
+        (def fields (filter |(not (index-of $ [:id :task])) (keys change)))
+        (when (empty? fields) (error "todo: a merge: change sets at least one of :status, :text, :note"))
+        (each key fields
+          (unless (index-of key [:status :text :note])
+            (errorf "todo: a merge: change takes :id or :task, then :status, :text and :note, not %j" key))))
+      (json-decode (request "todo" "update" (json-encode {:changes changes}))))
+    (json-decode (request "todo" "set" (json-encode {:items (map |(if (string? $) {:text $} $) items)})))))
+
+(defn checkpoint
+  "Snapshots the session root now: {:id :label :created_at}. With :list true (no label),
+  this session's checkpoints, oldest first. With :restore id (no label or list), puts
+  the files back to that checkpoint after the user confirms: {:status \"restored\"|
+  \"declined\"|\"no_user\" :restored n}; it raises while restoring is not allowed."
+  [& args]
+  (def label (when (odd? (length args)) (first args)))
+  (def {:list list :restore restore} (struct ;(if label (slice args 1) args)))
+  (cond
+    (and restore (or list label)) (error "checkpoint: restore: takes no label or list:")
+    (and list label) (error "checkpoint: list: takes no label")
+    restore (json-decode (request "checkpoint-restore" restore))
+    list (json-decode (request "checkpoint-list"))
+    (json-decode (request "checkpoint-create" (or label "")))))

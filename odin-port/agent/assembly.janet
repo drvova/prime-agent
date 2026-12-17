@@ -1,12 +1,14 @@
 # One place that assembles a working agent from configuration: its context, its
 # sandboxed eval session (with the natively enforced reach), its tools and the hosted
-# operations its cells may ask for (rlm-query, rlm-spawn). The CLI and subagents both
+# operations its cells may ask for (todo, rlm-query, rlm-spawn). The CLI and subagents both
 # use it, so a child is built exactly like its parent, one level deeper.
 #
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
-#          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?}
+#          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
+#          :checkpoints dir? :restore-checkpoints bool}
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
+# :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
 
 (def default-system-prompt
   `You are Prime Agent, working in the user's directory through one tool, eval, which runs
@@ -17,6 +19,10 @@ cell these functions reach the system (paths are relative to the working directo
   (bash command :timeout ms) -> {:exit n :output s}; (bash command :background true) -> {:job id}
   (job-status job :tail n) (job-wait job seconds) (job-cancel job) (job-list)
   (web-search query) (web-read url :max-chars n)
+  (web-crawl url :max-pages n :max-depth n :include peg :exclude peg) -> same-site pages
+  (todo) -> the session todo list; (todo ["step" {:text t :status "in_progress"}]) replaces it;
+  (todo {:id "1" :status "done"} :merge true) changes items
+  (checkpoint "label") snapshots the files; (checkpoint :list true); (checkpoint :restore id)
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
   (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
   (mcp-list) -> MCP servers; (mcp-list server) -> its tools; (mcp-call server tool {args})
@@ -43,7 +49,7 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
 (def- spawn-parallelism 4)
 
 (defn- run-child [config seconds name task]
-  (def child (open-agent (merge config {:context nil :log nil :depth (+ 1 (config :depth))
+  (def child (open-agent (merge config {:context nil :log nil :checkpoints nil :depth (+ 1 (config :depth))
                                         :model (or (task :model) (config :model))
                                         :deadline (remaining config seconds)})))
   (defer ((child :close))
@@ -86,12 +92,14 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def depth (or (config :depth) 0))
     (def config (merge {:depth depth :max-depth 2 :steps 24 :context-budget 100000} config))
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
-    (def handlers @{"rlm-query" (query-handler config)})
+    (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
     (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp))))
     (def session (open-eval-session :handlers handlers
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
-                                    :limits {:root (config :root) :access (config :access) :web (config :web)}))
+                                    :limits {:root (config :root) :access (config :access) :web (config :web)
+                                             :checkpoints (config :checkpoints)
+                                             :restore-checkpoints (config :restore-checkpoints)}))
     (def runtime (config :runtime))
     (def tools (merge (if runtime (runtime :tools) {}) @{}))
     (define-tool tools (eval-tool (session-evaluator session)))

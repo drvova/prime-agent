@@ -15,6 +15,7 @@ agent/transport.janet
 agent/mcp.janet
 agent/lifecycle.janet
 agent/context.janet
+agent/todo.janet
 agent/loop.janet
 agent/isolation.janet
 agent/generations.janet

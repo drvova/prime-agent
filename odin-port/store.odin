@@ -29,7 +29,6 @@ native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return jstring(string(hex.encode(digest, context.temp_allocator)))
 }
 
-@(private = "file")
 write_atomic :: proc(path, data: string) -> bool {
 	dir := filepath.dir(path)
 	temp, err := os.create_temp_file(dir, ".prime-write-*")
@@ -64,7 +63,6 @@ native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_boolean(1)
 }
 
-@(private = "file")
 append_durable :: proc(path, data: string) -> bool {
 	f, err := os.open(path, {.Write, .Append, .Create}, {.Read_User, .Write_User})
 	if err != nil do return false
@@ -148,15 +146,25 @@ printable :: proc(text: string) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
-human_approves :: proc(summary: string) -> bool {
+Answer :: enum {
+	No_User, No, Yes,
+}
+
+// Asks the human on the controlling terminal; without one, the test-only answer or nobody.
+ask_human :: proc(summary: string) -> Answer {
 	tty, err := os.open("/dev/tty", {.Read, .Write})
-	if err != nil do return unattended_answer == "yes"
+	if err != nil {
+		switch unattended_answer {
+		case "yes": return .Yes
+		case "no": return .No
+		}
+		return .No_User
+	}
 	defer os.close(tty)
 	fmt.fprintf(tty, "%s\nType yes to approve: ", printable(summary))
 	answer: [16]u8
 	n, _ := os.read(tty, answer[:])
-	return strings.trim_space(string(answer[:n])) == "yes"
+	return .Yes if strings.trim_space(string(answer[:n])) == "yes" else .No
 }
 
 // (native/confirm summary content-hash) -> approval token, or nil when declined.
@@ -166,7 +174,7 @@ native_confirm :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 2)
 	summary, summary_ok := jbytes(argv[0])
 	content_hash, hash_ok := jbytes(argv[1])
-	if !summary_ok || !hash_ok || !load_approval_key() || !human_approves(summary) do return janet_wrap_nil()
+	if !summary_ok || !hash_ok || !load_approval_key() || ask_human(summary) != .Yes do return janet_wrap_nil()
 	return jstring(approval_token(content_hash))
 }
 
