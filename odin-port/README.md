@@ -27,4 +27,4 @@ Inspired by Nodecode's live definitions and generations (https://github.com/node
 6. Port daemon, TUI, tools, MCP, settings and import of compatible session history. Scheme source and persisted VM state need explicit migration, not silent conversion.
 7. Benchmark against the original on identical models, tasks and budgets. Keep existing releases until parity and security gates pass.
 
-This initial slice has not been compiled in the authoring environment. It does not implement RSI persistence, sandboxing, providers, TUI, or daemon yet.
+Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) and cells, native libcurl transport with native credential bindings, the agent loop with tools, exact-recall context, cell lifecycle and hooks, a sandboxed evaluation worker, and approved, versioned generations with rollback. Not yet: persistent sandboxed eval sessions, session persistence, gateway/daemon, CLI/TUI, MCP, and parity benchmarks against the Rust release. See `LEDGER.md`.
