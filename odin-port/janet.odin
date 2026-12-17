@@ -49,6 +49,8 @@ foreign janet {
 
 	janet_unwrap_number :: proc(x: Janet) -> f64 ---
 	janet_wrap_nil :: proc() -> Janet ---
+	janet_wrap_number :: proc(x: f64) -> Janet ---
+	janet_truthy :: proc(x: Janet) -> c.int ---
 	janet_wrap_boolean :: proc(x: c.int) -> Janet ---
 	janet_wrap_integer :: proc(x: i32) -> Janet ---
 	janet_wrap_string :: proc(x: [^]u8) -> Janet ---

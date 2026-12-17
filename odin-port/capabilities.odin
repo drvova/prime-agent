@@ -10,6 +10,9 @@ package main
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
+//   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
+//           returns from native/session-eval as {:request [op args...]}, and only the
+//           names granted at open are forwarded; every other name is refused here.
 //
 // Every file operation goes through a descriptor of the root: paths are first checked
 // lexically, then opened with openat2(RESOLVE_BENEATH), so no symlink, `..` or race
@@ -35,7 +38,10 @@ Policy :: struct {
 	root:    string, // resolved, without trailing slash (except "/")
 	root_fd: linux.Fd,
 	access:  Access,
+	hosted:  [dynamic]string,
 }
+
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -48,6 +54,18 @@ MAX_WALK_DEPTH :: 32
 // {:root path :access :read|:write|:shell}; no root means no capabilities.
 parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.root_fd = -1
+	hosted := jfield(limits, "hosted")
+	if janet_type(hosted) != .Nil {
+		names: [^]Janet
+		count: i32
+		if janet_indexed_view(hosted, &names, &count) == 0 do return policy, "hosted must list operation names"
+		for i in 0 ..< count {
+			name, ok := jbytes(names[i])
+			if !ok || !operation_name(name) do return policy, "hosted operation names use lowercase letters and dashes"
+			for native in NATIVE_OPS do if name == native do return policy, "a native operation cannot be hosted"
+			append(&policy.hosted, strings.clone(name))
+		}
+	}
 	root, has_root := jbytes(jfield(limits, "root"))
 	access := jfield(limits, "access")
 	if !has_root do return policy, nil
@@ -76,6 +94,23 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 release_policy :: proc(policy: Policy) {
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
+	for name in policy.hosted do delete(name)
+	delete(policy.hosted)
+}
+
+@(private = "file")
+operation_name :: proc(name: string) -> bool {
+	if len(name) == 0 || len(name) > 64 do return false
+	for ch in name do if !(ch >= 'a' && ch <= 'z' || ch == '-') do return false
+	return true
+}
+
+// The fields of a request whose operation host Janet performs, or nil.
+hosted_request :: proc(policy: Policy, payload: string) -> []string {
+	fields, valid := decode_fields(payload)
+	if !valid do return nil
+	for name in policy.hosted do if name == fields[0] do return fields
+	return nil
 }
 
 @(private = "file")

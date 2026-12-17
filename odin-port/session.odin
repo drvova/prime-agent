@@ -11,6 +11,7 @@ package main
 //   (native/session-open files limits)    -> session id
 //        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
 //   (native/session-eval id source secs)  -> {:reply s} | {:error s :reset true :cancelled bool}
+//   (native/session-answer id ok text)    -> as session-eval; answers a hosted request
 //   (native/session-close id)             -> nil
 //
 // While a cell runs, the worker may send capability requests (`cap/call` in the
@@ -39,8 +40,10 @@ Session :: struct {
 	process: os.Process,
 	to:      ^os.File,
 	from:    ^os.File,
-	nonce:   string,
-	policy:  Policy,
+	nonce:    string,
+	policy:   Policy,
+	deadline: time.Time, // of the running cell
+	awaiting: bool,      // a hosted request waits for native/session-answer
 }
 
 @(private = "file")
@@ -193,46 +196,78 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_LIMITS.wall_seconds)) : 10
 	s, found := sessions[id]
 	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
-	result := janet_table(3)
-	if !found {
-		janet_table_put(result, jkeyword("error"), jstring("session is not running"))
-		janet_table_put(result, jkeyword("reset"), janet_wrap_boolean(1))
-		return janet_wrap_table(result)
-	}
+	if found && s.awaiting do janet_panic("native/session-eval: a hosted request is waiting for its answer")
+	if !found do return not_running()
 	header := strings.concatenate({strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(source)), 10), "\n"}, context.temp_allocator)
 	to := posix.FD(os.fd(s.to))
-	failure := Eval_Failure.None
-	reply: Janet
+	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
 	sync.atomic_store(&cancel_requested, false)
+	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) do return failed(id, .Closed)
+	return continue_cell(id, s)
+}
+
+native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 3)
+	id := i32(janet_unwrap_number(argv[0]))
+	text, text_ok := jbytes(argv[2])
+	s, found := sessions[id]
+	if !text_ok || !jis(argv[0], .Number) || len(text) > MAX_REQUEST do janet_panic("native/session-answer: expected (id ok text)")
+	if !found do return not_running()
+	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
+	s.awaiting = false
+	if !answer(s, janet_truthy(argv[1]) != 0, text) do return failed(id, .Closed)
+	return continue_cell(id, s)
+}
+
+@(private = "file")
+answer :: proc(s: ^Session, ok: bool, text: string) -> bool {
+	to := posix.FD(os.fd(s.to))
+	head := strings.concatenate({"ok " if ok else "error ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(text)), 10), "\n"}, context.temp_allocator)
+	return write_all(to, transmute([]u8)head) && write_all(to, transmute([]u8)text)
+}
+
+@(private = "file")
+not_running :: proc() -> Janet {
+	result := janet_table(2)
+	janet_table_put(result, jkeyword("error"), jstring("session is not running"))
+	janet_table_put(result, jkeyword("reset"), janet_wrap_boolean(1))
+	return janet_wrap_table(result)
+}
+
+// Serves the running cell's native requests until its reply, a failure, or a hosted
+// request, which returns to Janet with the cell's remaining seconds.
+@(private = "file")
+continue_cell :: proc(id: i32, s: ^Session) -> Janet {
 	sync.atomic_store(&cell_active, true)
-	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) {
-		failure = .Closed
-	} else {
-		deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
-		for {
-			// Each request's memory is released once it is answered.
-			scope := runtime.default_temp_allocator_temp_begin()
-			defer runtime.default_temp_allocator_temp_end(scope)
-			body, request, frame_failure := read_frame(s, deadline)
-			failure = frame_failure
-			if failure != .None do break
-			if !request {
-				reply = jstring(body)
-				break
-			}
-			ok, answer := perform(s.policy, body, deadline)
-			head := strings.concatenate({"ok " if ok else "error ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(answer)), 10), "\n"}, context.temp_allocator)
-			if !write_all(to, transmute([]u8)head) || !write_all(to, transmute([]u8)answer) {
-				failure = .Closed
-				break
-			}
+	defer sync.atomic_store(&cell_active, false)
+	for {
+		// Each request's memory is released once it is answered.
+		scope := runtime.default_temp_allocator_temp_begin()
+		defer runtime.default_temp_allocator_temp_end(scope)
+		body, request, failure := read_frame(s, s.deadline)
+		if failure != .None do return failed(id, failure)
+		result := janet_table(2)
+		if !request {
+			janet_table_put(result, jkeyword("reply"), jstring(body))
+			return janet_wrap_table(result)
 		}
+		if fields := hosted_request(s.policy, body); fields != nil {
+			items := janet_array(i32(len(fields)))
+			for f in fields do janet_array_push(items, jstring(f))
+			janet_table_put(result, jkeyword("request"), janet_wrap_array(items))
+			janet_table_put(result, jkeyword("seconds"), janet_wrap_number(time.duration_seconds(time.diff(time.now(), s.deadline))))
+			s.awaiting = true
+			return janet_wrap_table(result)
+		}
+		ok, text := perform(s.policy, body, s.deadline)
+		if !answer(s, ok, text) do return failed(id, .Closed)
 	}
-	sync.atomic_store(&cell_active, false)
-	if failure == .None {
-		janet_table_put(result, jkeyword("reply"), reply)
-		return janet_wrap_table(result)
-	}
+}
+
+@(private = "file")
+failed :: proc(id: i32, failure: Eval_Failure) -> Janet {
 	end_session(id)
 	message: string
 	switch failure {
@@ -243,6 +278,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	case .Protocol: message = "cell wrote to the session channel"
 	case .Too_Large: message = "cell reply exceeds the size limit"
 	}
+	result := janet_table(3)
 	janet_table_put(result, jkeyword("error"), jstring(message))
 	janet_table_put(result, jkeyword("reset"), janet_wrap_boolean(1))
 	janet_table_put(result, jkeyword("cancelled"), janet_wrap_boolean(failure == .Cancelled ? 1 : 0))

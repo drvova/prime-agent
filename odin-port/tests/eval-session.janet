@@ -34,4 +34,21 @@
   (assert (= "x\n3" (get-in (cell "(def y 3) (print \"x\") y") [:content 0 :text])))
   (def bad (cell "(error \"no\")"))
   (assert (and (bad :error) (= "no" (get-in bad [:content 0 :text]))))
+
+  # Hosted operations: granted by naming a handler, performed in the host mid-cell.
+  (def seen @[])
+  (def hosted (open-eval-session :timeout 5
+                :handlers {"echo" (fn [args seconds] (array/push seen seconds) (string/join args ","))
+                           "boom" (fn [_ _] (error "handler failed"))}))
+  (assert (= "a,b|kept" ((eval-cell hosted `(def k "kept") (string (cap/call "echo" "a" "b") "|" k)`) :value)))
+  (assert (and (number? (first seen)) (< 0 (first seen) 5)) "handlers learn the cell's remaining time")
+  (assert (= "handler failed" ((eval-cell hosted `(cap/call "boom")`) :error)))
+  (assert (= "unknown capability request" ((eval-cell hosted `(cap/call "other")`) :error)))
+  (assert (= "kept" ((eval-cell hosted `k`) :value)) "a failed handler keeps the session")
+  (close-eval-session hosted)
+  (def plain (open-eval-session :timeout 5))
+  (assert (= "unknown capability request" ((eval-cell plain `(cap/call "echo" "a")`) :error)))
+  (close-eval-session plain)
+  (assert (fails? |(native/session-open @[] {:hosted ["bash"]})) "native operations cannot be hosted")
+  (assert (fails? |(native/session-open @[] {:hosted ["Echo!"]})))
   (print "Persistent eval session fixtures passed"))

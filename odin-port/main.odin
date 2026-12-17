@@ -93,6 +93,7 @@ NATIVES :: [?]Native {
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
 	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds)\n\nEvaluates one cell in a session."},
+	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
 	{"native/sha256", native_sha256, "(native/sha256 bytes)"},
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},

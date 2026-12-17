@@ -57,16 +57,30 @@
 
 # limits may grant capabilities natively: {:root dir :access :read|:write|:shell}
 # (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
-(defn open-eval-session [&named limits timeout modules]
-  @{:id nil :limits (or limits {}) :timeout (or timeout 30)
+# handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
+# the host when a cell asks; their names are the only ones the native side forwards.
+(defn open-eval-session [&named limits timeout modules handlers]
+  (def handlers (or handlers {}))
+  @{:id nil :timeout (or timeout 30) :handlers handlers
+    :limits (merge (or limits {}) {:hosted (sort (keys handlers))})
     :modules [;(or modules (agent-modules)) (string root "/agent/cell-api.janet")]})
+
+# Runs hosted requests until the cell replies or fails.
+(defn- serve [session run]
+  (var run run)
+  (while (run :request)
+    (def [op & args] (run :request))
+    (def handler (get-in session [:handlers op]))
+    (def [ok text] (try [true (string (handler args (run :seconds)))] ([err] [false (string err)])))
+    (set run (native/session-answer (session :id) ok text)))
+  run)
 
 # {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
 # After a reset the next cell starts a fresh session; the reply says so once.
 (defn eval-cell [session source &opt timeout]
   (def fresh (nil? (session :id)))
   (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
-  (def run (native/session-eval (session :id) source (or timeout (session :timeout))))
+  (def run (serve session (native/session-eval (session :id) source (or timeout (session :timeout)))))
   (def reply
     (if (run :reply)
       (table/to-struct (json-decode (run :reply)))
