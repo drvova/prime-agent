@@ -6,10 +6,10 @@ Experimental first slice, not a replacement for the Rust release.
 
 Install Odin and a matching Janet development library (libjanet, discoverable by the system linker). From the repository root:
 
-    odin build odin-port -out:prime-odin
-    ./prime-odin odin-port/agent/bootstrap.janet odin-port/tests/smoke.janet
+    odin build odin-port -out:prime-odin -extra-linker-flags:"-lm -ldl -lpthread"
+    PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
 
-The host evaluates files in one Janet environment; the smoke test exercises registration, invocation and live replacement of a capability. No model provider is connected yet. Run only trusted scripts: this prototype is not a sandbox.
+The host evaluates files in one Janet environment. `run-tests.sh` declares the module load order once and runs each test in a fresh VM. Run only trusted scripts: this prototype is not a sandbox. Progress and decisions are tracked in `LEDGER.md`.
 
 ## Design
 

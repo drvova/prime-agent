@@ -1,0 +1,108 @@
+# JSON codec shared by every wire protocol.
+# Decoding: objects -> tables with keyword keys, arrays -> arrays, null -> nil.
+# Encoding sorts object keys so identical requests produce identical bytes.
+
+(defn- utf8-encode [cp]
+  (def out @"")
+  (cond
+    (< cp 0x80) (buffer/push-byte out cp)
+    (< cp 0x800) (buffer/push-byte out (bor 0xC0 (brshift cp 6))
+                                       (bor 0x80 (band cp 0x3F)))
+    (< cp 0x10000) (buffer/push-byte out (bor 0xE0 (brshift cp 12))
+                                         (bor 0x80 (band (brshift cp 6) 0x3F))
+                                         (bor 0x80 (band cp 0x3F)))
+    (buffer/push-byte out (bor 0xF0 (brshift cp 18))
+                          (bor 0x80 (band (brshift cp 12) 0x3F))
+                          (bor 0x80 (band (brshift cp 6) 0x3F))
+                          (bor 0x80 (band cp 0x3F))))
+  (string out))
+
+(defn- hex [s] (scan-number s 16))
+
+(defn- json-object [& kvs]
+  (def out @{})
+  (loop [i :range [0 (length kvs) 2]]
+    (put out (keyword (kvs i)) (kvs (+ i 1))))
+  out)
+
+(def- json-peg
+  (peg/compile
+    ~{:ws (any (set " \t\r\n"))
+      :escape (+ (* "\\u" (/ (* (<- (* (set "dD") (set "89abAB") (2 :h))) "\\u"
+                                (<- (* (set "dD") (set "cdefCDEF") (2 :h))))
+                             ,(fn [hi lo] (utf8-encode (+ 0x10000
+                                                          (blshift (- (hex hi) 0xD800) 10)
+                                                          (- (hex lo) 0xDC00))))))
+                 (* "\\u" (/ (<- (4 :h))
+                             ,(fn [h] (def cp (hex h))
+                                (assert (not (<= 0xD800 cp 0xDFFF)) "unpaired surrogate")
+                                (utf8-encode cp))))
+                 (* "\\" (/ (<- (set "\"\\/bfnrt"))
+                            ,{"\"" "\"" "\\" "\\" "/" "/" "b" "\b" "f" "\f"
+                              "n" "\n" "r" "\r" "t" "\t"})))
+      :string (* "\"" (% (any (+ (<- (some (if-not (+ (set "\"\\") (range "\0\x1f")) 1)))
+                                 :escape))) "\"")
+      :number (/ (<- (* (? "-") (+ "0" (* (range "19") (any :d)))
+                        (? (* "." (some :d))) (? (* (set "eE") (? (set "+-")) (some :d)))))
+                 ,scan-number)
+      :array (/ (* "[" :ws (? (* :value (any (* :ws "," :ws :value)))) :ws "]") ,array)
+      :pair (* :string :ws ":" :ws :value)
+      :object (/ (* "{" :ws (? (* :pair (any (* :ws "," :ws :pair)))) :ws "}") ,json-object)
+      :value (+ :object :array :string :number
+                (* "true" (constant true)) (* "false" (constant false))
+                (* "null" (constant nil)))
+      :main (* :ws :value :ws -1)}))
+
+(defn json-decode [text]
+  (def captures (peg/match json-peg text))
+  (assert captures "invalid JSON")
+  (first captures))
+
+(defn- encode-string [out s]
+  (buffer/push-string out "\"")
+  (each byte s
+    (case byte
+      34 (buffer/push-string out "\\\"")
+      92 (buffer/push-string out "\\\\")
+      10 (buffer/push-string out "\\n")
+      13 (buffer/push-string out "\\r")
+      9 (buffer/push-string out "\\t")
+      (if (< byte 0x20)
+        (buffer/push-string out (string/format "\\u%04x" byte))
+        (buffer/push-byte out byte))))
+  (buffer/push-string out "\""))
+
+(defn- encode-value [out value]
+  (case (type value)
+    :nil (buffer/push-string out "null")
+    :boolean (buffer/push-string out (if value "true" "false"))
+    :number
+    (do
+      (assert (and (= value value) (not= value math/inf) (not= value math/-inf))
+              "JSON cannot encode non-finite numbers")
+      (buffer/push-string out (if (and (= value (math/floor value)) (< (math/abs value) 9007199254740992))
+                                (string/format "%d" value)
+                                (string value))))
+    :string (encode-string out value)
+    :buffer (encode-string out value)
+    :keyword (encode-string out value)
+    :symbol (encode-string out value)
+    :array (do (buffer/push-string out "[")
+             (eachp [i v] value (when (> i 0) (buffer/push-string out ",")) (encode-value out v))
+             (buffer/push-string out "]"))
+    :tuple (encode-value out (array/slice value))
+    :table (do (buffer/push-string out "{")
+             (eachp [i k] (sort (map string (keys value)))
+               (when (> i 0) (buffer/push-string out ","))
+               (encode-string out k)
+               (buffer/push-string out ":")
+               (def v (get value (keyword k)))
+               (encode-value out (if (nil? v) (get value k) v)))
+             (buffer/push-string out "}"))
+    :struct (encode-value out (struct/to-table value))
+    (error (string "JSON cannot encode " (type value)))))
+
+(defn json-encode [value]
+  (def out @"")
+  (encode-value out value)
+  (string out))

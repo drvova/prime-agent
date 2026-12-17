@@ -32,11 +32,5 @@ jobs:
         run: |
           odin version
           odin build odin-port -out:prime-odin -debug -extra-linker-flags:"-lm -ldl -lpthread"
-      - name: Smoke test
-        run: ./prime-odin odin-port/agent/bootstrap.janet odin-port/tests/smoke.janet
-      - name: Agent loop and context tests
-        run: ./prime-odin odin-port/agent/bootstrap.janet odin-port/agent/context.janet odin-port/agent/loop.janet odin-port/tests/agent.janet
-      - name: Shared provider contract fixtures
-        run: ./prime-odin odin-port/agent/contracts.janet odin-port/agent/providers.janet odin-port/tests/providers.janet
-      - name: Shared SSE framing fixtures
-        run: ./prime-odin odin-port/agent/sse.janet odin-port/tests/sse.janet
+      - name: Janet agent tests
+        run: PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
