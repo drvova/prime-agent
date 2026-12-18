@@ -2,7 +2,8 @@ package main
 
 // SQLite through the system library (libsqlite3; build with its directory in OMP_LDFLAGS
 // where it is not on the default search path). The one native owner of SQLite access:
-// OMP's agent.db (credentials, omp_data.odin) today, history.db and others later. A
+// OMP's agent.db (credentials: read by omp_data.odin, logins and refreshes written by
+// oauth.odin) today, history.db and others later. A
 // database is opened per use; values are copied out before the statement is finalized.
 import "core:c"
 import "core:strings"

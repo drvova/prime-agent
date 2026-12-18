@@ -4,6 +4,11 @@
 # a provider with a key OMP stores (agent.db or models.yml, bound natively as "omp:<id>")
 # sends that key, as OMP prefers its stored key over the environment's.
 #   models: agent/omp-config.janet omp-models; credentials: (native/omp-credentials).
+# Request shaping per provider for an OAuth login (Anthropic's Claude Code fingerprint).
+# openai-codex logins are bound and renewed natively, but its Codex Responses lane is not
+# a provider cell here yet.
+(def- oauth-shapes {:anthropic anthropic-oauth-shape})
+
 (defn omp-apply-providers [registry models credentials]
   (def bound (or (get credentials :providers) {}))
   (each decl (omp-provider-declarations models)
@@ -25,4 +30,14 @@
       (when (and (not= (cell :credential) (info :credential))
                  (native/credential-bound? (info :credential) (cell :endpoint)))
         (put (registry :providers) id (merge cell {:credential (info :credential)})))))
+  # An OAuth login is a bearer token with the provider's own request shaping (the host
+  # renews it natively; agent/transport.janet asks before each request).
+  (eachp [name info] bound
+    (def id (keyword name))
+    (def cell (get-in registry [:providers id]))
+    (def shape (get oauth-shapes id))
+    (when (and cell shape (= "oauth" (info :kind)) (= (cell :credential) (info :credential)))
+      (put (registry :providers) id
+           (merge cell {:auth {:header "authorization" :prefix "Bearer "}
+                        :shape (if-let [own (cell :shape)] (fn [http request] (shape (own http request) request)) shape)}))))
   registry)

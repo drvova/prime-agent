@@ -7,7 +7,14 @@
 # one waits; an idle transfer sleeps until its sockets have activity (native/http-wait).
 # on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
 # cancel ({:cancelled true}, one turn's cancel). Policy violations raise.
+# An OAuth login's token is renewed natively first when it is due (oauth.odin); a login
+# that expired and could not be renewed ends the request with the reason.
+(defn- credential-fresh [name]
+  (when (string? name) (try (native/credential-fresh name) ([_] nil))))
+
 (defn http-stream [request on-chunk &opt cancel]
+  (when-let [failure (credential-fresh (request :credential))]
+    (break {:status 0 :error failure}))
   (def id (native/http-open request))
   (defer (native/http-close id)
     (var outcome nil)

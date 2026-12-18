@@ -7,8 +7,14 @@ package main
 // for every hop, so a page cannot steer a session into the local network.
 //   fetch url max-bytes -> "<status>\n<content-type>\n<final url>\n<whole|cut>\n<body>"
 // OMP_WEB_ALLOW_LOOPBACK=yes (read at startup, for tests) admits 127.0.0.0/8 and ::1.
+// Web search providers (agent/omp-web-search.janet) use web_request: a GET or POST with
+// headers and a body, and optionally one search credential (web_search.odin) bound to the
+// URL's origin, injected here into the header its binding names. A request that carries a
+// credential, or goes to a self-hosted search origin the user configured, follows no
+// redirect; only such an origin may resolve to a non-public address.
 import "base:runtime"
 import c "core:c"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -77,8 +83,9 @@ open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.
 		for i in 0 ..< 16 do a[i] = raw[8 + i]
 		allowed = public_ipv6(a)
 	}
-	if !allowed {
-		(^bool)(client)^ = true
+	f := (^Fetch)(client)
+	if !allowed && !f.trusted {
+		f.blocked = true
 		return curl.SOCKET_BAD
 	}
 	return curl.socket_t(posix.socket(posix.AF(address.family), posix.Sock(address.socktype), posix.Protocol(address.protocol)))
@@ -91,6 +98,7 @@ Fetch :: struct {
 	too_large: bool,
 	deadline:  time.Time,
 	blocked:   bool,
+	trusted:   bool, // a self-hosted search origin: any address (web_search.odin)
 }
 
 @(private = "file")
@@ -116,18 +124,54 @@ fetch_progress :: proc "c" (user: rawptr, dltotal, dlnow, ultotal, ulnow: curl.o
 }
 
 web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) {
+	return web_request("GET", url, "", "", "", "", max_text, deadline)
+}
+
+// headers: "Name: value" lines. credential: a search credential's name, or "".
+web_request :: proc(method, url, headers, body, credential, prefix, max_text: string, deadline: time.Time) -> (bool, string) {
 	if !strings.has_prefix(url, "https://") && !strings.has_prefix(url, "http://") do return false, "only http and https URLs can be read"
+	if method != "GET" && method != "POST" do return false, "only GET and POST requests are sent"
+	origin, origin_ok := url_origin(url)
+	if !origin_ok do return false, "the URL is not usable"
 	f := Fetch{body = make([dynamic]u8, context.temp_allocator), deadline = deadline}
+	f.trusted = self_hosted_search_origin(origin)
 	f.limit = clamp(strconv.parse_int(max_text, 10) or_else 2 * 1024 * 1024, 1024, MAX_FETCH)
+	list: ^curl.slist
+	defer curl.slist_free_all(list)
+	rest := headers
+	for line in strings.split_lines_iterator(&rest) {
+		if line == "" do continue
+		name, sep, _ := strings.partition(line, ":")
+		lower := strings.to_lower(strings.trim_space(name), context.temp_allocator)
+		if sep == "" || lower == "" || strings.contains(line, "\x00") || strings.contains(line, "\r") do return false, "unsafe header"
+		for reserved in RESERVED_HEADERS do if lower == reserved do return false, "header is reserved for the transport"
+		if strings.has_prefix(lower, "proxy-") || lower == "cookie" do return false, "header is reserved for the transport"
+		if credential != "" && lower == search_credential_header(credential) do return false, "header would override the credential"
+		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
+	}
+	if credential != "" {
+		if !search_credential(credential) do return false, strings.concatenate({"not a web search credential: ", credential})
+		if !credential_bound(credential, origin) do return false, strings.concatenate({"credential is not bound to origin: ", credential, " ", origin})
+		secret, found := credential_secret(credential)
+		if !found do return false, strings.concatenate({"credential is not set: ", credential})
+		if strings.contains_any(prefix, "\r\n\x00") || strings.contains_any(secret, "\r\n\x00") do return false, "unsafe credential header"
+		line := strings.concatenate({search_credential_header(credential), ": ", prefix, secret}, context.temp_allocator)
+		cline := strings.clone_to_cstring(line, context.temp_allocator)
+		list = curl.slist_append(list, cline)
+		// libcurl keeps its own copy; scrub ours before the temp allocator reuses them.
+		mem.zero_slice(transmute([]u8)line)
+		mem.zero(rawptr(cline), len(line))
+	}
 	error_buffer: [curl.ERROR_SIZE]u8
 	if !curl_init() do return false, "libcurl initialization failed"
 	e := curl.easy_init()
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)
+	follow := credential == "" && !f.trusted
 	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
 	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
 	curl.easy_setopt(e, .REDIR_PROTOCOLS_STR, cstring("https,http"))
-	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(1))
+	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(1 if follow else 0))
 	curl.easy_setopt(e, .MAXREDIRS, c.long(5))
 	curl.easy_setopt(e, .PROXY, cstring(""))
 	curl.easy_setopt(e, .NOPROXY, cstring("*"))
@@ -135,8 +179,13 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(20))
 	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 	curl.easy_setopt(e, .USERAGENT, cstring("Mozilla/5.0 (compatible; Prime Agent)"))
+	if list != nil do curl.easy_setopt(e, .HTTPHEADER, list)
+	if method == "POST" {
+		curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
+		curl.easy_setopt(e, .COPYPOSTFIELDS, strings.clone_to_cstring(body, context.temp_allocator))
+	}
 	curl.easy_setopt(e, .OPENSOCKETFUNCTION, open_socket)
-	curl.easy_setopt(e, .OPENSOCKETDATA, &f.blocked)
+	curl.easy_setopt(e, .OPENSOCKETDATA, &f)
 	curl.easy_setopt(e, .WRITEFUNCTION, collect_body)
 	curl.easy_setopt(e, .WRITEDATA, &f)
 	curl.easy_setopt(e, .NOPROGRESS, c.long(0))

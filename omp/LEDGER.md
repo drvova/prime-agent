@@ -14,6 +14,46 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 19 — benchmark rerun on the full feature set (`bench/omp_bench.py`,
+  `bench/RESULTS-omp.md` "Rerun"): both agents configured identically through `models.yml`/
+  `config.yml` in an isolated HOME, 1500 runs, all correct. Native vs OMP (p50): `--version`
+  25 vs 874 ms (23 vs 210 MB); one-shot 84 vs 1706 ms; 8-turn task 213 vs 3950 ms; `-c` resume
+  112 vs 1916 ms; 3 parallel subagents 1191 vs 4369 ms (110 vs 739 MB); replace edits 140/140
+  both; hashline 120/140 vs 140/140 (block locators and registers unsupported); read results
+  byte-identical (incl. hashline tags), edit previews identical in 20/28. First-request bytes now
+  equal OMP's (OMP's system prompt; 15 tools). Fixed from its findings: `ask` was offered in
+  print mode (nobody answers; OMP does not offer it) and `--tools LIST`/`--no-tools` were
+  missing (now an allowlist applied in `open-agent`); the packaged binary not binding
+  models.yml/agent.db keys was fixed in slice 16.
+- Slice 18 — `web_search` (`agent/omp-web-search.janet`, `web_search.odin`, `web.odin`
+  `web_request`, capability ops `web-api`/`web-key`; test `web-search.janet`): one shared
+  request/normalize/format path with a declaration per engine (Parallel, Exa, Firecrawl,
+  SearXNG, DuckDuckGo, Brave, Tavily, Kagi, Jina, Perplexity, TinyFish, Keenable, Sofya,
+  Synthetic, DeepSeek); OMP's chain selection (`modelRoles.web`, fallback chains, keyless gate,
+  429 cool-down, `provider` pin), OMP's output text and `site:`/date directives. Search keys are
+  bound natively to each engine's origin and header; requests carrying a key never redirect;
+  untrusted turns and sessions without `:web` are refused natively.
+- Slice 17 — extension cells (`agent/user-cells.janet`, `lifecycle.janet`, `cell_env.odin`,
+  `CELLS.md`, `examples/cells/`; test `cells-user.janet`): OMP's extension point as one cell
+  contract (`defcell`: version, dependencies with minimum versions, settings contract, tools,
+  commands, hooks, providers, start); registration, validation, schemas, `/help` and
+  `/extensions` derive from it; every registration records its inverse, so unload restores the
+  runtime exactly. Discovery as OMP (`.omp/extensions`, `~/.omp/agent/extensions`,
+  `extensions:` setting, `-e`, `--no-extensions`, enable/disable lists); `/reload` hot-reloads
+  (a failing new version keeps the previous one). Cell source is evaluated in the capability
+  environment (no os/file/net/ffi/eval); `:worker` tools run under the session's native policy.
+  New hook points `:session-start`, `:input`, `:turn` on the same around-hook primitive.
+  Generations now need the matching capability to declare hooks/providers/commands.
+- Slice 16 — OAuth and MCP config (`oauth.odin`, `omp_data.odin`, `credentials.odin`,
+  `agent/protocols/anthropic.janet`, `agent/cli.janet`; tests `omp-oauth.janet`,
+  `omp-mcp-config.janet`): OMP's plaintext `oauth` rows (anthropic, openai-codex) bound
+  natively, refreshed natively before expiry with OMP's grant and written back in OMP's row
+  shape under OMP's refresh lease (a peer's fresher token is adopted); Anthropic OAuth requests
+  shaped as Claude Code. `omp login <provider>` (PKCE; loopback callback or pasted code),
+  `--api-key` (stdin, no echo), `omp logout`. Janet sees `{:kind :expires}` only. MCP servers
+  from OMP's locations (project and agent-dir `mcp.json`/`.mcp.json`, then `$OMP_DATA`), one
+  native reader, `${VAR}` expansion. The packaged binary now carries the startup credential
+  readers (it bound no OMP keys before).
 - Slice 14 — review fixes (`regex.odin`, `tools.odin`, `capabilities.odin`, `store.odin`,
   `omp_data.odin`): an independent review confirmed and fixed (with tests) a host crash from
   short hostile regexes (count overflow, unbounded repeat expansion, parser/optimizer stack
@@ -204,13 +244,11 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. Parity gaps listed below, highest value first: OAuth logins (Anthropic/Codex/Copilot), MCP
-   config from OMP's `mcp.json` locations, extensions (TS extensions cannot run here: a Janet
-   cell API equivalent is the replacement; document the migration), web_search providers,
-   remaining slash commands, eval for py/js (OMP runs Python/JS kernels; here eval is Janet).
-2. Live verification against real providers (the sandbox's gateway was rate-limited), and a
-   benchmark rerun of the full feature set vs OMP (system prompt now OMP's).
-3. Self-improvement surface on OMP sessions (generations exist; propose/approve flows from TUI).
+1. Hashline block locators (`N*`, tree-sitter) and registers; OMP's edit preview context rows.
+2. Codex provider lane (Responses over chatgpt.com with the OAuth token); hosted web search;
+   remaining OMP slash commands; eval for py/js kernels (eval here is Janet).
+3. Live verification against real providers (the sandbox gateway was rate-limited).
+4. Self-improvement surface on OMP sessions (generations exist; propose/approve from the TUI).
 
 ## Compatibility gaps (known)
 
@@ -266,3 +304,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   `~/.omp/agent`; an agent.db `-wal` created after startup is unguarded; session appends check
   file size only (small race with a concurrent OMP writer); a single huge line with a costly
   regex cannot be interrupted.
+- OAuth/MCP: no Codex provider lane yet (token bound and refreshed, unused); Anthropic OAuth
+  shaping lacks the billing header, tool-name prefix and per-turn headers; no refresh-on-401,
+  other OAuth providers or device-code logins; MCP `disabledServers`, `sse`, `auth` blocks and
+  Claude/Cursor imports are not read.
+- Cells: no `ctx.ui`, renderers, shortcuts, flags, `appendEntry` or timers; the system prompt's
+  tool list is fixed at session open; host-run hooks have no CPU budget; cells load on the
+  launch path only (not `serve`/`tui`/`run`).
+- web_search: no hosted (Anthropic/OpenAI server-tool) search, keyless Parallel/Exa, scraped
+  engines or per-provider timeouts.
+- Compaction ignores `compaction.asyncEnabled`/`methodOrder` (always the synchronous soft path).

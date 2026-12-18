@@ -259,6 +259,40 @@
 (defn anthropic-models [payload]
   (map |{:id ($ :id) :name ($ :display_name)} (payload :data)))
 
+# An Anthropic OAuth login (Claude Pro/Max) is sent as Claude Code sends it (OMP
+# anthropic-headers.ts buildAnthropicHeaders' OAuth branch, buildClaudeCodeBetas,
+# claude-code-fingerprint.ts): the token as a bearer (the provider cell's :auth), Claude
+# Code's beta list, user agent, x-app and Stainless headers, ?beta=true, and Claude Code's
+# identity as the first system block. A provider cell's :shape (agent/omp-providers.janet
+# applies it when the host bound an oauth row: (native/omp-credentials) :kind "oauth").
+(def claude-code-version "2.1.336")
+(def claude-code-identity "You are Claude Code, Anthropic's official CLI for Claude.")
+(def- stainless-headers
+  {"x-stainless-arch" "x64" "x-stainless-lang" "js" "x-stainless-os" "Linux"
+   "x-stainless-package-version" "0.128.0" "x-stainless-retry-count" "0"
+   "x-stainless-runtime" "node" "x-stainless-runtime-version" "v26.12.1"
+   "x-stainless-timeout" "600"})
+
+(defn anthropic-oauth-shape [http request]
+  (def body (http :body))
+  (def headers (http :headers))
+  (def thinking (let [t (get-in body [:thinking :type])] (and t (not= t "disabled"))))
+  (def betas @["claude-code-20250219" "oauth-2025-04-20" "interleaved-thinking-2025-05-14"
+               "context-management-2025-06-27" "prompt-caching-scope-2026-01-05"
+               "tool-provenance-2026-10-26" "thinking-token-count-2026-05-13"])
+  (when thinking (array/push betas "effort-2025-11-24"))
+  (array/push betas "cache-diagnosis-2026-04-07" "fallback-credit-2026-06-01")
+  (each b (string/split "," (or (headers "anthropic-beta") ""))
+    (def b (string/trim b))
+    (unless (or (empty? b) (index-of b betas)) (array/push betas b)))
+  (merge-into headers stainless-headers
+              {"anthropic-beta" (string/join betas ",") "accept" "application/json"
+               "user-agent" (string "claude-cli/" claude-code-version " (external, cli)")
+               "x-app" "cli" "anthropic-dangerous-direct-browser-access" "true"})
+  (put http :url (string (http :url) (if (string/find "?" (http :url)) "&" "?") "beta=true"))
+  (put body :system [{:type "text" :text claude-code-identity} ;(or (body :system) [])])
+  http)
+
 # The models list pages at 20 by default; one page of 1000 covers the catalog.
 (def anthropic-messages
   {:request anthropic-request :decode anthropic-decode

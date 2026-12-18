@@ -84,7 +84,7 @@ CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
 // Commands that run no session. Every other command's turns run cells in a session worker,
 // whose image (image.odin) is built while the host loads the agent, for the files
 // agent/isolation.janet gives session workers (any other list just misses).
-NON_SESSION_COMMANDS := []string{"models", "import", "generations", "config", "sessions-list", "--version", "-v", "--help", "-h"}
+NON_SESSION_COMMANDS := []string{"models", "import", "generations", "config", "sessions-list", "login", "logout", "--version", "-v", "--help", "-h"}
 
 prebuild_session_image :: proc(root: string) {
 	modules, err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}, context.temp_allocator), context.temp_allocator)
@@ -148,6 +148,12 @@ NATIVES :: [?]Native {
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/omp-credentials", native_omp_credentials, "(native/omp-credentials)\n\nWhich OMP providers have a natively bound key (agent.db, models.yml) and what could not be used; never a secret."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
+	{"native/credential-fresh", native_credential_fresh, "(native/credential-fresh name)\n\nRenews an OAuth login's token natively when it is due (oauth.odin): nil, or why an expired one could not be renewed."},
+	{"native/oauth-login-start", native_oauth_login_start, "(native/oauth-login-start provider)\n\nStarts OMP's PKCE login: {:provider :name :url :redirect-uri :listening :instructions}."},
+	{"native/oauth-login-finish", native_oauth_login_finish, "(native/oauth-login-finish)\n\nWaits for the code (loopback callback or stdin), exchanges and stores it in agent.db: {:provider :row :expires :email? ...}."},
+	{"native/login-api-key", native_login_api_key, "(native/login-api-key provider)\n\nReads an API key from stdin into an agent.db api_key row: {:provider :row :agent-db}."},
+	{"native/oauth-logout", native_oauth_logout, "(native/oauth-logout provider)\n\nRetires the provider's agent.db rows (deleted by user): the number retired."},
+	{"native/mcp-config-files", native_mcp_config_files, "(native/mcp-config-files)\n\nThe MCP config files the host read at startup, in precedence order."},
 	{"native/credential-available?", native_credential_available, "(native/credential-available? name)\n\nWhether the host holds a secret for credential name; never the secret."},
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},

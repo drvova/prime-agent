@@ -3,8 +3,10 @@ package main
 // OMP's stored provider keys, bound natively at startup (credentials.odin) so Janet names
 // them ("omp:<provider>") without ever holding them:
 //   - agent.db (OMP's SQLite store, table auth_credentials): the first enabled plaintext
-//     api_key row per provider. Rows sealed with OMP's OS-keychain key (salt not null),
-//     disabled rows and OAuth rows are reported as gaps, never guessed at.
+//     api_key or oauth row per provider. An oauth row (providers of oauth.odin's table:
+//     anthropic, openai-codex) binds its access token, refreshed natively first when it
+//     is due (oauth.odin). Rows sealed with OMP's OS-keychain key (salt not null),
+//     disabled rows and OAuth rows of other providers are reported as gaps, never guessed at.
 //   - models.yml: a provider's apiKey, as OMP resolves it (an environment variable of that
 //     name, else the literal); a "!command" value is a gap (not run). A name-shaped value
 //     whose variable is unset is a gap too rather than sent as a key.
@@ -13,7 +15,8 @@ package main
 // models.yml key to its baseUrl's origin. Where OMP's files are comes from the same Janet
 // that reads them for the agent (agent/omp-config.janet omp-startup-credentials, with
 // agent/yaml.janet), evaluated in a scratch environment before any agent code runs.
-// Janet sees only metadata: (native/omp-credentials).
+// Janet sees only metadata: (native/omp-credentials), with {:kind "oauth" :expires ms} for
+// a login. The same startup read gives the MCP config files (credentials.odin).
 import "base:runtime"
 import "core:encoding/json"
 import "core:os"
@@ -40,6 +43,7 @@ Omp_Credential :: struct {
 	provider: string,
 	source:   string, // "agent.db" or "models.yml"
 	row:      i64, // agent.db row id, 0 for models.yml
+	kind:     string, // "api_key" or "oauth"
 }
 
 @(private = "file")
@@ -51,6 +55,11 @@ Omp_Gap :: struct {
 
 @(private = "file")
 omp_agent_db: string
+
+// OMP's agent.db path (logins write it, oauth.odin); "" when OMP's dirs are unknown.
+omp_agent_db_path :: proc() -> string {
+	return omp_agent_db
+}
 @(private = "file")
 omp_bound: [dynamic]Omp_Credential
 @(private = "file")
@@ -66,15 +75,36 @@ omp_gap :: proc(provider: string, row: i64, reason: string) {
 	append(&omp_gaps, Omp_Gap{strings.clone(provider), row, strings.clone(reason)})
 }
 
-// The [agent-db id base-url api-key ...] list of omp-startup-credentials.
+// The files omp-startup-credentials needs, read from the root (OMP_ROOT, file mode), else
+// these copies built into the executable.
 @(private = "file")
-startup_facts :: proc(root: string) -> (agent_db: string, providers: [dynamic]Model_Provider, ok: bool) {
+STARTUP_SOURCES := [?][2]string {
+	{"agent/json.janet", #load("agent/json.janet", string)},
+	{"agent/yaml.janet", #load("agent/yaml.janet", string)},
+	{"agent/omp-config.janet", #load("agent/omp-config.janet", string)},
+}
+
+// The [agent-db id base-url api-key ...] list of omp-startup-credentials, and OMP's MCP
+// config files for the working directory (omp-startup-mcp-files).
+@(private = "file")
+startup_facts :: proc(root: string) -> (agent_db: string, providers: [dynamic]Model_Provider, mcp: [dynamic]string, ok: bool) {
 	scratch := janet_core_env(nil)
-	for file in ([?]string{"agent/json.janet", "agent/yaml.janet", "agent/omp-config.janet"}) {
-		path := strings.concatenate({root, "/", file}, context.temp_allocator)
+	for source in STARTUP_SOURCES {
+		path := strings.concatenate({root, "/", source[0]}, context.temp_allocator)
 		bytes, err := os.read_entire_file(path, context.temp_allocator)
-		if err != nil do return
+		// An executable running from its embedded image has no sources under its root.
+		if err != nil do bytes = transmute([]u8)source[1]
 		if !evaluate_source(scratch, bytes, path) do return
+	}
+	mcp = make([dynamic]string)
+	janet_def(scratch, "omp/startup-cwd", jstring(launch_cwd()), nil)
+	files: Janet
+	if janet_dostring(scratch, "(omp-startup-mcp-files omp/startup-cwd)", "omp-startup", &files) == 0 {
+		paths: [^]Janet
+		count: i32
+		if janet_indexed_view(files, &paths, &count) != 0 {
+			for i in 0 ..< count do if path, path_ok := jbytes(paths[i]); path_ok do append(&mcp, strings.clone(path))
+		}
 	}
 	out: Janet
 	if janet_dostring(scratch, "(omp-startup-credentials)", "omp-startup", &out) != 0 do return
@@ -90,7 +120,20 @@ startup_facts :: proc(root: string) -> (agent_db: string, providers: [dynamic]Mo
 		if !id_ok || !base_ok || !key_ok do continue
 		append(&providers, Model_Provider{strings.clone(id), strings.clone(base), strings.clone(key)})
 	}
-	return agent_db, providers, true
+	return agent_db, providers, mcp, true
+}
+
+// The working directory the session will run in: `--cwd DIR` of OMP's launch, else ours.
+@(private = "file")
+launch_cwd :: proc() -> string {
+	cwd, err := os.get_working_directory(context.temp_allocator)
+	if err != nil do cwd = "."
+	for arg, i in os.args[:len(os.args) - 1] {
+		if arg != "--cwd" do continue
+		dir := os.args[i + 1]
+		return dir if strings.has_prefix(dir, "/") else strings.concatenate({cwd, "/", dir}, context.temp_allocator)
+	}
+	return cwd
 }
 
 @(private = "file")
@@ -105,7 +148,7 @@ env_name_shaped :: proc(s: string) -> bool {
 // Origins for a provider's key: its models.yml baseUrl, else its standard variable's.
 // refused: the baseUrl is neither HTTPS nor loopback (or not a URL).
 @(private = "file")
-provider_origins :: proc(provider: string, providers: []Model_Provider) -> (origins: []string, refused: bool) {
+provider_origins :: proc(provider: string, providers: []Model_Provider, fallback: []string = nil) -> (origins: []string, refused: bool) {
 	for p in providers {
 		if p.id != provider do continue
 		origin, ok := url_origin(p.base_url, context.temp_allocator)
@@ -114,27 +157,44 @@ provider_origins :: proc(provider: string, providers: []Model_Provider) -> (orig
 		out[0] = origin
 		return out, false
 	}
+	if fallback != nil do return fallback, false
 	for pair in OMP_PROVIDER_VARIABLES do if pair[0] == provider do return credential_origins(pair[1]), false
 	return nil, false
 }
 
 @(private = "file")
-bind_omp :: proc(provider, source: string, row: i64, secret: string, providers: []Model_Provider) {
-	origins, refused := provider_origins(provider, providers)
+bind_omp :: proc(provider, source: string, row: i64, secret: string, providers: []Model_Provider, kind := "api_key", fallback: []string = nil) -> bool {
+	origins, refused := provider_origins(provider, providers, fallback)
 	if refused {
 		omp_gap(provider, row, "its baseUrl is neither HTTPS nor loopback HTTP (not bound)")
-		return
+		return false
 	}
 	if len(origins) == 0 {
 		omp_gap(provider, row, "no endpoint known for this provider (set its baseUrl in models.yml)")
-		return
+		return false
 	}
 	name := strings.concatenate({"omp:", provider}, context.temp_allocator)
 	if !bind_native_credential(name, origins, secret) {
 		omp_gap(provider, row, "could not be bound (the credential name is taken)")
-		return
+		return false
 	}
-	append(&omp_bound, Omp_Credential{strings.clone(provider), source, row})
+	append(&omp_bound, Omp_Credential{strings.clone(provider), source, row, kind})
+	return true
+}
+
+// An oauth row of a provider oauth.odin knows: its access token (refreshed when due),
+// bound to the provider's API origins (its models.yml baseUrl, else the table's).
+@(private = "file")
+bind_oauth_row :: proc(path, provider: string, row: i64, data: string, providers: []Model_Provider) -> bool {
+	access, expires, warning, err := oauth_startup_token(provider, row, data, path)
+	if err != "" {
+		omp_gap(provider, row, err)
+		return false
+	}
+	if warning != "" do omp_gap(provider, row, warning)
+	if !bind_omp(provider, "agent.db", row, access, providers, "oauth", oauth_origins(provider)) do return false
+	oauth_register(strings.concatenate({"omp:", provider}, context.temp_allocator), provider, path, row, expires)
+	return true
 }
 
 @(private = "file")
@@ -171,8 +231,16 @@ load_agent_db :: proc(path: string, providers: []Model_Provider) -> map[string]b
 			omp_gap(provider, id, "sealed with OMP's OS-keychain key (cannot be opened natively)")
 			continue
 		}
+		if kind == "oauth" && oauth_supported(provider) {
+			if provider in found {
+				omp_gap(provider, id, "another credential row of this provider is used (the first)")
+				continue
+			}
+			if bind_oauth_row(path, provider, id, data, providers) do found[provider] = true
+			continue
+		}
 		if kind != "api_key" {
-			omp_gap(provider, id, strings.concatenate({kind, " credentials are not supported natively"}, context.temp_allocator))
+			omp_gap(provider, id, strings.concatenate({kind, " credentials of this provider are not supported natively"}, context.temp_allocator))
 			continue
 		}
 		if provider in found {
@@ -194,9 +262,12 @@ load_agent_db :: proc(path: string, providers: []Model_Provider) -> map[string]b
 	return found
 }
 
-// Startup: reads OMP's agent.db and models.yml keys (see the top of this file).
+// Startup: reads OMP's agent.db and models.yml keys (see the top of this file), then the
+// MCP config files' bindings (credentials.odin).
 load_omp_credentials :: proc(root: string) {
-	agent_db, providers, ok := startup_facts(root)
+	agent_db, providers, mcp, ok := startup_facts(root)
+	append(&mcp, mcp_config_path())
+	defer load_mcp_credentials(mcp[:])
 	if !ok do return
 	omp_agent_db = agent_db
 	from_db := load_agent_db(agent_db, providers[:])
@@ -222,7 +293,8 @@ load_omp_credentials :: proc(root: string) {
 	}
 }
 
-// (native/omp-credentials): {:agent-db path :providers {id {:credential :source :row? :origins}}
+// (native/omp-credentials): {:agent-db path :providers {id {:credential :source :kind
+// :expires? :row? :origins}}
 // :gaps [{:provider :row? :reason}]}. No secret is ever part of it.
 native_omp_credentials :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
@@ -234,6 +306,8 @@ native_omp_credentials :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		entry := janet_table(4)
 		janet_table_put(entry, jkeyword("credential"), jstring(name))
 		janet_table_put(entry, jkeyword("source"), jstring(b.source))
+		janet_table_put(entry, jkeyword("kind"), jstring(b.kind))
+		if expires, is_oauth := oauth_expires(name); is_oauth do janet_table_put(entry, jkeyword("expires"), janet_wrap_number(f64(expires)))
 		if b.row != 0 do janet_table_put(entry, jkeyword("row"), janet_wrap_number(f64(b.row)))
 		origins := janet_array(1)
 		for origin in credential_origins(name) do janet_array_push(origins, jstring(origin))

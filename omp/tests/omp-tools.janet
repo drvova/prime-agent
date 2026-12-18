@@ -330,6 +330,8 @@
   (assert (deep= (sort @[;ast-names "bash" "edit" "eval" "glob" "grep" "read" "recall" "task" "todo" "wait" "write"])
                  (sort (keys (agent-tools {})))))
   (assert (deep= @["eval" "recall"] (sort (keys (agent-tools {:tools :eval})))))
+  (assert (deep= @["bash" "read"] (sort (keys (agent-tools {:allow-tools ["read" "bash"]})))) "--tools")
+  (assert (empty? (agent-tools {:allow-tools []})) "--no-tools")
   (assert (deep= @[[:input :string true]] (map |(slice $ 0 3) (get-in (agent-tools {:edit-mode :hashline}) ["edit" :params]))))
 
   # read of an image: an image block, the bytes kept by the host as the cell's attachment.

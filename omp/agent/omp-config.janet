@@ -175,6 +175,22 @@
           (array/push out id (p "baseUrl") (if (string? key) key ""))))
       out)))
 
+# OMP's MCP config files for a working directory, in OMP's precedence (discovery
+# builtin.ts, then the mcp-json fallback): the project's .omp/mcp.json and .omp/.mcp.json,
+# the agent dir's mcp.json and .mcp.json, then the project's standalone mcp.json and
+# .mcp.json. The first file defining a server wins. The host reads these at startup
+# (omp-startup-mcp-files) for credential bindings and adds $OMP_DATA/mcp.json last; the
+# agent loads the same list ((native/mcp-config-files), agent/mcp.janet load-mcp-files).
+(defn omp-mcp-files [dirs]
+  (def cwd (dirs :cwd))
+  [(join cwd ".omp" "mcp.json") (join cwd ".omp" ".mcp.json")
+   (join (dirs :agent-dir) "mcp.json") (join (dirs :agent-dir) ".mcp.json")
+   (join cwd "mcp.json") (join cwd ".mcp.json")])
+
+(defn omp-startup-mcp-files [cwd]
+  (def dirs (try (omp-dirs :cwd cwd) ([_] nil)))
+  (if dirs (omp-mcp-files dirs) @[]))
+
 # Provider cell declarations (agent/providers.janet) for models.yml's providers whose api
 # this runtime speaks: endpoint, credential "omp:<id>" (bound natively to the endpoint's
 # origin when a key is known), headers with literal values, and model metadata.

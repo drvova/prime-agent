@@ -34,16 +34,23 @@
                         "and can make tool calls with the session's access")
            :grants {'around around}}
    :providers {:doc "contribute provider endpoints (contribute-provider); credentials still reach only natively bound origins"
-               :grants {'contribute-provider contribute-provider}}})
+               :grants {'contribute-provider contribute-provider}}
+   :commands {:doc "contribute slash commands (contribute-command), run on the operator's prompt"
+              :grants {'contribute-command contribute-command}}})
+
+# A declaration's contributions that need a capability: declaring them as data needs the
+# same capability as contributing them from :start.
+(def- declared-needs {:hooks :hooks :providers :providers :commands :commands})
 
 (defn- capabilities? [x]
   (and (indexed? x) (<= (length x) (length cell-capabilities))
        (all |(and (bytes? $) (get cell-capabilities (keyword $))) x)))
 (defn- capability-list [x] (sorted (distinct (map keyword (or x [])))))
 
-(defn- capability-env [capabilities macros]
+(defn- capability-env [capabilities macros extras]
   (native/cell-env macros (merge {'contribute-tool contribute-tool}
-                                 ;(map |(get-in cell-capabilities [$ :grants]) capabilities))))
+                                 ;(map |(get-in cell-capabilities [$ :grants]) capabilities)
+                                 (or extras {}))))
 
 (defn- in-env [env f]
   (def fiber (fiber/new f :e env))
@@ -52,18 +59,24 @@
 
 # Evaluates cell source in its capability environment: each form is expanded with the
 # allowed macros, then compiled against an environment without them (a macro's
-# expansion may hold core values the cell must not get hold of directly).
-(defn load-cell-source [source capabilities]
+# expansion may hold core values the cell must not get hold of directly). extras are
+# further host functions to bind (agent/user-cells.janet: defcell). A declaration whose
+# contributions need a capability it was not given is refused.
+(defn load-cell-source [source capabilities &opt extras]
   (assert (capabilities? capabilities) "unknown capability")
   (def capabilities (capability-list capabilities))
-  (def expand-env (capability-env capabilities true))
-  (def env (capability-env capabilities false))
+  (def expand-env (capability-env capabilities true extras))
+  (def env (capability-env capabilities false extras))
   (var value nil)
   (each form (parse-all source)
     (def expanded (in-env expand-env |(macex form)))
     (def thunk (compile expanded env "generation"))
     (unless (function? thunk) (error (string "compile error: " (get thunk :error))))
     (set value (in-env env thunk)))
+  (when (dictionary? value)
+    (eachp [field capability] declared-needs
+      (when (and (get value field) (not (has-value? capabilities capability)))
+        (errorf "declaring %s needs the %s capability" field capability))))
   value)
 
 # Bounds on what proposals may put in the store; open-generations :quota overrides them.

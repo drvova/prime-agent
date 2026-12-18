@@ -24,8 +24,10 @@
 #     (agent/import.janet); an id is looked up under the Rust agent dir's sessions/
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
 #     (prune removes rejected and declined generations no activation history names)
+#   login PROVIDER [--api-key] / logout PROVIDER: OMP's credential store (agent.db), natively
 # State lives under $OMP_DATA (default ~/.omp/native): sessions/<name>.jdn
-# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
+# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings; read after
+# OMP's own MCP files, agent/omp-config.janet omp-mcp-files), generations/ (versioned behaviour) and an optional providers.jdn:
 # extra provider cells, e.g. a local endpoint, as a JDN list of declarations. Their
 # credentials are still only sent to origins bound in native policy. A declaration of
 # only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
@@ -49,6 +51,11 @@
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
+# The MCP config files the host read at startup (OMP's, then $OMP_DATA/mcp.json).
+(defn- mcp-config-files []
+  (def files (native/mcp-config-files))
+  (if (empty? files) [(string (data-dir) "/mcp.json")] files))
+
 (defn- load-registry []
   (def r (standard-registry))
   (def file (string (data-dir) "/providers.jdn"))
@@ -67,7 +74,7 @@
   (def store (open-store))
   (def runtime (new-runtime registry))
   (restore-active store runtime)
-  {:registry registry :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
+  {:registry registry :store store :runtime runtime :mcp (load-mcp-files (mcp-config-files))
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
@@ -208,12 +215,15 @@
    [:cwd [] "DIR" "work in DIR"]
    [:print ["-p"] nil "one-shot: answer, print and exit (implied without a terminal)"]
    [:mode [] "text|json" "print mode output: text, or JSON lines of events"]
-   [:tools [] "LIST" "eval for the programmable runtime only, omp for OMP's tools (default)"]
+   [:tools [] "LIST" "comma-separated tools to offer (e.g. read,edit,bash); eval alone = the programmable runtime"]
+   [:no-tools [] nil "offer no tools"]
    [:system-prompt [] "TEXT" "replace the system prompt"]
    [:append-system-prompt [] "TEXT" "append to the system prompt"]
    [:access [] "LEVEL" "none|read|write|shell: the native policy of tools (default shell)"]
    [:web [] "yes|no" "public web reads from tools (default yes)"]
    [:steps [] "N" "model requests per turn (default 24)"]
+   [:extension ["-e"] "PATH" "load an extension cell (a .janet file or a directory; repeatable)"]
+   [:no-extensions [] nil "load only -e cells, not .omp/extensions, ~/.omp/agent/extensions or `extensions:`"]
    [:version ["-v"] nil "print the version"]
    [:help ["-h"] nil "this help"]])
 
@@ -223,10 +233,12 @@
   (string "omp " omp-version " — native coding agent (Odin + Janet)\n\n"
           "usage: omp [flags] [@file...] [prompt...]\n"
           "       omp models [search] | config list|get KEY|path | sessions-list\n"
+          "       omp login PROVIDER [--api-key] | logout PROVIDER (OMP's agent.db)\n"
           "       omp run|chat|serve|ask|sessions|tui|import|generations ... (native daemon commands)\n\nflags:\n"
           (string/join (map (fn [[f v h]] (string/format "  %-28s %s" (string f " " v) h)) rows) "\n")
           "\n\nIn the interactive session (and as a -p prompt): /help lists the commands (/model, /effort,\n"
-          "/compact, /new, /resume, /fork, /tree, /rename, /session, /usage, /todo, /context, /clear),\n"
+          "/compact, /new, /resume, /fork, /tree, /rename, /session, /usage, /todo, /context, /clear,\n"
+          "/extensions, /reload and the commands extension cells add),\n"
           "/<command> from .omp/commands, /skill:<name>."))
 
 (defn- parse-launch [args]
@@ -242,7 +254,9 @@
     (if-let [[name value] (by-name arg)]
       (if value
         (do (assert (< (+ i 1) (length args)) (string "missing value for " arg))
-          (put options name (args (+ i 1))) (+= i 2))
+          # --extension repeats; every other flag takes its last value.
+          (put options name (if (= name :extension) [;(or (options name) []) (args (+ i 1))] (args (+ i 1))))
+          (+= i 2))
         (do (put options name true) (++ i)))
       (do (assert (not (and (string/has-prefix? "-" arg) (> (length arg) 1) (empty? words)))
                   (string "unknown flag " arg " (omp --help)"))
@@ -314,8 +328,15 @@
       (def prompt (launch-prompt words))
       (def base (merge (base-config)
                        {:registry registry :omp (not (options :no-session))
-                        :can-ask (not print-mode) :tools (if (= "eval" (options :tools)) :eval :omp)}))
+                        :can-ask (not print-mode) :tools (if (= "eval" (options :tools)) :eval :omp)
+                        :allow-tools (cond (options :no-tools) []
+                                           (and (options :tools) (not= "eval" (options :tools)))
+                                           (map string/trim (string/split "," (options :tools))))}))
       (when-let [system (options :system-prompt)] (put base :system system))
+      # Extension cells (agent/user-cells.janet); a refused one is reported, the rest run.
+      (def cells (load-user-cells (base :runtime) {:dirs dirs :extensions (options :extension)
+                                                   :no-extensions (options :no-extensions)}))
+      (each r (cells :refusals) (eprint "extension cell " (or (r :id) (r :path)) " refused: " (r :error)))
       (def daemon (new-daemon base))
       (when (options :no-session) (put base :sessions-dir nil))
       (def fields {:cwd cwd :provider (string (model :provider)) :model (model :model)
@@ -364,6 +385,53 @@
     (print (s :id) "  " (s :timestamp) "  " (or (s :title) "")))
   0)
 
+# --- omp login / logout: OMP's credential store (agent.db), written natively -------------
+# The secret never passes through Janet: the host reads the pasted code or key from stdin,
+# runs the loopback callback listener, exchanges the code and writes the row (oauth.odin).
+(def- login-usage
+  `usage: omp login PROVIDER            OAuth login (anthropic, openai-codex)
+       omp login PROVIDER --api-key  store an API key read from stdin
+       omp logout PROVIDER`)
+
+(defn- login-command [args]
+  (def provider (find |(not (string/has-prefix? "-" $)) args))
+  (unless provider (eprint login-usage) (break 2))
+  (if (has-value? args "--api-key")
+    (do
+      (eprint "Paste the API key for " provider " and press Enter:")
+      (def stored (native/login-api-key provider))
+      (print "Stored an API key for " provider)
+      (print "Credentials saved to " (stored :agent-db))
+      0)
+    (do
+      (def login (native/oauth-login-start provider))
+      (print (login :name) " login")
+      (print (login :instructions))
+      (print "
+Open this URL in your browser:
+" (login :url) "
+")
+      (print (if (login :listening)
+               (string "Waiting for the browser to return to " (login :redirect-uri)
+                       " — or paste the final redirect URL or the code here:")
+               "Paste the final redirect URL or the authorization code here:"))
+      (flush)
+      (def done (native/oauth-login-finish))
+      (def who (or (done :email) (done :account)))
+      (print "
+Logged in to " (login :name) (if who (string " as " who) "")
+             (if (done :org) (string " (" (done :org) ")") ""))
+      (print "Credentials saved to " (done :agent-db))
+      0)))
+
+(defn- logout-command [args]
+  (def provider (first args))
+  (unless provider (eprint login-usage) (break 2))
+  (def n (native/oauth-logout provider))
+  (print (if (zero? n) (string "No stored credentials for " provider)
+           (string "Removed " n " stored credential" (if (= n 1) "" "s") " for " provider)))
+  0)
+
 (defn cli-main [args]
   (try
     (case (first args)
@@ -378,6 +446,8 @@
       "generations" (generations-command (array/slice args 1))
       "config" (config-command (array/slice args 1))
       "sessions-list" (sessions-list-command (array/slice args 1))
+      "login" (login-command (array/slice args 1))
+      "logout" (logout-command (array/slice args 1))
       (launch-command args))
     ([err fiber] (eprint "error: " err)
       (when (os/getenv "OMP_DEBUG") (debug/stacktrace fiber err ""))

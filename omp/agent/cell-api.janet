@@ -391,6 +391,27 @@
             ;(map |(string "Note: " $) notes)]
            "\n")})
 
+# OMP's web_search (agent/omp-web-search.janet) on this session's web grant: provider
+# requests carry only the search keys the host binds to their origins (web_search.odin).
+(defn- web-api [req]
+  (def headers (string/join (seq [[k v] :pairs (or (req :headers) {})] (string k ": " v)) "\n"))
+  (def reply (request "web-api" (req :method) (req :url) headers (or (req :body) "")
+                      (or (req :credential) "") (or (req :prefix) "") 4000000))
+  (def [status content-type final-url cut] (string/split "\n" reply 0 5))
+  {:status (scan-number status) :content-type content-type :whole (= cut "whole")
+   :body (string/slice reply (+ 4 (length status) (length content-type) (length final-url) (length cut)))})
+
+(def- search-io {:http web-api :key? (fn [name] (= "yes" (request "web-key" name)))})
+
+(defn tool/web_search
+  "OMP's web_search: (tool/web_search query :recency \"week\" :limit n) -> OMP's text: the
+  answer and `## Sources`, from the first engine of the user's chain that answers."
+  [& args]
+  (def options (or (dyn :omp-web-search) {}))
+  (def fields (omp-web-search-params options))
+  (def pairs (if (or (empty? args) (keyword? (first args))) args [:query ;args]))
+  (omp-web-search (contract-decode fields (struct ;pairs)) search-io options))
+
 (defn web-search
   "Searches the web: {:provider :sources [{:title :url :snippet}] :text}."
   [query &named num-results]

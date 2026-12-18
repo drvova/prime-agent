@@ -70,7 +70,11 @@
       (set message reply)))
   message)
 
-(defn- tools-of [agent] (or (agent :tools) (get-in agent [:runtime :tools])))
+# An agent's :cell-tools (agent/assembly.janet: its runtime's cell tools bound to its
+# session) join its own tools at each use; its own win a name.
+(defn- tools-of [agent]
+  (def own (or (agent :tools) (get-in agent [:runtime :tools])))
+  (if-let [cells (agent :cell-tools)] (merge (cells) own) own))
 
 (defn- extended [agent key base & args]
   (def own (wrap-hooks (or (get-in agent [:hooks key]) []) base))

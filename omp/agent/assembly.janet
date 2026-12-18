@@ -317,7 +317,9 @@ you may only read files.`)
                                           (json-encode leftovers)) 60)
         (when was (cancel-eval-session session true))))
     (def runtime (config :runtime))
-    (def tools (merge (if runtime (runtime :tools) {}) @{}))
+    # This session's own tools; the runtime's cells' tools join them at each request
+    # (:cell-tools, agent/loop.janet), so a cell loaded or unloaded (/reload) applies at once.
+    (def tools @{})
     (define-tool tools (eval-tool (if (handlers "mcp-call")
                                     (mcp-evaluator (config :mcp) session (session-evaluator session))
                                     (session-evaluator session))))
@@ -342,22 +344,38 @@ you may only read files.`)
                                        (omp-wait-report (take-results)
                                                         (map |{:id ($ :id) :label (get-in $ [:row :name])} (omp-jobs-running jobs))))
                                      omp-wait-nothing))}))
+      # OMP's web_search (agent/omp-web-search.janet) for sessions granted the web, unless
+      # web_search.enabled is off; its engines and keys follow the user's settings.
+      (when (and (config :web) (not= false (setting (or (config :settings) @{}) "web_search.enabled")))
+        (define-tool tools (omp-web-search-tool (session-evaluator session)
+                                                (omp-web-search-options (or (config :settings) @{})))))
       (when (handlers "lsp") (define-tool tools (lsp-tool (session-evaluator session))))
       (when (handlers "dap") (define-tool tools (debug-tool (session-evaluator session)))))
     # The running turn's trust, read by tools that the trust gate covers in Janet.
     (def turn @{:untrusted false})
     (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth)
                                                             :turn turn)))
+    # The cells' tools, a :worker tool bound to this session's sandboxed worker (its native
+    # policy); the session's own tools win a name.
+    (defn cell-tools []
+      (def evaluate (session-evaluator session))
+      (tabseq [[name tool] :pairs (if runtime (runtime :tools) {})]
+        name (if-let [source (tool :worker)]
+               (merge tool {:run (fn [args] (evaluate (worker-program source "args" args)))})
+               tool)))
+    # --tools/--no-tools (OMP): only the named tools are offered.
+    (when-let [allow (config :allow-tools)]
+      (each name (keys tools) (unless (index-of (string name) allow) (put tools name nil))))
     # OMP's system prompt (context files, skills, rules) with its stream rules and date
     # reminder, unless the caller gives a prompt (tests, subagent definitions).
     (def session-prompt (when (and (nil? (config :system)) (= :omp (or (config :tools) :omp)))
-                  (open-prompt (config :root) :tools (sort (map string (keys tools)))
+                  (open-prompt (config :root) :tools (sort (map string (keys (merge (cell-tools) tools))))
                                :model (config :model) :subagent (> depth 0))))
     (def system (cond (config :system) (config :system)
                       session-prompt (string/join [((session-prompt :system) 0) eval-guide ;(slice (session-prompt :system) 1)] "\n\n")
                       default-system-prompt))
     (def system (if-let [extra (config :append-system)] (string system "\n\n" extra) system))
-    (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
+    (def agent @{:context ctx :model (config :model) :tools tools :cell-tools (when runtime cell-tools) :runtime runtime
                  :system system :reasoning (config :reasoning)
                  :budget (config :steps) :retries 3 :context-budget (config :context-budget)
                  :deadline (config :deadline) :nested (> depth 0) :cancel cancel
@@ -397,9 +415,11 @@ you may only read files.`)
              (put turn :untrusted untrusted)
              (put session :untrusted untrusted)
              (prestart-eval-session session)
+             # The runtime's :turn hooks (cells) wrap the whole turn.
+             (defn turn-of [text] (agent-turn agent text :on-event on-event))
+             (def text (if untrusted (marked-untrusted untrusted-source prompt) prompt))
              (defer (do (put turn :untrusted false) (put session :untrusted false) (when jobs (end-jobs)))
-               (agent-turn agent (if untrusted (marked-untrusted untrusted-source prompt) prompt)
-                           :on-event on-event)))
+               (if runtime (run-hook runtime :turn turn-of text) (turn-of text))))
       :cancel (fn [] (cancel-tree cancel true))
       :close (fn [] (when jobs (end-jobs)) (put (cancel :sessions) session nil) (close-eval-session session)
                (when own-lsp (lsp-close own-lsp))

@@ -60,9 +60,13 @@ CELL_FUNCTIONS :: [?]cstring {
 // Macros whose expansions only call allowed functions or insert core values for their own
 // control flow (try, defer, ...). Excluded: anything evaluating at compile time, defining
 // macros, touching dynamic bindings, fibers' signals (label, prompt, generate) or ev.
+// as-macro is the one exception: seq, tabseq, when-let, repeat, -?> and loop's :let/:when
+// expand to (as-macro <core macro> ...), so without it they cannot be used. It calls only
+// its first element, and source text cannot hold a function value: there it is a symbol,
+// keyword or tuple (a lookup at most); only an allowed macro's expansion inserts one.
 @(private = "file")
 CELL_MACROS :: [?]cstring {
-	"%=", "*=", "++", "+=", "--", "-=", "->", "->>", "-?>", "-?>>", "/=", "and", "as->", "as?->",
+	"%=", "*=", "++", "+=", "--", "-=", "->", "->>", "-?>", "-?>>", "/=", "and", "as->", "as?->", "as-macro",
 	"assert", "assertf", "case", "catseq", "comment", "cond", "def-", "default", "defer", "defn",
 	"defn-", "each", "eachk", "eachp", "edefer", "for", "forever", "forv", "if-let", "if-not",
 	"if-with", "juxt", "let", "loop", "match", "or", "protect", "repeat", "seq", "short-fn",

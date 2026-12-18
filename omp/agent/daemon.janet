@@ -196,7 +196,8 @@
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
-                                       :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
+                                       :ask (unless (= false (config :can-ask)) # nobody answers a print-mode turn
+                                              (fn [kind text] (when-let [f (asker :ask)] (f kind text))))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
         (put agent :provider provider)
@@ -204,6 +205,11 @@
         (put agent :settings settings)
         (put agent :request request)
         (put (daemon :agents) name agent)
+        # OMP's session_start for cells; a failing hook is recorded, the session opens.
+        (when-let [runtime (config :runtime)]
+          (try (run-hook runtime :session-start (fn [_] nil)
+                         {:session name :cwd cwd :provider (string provider) :model model})
+            ([err] (user-cell-error runtime (string "session-start: " err)))))
         agent)))
 
 (def- default-steps 24)
@@ -565,14 +571,54 @@
 
 (defn- cmd-exit [cmd] (action cmd {:action "exit"}))
 
+(defn- runtime-of [cmd] (get-in cmd [:daemon :config :runtime]))
+
+# Cells (agent/user-cells.janet): /extensions lists them or shows one's contract; /reload
+# loads them again from disk, unwinding the old registrations.
+(defn- cmd-extensions [cmd]
+  (def runtime (assert (runtime-of cmd) "this daemon has no cell runtime"))
+  (out cmd (if (empty? (cmd :arg)) (user-cells-report runtime) (cell-help runtime (keyword (cmd :arg))))))
+
+(defn- cmd-reload [cmd]
+  (def runtime (assert (runtime-of cmd) "this daemon has no cell runtime"))
+  (reload-user-cells runtime)
+  (out cmd "Reloaded. " (user-cells-report runtime)))
+
+# A cell's command (lifecycle contribute-command) as a registry entry: :run gets the
+# argument text and {:session :cwd :provider :model}; :worker source runs in the session's
+# sandboxed worker with `arg` bound. A reply is text or {:text :prompt}; a :prompt then
+# goes to the model as the user's message.
+(defn- run-cell-command [cmd c]
+  (def agent (cmd :agent))
+  (def reply (if (c :worker)
+               ((session-evaluator (agent :session)) (worker-program (c :worker) "arg" (cmd :arg)))
+               ((c :run) (cmd :arg) {:session (cmd :name) :cwd (agent :cwd) :provider (string (agent :provider))
+                                     :model (get-in agent [:agent :model])})))
+  (cond
+    (nil? reply) nil
+    (bytes? reply) (out cmd reply)
+    (dictionary? reply) (do (when (reply :text) (out cmd (reply :text)))
+                          (when (string? (reply :prompt)) (put cmd :prompt (reply :prompt))))
+    (out cmd (string/format "%q" reply))))
+
+(defn- cell-command [c]
+  {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description) :cell (c :cell)
+   :run |(run-cell-command $ c)})
+
 (var- command-registry nil)
+
+# The registry and, with a runtime, its cells' commands after it.
+(defn- all-commands [runtime]
+  [;command-registry
+   ;(if runtime (seq [name :in (sort (keys (runtime :commands)))] (cell-command ((runtime :commands) name))) [])])
 
 (defn- cmd-help [cmd]
   (out cmd "Commands:\n")
-  (each c command-registry
-    (out cmd (string/format "  %-22s %s%s\n" (string "/" (c :name) (if (c :args) (string " " (c :args)) ""))
+  (each c (all-commands (runtime-of cmd))
+    (out cmd (string/format "  %-22s %s%s%s\n" (string "/" (c :name) (if (c :args) (string " " (c :args)) ""))
                             (c :description)
-                            (if (empty? (c :aliases)) "" (string " (also /" (string/join (c :aliases) ", /") ")")))))
+                            (if (empty? (c :aliases)) "" (string " (also /" (string/join (c :aliases) ", /") ")"))
+                            (if (c :cell) (string " [cell " (c :cell) "]") ""))))
   (when-let [inputs (get-in cmd [:agent :prompt :inputs])]
     (unless (empty? (inputs :commands))
       (out cmd "File commands:\n")
@@ -597,17 +643,24 @@
    {:name "todo" :aliases [] :description "Show the agent's todo list" :run cmd-todo}
    {:name "context" :aliases [] :description "Show context usage" :run cmd-context}
    {:name "clear" :aliases [] :description "Clear the conversation context, keeping the session" :run cmd-clear}
+   {:name "extensions" :aliases ["cells"] :args "[cell]" :description "List extension cells, or show one cell's contract" :run cmd-extensions}
+   {:name "reload" :aliases [] :description "Reload extension cells from disk" :run cmd-reload}
    {:name "exit" :aliases [] :description "Exit the application" :run cmd-exit}
    {:name "quit" :aliases ["q"] :description "Quit the application" :run cmd-exit}])
 
-# The registry as clients read it (help, completion menus).
-(defn command-list []
-  (seq [c :in command-registry] {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description)}))
+(each c command-registry
+  (each n [(c :name) ;(c :aliases)] (put reserved-commands n true)))
+
+# The registry (and the runtime's cell commands) as clients read it (help, completion menus).
+(defn command-list [&opt runtime]
+  (seq [c :in (all-commands runtime)]
+    {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description)
+     :cell (when (c :cell) (string (c :cell)))}))
 
 # The registered command a prompt names, with its argument text: [command arg] or nil.
-(defn find-command [text]
-  (when-let [[name arg] (peg/match ~(* "/" (<- (some (+ (range "az" "AZ" "09") (set "-_")))) (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
-    (when-let [c (find |(or (= name ($ :name)) (has-value? ($ :aliases) name)) command-registry)]
+(defn find-command [text &opt runtime]
+  (when-let [[name arg] (peg/match ~(* "/" (<- (some (+ (range "az" "AZ" "09") (set "-_:")))) (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
+    (when-let [c (find |(or (= name ($ :name)) (has-value? ($ :aliases) name)) (all-commands runtime))]
       [c (string/trim (or arg ""))])))
 
 # Runs a registered command for the session: the turn result; its report goes out as
@@ -618,7 +671,8 @@
   (def failure (try (do ((command :run) cmd) nil) ([err] (string err))))
   (unless (empty? (cmd :out)) (send {:type "text" :delta (string (cmd :out))}))
   (unless (empty? (cmd :actions)) (send {:type "command" :name (command :name) :actions (cmd :actions)}))
-  {:status (if failure :error :complete) :usage (usage) :failure (when failure {:message failure})})
+  {:status (if failure :error :complete) :usage (usage) :failure (when failure {:message failure})
+   :prompt (unless failure (cmd :prompt))})
 
 # The session's state for status lines: model, thinking level and its ladder, context use
 # (tokens of the window), cost so far, title.
@@ -674,11 +728,27 @@
         (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
         (def on-event |(when-let [m (event-message $)] (send conn m)))
-        (def command (when (not untrusted) (find-command text)))
-        (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      (if command
+        (def runtime (get-in daemon [:config :runtime]))
+        # A command, else a model turn; a cell command's :prompt continues as a turn.
+        (defn dispatch [text]
+          (def command (when (not untrusted) (find-command text runtime)))
+          (def result (if command
                         (run-command daemon (session-name request) agent request (command 0) (command 1) |(send conn $))
-                        ((agent :run) (expand-input agent text untrusted) on-event untrusted))))
+                        ((agent :run) (expand-input agent text untrusted) on-event untrusted)))
+          (if-let [prompt (get result :prompt)]
+            ((agent :run) (expand-input agent prompt false) on-event)
+            result))
+        # The owner's input passes the cells' :input hooks (OMP's input event); a hook that
+        # handles the input answers text instead of calling next.
+        (defn handled [r]
+          (cond
+            (bytes? r) (do (send conn {:type "text" :delta (string r)}) {:status :complete :usage (usage)})
+            (and (dictionary? r) (r :status)) r
+            (error "an :input hook answers next's result, or text when it handled the input")))
+        (def result (defer (do (put asker :running false) (put asker :ask nil))
+                      (if (and runtime (not untrusted))
+                        (handled (run-hook runtime :input dispatch text))
+                        (dispatch text))))
         (when-let [now (get-in daemon [:agents (session-name request)])]
           (try (send conn (session-state daemon (session-name request) now)) ([_] nil)))
         (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
@@ -705,7 +775,7 @@
     "history"
     (send conn (merge {:type "history"} (session-history daemon (session-name request) (request :cwd))))
     "commands"
-    (send conn {:type "commands" :commands (command-list) :inputs (prompt-inputs daemon request)})
+    (send conn {:type "commands" :commands (command-list (get-in daemon [:config :runtime])) :inputs (prompt-inputs daemon request)})
     "state"
     (let [name (session-name request)]
       (send conn (if-let [agent (get-in daemon [:agents name])]

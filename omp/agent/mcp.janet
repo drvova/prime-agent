@@ -10,11 +10,18 @@
 # redirects, limits. Every message is one POST answered with JSON or an SSE stream; the
 # session id the server assigns is sent back and released with a DELETE on close.
 #
+# Config files: OMP's (agent/omp-config.janet omp-mcp-files, in OMP's precedence) and then
+# $OMP_DATA/mcp.json, the list the host read at startup ((native/mcp-config-files));
+# load-mcp-files merges them, the first file defining a server winning. As OMP does,
+# ${NAME} and ${NAME:-default} in commands, args, env, cwd, URLs and header values are
+# expanded from the environment (variables bound natively are not in it).
+#
 # Credentials: Janet never holds an HTTP server's secret. "bearerTokenEnvVar" (sent as
-# "Authorization: Bearer ...") or one header written {"env": NAME, "prefix"?: p} is bound
-# natively at startup to the credential "mcp:<server>", the origin of the configured URL
-# and that header (credentials.odin); requests here only name the credential. A literal
-# value for a credential-carrying header is refused, since Janet would hold it.
+# "Authorization: Bearer ..."), one header written {"env": NAME, "prefix"?: p}, or one
+# credential header written "<prefix>${NAME}" (OMP's form) is bound natively at startup
+# to the credential "mcp:<server>", the origin of the configured URL and that header
+# (credentials.odin); requests here only name the credential. A literal value for a
+# credential-carrying header is refused, since Janet would hold it.
 #
 # Cancellation: a request takes the caller's cancel ({:cancelled bool}, one root turn's).
 # When it is set, the request stops waiting, tells the server with
@@ -27,6 +34,26 @@
 (def- max-pages 25)
 (def- max-sse 16777216)
 (def- cancel-poll-seconds 0.05)
+
+# OMP's expandEnvVars: ${NAME:-default} when NAME is unset or empty; an unset ${NAME}
+# stays as written.
+(def- env-reference
+  (peg/compile ~(% (any (+ (/ (* "${" (<- (some (if-not (set "}:") 1))) (? (* ":-" (<- (any (if-not "}" 1))))) "}")
+                             ,(fn [name &opt fallback]
+                                (def value (os/getenv name))
+                                (cond (and value (or (nil? fallback) (not (empty? value)))) value
+                                      fallback fallback
+                                      (string "${" name "}"))))
+                          (<- 1))))))
+(defn- expand-env [x]
+  (cond (string? x) (first (peg/match env-reference x))
+        (indexed? x) (map expand-env x)
+        x))
+
+# A credential header written "<prefix>${NAME}" (credentials.odin mcp_variable_reference).
+(def- credential-reference
+  (peg/compile ~(* (<- (any (if-not "${" 1))) "${" (<- (* (+ (range "AZ" "az") "_") (any (+ (range "AZ" "az" "09") "_")))) "}" -1)))
+(def- reference-headers ["authorization" "x-api-key" "api-key" "x-goog-api-key"])
 
 (defn- millis [name server key default]
   (def value (server key))
@@ -68,11 +95,11 @@
                  (and (dictionary? v) (string? (v :env)))
                  (or (os/getenv (v :env)) (errorf "the MCP stdio environment reference for '%s' is unavailable" k))
                  (errorf "MCP server '%s' env values are strings or {\"env\": NAME}" name)))))
-      (merge-into base {:kind :stdio :command (server :command) :args (or (server :args) [])
-                        :env env :cwd (server :cwd)}))
+      (merge-into base {:kind :stdio :command (expand-env (server :command)) :args (expand-env (or (server :args) []))
+                        :env (tabseq [[k v] :pairs env] k (expand-env v)) :cwd (expand-env (server :cwd))}))
     "http"
     (do
-      (def url (server :url))
+      (def url (expand-env (server :url)))
       (unless (and (string? url) (not (empty? url))) (errorf "MCP server '%s' requires a URL" name))
       (def headers @{})
       (def credentials @[])
@@ -88,9 +115,12 @@
             (and (dictionary? value) (string? (value :env)))
             (array/push credentials {:header (string/ascii-lower header) :prefix (or (value :prefix) "")})
             (not (string? value)) (errorf "MCP server '%s' has a malformed HTTP header '%s'" name header)
+            (and (index-of (string/ascii-lower header) reference-headers) (peg/match credential-reference value))
+            (array/push credentials {:header (string/ascii-lower header)
+                                     :prefix ((peg/match credential-reference value) 0)})
             (index-of (string/ascii-lower header) secret-headers)
             (errorf "MCP server '%s' header '%s' carries a secret: name its variable with bearerTokenEnvVar or {\"env\": NAME}" name header)
-            (put headers header value))))
+            (put headers header (expand-env value)))))
       (when (> (length credentials) 1)
         (errorf "MCP server '%s' takes one credential: bearerTokenEnvVar or one {\"env\": NAME} header" name))
       (merge-into base {:kind :http :url url :headers (table/to-struct headers)
@@ -108,6 +138,20 @@
 # {"mcpServers": {...}} from a settings file, or an empty client when it is absent.
 (defn load-mcp [path]
   (new-mcp (when (os/stat path) (get (json-decode (slurp path)) :mcpServers))))
+
+# The merged servers of config files in precedence order (the first defining a server
+# wins, as OMP's discovery dedupes); absent files are skipped, malformed ones skipped
+# with a warning (OMP's behaviour).
+(defn load-mcp-files [paths]
+  (def servers @{})
+  (each path paths
+    (when (= :file (os/stat path :mode))
+      (def parsed (try (json-decode (slurp path)) ([_] nil)))
+      (if (dictionary? parsed)
+        (eachp [name server] (or (get parsed :mcpServers) {})
+          (unless (has-key? servers (string name)) (put servers (string name) server)))
+        (eprint "warning: ignoring the malformed MCP config " path))))
+  (new-mcp servers))
 
 (defn mcp-server-names [mcp] (sort (keys (mcp :servers))))
 

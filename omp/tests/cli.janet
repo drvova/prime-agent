@@ -98,6 +98,9 @@
   (assert (= 0 (compacted :exit)) (compacted :err))
   (assert (or (string/find "Compacted" (compacted :out)) (string/find "Nothing to compact" (compacted :out))) (compacted :out))
   (assert (= 1 ((prime-in project "-r" "ffffffff" "--model" "script/m" "x") :exit)))
+  # --no-tools and --tools LIST launch (the tool list itself is checked in omp-tools).
+  (assert (= 0 ((prime-in project "-p" "--no-session" "--no-tools" "--model" "script/m" "hi") :exit)))
+  (assert (= 0 ((prime-in project "-p" "--no-session" "--tools" "read,bash" "--model" "script/m" "hi") :exit)))
   # JSON mode: one protocol message per line.
   (def json-run (prime-in project "-p" "--no-session" "--mode" "json" "--model" "script/m" "hi"))
   (assert (= 0 (json-run :exit)) (json-run :err))

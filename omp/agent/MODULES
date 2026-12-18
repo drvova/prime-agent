@@ -20,6 +20,7 @@ agent/transport.janet
 agent/mcp.janet
 agent/lifecycle.janet
 agent/omp-tools.janet
+agent/omp-web-search.janet
 agent/omp-ast.janet
 agent/lsp.janet
 agent/dap.janet
@@ -37,6 +38,7 @@ agent/ttsr.janet
 agent/system-prompt.janet
 agent/isolation.janet
 agent/generations.janet
+agent/user-cells.janet
 agent/assembly.janet
 agent/daemon.janet
 agent/tui.janet

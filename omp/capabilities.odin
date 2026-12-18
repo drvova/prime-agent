@@ -11,7 +11,8 @@ package main
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
-//   web     {:web true} also allows public web reads (web.odin), independent of access
+//   web     {:web true} also allows public web reads (web.odin) and web search provider
+//           requests with their bound keys (web_search.odin), independent of access
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
@@ -76,7 +77,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -319,11 +320,11 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image": want = 1
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image", "web-key": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines": want = 3
 	case "walk", "search": want = 6
-	case "ast": want = 7
+	case "ast", "web-api": want = 7
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
@@ -357,6 +358,13 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	if op == "fetch" {
 		if !policy.web do return false, "refused: this session may not use the web"
 		return web_fetch(args[0], args[1], deadline)
+	}
+	// Web search providers (web.odin, web_search.odin): method url headers body credential
+	// prefix max-bytes; and whether a search key is held.
+	if op == "web-api" || op == "web-key" {
+		if !policy.web do return false, "refused: this session may not use the web"
+		if op == "web-key" do return true, "yes" if search_key_set(args[0]) else "no"
+		return web_request(args[0], args[1], args[2], args[3], args[4], args[5], args[6], deadline)
 	}
 	if refusal := needs(policy^, level); refusal != "" do return false, refusal
 	switch op {

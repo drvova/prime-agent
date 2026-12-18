@@ -1,20 +1,46 @@
 # Cell lifecycle: declared cells, active registration scopes and the contribution
-# tables they write (providers, tools, around-hooks).
+# tables they write (providers, tools, commands, around-hooks).
 #
-# A cell is {:id kw :requires [ids]? :settings contract-fields? :start (fn [scope settings])}.
-# :start contributes only through its scope; each registration records its inverse as
-# it succeeds, and a failed start or a stop unwinds newest first. Starting and stopping
-# return {:id id} or a refusal {:id id :error message}; refusals leave other cells intact.
+# A cell is one declaration of identity, dependencies, settings and contributions:
+#   {:id kw :version "1.2.0"? :description s? :requires [id | [id "min-version"]]?
+#    :settings contract-fields? :tools [tool]? :commands [command]?
+#    :hooks {point wrapper-or-[wrappers]}? :providers [provider]? :start (fn [scope settings])?}
+# Starting registers the declared providers, tools, commands and hooks (in that order),
+# then runs :start, which contributes only through its scope. Each registration records
+# its inverse as it succeeds, and a failed start or a stop unwinds newest first, so a
+# stop restores the tables exactly. Starting and stopping return {:id id} or a refusal
+# {:id id :error message}; refusals leave other cells intact.
 
-(defn- ids? [x] (and (indexed? x) (all keyword? x)))
+(def- version-peg (peg/compile ~(* (some (range "09")) (at-most 2 (* "." (some (range "09")))) -1)))
+(defn version? [x] (and (string? x) (truthy? (peg/match version-peg x))))
+(defn- version-parts [v] (map scan-number (string/split "." v)))
+# a >= b, comparing dotted numbers part by part (missing parts are 0).
+(defn version-at-least? [a b]
+  (def [x y] [(version-parts a) (version-parts b)])
+  (var result true)
+  (for i 0 (max (length x) (length y))
+    (def [p q] [(get x i 0) (get y i 0)])
+    (when (not= p q) (set result (> p q)) (break)))
+  result)
 
-(def cell-fields [[:id keyword? true] [:requires ids? false]
-                  [:settings indexed? false] [:start function? true]])
+(defn- requirement? [x]
+  (or (keyword? x) (and (indexed? x) (= 2 (length x)) (keyword? (x 0)) (version? (x 1)))))
+(defn- requirements? [x] (and (indexed? x) (all requirement? x)))
+(defn requirement-id [r] (if (keyword? r) r (r 0)))
+(defn- hooks? [x]
+  (and (dictionary? x) (all |(or (function? $) (and (indexed? $) (all function? $))) (values x))))
+
+(def cell-fields [[:id keyword? true] [:version version? false] [:description string? false]
+                  [:requires requirements? false] [:settings indexed? false]
+                  [:tools indexed? false] [:commands indexed? false] [:hooks hooks? false]
+                  [:providers indexed? false] [:start function? false]])
 
 # A tool is {:name s :description s :params contract-fields :run (fn [args] text)};
-# its JSON schema and argument validation both derive from :params.
+# its JSON schema and argument validation both derive from :params. A cell's tool may
+# give :worker, Janet source run in the calling session's sandboxed worker with `args`
+# bound, instead of :run (agent/assembly.janet binds it to the session).
 (def tool-fields [[:name string? true] [:description string? true]
-                  [:params indexed? true] [:run function? true]])
+                  [:params indexed? true] [:run function? true] [:worker string? false]])
 
 (defn define-tool [tools declaration]
   (def tool (contract-decode tool-fields declaration))
@@ -23,13 +49,21 @@
   (tool :name))
 
 # Approved extension points. Wrappers compose around the base, newest outermost:
-#   :model-request (fn [next request on-event] assistant-message)
-#   :tool          (fn [next call] tool-result)
+#   :model-request (fn [next request on-event] assistant-message)   OMP before_provider_request,
+#                                                 after_provider_response, context
+#   :tool          (fn [next call] tool-result)   OMP tool_call / tool_result
+#   :turn          (fn [next prompt] turn-result) OMP agent_start / agent_end / turn_end
+#   :input         (fn [next text] turn-result)   OMP input: a submitted prompt or command
+#   :session-start (fn [next info] nil)           OMP session_start: {:session :cwd :provider :model}
 # Native authorization is deliberately not a hook point.
-(def hook-points [:model-request :tool])
+(def hook-points [:model-request :tool :turn :input :session-start])
+
+# Command names the daemon's own registry holds (agent/daemon.janet fills it): a cell
+# cannot take one.
+(def reserved-commands @{})
 
 (defn new-runtime [registry]
-  @{:registry registry :tools @{} :hooks (tabseq [key :in hook-points] key @[])
+  @{:registry registry :tools @{} :commands @{} :hooks (tabseq [key :in hook-points] key @[])
     :cells @{} :active @{}})
 
 (defn declare-cell [runtime declaration]
@@ -50,17 +84,45 @@
   (each inverse (reverse (scope :undo)) (inverse))
   (array/clear (scope :undo)))
 
+(defn- worker-only [_] (error "this tool runs in a session's worker"))
+
 (defn contribute-tool [scope declaration]
   (def tools ((open-runtime scope) :tools))
   (def name (get declaration :name))
   (assert (nil? (get tools name)) (string "duplicate tool " name))
+  (def declaration (if (get declaration :worker)
+                     (do (assert (nil? (get declaration :run)) (string "tool " name ": :run or :worker, not both"))
+                       (merge declaration {:run worker-only}))
+                     declaration))
   (define-tool tools declaration)
   (record scope |(put tools name nil)))
 
 (defn contribute-provider [scope declaration]
-  (def providers (get-in (open-runtime scope) [:registry :providers]))
-  (def id (define-provider ((scope :runtime) :registry) declaration))
-  (record scope |(put providers id nil)))
+  (def registry ((open-runtime scope) :registry))
+  (def id (define-provider registry declaration))
+  (record scope (fn [] (put (registry :providers) id nil) (put (registry :models) id nil))))
+
+# A command is {:name s :description s :args hint? :aliases [s]? :run (fn [arg info] reply)}
+# or :worker source (run in the session's worker with `arg` bound) instead of :run. info is
+# {:session :cwd :provider :model}; a reply is text, or {:text report? :prompt p?} where
+# :prompt is then sent to the model as the user's message (OMP's sendUserMessage).
+(def- command-name-peg (peg/compile ~(* (range "az" "09") (any (+ (range "az" "09") (set "-_:"))) -1)))
+(defn- command-name? [x] (and (string? x) (truthy? (peg/match command-name-peg x))))
+(def command-fields [[:name command-name? true] [:description string? true] [:args string? false]
+                     [:aliases |(and (indexed? $) (all command-name? $)) false]
+                     [:run function? false] [:worker string? false]])
+
+(defn contribute-command [scope declaration]
+  (def runtime (open-runtime scope))
+  (def command (contract-decode command-fields declaration))
+  (def name (command :name))
+  (assert (= 1 (length (filter truthy? [(command :run) (command :worker)])))
+          (string "command " name ": one of :run or :worker"))
+  (def taken (tabseq [[n c] :pairs (runtime :commands) a :in [n ;(or (c :aliases) [])]] a true))
+  (each n [name ;(or (command :aliases) [])]
+    (assert (not (or (reserved-commands n) (taken n))) (string "duplicate command /" n)))
+  (put (runtime :commands) name (merge command {:aliases (or (command :aliases) []) :cell (scope :id)}))
+  (record scope |(put (runtime :commands) name nil)))
 
 (defn around [scope key wrapper]
   (def wrappers (get-in (open-runtime scope) [:hooks key]))
@@ -84,21 +146,42 @@
   (assert wrappers (string "unknown hook point " key))
   ((wrap-hooks wrappers base) ;args))
 
-# Inactive cells needed to start id, dependencies first.
+# The program a session's worker runs for a :worker tool or command: source as the body
+# of a function of name, applied to value (passed as JSON).
+(defn worker-program [source name value]
+  (string/format "((fn [%s]\n%s\n) (json-decode %j))" name source (json-encode value)))
+
+# Inactive cells needed to start id, dependencies first; a versioned requirement must
+# find at least that version declared.
 (defn- start-order [runtime id order visiting]
   (unless (or (get-in runtime [:active id]) (has-value? order id))
     (assert (get-in runtime [:cells id]) (string "unknown cell " id))
     (assert (not (visiting id)) (string "dependency cycle through " id))
     (put visiting id true)
-    (each dep (or (get-in runtime [:cells id :requires]) [])
+    (each requirement (or (get-in runtime [:cells id :requires]) [])
+      (def dep (requirement-id requirement))
+      (when (indexed? requirement)
+        (def found (get-in runtime [:cells dep :version]))
+        (assert (and found (version-at-least? found (requirement 1)))
+                (string id " requires " dep " >= " (requirement 1) ", found " (or found "no version"))))
       (start-order runtime dep order visiting))
     (array/push order id))
   order)
 
+# The declared contributions, then :start, all through the cell's scope.
+(defn- contribute-declared [scope cell settings]
+  (each p (or (cell :providers) []) (contribute-provider scope p))
+  (each t (or (cell :tools) []) (contribute-tool scope t))
+  (each c (or (cell :commands) []) (contribute-command scope c))
+  (eachp [point wrappers] (or (cell :hooks) {})
+    (each w (if (function? wrappers) [wrappers] wrappers) (around scope point w)))
+  (when-let [start (cell :start)] (start scope settings)))
+
 (defn- activate [runtime id settings]
   (def cell (get-in runtime [:cells id]))
-  (def scope @{:runtime runtime :id id :requires (or (cell :requires) []) :undo @[] :live true})
-  (try ((cell :start) scope settings)
+  (def scope @{:runtime runtime :id id :requires (map requirement-id (or (cell :requires) []))
+               :undo @[] :live true})
+  (try (contribute-declared scope cell settings)
     ([err] (unwind scope) (error (string id " failed to start: " err))))
   (put (runtime :active) id scope))
 

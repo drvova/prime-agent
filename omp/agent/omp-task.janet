@@ -240,6 +240,7 @@
   (def agent (child :agent))
   (def tools (agent :tools))
   (when-let [allowed (definition :tools)]
+    (put agent :cell-tools nil)  # a definition's tool list leaves out extension cells' tools too
     (def allowed (if (index-of "find" allowed) [;allowed "glob"] allowed))
     (each name (keys tools)
       (unless (or (index-of name ["eval" "recall"]) (index-of name allowed)) (put tools name nil))))

@@ -4,16 +4,23 @@ package main
 // the origins it is bound to, whatever URL Janet asks for. Bindings come from
 // these defaults and OMP_CREDENTIAL_BINDINGS ("NAME=origin,origin;NAME=origin"),
 // read once at startup so evaluated code cannot widen them.
-// MCP servers add bindings from the same startup read: in $OMP_DATA/mcp.json (default
-// ~/.omp/native/mcp.json) an HTTP server ({"url": u}) naming
-// "bearerTokenEnvVar": NAME (sent as "Authorization: Bearer <secret>", as in the Rust
-// release) or one header {"env": NAME, "prefix"?: p} binds the credential "mcp:<server>"
-// to the origin of u, and to that header only. A variable another binding already owns
-// (a provider key) is never rebound, and plain-HTTP origins other than loopback are not
-// bound. Janet reads mcp.json too, but only learns the credential's name.
+// MCP servers add bindings from the same startup read, of OMP's MCP config files in
+// OMP's precedence (agent/omp-config.janet omp-mcp-files: project .omp/mcp.json,
+// .omp/.mcp.json, the agent dir's mcp.json and .mcp.json, then the project's standalone
+// mcp.json and .mcp.json) and last $OMP_DATA/mcp.json (default ~/.omp/native/mcp.json);
+// the first file defining a server name wins. An HTTP server ({"url": u}, ${VAR} in u
+// expanded) naming "bearerTokenEnvVar": NAME (sent as "Authorization: Bearer <secret>",
+// as in the Rust release), one header {"env": NAME, "prefix"?: p}, or one credential
+// header (authorization, x-api-key, api-key, x-goog-api-key) written "<prefix>${NAME}"
+// as OMP's files do, binds the credential "mcp:<server>" to the origin of u, and to that
+// header only. A variable another binding already owns (a provider key) is never
+// rebound, and plain-HTTP origins other than loopback are not bound. Janet reads the
+// same files (the list is (native/mcp-config-files)), but only learns the credential's
+// name.
 // At startup each bound secret is copied from the environment variable of the same
 // name into native memory and removed from the process environment, so Janet code
 // (os/getenv, os/environ) and child processes never see it.
+import "base:runtime"
 import "core:encoding/json"
 import "core:mem"
 import "core:os"
@@ -64,6 +71,8 @@ load_credential_bindings :: proc() -> bool {
 	for b in DEFAULT_BINDINGS do bind(b[0], b[1])
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
+	// OMP's web search providers' keys (web_search.odin).
+	load_search_bindings()
 	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):
 	// the key goes there too. Read here, before any Janet runs, like every binding.
 	if gateway := os.get_env("ANTHROPIC_BASE_URL", context.temp_allocator); gateway != "" do bind("ANTHROPIC_API_KEY", gateway)
@@ -83,7 +92,7 @@ load_credential_bindings :: proc() -> bool {
 		scrub_env(name)
 	}
 	scrub_env("OMP_CREDENTIAL_BINDINGS")
-	load_mcp_credentials()
+	if !load_oauth_settings() do return false
 	// Children run as the same user: without this they could read the secrets from the
 	// host's memory (/proc/<host>/mem) where ptrace is permitted. Reset by execve.
 	linux.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
@@ -93,7 +102,7 @@ load_credential_bindings :: proc() -> bool {
 @(private = "file")
 PR_SET_DUMPABLE :: 4
 
-@(private = "file")
+// $OMP_DATA/mcp.json, the native-only MCP config (read after OMP's own files).
 mcp_config_path :: proc() -> string {
 	data := os.get_env("OMP_DATA", context.temp_allocator)
 	if data == "" {
@@ -115,57 +124,153 @@ bindable_header :: proc(name: string) -> bool {
 	return !strings.has_prefix(name, "proxy-") && name != "cookie"
 }
 
-// Bindings for the HTTP MCP servers of mcp.json (see the top of this file). A malformed
-// file or entry binds nothing; Janet then reports the credential as unbound.
+// The MCP config files read at startup, in precedence order ((native/mcp-config-files)).
 @(private = "file")
-load_mcp_credentials :: proc() {
-	path := mcp_config_path()
-	if path == "" do return
-	text, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
-	parsed, parse_err := json.parse(text, allocator = context.temp_allocator)
-	if parse_err != nil do return
-	root, root_ok := parsed.(json.Object)
-	if !root_ok do return
-	servers, servers_ok := root["mcpServers"].(json.Object)
-	if !servers_ok do return
+mcp_files: [dynamic]string
+
+// Headers whose value may name a variable as "<prefix>${NAME}" (agent/mcp.janet's
+// secret headers that can be bound).
+@(private = "file")
+REFERENCE_HEADERS :: [?]string{"authorization", "x-api-key", "api-key", "x-goog-api-key"}
+
+// "<prefix>${NAME}" -> (NAME, prefix), the form OMP's mcp.json files carry credentials in.
+mcp_variable_reference :: proc(value: string) -> (variable, prefix: string, ok: bool) {
+	if !strings.has_suffix(value, "}") do return
+	start := strings.last_index(value, "${")
+	if start < 0 || strings.contains(value[:start], "${") do return
+	name := value[start + 2:len(value) - 1]
+	if name == "" do return
+	for ch, i in transmute([]u8)name {
+		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch == '_' || i > 0 && ch >= '0' && ch <= '9') do return
+	}
+	return name, value[:start], true
+}
+
+// OMP's expandEnvVars: ${NAME} and ${NAME:-default}; an unset ${NAME} stays literal.
+expand_env_references :: proc(text: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	rest := text
+	for {
+		start := strings.index(rest, "${")
+		if start < 0 do break
+		end := strings.index_byte(rest[start:], '}')
+		if end < 0 do break
+		inner := rest[start + 2:start + end]
+		name, has_default, fallback := strings.partition(inner, ":-")
+		strings.write_string(&b, rest[:start])
+		value, found := os.lookup_env(name, context.temp_allocator)
+		switch {
+		case name == "" || strings.contains(name, ":"): strings.write_string(&b, rest[start:start + end + 1])
+		case found && (has_default == "" || value != ""): strings.write_string(&b, value)
+		case has_default != "": strings.write_string(&b, fallback)
+		case: strings.write_string(&b, rest[start:start + end + 1])
+		}
+		rest = rest[start + end + 1:]
+	}
+	strings.write_string(&b, rest)
+	return strings.to_string(b)
+}
+
+// Bindings for the HTTP MCP servers of the config files (see the top of this file). A
+// malformed file or entry binds nothing; Janet then reports the credential as unbound.
+load_mcp_credentials :: proc(paths: []string) {
+	seen := make(map[string]bool, context.temp_allocator)
 	scrub := make([dynamic]string, context.temp_allocator)
-	for server, entry in servers {
-		config, config_ok := entry.(json.Object)
-		if !config_ok do continue
-		url, url_ok := config["url"].(json.String)
-		if !url_ok do continue
-		if kind, has_kind := config["type"].(json.String); has_kind && kind != "http" do continue
-		variable, header := "", ""
-		count := 0
-		if bearer, ok := config["bearerTokenEnvVar"].(json.String); ok {
-			variable, header = bearer, "authorization"
-			count += 1
-		}
-		if headers, ok := config["headers"].(json.Object); ok {
-			for name, value in headers {
-				reference, is_reference := value.(json.Object)
-				if !is_reference do continue
-				env, env_ok := reference["env"].(json.String)
-				if !env_ok do continue
-				variable, header = env, strings.to_lower(name, context.temp_allocator)
-				count += 1
-			}
-		}
-		// One credential per server; an ambiguous entry binds none.
-		if count != 1 || variable == "" || !bindable_header(header) do continue
-		name := strings.concatenate({"mcp:", server}, context.temp_allocator)
-		origin, origin_ok := url_origin(url)
-		if !origin_ok || !origin_allowed(origin) || name in bindings || variable in bindings do continue
-		append(&scrub, variable)
-		if !bind(name, url) do continue
-		credential_headers[strings.clone(name)] = strings.clone(header)
-		// Bound even when unset, so a request is refused as "not set" rather than "not bound".
-		if value, found := os.lookup_env(variable, context.allocator); found && len(value) > 0 {
-			secrets[strings.clone(name)] = value
+	for path in paths {
+		if path == "" do continue
+		append(&mcp_files, strings.clone(path))
+		text, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do continue
+		parsed, parse_err := json.parse(text, allocator = context.temp_allocator)
+		if parse_err != nil do continue
+		root, root_ok := parsed.(json.Object)
+		if !root_ok do continue
+		servers, servers_ok := root["mcpServers"].(json.Object)
+		if !servers_ok do continue
+		for server, entry in servers {
+			// The first file defining a server wins, as OMP's discovery dedupes.
+			if server in seen do continue
+			seen[server] = true
+			bind_mcp_server(server, entry, &scrub)
 		}
 	}
 	for variable in scrub do scrub_env(variable)
+}
+
+@(private = "file")
+bind_mcp_server :: proc(server: string, entry: json.Value, scrub: ^[dynamic]string) {
+	config, config_ok := entry.(json.Object)
+	if !config_ok do return
+	raw_url, url_ok := config["url"].(json.String)
+	if !url_ok do return
+	url := expand_env_references(raw_url)
+	if kind, has_kind := config["type"].(json.String); has_kind && kind != "http" do return
+	variable, header := "", ""
+	count := 0
+	if bearer, ok := config["bearerTokenEnvVar"].(json.String); ok {
+		variable, header = bearer, "authorization"
+		count += 1
+	}
+	if headers, ok := config["headers"].(json.Object); ok {
+		for name, value in headers {
+			lower := strings.to_lower(name, context.temp_allocator)
+			#partial switch v in value {
+			case json.Object:
+				env, env_ok := v["env"].(json.String)
+				if !env_ok do continue
+				variable, header = env, lower
+				count += 1
+			case json.String:
+				is_reference := false
+				for h in REFERENCE_HEADERS do is_reference ||= h == lower
+				if !is_reference do continue
+				// The prefix travels with the request (agent/mcp.janet); the header is bound.
+				name_ref, _, ref_ok := mcp_variable_reference(v)
+				if !ref_ok do continue
+				variable, header = name_ref, lower
+				count += 1
+			}
+		}
+	}
+	// One credential per server; an ambiguous entry binds none.
+	if count != 1 || variable == "" || !bindable_header(header) do return
+	name := strings.concatenate({"mcp:", server}, context.temp_allocator)
+	origin, origin_ok := url_origin(url)
+	if !origin_ok || !origin_allowed(origin) || name in bindings || variable in bindings do return
+	append(scrub, variable)
+	if !bind(name, url) do return
+	credential_headers[strings.clone(name)] = strings.clone(header)
+	// Bound even when unset, so a request is refused as "not set" rather than "not bound".
+	if value, found := os.lookup_env(variable, context.allocator); found && len(value) > 0 {
+		secrets[strings.clone(name)] = value
+	}
+}
+
+// (native/mcp-config-files) -> the MCP config files the host read at startup, in
+// precedence order (the first defining a server wins); Janet loads the same list.
+native_mcp_config_files :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 0)
+	out := janet_array(i32(len(mcp_files)))
+	for path in mcp_files do janet_array_push(out, jstring(path))
+	return janet_wrap_array(out)
+}
+
+// Replaces a bound credential's secret (an OAuth login renewed natively, oauth.odin).
+replace_credential_secret :: proc(name, secret: string) {
+	if old, found := secrets[name]; found {
+		mem.zero_slice(transmute([]u8)old)
+		delete(old)
+	}
+	secrets[name] = strings.clone(secret)
+}
+
+// Binds a credential to an origin and, when header is given and the name has none yet, to
+// that one header (web_search.odin). Startup only.
+bind_credential_header :: proc(name, url, header: string) -> bool {
+	if !bind(name, url) do return false
+	if header != "" && name not_in credential_headers do credential_headers[strings.clone(name)] = strings.clone(header)
+	return true
 }
 
 // Binds a credential the host read itself at startup (omp_data.odin: OMP's agent.db and
