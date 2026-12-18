@@ -1,8 +1,8 @@
-name: Odin Janet prototype
+name: omp native (Odin + Janet)
 on:
   push:
-    branches: [odin-janet-rsi]
-    paths: ['odin-port/**', '.github/workflows/odin-janet.yml']
+    branches: [odin-janet-rsi, 'tembo/omp-native']
+    paths: ['omp/**', '.github/workflows/odin-janet.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,10 +27,10 @@ jobs:
           git clone --depth 1 --branch v1.43.1 https://github.com/janet-lang/janet.git "$RUNNER_TEMP/janet"
           make -C "$RUNNER_TEMP/janet" -j2
           make -C "$RUNNER_TEMP/janet" test
-          cp "$RUNNER_TEMP/janet/build/libjanet.a" odin-port/libjanet.a
+          cp "$RUNNER_TEMP/janet/build/libjanet.a" omp/libjanet.a
       - name: Build prototype
         run: |
           odin version
-          odin build odin-port -out:prime-odin -debug -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
+          omp/build.sh "$PWD/omp-bin"
       - name: Janet agent tests
-        run: PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
+        run: OMP_BIN="$PWD/omp-bin" omp/run-tests.sh
