@@ -263,10 +263,14 @@
   (when (= :file (os/stat db :mode)) db))
 
 # The database's rows: transcripts arrived in schema 2 (pa-log schema.rs). Opened
-# read-only (sqlite.odin), so a running Rust agent may go on writing it.
+# read-only (sqlite.odin), so a running Rust agent may go on writing it. Both tables must
+# be tables (a view, whatever it computes, is not Rust's schema).
 (defn- db-read [db sql & params]
-  (if (empty? (native/sqlite-read db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_lines'"))
-    @[]
+  (def tables (native/sqlite-read db "SELECT name, type FROM sqlite_master WHERE name IN ('transcripts', 'transcript_lines') AND type IN ('table', 'view')"))
+  (cond
+    (not (find |(= "transcript_lines" ($ 0)) tables)) @[]
+    (not (and (= 2 (length tables)) (all |(= "table" ($ 1)) tables)))
+    (errorf "%s: transcripts and transcript_lines are not both tables; not Rust's schema" db)
     (native/sqlite-read db sql ;params)))
 
 (defn- header-of [line]

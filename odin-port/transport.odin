@@ -3,7 +3,12 @@ package main
 // Streaming HTTP transfers driven from the Janet event loop (curl multi, one per transfer):
 //   (native/http-open request) -> id; policy violations (bad URL, unbound credential,
 //        unsafe header or method) raise a Janet error.
-//        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}}
+//        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}
+//                  :public bool? :loopback bool?}
+//        :public applies the web's address policy (web.odin) to every connection: public
+//        addresses only, loopback too with :loopback (agent/mcp.janet's OAuth discovery and
+//        registration, whose URLs a remote server names); such a transfer shares no
+//        connection or DNS cache with any other.
 //   (native/http-read id) -> {:status n :data bytes :done bool :headers {name value}?
 //        :error s? :cancelled bool?}
 //        advances the transfer without blocking and returns the bytes received since the
@@ -93,6 +98,7 @@ Transfer :: struct {
 	pending:      [dynamic]u8, // received since the last read
 	too_large:    bool,
 	error_buffer: [curl.ERROR_SIZE]u8,
+	policy:       Address_Policy, // with :public, the connection check's state
 	kept:         [len(RESPONSE_HEADERS)]string, // values of RESPONSE_HEADERS, heap-owned
 	waiting:      bool, // a thread polls its sockets; only that thread's finish frees it
 	closed:       bool, // released while waiting
@@ -327,7 +333,13 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .LOW_SPEED_TIME, c.long(STALL_SECONDS))
 			curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 			curl.easy_setopt(e, .HTTPHEADER, headers)
-			if share := share_for(credential); share != nil do curl.easy_setopt(e, .SHARE, share)
+			if janet_truthy(jfield(request, "public")) != 0 {
+				t.policy.loopback = janet_truthy(jfield(request, "loopback")) != 0
+				curl.easy_setopt(e, .OPENSOCKETFUNCTION, policy_open_socket)
+				curl.easy_setopt(e, .OPENSOCKETDATA, &t.policy)
+				curl.easy_setopt(e, .FRESH_CONNECT, c.long(1))
+				curl.easy_setopt(e, .FORBID_REUSE, c.long(1))
+			} else if share := share_for(credential); share != nil do curl.easy_setopt(e, .SHARE, share)
 			curl.easy_setopt(e, .ERRORBUFFER, &t.error_buffer[0])
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
 			curl.easy_setopt(e, .WRITEDATA, t)
@@ -392,6 +404,8 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		case code == .E_OK:
 		case t.too_large:
 			message = "response exceeds the native size limit"
+		case t.policy.blocked:
+			message = "address not allowed: a private, link-local or loopback address"
 		case code == .E_ABORTED_BY_CALLBACK:
 			cancelled = true
 			message = "cancelled"

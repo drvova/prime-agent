@@ -43,6 +43,17 @@
                                      ([e] e))))
   (def mcp (load-mcp (string data "/mcp.json")))
   (assert (not (string/find "client-secret-value" (string/format "%q" mcp))) "Janet holds no client secret")
+  # Seventh review: discovery's requests (transport :public) connect to public addresses
+  # only, loopback only when allowed (the configured server is local).
+  (defn status-of [request]
+    (def id (native/http-open (merge {:method "GET" :url (string mcp-origin "/state")} request)))
+    (defer (native/http-close id)
+      (var r (native/http-read id))
+      (while (not (r :done)) (native/http-wait id) (set r (native/http-read id)))
+      (or (r :error) (r :status))))
+  (assert (string/has-prefix? "address not allowed" (status-of {:public true})))
+  (assert (= 200 (status-of {:public true :loopback true})))
+  (assert (= 200 (status-of {})))
   (def moved (new-mcp {:secure {:type "http" :url (string other "/oauth-mcp") :oauth true}}))
   (assert (string/find "not bound" (try (mcp-tools moved "secure") ([e] e))) "a server pointed elsewhere gets no token")
   (defer (mcp-close mcp)
@@ -134,6 +145,11 @@
     (defn browser [question]
       (def [status location] (get-body (login-url question)))
       (assert (= 302 status) location)
+      # Seventh review: a request to the listener without the login's state (a page or a
+      # local process that found the port) is refused and does not end the login.
+      (def wrong (string/replace (string "state=" (query-param location "state")) "state=forged" location))
+      (assert (= 400 ((get-body wrong) 0)) "a wrong state is refused")
+      (assert (= 400 ((get-body (first (string/split "?" location))) 0)) "no state is refused")
       (def [back page] (get-body location))
       (assert (and (= 200 back) (string/find "authentication completed" page)) page)
       "yes")
@@ -179,7 +195,7 @@
     (assert (not (string/find "state=" login)) "the cell never sees the login's address")
     (def url (login-url asked))
     (assert (= "S256" (query-param url "code_challenge_method")))
-    (assert (string/has-prefix? "http://localhost:" (query-param url "redirect_uri")))
+    (assert (string/has-prefix? "http://127.0.0.1:" (query-param url "redirect_uri")))
     (def after-login ((fixture-state) :oauth))
     (assert (= 1 (after-login :logins)))
     (assert (>= (after-login :registered) 1))
@@ -238,6 +254,33 @@
                          ["child" (slurp child-out)]]
         (assert (not (string/find secret text)) (string "a secret reached the " what))))
     (assert (string/find "MCP OAuth child checks passed" (slurp child-out)))
+    # Seventh review: a store is guarded even in a process that configures no OAuth server
+    # (here no mcp.json at all): it may still hold logins.
+    (def bare (string work "/bare"))
+    (os/mkdir bare)
+    (spit (string bare "/mcp-oauth.json") (slurp store))
+    (os/chmod (string bare "/mcp-oauth.json") 8r600)
+    (def bare-out (string base "/bare.out"))
+    (assert (= 0 (os/execute [(os/getenv "PRIME_ODIN") ;modules "tests/support.janet" "tests/mcp-oauth.janet"] :pe
+                             (merge env {"MCP_OAUTH_UNCONFIGURED" "1" "PRIME_DATA" bare
+                                         "PRIME_APPROVAL_KEY_FILE" (string base "/approval.key")
+                                         :out (file/open bare-out :w)})))
+            (slurp bare-out))
+    (assert (string/find "MCP OAuth unconfigured checks passed" (slurp bare-out)))
     (print "MCP OAuth fixtures passed")))
 
-(if-let [origin (os/getenv "MCP_OAUTH_CHILD")] (child origin) (parent))
+# A process whose mcp.json configures no OAuth server, over a store that holds logins.
+(defn- unconfigured []
+  (def data (os/getenv "PRIME_DATA"))
+  (def store (string data "/mcp-oauth.json"))
+  (assert (string/find "not readable from Janet" (try (slurp store) ([e] e))) "the store is guarded")
+  (def s (open-eval-session :timeout 10 :limits {:root data :access :read}))
+  (defer (close-eval-session s)
+    (def r (eval-cell s `(fs-read "mcp-oauth.json")`))
+    (assert (and (not (r :ok)) (string/find "not reachable from cells" (r :error))) (string/format "%q" r)))
+  (print "MCP OAuth unconfigured checks passed"))
+
+(cond
+  (os/getenv "MCP_OAUTH_CHILD") (child (os/getenv "MCP_OAUTH_CHILD"))
+  (os/getenv "MCP_OAUTH_UNCONFIGURED") (unconfigured)
+  (parent))

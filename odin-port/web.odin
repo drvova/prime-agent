@@ -28,8 +28,13 @@ load_web_settings :: proc() {
 }
 
 public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
+	return public_ipv4_with(a, allow_loopback)
+}
+
+// The same test with loopback (127.0.0.0/8, ::1) admitted only when loopback is set.
+public_ipv4_with :: proc "contextless" (a: [4]u8, loopback: bool) -> bool {
 	switch {
-	case a[0] == 127: return allow_loopback
+	case a[0] == 127: return loopback
 	case a[0] == 0, a[0] == 10, a[0] >= 224: return false
 	case a[0] == 100 && a[1] & 0xC0 == 64: return false // 100.64.0.0/10
 	case a[0] == 169 && a[1] == 254: return false
@@ -42,16 +47,20 @@ public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
 }
 
 public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
+	return public_ipv6_with(a, allow_loopback)
+}
+
+public_ipv6_with :: proc "contextless" (a: [16]u8, loopback: bool) -> bool {
 	zero_prefix := true
 	for i in 0 ..< 10 do if a[i] != 0 do zero_prefix = false
-	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4({a[12], a[13], a[14], a[15]})
+	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4_with({a[12], a[13], a[14], a[15]}, loopback)
 	if zero_prefix && a[10] == 0 && a[11] == 0 {
 		// ::/96 holds :: and the IPv4-compatible forms, all refused; ::1 is loopback.
-		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && allow_loopback
+		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && loopback
 	}
 	switch {
 	case a == {0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, a[12], a[13], a[14], a[15]}: return false // IPv4-translated
-	case a[0] == 0x20 && a[1] == 0x02: return public_ipv4({a[2], a[3], a[4], a[5]}) // 6to4 embeds IPv4
+	case a[0] == 0x20 && a[1] == 0x02: return public_ipv4_with({a[2], a[3], a[4], a[5]}, loopback) // 6to4 embeds IPv4
 	case a[0] == 0x20 && a[1] == 0x01 && a[2] == 0 && a[3] == 0: return false // Teredo
 	case a[0] == 0xFE && a[1] & 0xC0 == 0xC0: return false // site-local (deprecated)
 	case a[0] & 0xFE == 0xFC: return false // unique local
@@ -75,6 +84,36 @@ public_sockaddr :: proc "contextless" (raw: [^]u8) -> bool {
 		return public_ipv6(a)
 	}
 	return false
+}
+
+// The address policy of a transfer outside the web capability (MCP OAuth discovery,
+// registration and token requests: transport.odin's :public, oauth.odin): public
+// addresses only, loopback only when loopback is set (the configured MCP server is itself
+// on this machine), whatever PRIME_WEB_ALLOW_LOOPBACK says. blocked records a refusal.
+Address_Policy :: struct {
+	loopback, blocked: bool,
+}
+
+public_sockaddr_with :: proc "contextless" (raw: [^]u8, loopback: bool) -> bool {
+	family := (^u16)(raw)^
+	switch c.int(family) {
+	case c.int(posix.AF.INET): return public_ipv4_with({raw[4], raw[5], raw[6], raw[7]}, loopback)
+	case c.int(posix.AF.INET6):
+		a: [16]u8
+		for i in 0 ..< 16 do a[i] = raw[8 + i]
+		return public_ipv6_with(a, loopback)
+	}
+	return false
+}
+
+// curl's OPENSOCKETFUNCTION for an Address_Policy (its OPENSOCKETDATA).
+policy_open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.sockaddr) -> curl.socket_t {
+	policy := (^Address_Policy)(client)
+	if !public_sockaddr_with(([^]u8)(&address.addr), policy.loopback) {
+		policy.blocked = true
+		return curl.SOCKET_BAD
+	}
+	return curl.socket_t(posix.socket(posix.AF(address.family), posix.Sock(address.socktype), posix.Protocol(address.protocol)))
 }
 
 // Admits a connection only to a public address.

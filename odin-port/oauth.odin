@@ -6,10 +6,13 @@ package main
 //   - the PKCE verifier and the state, made here; the authorization URL built here and
 //     shown only to the user (the terminal, or a daemon client as a confirmation), never
 //     to the model or a cell, and never opened by this process;
-//   - the callback listener: 127.0.0.1 only, a port of 53700-53709 (or the configured
-//     callbackPort), single use (it closes after the first request on /callback) and
-//     closed after OAUTH_LOGIN_SECONDS;
+//   - the callback listener: 127.0.0.1 only (the redirect URI names 127.0.0.1, not
+//     localhost), a port of 53700-53709 (or the configured callbackPort), single use (it
+//     closes after the first request on /callback with the login's state; others are
+//     refused, at most OAUTH_CALLBACK_ATTEMPTS of them) and closed after OAUTH_LOGIN_SECONDS;
 //   - the token exchange and refresh (curl, from here), with the configured clientSecret,
+//     connecting, beyond the configured server's own origin, only to public addresses
+//     (loopback too when that server is local);
 //     which mcp.json names as {"env": NAME}: read at startup and scrubbed like every
 //     other secret (credentials.odin);
 //   - the tokens: in this process's memory and in $PRIME_DATA/mcp-oauth.json (0600, Rust's
@@ -117,18 +120,25 @@ oauth_uses :: proc(name: string) -> bool {
 	return name in oauth_servers
 }
 
-// After registration: opens (creating, 0600) the store and protects it.
+// After registration: opens the store (creating it, 0600, when a server logs in with OAuth)
+// and protects it. An existing store is protected even when no server of this run uses
+// OAuth (its logins are then not loaded): it may hold logins of servers configured before.
 oauth_open_store :: proc(dir: string) {
-	if len(oauth_servers) == 0 || dir == "" do return
-	os.make_directory_all(dir)
+	if dir == "" do return
+	using_oauth := len(oauth_servers) > 0
+	if using_oauth do os.make_directory_all(dir)
 	path := strings.concatenate({dir, "/", OAUTH_STORE_NAME})
-	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), {.RDWR, .CREAT, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	// Read-only suffices to protect it; NONBLOCK: a FIFO in its place must not hang startup.
+	flags: linux.Open_Flags = {.NOFOLLOW, .CLOEXEC, .NONBLOCK}
+	if using_oauth do flags += {.RDWR, .CREAT}
+	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), flags, {.IRUSR, .IWUSR})
 	if err != .NONE do return
 	defer linux.close(fd)
 	st: linux.Stat
 	if linux.fstat(fd, &st) != .NONE || !linux.S_ISREG(st.mode) do return
 	if st.mode & {.IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH} != {} do linux.fchmod(fd, {.IRUSR, .IWUSR})
 	protect_file(u64(st.dev), u64(st.ino))
+	if !using_oauth do return
 	oauth_store = path
 	for name, entry in store_read(fd) do if name in oauth_servers do set_token(name, entry)
 }
@@ -370,13 +380,28 @@ collect :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size
 	return c.size_t(n)
 }
 
-// One form POST (the token endpoint): its status and body, or why it failed. The form,
-// which carries secrets, is zeroed.
+// The address policy of an OAuth request for server name to origin (agent/mcp.janet's
+// discovery applies the same): none for the origin mcp.json configured (the user chose
+// it), else the web's (web.odin): public addresses, loopback only when the configured
+// server is itself on this machine (a literal loopback host).
 @(private = "file")
-token_post :: proc(url, form: string) -> (status: int, body: string, failure: string) {
+oauth_policy :: proc(name, origin: string) -> (policy: Address_Policy, applies: bool) {
+	configured, ok := url_origin(oauth_servers[name].url)
+	if !ok do return {}, true
+	if configured == origin do return {}, false
+	_, _, rest := strings.partition(configured, "://")
+	for host in ([?]string{"localhost:", "127.0.0.1:", "[::1]:"}) do if strings.has_prefix(rest, host) do policy.loopback = true
+	return policy, true
+}
+
+// One form POST (the token endpoint of server name's login): its status and body, or why
+// it failed. The form, which carries secrets, is zeroed.
+@(private = "file")
+token_post :: proc(url, form, name: string) -> (status: int, body: string, failure: string) {
 	defer mem.zero_slice(transmute([]u8)form)
 	origin, ok := url_origin(url)
 	if !ok || !origin_allowed(origin) do return 0, "", "the token endpoint is not allowed (HTTPS, or plain HTTP to this machine only)"
+	policy, checked := oauth_policy(name, origin)
 	e := curl.easy_init()
 	if e == nil do return 0, "", "the HTTP client is unavailable"
 	defer curl.easy_cleanup(e)
@@ -398,8 +423,13 @@ token_post :: proc(url, form: string) -> (status: int, body: string, failure: st
 	curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(form))
 	curl.easy_setopt(e, .WRITEFUNCTION, collect)
 	curl.easy_setopt(e, .WRITEDATA, &collected)
+	if checked {
+		curl.easy_setopt(e, .OPENSOCKETFUNCTION, policy_open_socket)
+		curl.easy_setopt(e, .OPENSOCKETDATA, &policy)
+	}
 	if curl.easy_perform(e) != .E_OK {
 		mem.zero_slice(collected.data[:])
+		if policy.blocked do return 0, "", "the token endpoint's address is not allowed (a private, link-local or loopback address)"
 		return 0, "", "the token endpoint could not be reached"
 	}
 	code: c.long
@@ -509,7 +539,9 @@ form_value :: proc(query, name: string) -> (string, bool) {
 
 @(private = "file")
 redirect_uri_for :: proc(port: int) -> string {
-	return fmt.tprintf("http://localhost:%d%s", port, OAUTH_CALLBACK_PATH)
+	// The loopback literal the listener binds (RFC 8252 §7.3; Rust says localhost, which a
+	// browser may resolve to ::1, where another local process could listen).
+	return fmt.tprintf("http://127.0.0.1:%d%s", port, OAUTH_CALLBACK_PATH)
 }
 
 @(private = "file")
@@ -537,8 +569,10 @@ respond_page :: proc(fd: linux.Fd, status, page: string) {
 	linux.write(fd, transmute([]u8)text)
 }
 
-// One request on the listener: a request for /callback settles the login (Rust's
-// CallbackServer with no server-side state check: the login checks the state).
+// One request on the listener: a request for /callback with the login's state settles it
+// (its code, or the error the server reported); any other request is answered and the
+// listener goes on (Rust's CallbackServer with its expected state), so a page or process
+// that guesses the port cannot end the login. The login checks the state again.
 @(private = "file")
 serve_callback :: proc(l: ^OAuth_Login, fd: linux.Fd) -> bool {
 	head := make([dynamic]u8, context.temp_allocator)
@@ -564,6 +598,10 @@ serve_callback :: proc(l: ^OAuth_Login, fd: linux.Fd) -> bool {
 	}
 	code, has_code := form_value(query, "code")
 	state, has_state := form_value(query, "state")
+	if !has_state || state != l.state {
+		respond_page(fd, "400 Bad Request", PAGE_FAILED)
+		return false
+	}
 	failure := ""
 	if _, has_error := form_value(query, "error"); has_error {
 		failure = "the authorization server reported an error"
@@ -578,10 +616,15 @@ serve_callback :: proc(l: ^OAuth_Login, fd: linux.Fd) -> bool {
 	return true
 }
 
+// At most this many requests that do not settle the login (wrong path or state) are
+// answered; then the listener closes and the login fails.
+OAUTH_CALLBACK_ATTEMPTS :: 32
+
 @(private = "file")
 listen_loop :: proc(raw: rawptr) {
 	l := (^OAuth_Login)(raw)
 	defer linux.close(l.listener)
+	attempts := 0
 	for !sync.atomic_load(&l.stop) && time.diff(time.now(), l.deadline) > 0 {
 		pfd := []linux.Poll_Fd{{fd = l.listener, events = {.IN}}}
 		if n, _ := linux.poll(pfd, 200); n <= 0 do continue
@@ -591,6 +634,14 @@ listen_loop :: proc(raw: rawptr) {
 		linux.close(client)
 		free_all(context.temp_allocator)
 		if settled do return // single use
+		attempts += 1
+		if attempts >= OAUTH_CALLBACK_ATTEMPTS {
+			h := heap()
+			l.code, l.got_state = strings.clone("", h), strings.clone("", h)
+			l.failure = strings.clone("too many callback requests without the login's state", h)
+			sync.atomic_store(&l.received, true)
+			return
+		}
 	}
 }
 
@@ -744,7 +795,7 @@ complete_login :: proc(l: ^OAuth_Login, given: string) -> (string, string) {
 		[2]string{"client_id", l.client_id}, [2]string{"code_verifier", l.verifier})
 	if secret := oauth_servers[l.name].client_secret; secret != "" do append(&pairs, [2]string{"client_secret", secret})
 	if l.resource != "" do append(&pairs, [2]string{"resource", l.resource})
-	status, body, failure := token_post(l.token_endpoint, form_encode(pairs[:]))
+	status, body, failure := token_post(l.token_endpoint, form_encode(pairs[:]), l.name)
 	if failure != "" do return login_failed(server, failure)
 	token, token_failure := token_from(status, body, "")
 	if token_failure != "" do return login_failed(server, token_failure)
@@ -1033,7 +1084,7 @@ refresh_work :: proc(data: rawptr) {
 	if stored.client_id != "" do append(&pairs, [2]string{"client_id", stored.client_id})
 	if secret := oauth_servers[job.name].client_secret; secret != "" do append(&pairs, [2]string{"client_secret", secret})
 	if stored.resource != "" do append(&pairs, [2]string{"resource", stored.resource})
-	status, body, failure := token_post(token_endpoint, form_encode(pairs[:]))
+	status, body, failure := token_post(token_endpoint, form_encode(pairs[:]), job.name)
 	if failure != "" {
 		fail(job, failure)
 		return

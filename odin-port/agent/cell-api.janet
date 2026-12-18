@@ -618,7 +618,8 @@
   cell; (job-wait handle seconds) waits for its row, (job-status handle) reads it,
   (job-cancel handle) stops it, (job-list :kind \"child\") lists every child's, and when
   it settles a notice ([child-exited: no-reply child:NAME] with its answer's start, or
-  [child-failed child:NAME] with the error) reaches this session's next step.
+  [child-failed child:NAME] with the error; what the child wrote is marked
+  <untrusted-event source=\"child:NAME\">) reaches this session's next step.
   :cwd runs that child in a directory inside the session's or in one of its worktrees
   (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path)));
   :model and :thinking (\"off\" \"minimal\" \"low\" \"medium\" \"high\" \"xhigh\" \"max\") choose the

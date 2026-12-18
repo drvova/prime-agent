@@ -251,6 +251,41 @@ c.execute("rollback")
       (def locked (protect (rust-session-source "0197a3c2-5d1e" "/nowhere")))
       (assert (and (not (locked 0)) (string/find "database is locked" (locked 1))) (string (locked 1)))
       (:close (locker :in))
-      (assert (= 0 (os/proc-wait locker))))))
+      (assert (= 0 (os/proc-wait locker)))
+      # Seventh review: a database whose transcripts is a view (here an endless one) is
+      # refused before any of its rows are read.
+      (def hostile (string dir "/hostile"))
+      (os/mkdir hostile)
+      (def made (os/spawn ["python3" "-I" "-c" ```
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.executescript("""CREATE TABLE transcript_lines(transcript INTEGER, seq INTEGER, bytes BLOB);
+INSERT INTO transcript_lines VALUES(-1, 0, 'x');
+CREATE VIEW transcripts AS WITH RECURSIVE r(id, locator) AS (SELECT 1, 'x' UNION ALL SELECT id + 1, 'x' FROM r) SELECT id, locator FROM r;""")
+c.commit()
+``` (string hostile "/agent.db")] :p))
+      (assert (= 0 (os/proc-wait made)))
+      (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" hostile)
+      (def refused (protect (rust-session-source "abc" "/nowhere")))
+      (assert (and (not (refused 0)) (string/find "not both tables" (refused 1))) (string (refused 1))))))
+
+# Seventh review: whatever a database file holds, one statement stops at a deadline and
+# its result at a row and a byte cap; the schema is not trusted.
+(do
+  # A copy: opening the fixture in place would leave its -wal and -shm files beside it.
+  (def scratch (string (or (os/getenv "TMPDIR") "/tmp") "/prime-sqlite-limits-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
+  (os/mkdir scratch)
+  (def db (string scratch "/agent.db"))
+  (spit db (slurp "tests/fixtures/rust-db/agent.db"))
+  (os/setenv "PRIME_SQLITE_TEST_LIMITS" "300,1000,100000")
+  (defer (do (os/setenv "PRIME_SQLITE_TEST_LIMITS" nil)
+           (each f (os/dir scratch) (os/rm (string scratch "/" f)))
+           (os/rmdir scratch))
+    (defn refusal [sql] (let [[ok err] (protect (native/sqlite-read db sql))] (assert (not ok) sql) (string err)))
+    (def endless "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) ")
+    (assert (string/find "ran longer than 300 ms" (refusal (string endless "SELECT count(*) FROM r"))))
+    (assert (string/find "exceeds 1000 rows" (refusal (string endless "SELECT x FROM r LIMIT 5000"))))
+    (assert (string/find "exceeds 100000 bytes" (refusal (string endless "SELECT zeroblob(1000) FROM r LIMIT 200"))))
+    (assert (deep= @[@[0]] (native/sqlite-read db "PRAGMA trusted_schema")))))
 
 (print "Rust session import fixtures passed")

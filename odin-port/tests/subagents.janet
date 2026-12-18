@@ -60,7 +60,7 @@
   # A child runs its own turn (here, its own cell); job-wait returns its row once it
   # settles, and its notice reaches the parent's next step (Rust's no-reply notice).
   (def [status said] (answer nil `RUN:((job-wait (rlm-spawn "RUN:(+ 1 2)" :name "kid") 30) :answer-text)`))
-  (assert (= [:complete "echo: [child-exited: no-reply child:kid]\n\nLast assistant text: saw: 3"] [status said])
+  (assert (= [:complete "echo: [child-exited: no-reply child:kid]\n\nLast assistant text: <untrusted-event source=\"child:kid\">saw: 3</untrusted-event>"] [status said])
           said)
   (def [_ rows] (answer nil `RUN:(map |($ :status) (rlm-spawn [{:name "a" :prompt "x"} {:name "a" :prompt "y"}]))`))
   (assert (= `saw: @["done" "refused"]` rows) rows)
@@ -128,7 +128,7 @@
     (def [turn-status said] (let [r ((a :run) "hello")] [(r :status) (text-of (get-in r [:message :content]))]))
     (assert (= [:complete "echo: hello"] [turn-status said]) said)
     (def notice (get-in (a :context) [:history (- (length ((a :context) :history)) 3)]))
-    (assert (= "[child-exited: no-reply child:w]\n\nLast assistant text: saw: ran" (text-of (get-in notice [:message :content])))
+    (assert (= "[child-exited: no-reply child:w]\n\nLast assistant text: <untrusted-event source=\"child:w\">saw: ran</untrusted-event>" (text-of (get-in notice [:message :content])))
             (string/format "%q" notice))
     (os/rm (string root "/go")) (os/rm (string root "/started"))
     # job-cancel stops a child (its notice says so); again it is idle; :delete lets it go.
@@ -162,7 +162,7 @@
     (cell a (string/format `(rlm-spawn %j :name "later")` (gated "go3")))
     (spit (string root "/go3") "")
     (def woken ((a :settle)))
-    (assert (= "echo: [child-exited: no-reply child:later]\n\nLast assistant text: saw: ran" (text-of (get-in woken [:message :content])))
+    (assert (= "echo: [child-exited: no-reply child:later]\n\nLast assistant text: <untrusted-event source=\"child:later\">saw: ran</untrusted-event>" (text-of (get-in woken [:message :content])))
             (string/format "%q" woken))
     (os/rm (string root "/go3")))
 
@@ -222,7 +222,7 @@
       (map |($ :text) ((first got) :entries)))
     (assert (not (find |(string/find "child-exited" $) (texts))) "the child runs on after the turn")
     (spit (string root "/go5") "")
-    (await |(find |(= "echo: [child-exited: no-reply child:bg]\n\nLast assistant text: saw: ran" $) (texts))
+    (await |(find |(= "echo: [child-exited: no-reply child:bg]\n\nLast assistant text: <untrusted-event source=\"child:bg\">saw: ran</untrusted-event>" $) (texts))
            "the woken turn")
     (os/rm (string root "/go5"))
     # A client's cancel reaches a child running on after its turn; the idle session is not
@@ -238,7 +238,60 @@
     (await |(zero? ((parent :children-running))) "the cancelled child")
     (assert (= "[child-failed child:bg2]\n\nThe subagent's task was cancelled"
                ((first (get-in parent [:agent :inbox])) :text)))
-    (os/rm (string root "/bg2-started")))
+    (os/rm (string root "/bg2-started"))
+
+    # Holding a session's turn token: every turn or wake queued for it before has run.
+    (defn barrier [name]
+      (def turns (get-in daemon [:turns name]))
+      (ev/give turns true)
+      (ev/take turns))
+    (defn session-texts [name]
+      (def got @[])
+      (daemon-local daemon {:type "history" :session name} |(array/push got $))
+      (map |($ :text) ((first got) :entries)))
+    # Seventh review: a wake asked for before a cancel (a child settled while the turn
+    # ran) does not run after it, and the cancel stops every child, those waiting for a
+    # slot too, for good: a prompt right after it lifts the session's cancel but revives
+    # none of them.
+    (defn blocker [n] (string/format "RUN:((bash %j) :output)" (string "touch " n "-started; until [ -e never ]; do sleep 0.01; done")))
+    (def holding
+      (string "RUN:(do (job-wait (rlm-spawn \"hi\" :name \"a\") 20) "
+              (string/join (map |(string/format "(rlm-spawn %j :name %j) " (blocker $) $) ["b" "c" "d" "f"]))
+              `(rlm-spawn "RUN:((bash \"touch e-ran\") :output)" :name "e") `
+              `(bash "touch parent-waiting; until [ -e never ]; do sleep 0.01; done"))`))
+    (def ended (ev/chan 1))
+    (ev/go (fn [] (daemon-local daemon {:type "prompt" :session "p2" :cwd root :provider "script" :model "m"
+                                        :access "shell" :text holding}
+                                |(when (= "done" ($ :type)) (ev/give ended ($ :status))))))
+    (await |(and (os/stat (string root "/parent-waiting")) (all |(os/stat (string root "/" $ "-started")) ["b" "c" "d" "f"]))
+           "four children and the parent waiting")
+    (def p2 (get-in daemon [:agents "p2"]))
+    (assert (not (empty? (get-in p2 [:agent :inbox]))) "a's notice waits, and its wake is queued")
+    (daemon-local daemon {:type "cancel" :session "p2"} (fn [_] nil))
+    (assert (= "aborted" (ev/take ended)))
+    (await |(zero? ((p2 :children-running))) "every child stopped by the cancel")
+    (barrier "p2")
+    (assert (not (find |(string/has-prefix? "echo: [child" $) (session-texts "p2"))) "no wake ran after the cancel")
+    (daemon-local daemon {:type "prompt" :session "p2" :text "after"} (fn [_] nil))
+    (def rows (cell p2 `(map |[($ :session-name) ($ :status)] (job-list :kind "child"))`))
+    (assert (deep= @[@["a" "done"] @["b" "cancelled"] @["c" "cancelled"] @["d" "cancelled"] @["f" "cancelled"] @["e" "cancelled"]]
+                   rows) (string/format "%q" rows))
+    (assert (nil? (os/stat (string root "/e-ran"))) "the child waiting for a slot never ran")
+    (each f ["parent-waiting" "b-started" "c-started" "d-started" "f-started"] (os/rm (string root "/" f)))
+
+    # Seventh review: a child settling after an untrusted turn does not wake the session
+    # (its notice waits for the owner's next turn).
+    (daemon-local daemon {:type "prompt" :session "p3" :cwd root :provider "script" :model "m" :access "shell"
+                          :text (string/format "RUN:(rlm-spawn %j :name \"late\")" (gated "go6"))}
+                  (fn [_] nil))
+    (daemon-local daemon {:type "prompt" :session "p3" :text "hello" :untrusted "webhook"} (fn [_] nil))
+    (def p3 (get-in daemon [:agents "p3"]))
+    (spit (string root "/go6") "")
+    (await |(zero? ((p3 :children-running))) "the child after the untrusted turn")
+    (barrier "p3")
+    (assert (string/has-prefix? "[child-exited: no-reply child:late]" ((first (get-in p3 [:agent :inbox])) :text)))
+    (assert (not (find |(string/has-prefix? "echo: [child" $) (session-texts "p3"))) "no wake after an untrusted turn")
+    (os/rm (string root "/go6")))
 
   # :cwd (Rust's rlm-spawn cwd:): a child works in a directory inside the parent's root,
   # never outside it.

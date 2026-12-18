@@ -142,15 +142,21 @@
 # A child's notice reached the session (Rust wakes a root for the rows delivered to it):
 # once no turn of it runs, a turn of its own takes what notices are still waiting (none:
 # nothing runs). Nobody is connected to it, so its questions get no_user; its transcript
-# is the session's (history).
+# is the session's (history). A wake asked for before a cancel of the session (its cancel
+# generation moved since), or once its last turn was untrusted, runs nothing: the notices
+# wait for the owner's next turn.
 (defn- wake-session [daemon name]
+  (def woken (get-in daemon [:agents name]))
+  (def generation (when woken ((woken :cancel-generation))))
   (ev/go (fn []
            (try (one-at-a-time daemon name
                   (fn []
                     (when-let [agent (get-in daemon [:agents name])]
-                      (def asker (agent :asker))
-                      (put asker :running true)
-                      (defer (put asker :running false) ((agent :run) nil)))))
+                      (when (and (= agent woken) (= generation ((agent :cancel-generation)))
+                                 (not ((agent :last-turn-untrusted))))
+                        (def asker (agent :asker))
+                        (put asker :running true)
+                        (defer (put asker :running false) ((agent :run) nil))))))
              ([_] nil)))))
 
 (defn- agent-for [daemon request]

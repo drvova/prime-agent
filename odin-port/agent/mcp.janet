@@ -267,12 +267,29 @@
     (u :origin)
     (string (u :origin) (u :path) (if (u :query) (string "?" (u :query)) ""))))
 
+# Where a login's or refresh's requests may connect (with-oauth-policy): the configured
+# MCP URL's origin as the user chose it; every other origin (named by the server's
+# metadata) under the web's address policy (transport.odin :public): public addresses
+# only, loopback too when the configured server is itself on this machine.
+(defn- with-oauth-policy [url f]
+  (def u (url-parts url))
+  (with-dyns [:prime-oauth-origin (when u (u :origin))
+              :prime-oauth-loopback (truthy? (and u (index-of (u :host) loopback-hosts)))]
+    (f)))
+
+(defn- oauth-policy [url]
+  (def u (url-parts url))
+  (if (and u (= (u :origin) (dyn :prime-oauth-origin)))
+    {}
+    {:public true :loopback (dyn :prime-oauth-loopback)}))
+
 # One request without credentials: {:status :headers :body}. A probe (seconds given)
 # ends at the first body bytes: an endpoint may answer a GET with an endless stream.
 (defn- oauth-fetch [method url &opt body content-type probe-seconds]
   (def id (native/http-open (merge {:method method :url url
                                     :headers (merge {"Accept" "application/json"} (if body {"Content-Type" content-type} {}))}
-                                   (if body {:body body} {}))))
+                                   (if body {:body body} {})
+                                   (oauth-policy url))))
   (defer (native/http-close id)
     (def until (+ (os/clock :monotonic) (or probe-seconds oauth-fetch-seconds)))
     (def buf @"")
@@ -285,7 +302,9 @@
       (when (zero? (remaining until)) (errorf "%s did not answer in time" url))
       (when (empty? (r :data)) (native/http-wait id))
       (set r (native/http-read id)))
-    (when (r :error) (errorf "%s could not be reached" url))
+    (when (r :error)
+      (errorf "%s could not be reached%s" url
+              (if (string/has-prefix? "address not allowed" (r :error)) (string " (" (r :error) ")") "")))
     {:status (r :status) :headers headers :body (string buf)}))
 
 # A JSON metadata document: 200 with an application/json body.
@@ -417,10 +436,7 @@
 # Starts the user's login to a server: discovery, registration when needed, then the native
 # side's PKCE, state and listener. The handle finishes it where the user is asked (a cell's
 # "mcp-login" capability, or the terminal, native/oauth-login-terminal).
-(defn mcp-login-begin [mcp name]
-  (def config (config-of mcp name))
-  (unless (config :oauth)
-    (errorf "MCP server '%s' does not log in with OAuth (\"oauth\": true in mcp.json, without another credential)" name))
+(defn- login-begin [config name]
   (def d (oauth-discover (config :url)))
   (def metadata (d :metadata))
   # SEP-835: the configured scopes, else the protected resource's.
@@ -437,9 +453,15 @@
                        # Google issues a refresh token only for offline access, on consent.
                        :offline (= "https://accounts.google.com" (metadata :issuer))}))
 
+(defn mcp-login-begin [mcp name]
+  (def config (config-of mcp name))
+  (unless (config :oauth)
+    (errorf "MCP server '%s' does not log in with OAuth (\"oauth\": true in mcp.json, without another credential)" name))
+  (with-oauth-policy (config :url) |(login-begin config name)))
+
 # Refreshes the server's login natively once the current discovery is known to match it.
 (defn- oauth-refresh [config force]
-  (def d (oauth-discover (config :url)))
+  (def d (with-oauth-policy (config :url) |(oauth-discover (config :url))))
   (native/oauth-refresh (config :credential)
                         {:token-endpoint (get-in d [:metadata :token-endpoint]) :resource (d :resource)
                          :issuer (d :issuer) :audience-mode (d :audience-mode)}

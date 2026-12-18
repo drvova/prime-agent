@@ -118,6 +118,9 @@ bindable_header :: proc(name: string) -> bool {
 load_mcp_credentials :: proc() {
 	dir := data_dir()
 	if dir == "" do return
+	// The login store is guarded whenever it exists, whatever mcp.json says (it may hold
+	// logins of servers no longer configured, or this file may not parse).
+	defer oauth_open_store(dir)
 	path := strings.concatenate({dir, "/mcp.json"}, context.temp_allocator)
 	text, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil do return
@@ -180,7 +183,6 @@ load_mcp_credentials :: proc() {
 		}
 	}
 	for variable in scrub do scrub_env(variable)
-	oauth_open_store(dir)
 }
 
 credential_header :: proc(name: string) -> (string, bool) {
