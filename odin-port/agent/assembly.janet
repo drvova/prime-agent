@@ -29,7 +29,9 @@
 
 (def default-system-prompt
   `You are Prime Agent, working in the user's directory through one tool, eval, which runs
-Janet cells in a persistent sandboxed session. Definitions persist between cells. Inside a
+Janet cells in a persistent sandboxed session. Definitions persist between cells. Janet drops
+a newline typed inside a "..." string: write multi-line text (fs-edit, fs-write) with \n escapes
+or as a long string between two backquotes on each side. Inside a
 cell these functions reach the system (paths are relative to the working directory):
   (fs-read path :start n :end n)   (fs-write path text)   (fs-edit path old new)
   (fs-find :path dir :glob "*.janet")   (fs-grep regex :path dir :glob g)

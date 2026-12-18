@@ -3,6 +3,9 @@
 (defer (close-eval-session session)
   (assert (deep= {:ok true :value "nil" :output ""} (eval-cell session "(def learned 41) nil")))
   (assert (deep= {:ok true :value "42" :output "hi\n"} (eval-cell session "(print \"hi\") (+ learned 1)")))
+  # A cell's print shows structs and tables as data, not <struct 0x...>; strings print as is.
+  (def shown ((eval-cell session `(print {:exit 0 :output "x"}) (prin "x") (print)`) :output))
+  (assert (= "{:exit 0 :output \"x\"}\nx\n" shown) shown)
   (def failed (eval-cell session "(error \"boom\")"))
   (assert (deep= {:ok false :error "boom" :output ""} failed) (string/format "%j" failed))
   (assert (= "41" ((eval-cell session "learned") :value)) "an error keeps the session")

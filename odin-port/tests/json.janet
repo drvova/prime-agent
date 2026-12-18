@@ -15,4 +15,9 @@
 (assert (fails? |(json-encode print)))
 (def round {:text "é\t😀" :n -0.125 :list [[] {}]})
 (assert (deep= (json-decode (json-encode round)) @{:text "é\t😀" :n -0.125 :list @[@[] @{}]}))
+# Invalid UTF-8 (binary tool output) becomes U+FFFD; valid multi-byte text is kept.
+(assert (= "\"a\xef\xbf\xbdb\xef\xbf\xbd\\u0001\xc3\xa9\"" (json-encode "a\xffb\xc0\x01\xc3\xa9")))
+(assert (= "\"\xef\xbf\xbd\xef\xbf\xbd\"" (json-encode "\xed\xa0"))) # a surrogate's lead bytes
+(assert (= "\"\xf0\x9f\x98\x80\"" (json-encode "\xf0\x9f\x98\x80")))
+(assert (deep= @{:t "x\xef\xbf\xbd"} (json-decode (json-encode {:t (buffer "x" "\xfa")}))))
 (print "JSON codec fixtures passed")

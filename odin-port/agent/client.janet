@@ -161,7 +161,7 @@
     nil))
 
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
-(def- local-option-names [;turn-option-names :restore-checkpoints])
+(def- local-option-names [;turn-option-names :restore-checkpoints :thinking])
 # The fields of a daemon prompt request from these options. The step and context budgets
 # are sent only when given, so the daemon's defaults apply otherwise.
 (defn- prompt-fields [turn options]
@@ -181,7 +181,14 @@
    :model (assert (options :model) "--model required")
    :session session-name :access access :web (not= "no" (options :web))
    :steps (integer-option options :steps 24)
-   :context-budget (integer-option options :context-budget 100000)})
+   :context-budget (integer-option options :context-budget 100000)
+   # --thinking LEVEL (run/chat): the root session's reasoning level, as Rust's --thinking;
+   # unset or off sends none, so the provider's default applies.
+   :reasoning (when-let [level (options :thinking)]
+                (def level (keyword (string/ascii-lower level)))
+                (assert (index-of level [:off :minimal :low :medium :high :xhigh :max])
+                        "--thinking must be off, minimal, low, medium, high, xhigh or max")
+                (unless (= :off level) level))})
 
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 

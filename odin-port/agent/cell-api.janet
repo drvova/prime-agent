@@ -4,6 +4,12 @@
 
 (defn- request [& fields] (cap/call ;(map |(if (nil? $) "" (string $)) fields)))
 
+# Janet's print shows a struct or table by address (<struct 0x...>), so a cell printing
+# (bash ...) would see nothing useful: cells' print and prin show such values as data.
+(defn- printable [x] (if (bytes? x) x (string/format "%.20q" x)))
+(def print (let [core print] (fn print [& xs] (core ;(map printable xs)))))
+(def prin (let [core prin] (fn prin [& xs] (core ;(map printable xs)))))
+
 (defn fs-read
   "Text of a file, optionally lines start..end (1-based, inclusive)."
   [path &named start end]

@@ -68,7 +68,29 @@
 (def- plain-bytes (string/from-bytes ;(filter |(not (or (= $ 34) (= $ 92))) (range 32 256))))
 (def- common-bytes (string plain-bytes "\"\\\n\r\t"))
 
+# JSON text is UTF-8: a string that is not (a tool result with binary output, e.g. grep
+# over .pyc files) has each invalid byte replaced by U+FFFD, as Rust's from_utf8_lossy
+# does, instead of being sent raw (which providers reject as an invalid request body).
+(def- ascii-bytes (string/from-bytes ;(range 0 128)))
+(def- utf8-char
+  ~(+ (range "\0\x7f")
+      (* (range "\xc2\xdf") (range "\x80\xbf"))
+      (* "\xe0" (range "\xa0\xbf") (range "\x80\xbf"))
+      (* (+ (range "\xe1\xec") (range "\xee\xef")) (range "\x80\xbf") (range "\x80\xbf"))
+      (* "\xed" (range "\x80\x9f") (range "\x80\xbf"))
+      (* "\xf0" (range "\x90\xbf") (range "\x80\xbf") (range "\x80\xbf"))
+      (* (range "\xf1\xf3") (range "\x80\xbf") (range "\x80\xbf") (range "\x80\xbf"))
+      (* "\xf4" (range "\x80\x8f") (range "\x80\xbf") (range "\x80\xbf"))))
+(def- valid-utf8-peg (peg/compile ~(* (any ,utf8-char) -1)))
+(def- lossy-utf8-peg (peg/compile ~(% (any (+ (<- (some ,utf8-char)) (/ 1 "\xef\xbf\xbd"))))))
+
+(defn- valid-utf8 [s]
+  (if (or (string/check-set ascii-bytes s) (peg/match valid-utf8-peg s))
+    s
+    (first (peg/match lossy-utf8-peg s))))
+
 (defn- encode-string [out s]
+  (def s (valid-utf8 s))
   (buffer/push-string
     out "\""
     (cond

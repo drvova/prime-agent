@@ -40,7 +40,7 @@
     "gpt-4o" {:reasoning false :context 128000 :max-output 16384 :cost [2.5 10 1.25 0]}
     "gpt-4" {:reasoning false :context 8192 :max-output 8192 :cost [30 60 0 0]}}
    :anthropic
-   {"claude-opus-5-5" always
+   {"claude-opus-5-5" (merge always {:context 1000000 :max-output 128000 :cost [4 20 0.2 5]})
     "claude-mythos-5" always
     "claude-haiku-5" adaptive
     "claude-fable-5" (merge (claude always 1000000 128000 10 50)

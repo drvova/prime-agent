@@ -1,5 +1,5 @@
 # Command-line projection: `prime-odin <command> ...` calls (cli-main args).
-#   run --provider id --model m [--session name] [--steps n] [--context-budget tokens]
+#   run --provider id --model m [--session name] [--steps n] [--context-budget tokens] [--thinking level]
 #       [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] prompt...
 #     Cells reach the working directory with the given access (default shell, as the
 #     owner of the Rust release has); the policy is enforced natively. Checkpoints a cell
@@ -39,6 +39,7 @@
 (def- usage-text
   `usage:
   prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
+                 [--thinking off|minimal|low|medium|high|xhigh|max]
                  [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]
                  [--untrusted SOURCE] PROMPT...
   prime-odin chat --provider ID --model M [run's options]

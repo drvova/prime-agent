@@ -233,3 +233,174 @@ i.e. 0.9 s plus tool time (the python step alone is about 60 ms).
 - **Concurrency is not like for like.** Rust has a runtime daemon (`--mode daemon`), but its CLI can only `send` to sessions that already exist; nothing creates a session there. So Rust's concurrency figure is 8 independent print-mode processes, while the port is measured both as 8 processes and through its daemon.
 - **Exit status.** Rust's JSON-mode exit status ignores the turn result, so for Rust correctness rests on the server log and the workspace check.
 - **Binary sizes.** The Rust binary is unstripped. That affects disk size, not the measured run times or RSS in any material way.
+
+## Real model
+
+Same comparison against a real model: both agents on Anthropic `claude-opus-5-5`, same
+prompts, same effort and budgets, a fresh workspace and a fresh home/data directory per run.
+Run on 2026-12-18 (16 cores, 3 GB RAM, shared machine), Rust release binary and the debug
+port build (`/tmp/build.sh`).
+
+    python3 -I odin-port/bench/real.py --rust /tmp/bench-target/release/prime-agent \
+        --port /tmp/prime-odin --reps 3 --concurrency 4 --out /tmp/bench-real/after-fix
+
+`real.py` reads the API key from `--key-file` (default `/tmp/secrets/anthropic.key`) and
+passes it only as `ANTHROPIC_API_KEY` in each agent's minimal environment (PATH, HOME, TMPDIR,
+locale, CA bundle; no proxy base URL, so both agents talk to api.anthropic.com directly). At
+the end it scans the output directory and `bench/` for the key and its first 20 characters,
+and exits 3 if it finds either. Results go to `OUT/results.json` and `OUT/summary.md` after
+every run.
+
+### Settings and budget mapping
+
+| Setting | Rust | Port |
+|---|---|---|
+| Model | `--provider anthropic --model claude-opus-5-5` | same |
+| Effort | `--thinking medium`: adaptive thinking, `display: summarized`, `output_config.effort: medium` | `--thinking medium` (new option, see below): the same three fields |
+| Step budget | none in print mode (`--autonomous-max-turns` exists only with `--autonomous`, which adds gates and follow-ups). A run over 40 turns counts as over budget. | `--steps 40` |
+| Context budget | compaction at context window minus reserve: 1,000,000 − 16,384 | `--context-budget 983616` (hides old tool results above it) |
+| `max_tokens` per request | 128000 (catalog max output) | 32000 (`agent/protocols/anthropic.janet:5`). Never reached in these runs. |
+| Prompt cache | 5-minute writes | 5-minute writes |
+| Other flags | `--mode json --no-session --offline --no-skills --no-context-files --cwd WS -p` | `run --session bench` (durable log under a fresh `PRIME_DATA`), shell access, web on |
+
+I checked the request shapes by pointing both agents at a local capture server (dummy
+key). They agree on the fields above. They differ in what each agent puts in the prompt:
+Rust sends a 27 KB system prompt and one `eval` tool, about 10.8k tokens. The port sends a
+3.8 KB prompt and three tools (`eval`, `recall`, `propose-improvement`), about 2.3k tokens.
+
+Costs are priced by the harness from the usage each agent records: Rust's JSON
+`message_end` usage and the port's durable session log. Prices are $4 input, $20 output,
+$0.20 cache read and $5 cache write per MTok. Each agent's own cost figure is kept as a
+cross-check:
+- **Port:** its figure equals the harness's exactly.
+- **Rust:** it reports 2.9× more. Its built-in catalog prices `anthropic/claude-opus-5-5` at $10 / $50 / $1 / $12.5 per MTok (read from its per-message cost breakdown), so its self-reported spend is overstated.
+
+No run used subagents, so no child usage is missing from either total.
+
+### Tasks
+
+Each task is one prompt. Verification runs after the agent exits, on a copy of the
+workspace, with the original tests restored and hidden tests the agent never saw.
+
+| Task | Prompt (abridged) | Verified by |
+|---|---|---|
+| hello | reply `pong`, no tools | exact answer |
+| fx-qa | from the `tasks.py` fixture: version, TODO count, `.py` count, sum of `data/numbers.txt`; end with an `ANSWER:` line | the four values (`read`, `grep`, `bash` of the scripted bench); no file changed |
+| fx-edit | set `max_retries = 5`, run `check.sh` | `check_edit` of `tasks.py`, `check.sh` prints CHECK OK, nothing else changed |
+| fx-multi | resolve one TODO in `a.py`, write NOTES.md, set `max_retries`, check parse and `check.sh` | `check_multi` of `tasks.py`, parse check, CHECK OK, 3 TODOs left |
+| py-bugfix | `real_tasks/py-bugfix`: make a failing unittest suite pass (2 bugs), tests untouched | original tests pass; 4 hidden tests pass; only the library changed |
+| js-impl | `real_tasks/js-impl`: implement `parseDuration`/`formatDuration` from doc comments, `node --test` | original tests pass; 3 hidden test groups (edge cases, round trip) pass |
+| refactor | `real_tasks/refactor`: rename `calc_total` → `compute_subtotal` and move it to a new `billing/pricing.py`, across 4 modules, tests and README | no `calc_total` left anywhere; `pricing.py` defines it; the updated tests and hidden tests pass |
+| repo-qa | `real_tasks/repo-qa`: total upload attempts under the default config, and the function that computes it, past an outdated README and legacy constants | `ANSWER: 5 uploader/policy.py:effective_attempts` |
+
+Order is rep-major. Within a rep, the agent that goes first alternates per task.
+
+### Results (after the JSON fix below; 3 reps per task and agent)
+
+Values are medians over reps; cost is the sum over the 3 reps.
+
+| Task | Agent | OK | Wall s | Turns | Tool calls | Tool errors | Output tok | Cache read tok | Cache write tok | Cost $ (3 reps) | RSS MB | CPU s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| hello | rust | 3/3 | 0.7 | 1 | 0 | 0 | 4 | 9090 | 1697 | 0.031 | 124 | 0.73 |
+| hello | port | 3/3 | 0.7 | 1 | 0 | 0 | 4 | 2301 | 0 | 0.002 | 25 | 0.22 |
+| fx-qa | rust | 3/3 | 6.7 | 3 | 2 | 0 | 682 | 32635 | 3637 | 0.122 | 132 | 0.89 |
+| fx-qa | port | 3/3 | 6.0 | 3 | 2 | 0 | 563 | 9336 | 2942 | 0.083 | 25 | 0.42 |
+| fx-edit | rust | 3/3 | 3.2 | 3 | 2 | 0 | 254 | 30907 | 2325 | 0.069 | 130 | 0.86 |
+| fx-edit | port | 3/3 | 3.3 | 3 | 2 | 0 | 230 | 7157 | 166 | 0.021 | 25 | 0.33 |
+| fx-multi | rust | 3/3 | 6.5 | 3 | 2 | 0 | 652 | 31882 | 3181 | 0.105 | 131 | 1.31 |
+| fx-multi | port | 3/3 | 6.3 | 3 | 2 | 0 | 615 | 7802 | 881 | 0.056 | 25 | 0.43 |
+| py-bugfix | rust | 3/3 | 6.7 | 4 | 3 | 0 | 612 | 45185 | 5410 | 0.146 | 133 | 1.09 |
+| py-bugfix | port | 3/3 | 7.0 | 4 | 3 | 0 | 586 | 11950 | 2188 | 0.075 | 25 | 0.54 |
+| js-impl | rust | 3/3 | 11.0 | 3 | 2 | 0 | 1210 | 31949 | 3857 | 0.158 | 131 | 1.23 |
+| js-impl | port | 3/3 | 26.6 | 8 | 7 | 2 (total) | 2930 | 30593 | 5097 | 0.280 | 59 | 1.25 |
+| refactor | rust | 3/3 | 14.9 | 4 | 3 | 0 | 1714 | 44353 | 5064 | 0.212 | 134 | 1.96 |
+| refactor | port | 3/3 | 21.3 | 5 | 4 | 0 | 2414 | 20619 | 5178 | 0.244 | 25 | 1.37 |
+| repo-qa | rust | 3/3 | 8.3 | 4 | 3 | 0 | 792 | 42382 | 3645 | 0.124 | 132 | 0.87 |
+| repo-qa | port | 3/3 | 9.9 | 4 | 3 | 0 | 944 | 11957 | 2633 | 0.103 | 25 | 0.47 |
+
+| Agent | Runs | Success | Wall s (sum) | Turns (sum) | Tool calls | Output tok | Cost $ | $/run | $/success |
+|---|---|---|---|---|---|---|---|---|---|
+| rust | 24 | 24/24 (100%) | 178 | 75 | 51 | 18114 | 0.97 | 0.040 | 0.040 |
+| port | 24 | 24/24 (100%) | 256 | 93 | 69 | 25621 | 0.86 | 0.036 | 0.036 |
+
+**Concurrency** (4 parallel `fx-multi` runs per agent, separate processes):
+
+| Agent | Correct | Wall s | Total RSS MB | CPU s | Cost $ |
+|---|---|---|---|---|---|
+| rust | 4/4 | 6.5 | 525 | 4.5 | 0.14 |
+| port | 4/4 | 6.5 | 99 | 1.6 | 0.07 |
+
+**As found (before the fix): the port was 21/24.** Same command, an earlier pass (`/tmp/bench-real/as-found`):
+- **Refactor failed 0/3 for the port.** Each run ended `exit 1` with the provider's 400 "The request body is not valid JSON: invalid unicode code point".
+- **Everything else matched the table above:**
+  - Rust was 24/24.
+  - Spend was Rust $0.99 against port $0.76.
+  - Wall times in that pass were quantized to 2 s by the harness's poll loop, since fixed.
+
+**Spend.** The total was **$4.28** against the $40 cap:
+
+| Pass | Spend |
+|---|---|
+| Smoke + as-found matrix + concurrency | $2.05 |
+| Request-shape probe | $0.03 |
+| After-fix matrix + concurrency | $2.04 |
+| Prompt-note experiment | $0.16 |
+
+The harness projected each rep from the runs so far ($0.63–0.69 per rep of both agents) and never came near the cap.
+
+### Analysis
+
+- **Success rate.**
+  - With the fix, both agents solved every task in every rep (24/24 each).
+  - Without it, the port fails any task whose tool output contains invalid UTF-8. Here that was `grep -r` hitting `__pycache__/*.pyc`, which the model does routinely after editing Python.
+  - **Root cause:** `agent/json.janet` `encode-string` copied bytes ≥ 0x80 into the request body unvalidated. Rust's shell utilities (`pa-shell`, e.g. `util/grep.rs:272`) convert output with `from_utf8_lossy`.
+  - **Fix:** invalid sequences now become U+FFFD (`agent/json.janet:87` `valid-utf8`, used by `encode-string` at `:92`; test in `tests/json.janet`).
+- **Cost.**
+  - The port's requests carry a ~2.3k-token prefix against Rust's ~10.8k. On the short tasks this makes the port 1.2–3.3× cheaper: fx-edit $0.007 against $0.023 a run; hello $0.001 against $0.010.
+  - Rust also writes ~1.7k tokens of cache on every run even when warm. Its system prompt tail changes per run. The port's prefix is fully cached (hello: 0 cache-write tokens).
+  - Overall the port spent 11% less per run. On js-impl and refactor it spent more, because it took more turns.
+- **Turns and latency.**
+  - Per model turn the two are the same: a median 2.1 s of wall time per turn for both. Startup is not visible at this scale (hello 0.7 s each).
+  - Where the port is slower, the whole gap is extra turns, caused by two port-specific traps:
+    1. **Janet drops a newline typed inside a `"..."` string** (libjanet 1.43.1: `(parse "\"x\ny\"")` is `"xy"`).
+       - The model writes multi-line `fs-edit` and `fs-write` arguments as ordinary strings. The old text then never matches ("the text to replace was not found"), and a `fs-write` would silently lose its newlines.
+       - This hit every js-impl run in both passes, costing 3–5 extra turns: js-impl took 26.6 s and $0.093 a run, against Rust's 11.0 s and $0.053.
+       - The port's system prompt (`agent/assembly.janet:30` `default-system-prompt`) does not mention it. Rust's Scheme strings keep newlines.
+       - **Fix, applied afterwards:** adding one sentence to that prompt (`--port-root` copy in `/tmp/port-note`: "Janet drops a newline typed inside a "..." string: write multi-line text (fs-edit, fs-write) with \n escapes or as a long string between two backquotes on each side.") cut js-impl to 4–5 turns, 16 s and $0.054 a run, at parity with Rust. There were no edit failures in 3/3 runs.
+    2. **`(print (bash ...))` prints `<struct 0x...>`.**
+       - `bash` returns a struct (`agent/cell-api.janet:26`), and Janet's `print` shows a struct by address. The model then re-runs the command to see the output.
+       - This happened in all 3 after-fix refactor runs (one extra turn each; 5 against Rust's 4 turns, 21 s against 15 s) and in 6 runs of the as-found pass.
+       - Fixed afterwards: a cell's `print`/`prin` now show structs and tables as data (`agent/cell-api.janet`).
+- **Resources.**
+  - Peak RSS is 25 MB for the port against 130 MB for Rust; the port reached 59 MB on js-impl, where node runs as a child.
+  - The port used about 40% less CPU: 15.3 against 26.2 CPU-s over the matrix.
+  - With 4 concurrent sessions the wall time was the same (model-bound), at 99 against 525 MB and 1.6 against 4.5 CPU-s.
+
+### Changes made for this benchmark
+
+1. **`--thinking LEVEL` for `run`/`chat`/`tui`** (`agent/client.janet` `turn-config`, `agent/cli.janet` usage). Before, the port's CLI had no way to set the root session's reasoning, so it sent no thinking or effort fields. The provider default happens to be medium for this model, but the request shapes differed. The option is Rust's `--thinking`, and the port's protocol already maps it.
+2. **Catalog entry for `claude-opus-5-5`** (`agent/catalog.janet:43`): context 1M, max output 128k, cost $4 / $20 / $0.20 / $5. Before, the entry had no price, so the port reported no cost for this model.
+3. **Invalid UTF-8 in JSON** (`agent/json.janet`), described above. The full `run-tests.sh` passes.
+
+### Caveats
+
+- **Sample size.** n = 3 per cell, and model outputs vary: differences of one turn on a single task are within noise. The js-impl trap was consistent (6/6 runs across both passes), and so was the struct-print trap on refactor (3/3 after the fix).
+- **Prompt caching crosses runs.** Within an agent, runs share their cache: requests are byte-identical, and the 5-minute writes stay warm because runs interleave. Both agents benefit; a cold first run costs more (Rust's smoke `hello` cost $0.054 against $0.010 warm).
+- **Environment.** Both agents had the same PATH, but they run commands differently. The port's `bash` runs `/bin/sh -c` with the PATH's utilities; here `grep` is busybox, so `grep --exclude-dir` fails (6 port runs; the model retried within the same or the next cell). Rust's `bash` runs its own `pa-shell` with built-in utilities; no Rust run hit a shell-option error.
+- **Tool errors are not comparable across agents.** They count failed `eval` calls: Rust's `isError` and the port's `:error`. A cell that catches its own error counts as a success in both.
+- **Network.** The key went only to the agents' environments. Neither agent is configured with another Anthropic endpoint (Rust `--offline`, telemetry off; the port binds `ANTHROPIC_API_KEY` natively to `https://api.anthropic.com`). A scan of `/tmp/bench-real`, the probe directories, `odin-port/` and `git diff` found neither the key nor its first 20 characters.
+
+### Verification after the two fixes
+
+Both fixes were then applied (the prompt sentence in `agent/assembly.janet`, readable `print` in `agent/cell-api.janet`). The two affected tasks were re-run with the same settings: 3 reps each, $0.76 spent.
+
+| task | agent | ok | wall s | turns | cost $ (sum of 3) |
+|---|---|---|---|---|---|
+| js-impl | rust | 3/3 | 11.0 | 3 | 0.192 |
+| js-impl | port | 3/3 | 14.4 | 4 | 0.147 |
+| refactor | rust | 3/3 | 16.4 | 4 | 0.232 |
+| refactor | port | 3/3 | 19.5 | 5 | 0.193 |
+
+- **js-impl:** the port went from 6–9 turns and $0.093 a run to 4 turns and $0.049.
+- **refactor:** the port's remaining extra turn in the inspected run was busybox `grep --exclude-dir` failing (see Caveats, Environment). It was no longer `print`.
+- **Overall:** the port was cheaper per run than Rust on both tasks.
