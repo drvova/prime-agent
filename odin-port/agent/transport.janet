@@ -2,11 +2,10 @@
 # (transport http-request on-chunk) -> {:status n :error s? :cancelled bool?}.
 # Every outcome is an assistant message; failures keep any partial content.
 
-(def- idle-seconds 0.005)
-
 # One HTTP transfer driven from the calling fiber: the native side (transport.odin)
 # enforces every policy and limit and never blocks, so other fibers run while this
-# one waits. on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
+# one waits; an idle transfer sleeps until its sockets have activity (native/http-wait).
+# on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
 # cancel ({:cancelled true}, one turn's cancel). Policy violations raise.
 (defn http-stream [request on-chunk &opt cancel]
   (def id (native/http-open request))
@@ -20,7 +19,7 @@
         (set outcome {:status (r :status) :error "cancelled" :cancelled true})
         (if (r :done)
           (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled)})
-          (ev/sleep (if (empty? data) idle-seconds 0)))))
+          (if (empty? data) (native/http-wait id) (ev/sleep 0)))))
     outcome))
 
 (def- max-error-body 65536)

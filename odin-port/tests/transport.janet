@@ -108,6 +108,23 @@
   (native/turn-start)
   (assert (= :stop ((provider-call registry :local request) :stop)) "a new turn forgets the interrupt")
 
+  # An idle transfer waits on its sockets on a thread (native/http-wait): a turn's cancel is
+  # noticed within a wait slice, and a waiting fiber cancelled outright closes its transfer
+  # while the wait is still running (the wait frees it when it returns).
+  (def slow {:url (string origin "/slow/1") :method "GET"})
+  (def turn-cancel @{:cancelled false})
+  (ev/spawn (ev/sleep 0.1) (put turn-cancel :cancelled true))
+  (def started (os/clock :monotonic))
+  (assert ((http-stream slow (fn [_ _] nil) turn-cancel) :cancelled))
+  (assert (< (- (os/clock :monotonic) started) 0.5) "a cancel does not wait for the server")
+  (var abandoned nil)
+  (def waiter (ev/spawn (try (http-stream slow (fn [_ _] nil)) ([err] (set abandoned err)))))
+  (ev/sleep 0.1)
+  (ev/cancel waiter "abandoned")
+  (ev/sleep 0.1)
+  (assert (= "abandoned" abandoned))
+  (assert (= :stop ((provider-call registry :local request) :stop)) "transfers work after an abandoned wait")
+
   # Transport failures are retryable values, not exceptions.
   (define-provider registry {:id :down :protocol :openai-chat :endpoint "http://127.0.0.1:1/v1"})
   (def down (provider-call registry :down request))

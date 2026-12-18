@@ -1,5 +1,6 @@
 agent/contracts.janet
 agent/json.janet
+agent/client.janet
 agent/html.janet
 agent/sse.janet
 agent/model.janet

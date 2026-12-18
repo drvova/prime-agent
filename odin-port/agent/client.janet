@@ -1,0 +1,172 @@
+# The daemon's line client (`prime-odin ask`, `prime-odin sessions`) and what it shares
+# with the rest of the CLI: option parsing, the turn options, showing protocol messages
+# and sanitizing them for the terminal. It needs only agent/json.janet, so the host
+# starts a client with just these two files (main.odin CLIENT_COMMANDS) instead of the
+# whole agent: a client only relays one request and its replies.
+
+(defn- data-dir [& parts]
+  (def base (or (os/getenv "PRIME_DATA")
+                (string (assert (os/getenv "HOME") "HOME or PRIME_DATA required") "/.local/share/prime")))
+  (def dir (string/join [base ;parts] "/"))
+  (var prefix "")
+  (each part (string/split "/" dir)
+    (set prefix (string prefix part "/"))
+    (os/mkdir prefix))
+  dir)
+
+# --name value options followed by positional words.
+(defn- parse-options [args names]
+  (def options @{})
+  (var i 0)
+  (while (and (< i (length args)) (string/has-prefix? "--" (args i)))
+    (def name (keyword (string/slice (args i) 2)))
+    (assert (index-of name names) (string "unknown option " (args i)))
+    (assert (< (+ i 1) (length args)) (string "missing value for " (args i)))
+    (put options name (args (+ i 1)))
+    (+= i 2))
+  [options (array/slice args i)])
+
+(defn- integer-option [options name default]
+  (def value (if-let [v (options name)] (scan-number v) default))
+  (assert (and (int? value) (pos? value)) (string "--" name " must be a positive integer"))
+  value)
+
+# [codepoint byte-length] of the UTF-8 sequence at i, or nil if it is invalid.
+(defn- utf8-at [s i]
+  (def b (s i))
+  (def [n low] (cond (< b 0x80) [1 0] (< b 0xc2) [0 0] (< b 0xe0) [2 0x80]
+                     (< b 0xf0) [3 0x800] (< b 0xf5) [4 0x10000] [0 0]))
+  (cond
+    (= n 1) [b 1]
+    (or (= n 0) (> (+ i n) (length s))) nil
+    (do
+      (var cp (band b (case n 2 0x1f 3 0x0f 0x07)))
+      (var ok true)
+      (for k 1 n
+        (def c (s (+ i k)))
+        (if (= 0x80 (band c 0xc0)) (set cp (bor (blshift cp 6) (band c 0x3f))) (set ok false)))
+      (when (and ok (>= cp low) (<= cp 0x10ffff) (not (<= 0xd800 cp 0xdfff))) [cp n]))))
+
+(defn- escaped? [cp]
+  (or (< cp 32) (<= 0x7f cp 0x9f) (<= 0x202a cp 0x202e) (<= 0x2066 cp 0x2069)))
+
+# Text safe to write to a terminal: newlines stay, tabs become spaces, other C0/C1
+# controls (ESC included), bidirectional overrides and invalid UTF-8 are shown escaped.
+(defn tui-sanitize [s]
+  (def out @"")
+  (var i 0)
+  (while (< i (length s))
+    (def [cp n] (or (utf8-at s i) [nil 1]))
+    (cond
+      (nil? cp) (buffer/push out (string/format "\\x%02x" (s i)))
+      (= cp 10) (buffer/push out "\n")
+      (= cp 9) (buffer/push out "    ")
+      (< cp 32) (buffer/push out "^" (string/from-bytes (+ cp 64)))
+      (= cp 0x7f) (buffer/push out "^?")
+      (escaped? cp) (buffer/push out (string/format "\\u%04x" cp))
+      (buffer/push out (string/slice s i (+ i n))))
+    (+= i n))
+  (string out))
+
+# Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
+# stdout, tool activity and the summary on stderr.
+(defn- show [message]
+  (case (message :type)
+    "text" (do (prin (tui-sanitize (message :delta))) (flush))
+    "tool" (eprint "\n[" (tui-sanitize (message :name)) "]")
+    "tool-result" (let [text (or (message :text) "")
+                        short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
+                    (eprint "[" (tui-sanitize (message :name)) (if (message :error) " failed" "") "] "
+                            (tui-sanitize short)))
+    "done" (let [u (message :usage)]
+             (print)
+             (def cost (get-in u [:cost :total]))
+             (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
+                     " cache " (u :cache-read) "/" (u :cache-write)
+                     (if cost (string/format "; cost $%.4f" cost) "") "]")
+             (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
+    "error" (eprint "error: " (tui-sanitize (message :error)))
+    # A daemon question (agent/daemon.janet): answered with one line on stdin; end of
+    # input answers nothing (no_user for a confirmation, declined for an ask).
+    "question" (do
+                 (eprint "\n" (tui-sanitize (message :text))
+                         (if-let [choices (message :choices)] (string "\nchoices: " (tui-sanitize (string/join choices " | "))) "")
+                         (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
+                 (def line (file/read stdin :line))
+                 ((message :send) {:type "answer" :id (message :id)
+                                   :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))}))
+    "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
+    "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
+    nil))
+
+(def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
+(def- local-option-names [;turn-option-names :restore-checkpoints])
+# The fields of a daemon prompt request from these options. The step and context budgets
+# are sent only when given, so the daemon's defaults apply otherwise.
+(defn- prompt-fields [turn options]
+  {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
+   :access (string (turn :access)) :web (turn :web)
+   :steps (when (options :steps) (turn :steps))
+   :context-budget (when (options :context-budget) (turn :context-budget))
+   :restore-checkpoints (= "yes" (options :restore-checkpoints))})
+
+(defn- turn-config [options]
+  (def access (keyword (or (options :access) "shell")))
+  (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
+  (def session-name (or (options :session) "default"))
+  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
+          "session names use lowercase letters, digits and dashes")
+  {:provider (keyword (assert (options :provider) "--provider required"))
+   :model (assert (options :model) "--model required")
+   :session session-name :access access :web (not= "no" (options :web))
+   :steps (integer-option options :steps 24)
+   :context-budget (integer-option options :context-budget 100000)})
+
+(defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
+
+# Sends one request and calls on-message for each reply until the last one: done or error
+# for a prompt, the first reply otherwise. A question carries :send, which sends a request
+# (an answer) on this connection.
+(defn daemon-request [path request on-message]
+  (def conn (net/connect :unix path))
+  (defn send-request [r] (:write conn (string (json-encode r) "\n")))
+  (def final (when (= "prompt" (request :type)) ["done" "error"]))
+  (defer (:close conn)
+    (send-request request)
+    (def pending @"")
+    (var last nil)
+    (while (nil? last)
+      (if-let [newline (string/find "\n" pending)]
+        (let [message (json-decode (string/slice pending 0 newline))]
+          (buffer/blit pending pending 0 (+ newline 1))
+          (buffer/popn pending (+ newline 1))
+          (when (= "question" (message :type)) (put message :send send-request))
+          (on-message message)
+          (when (or (nil? final) (index-of (message :type) final)) (set last message)))
+        (unless (:read conn 65536 pending) (error "the daemon closed the connection"))))
+    last))
+
+(defn- ask-command [args]
+  (def [options words] (parse-options args [:socket :untrusted ;local-option-names]))
+  (assert (not (empty? words)) "prompt required")
+  (def turn (turn-config options))
+  (def last (daemon-request (socket-path options)
+                            (merge (prompt-fields turn options)
+                                   {:type "prompt" :session (turn :session) :text (string/join words " ")
+                                    :untrusted (options :untrusted)})
+                            show))
+  (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
+
+(defn- sessions-command [args]
+  (def [options _] (parse-options args [:socket]))
+  (def reply (daemon-request (socket-path options) {:type "sessions"} show))
+  (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
+  (if (= "sessions" (reply :type)) 0 1))
+
+(defn client-main [args]
+  (try
+    (case (first args)
+      "ask" (ask-command (array/slice args 1))
+      "sessions" (sessions-command (array/slice args 1))
+      (error (string "not a client command: " (first args))))
+    ([err] (eprint "error: " err) 1)))

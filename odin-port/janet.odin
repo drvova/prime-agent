@@ -60,6 +60,7 @@ foreign janet {
 	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
 	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
 	janet_schedule :: proc(fiber: rawptr, value: Janet) ---
+	janet_schedule_signal :: proc(fiber: rawptr, value: Janet, signal: c.int) ---
 	janet_await :: proc() -> ! ---
 	janet_ev_threaded_call :: proc(work: proc "c" (msg: Janet_EV_Message) -> Janet_EV_Message, msg: Janet_EV_Message, done: proc "c" (msg: Janet_EV_Message)) ---
 

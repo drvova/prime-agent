@@ -3,16 +3,22 @@
 # tool call paired with a result, replacing hidden results with a recall stub.
 #
 # A context opened with a log path is durable: every change is one JDN record per
-# line ([:entry id message meta], [:hide id], [:show id], [:todos list]) appended and fsynced
+# line ([:entry id message meta], [:hide id], [:show id], [:todos list]) appended
 # natively before it takes effect, and open-context rebuilds the context by
 # replaying the log. A torn final line (crash mid-append) is ignored; any other
-# malformed record refuses the log.
+# malformed record refuses the log. The append's fsync overlaps the work that follows
+# it: it completes before the next record is appended and at sync-context (the end of
+# every turn), so at most the last record is ever unsynced (store.odin, Log_Sync).
 
 (defn new-context [&opt log]
   @{:history @[] :hidden @{} :log log :todos {:items []}})
 
 (defn- persist [ctx record]
   (when (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
+
+# Returns once every record so far is fsynced.
+(defn sync-context [ctx]
+  (when (ctx :log) (native/sync (ctx :log))))
 
 (defn- push-entry [ctx id message meta]
   (contract-decode (get message-contracts (message :role)) message)
@@ -105,8 +111,12 @@
 
 # Budget policy: a rough size estimate (JSON bytes / 4) is enough to keep the
 # projection under a model's window; providers report exact usage afterwards.
-(defn estimate-tokens [messages]
-  (math/ceil (/ (sum (map |(length (json-encode $)) messages)) 4)))
+# sizes (optional) caches each message's encoded length: recorded messages never change.
+(defn estimate-tokens [messages &opt sizes]
+  (defn size [m]
+    (or (and sizes (sizes m))
+        (let [n (length (json-encode m))] (when sizes (put sizes m n)) n)))
+  (math/ceil (/ (sum (map size messages)) 4)))
 
 # Hides the oldest visible tool results until the projection fits budget.
 # Results after the latest assistant message (the step in progress) are kept,
@@ -122,7 +132,8 @@
           :when (and (= :tool-result (get-in entry [:message :role]))
                      (< (entry :id) protected-from))]
       (entry :id)))
-  (while (and (not (empty? candidates)) (> (estimate-tokens (visible-messages ctx)) budget))
+  (unless (ctx :sizes) (put ctx :sizes @{}))
+  (while (and (not (empty? candidates)) (> (estimate-tokens (visible-messages ctx) (ctx :sizes)) budget))
     (array/push hidden (evict-entry ctx (first candidates)))
     (set candidates (slice candidates 1)))
   hidden)

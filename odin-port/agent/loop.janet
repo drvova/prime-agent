@@ -110,4 +110,5 @@
       :stop (set result {:status :complete :message message})
       :length (set result {:status :length :message message})
       (set result {:status (message :stop) :message message :failure (message :failure)})))
+  (sync-context ctx)
   (merge (or result {:status :budget}) {:usage (or total (usage)) :steps step}))

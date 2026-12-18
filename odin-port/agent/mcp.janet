@@ -26,7 +26,6 @@
 (def- courtesy-seconds 2)
 (def- max-pages 25)
 (def- max-sse 16777216)
-(def- poll-seconds 0.005)
 (def- cancel-poll-seconds 0.05)
 
 (defn- millis [name server key default]
@@ -221,7 +220,7 @@
       (def until (+ (os/clock :monotonic) seconds))
       (var r (native/http-read id))
       (while (and (not (r :done)) (pos? (remaining until)))
-        (ev/sleep poll-seconds)
+        (native/http-wait id)
         (set r (native/http-read id)))
       (when (and (r :done) (not (r :error))) (r :status)))))
 
@@ -278,7 +277,9 @@
             (when (nil? reply)
               (errorf "MCP server '%s' %s before replying to %s" (conn :name)
                       (if streamed "ended its stream" "sent no reply") method)))
-          (when (and (nil? reply) (empty? data)) (ev/sleep poll-seconds))))))
+          # An idle transfer sleeps until its sockets have activity (at most a wait
+          # slice, so a cancel or the deadline is still seen).
+          (when (and (nil? reply) (empty? data) (not (r :done))) (native/http-wait transfer))))))
   (when outcome
     # The protocol forbids cancelling initialize; anything else is told it was abandoned.
     (unless (= method "initialize")

@@ -11,6 +11,9 @@ package main
 //     transfer or cell stops, and the process never exits on it; :restore leaves both.
 //   (native/terminal-size) -> [columns rows], or nil when stdout is not a terminal
 //   (native/terminal-read) -> bytes from stdin | nil at end of input | :resize
+//   (native/terminal-wait) -> nil once stdin has input (or end of input), the window was
+//     resized or the terminal restored; the calling fiber waits (on a thread), so an idle
+//     UI neither polls nor keeps its event loop busy.
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
@@ -75,6 +78,41 @@ cancel_turn :: proc "c" (sig: c.int) {
 @(private = "file")
 resized :: proc "c" (sig: c.int) {
 	sync.atomic_store(&terminal_resized, true)
+	terminal_wake()
+}
+
+// Wakes native/terminal-wait: written from signal handlers and :restore.
+@(private = "file")
+wake_pipe := [2]linux.Fd{-1, -1}
+
+@(private = "file")
+terminal_wake :: proc "contextless" () {
+	if w := sync.atomic_load(&wake_pipe[1]); w >= 0 do linux.write(w, {'.'})
+}
+
+native_terminal_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 0)
+	if wake_pipe[0] < 0 {
+		fds: [2]linux.Fd
+		if linux.pipe2(&fds, {.CLOEXEC, .NONBLOCK}) != .NONE do janet_panic("native/terminal-wait: cannot create pipe")
+		wake_pipe[0] = fds[0]
+		sync.atomic_store(&wake_pipe[1], fds[1])
+	}
+	await_thread(proc(data: rawptr) {
+		fds := [2]linux.Poll_Fd{{fd = 0, events = {.IN}}, {fd = wake_pipe[0], events = {.IN}}}
+		for {
+			ready, err := linux.poll(fds[:], -1)
+			if err != .EINTR || ready > 0 do break
+		}
+		drained: [64]u8
+		for {
+			n, err := linux.read(wake_pipe[0], drained[:])
+			if err != .NONE || n <= 0 do break
+		}
+	}, proc(data: rawptr, resumed: bool) -> Janet {
+		return janet_wrap_nil()
+	}, nil, busy = false)
 }
 
 native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -85,6 +123,7 @@ native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if mode == jkeyword("restore") {
 		libc.fflush(libc.stdout)
 		terminal_restore()
+		terminal_wake()
 		libc.signal(libc.SIGINT, interrupt)
 		return janet_wrap_boolean(1)
 	}

@@ -600,30 +600,66 @@ cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
 	return true
 }
 
+// Spawned with posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork: the
+// host's memory is not copied or made copy-on-write, so a large host (the daemon, with
+// many sessions) spawns as cheaply as a small one, and concurrent cells do not
+// serialize on copying its page tables. The child's setup is the same as before: a new
+// session (process group), stdin from /dev/null, stdout and stderr into the pipe, no
+// descriptor above 2, the root as working directory.
 spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
 	fds: [2]posix.FD
 	if !cloexec_pipe(&fds) do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	dir := strings.clone_to_cstring(policy.root, context.temp_allocator)
-	pid := posix.fork()
-	if pid == 0 {
-		// Child: async-signal-safe calls only.
-		posix.setsid()
-		null := posix.open("/dev/null", {})
-		posix.dup2(null, 0)
-		posix.dup2(fds[1], 1)
-		posix.dup2(fds[1], 2)
-		linux.close_range(3, max(linux.Fd), {})
-		if posix.chdir(dir) != .OK do posix._exit(126)
-		posix.execv("/bin/sh", raw_data(argv[:]))
-		posix._exit(127)
+	actions: Spawn_Actions
+	attributes: Spawn_Attributes
+	posix_spawn_file_actions_init(&actions)
+	posix_spawnattr_init(&attributes)
+	defer {
+		posix_spawn_file_actions_destroy(&actions)
+		posix_spawnattr_destroy(&attributes)
 	}
+	ready := posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0 &&
+		posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 1) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 2) == 0 &&
+		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
+		posix_spawn_file_actions_addchdir_np(&actions, dir) == 0
+	pid: posix.pid_t
+	started := ready && posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, raw_data(argv[:]), posix.environ) == .NONE
 	posix.close(fds[1])
-	if pid < 0 {
+	if !started {
 		posix.close(fds[0])
 		return -1, -1
 	}
 	return pid, fds[0]
+}
+
+// glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
+@(private = "file")
+Spawn_Actions :: struct {
+	_: [32]u64,
+}
+@(private = "file")
+Spawn_Attributes :: struct {
+	_: [64]u64,
+}
+@(private = "file")
+POSIX_SPAWN_SETSID :: c.short(0x80)
+
+foreign import spawn_libc "system:c"
+
+@(private = "file", default_calling_convention = "c")
+foreign spawn_libc {
+	posix_spawn_file_actions_init :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_destroy :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_addopen :: proc(actions: ^Spawn_Actions, fd: c.int, path: cstring, flags: c.int, mode: c.uint) -> c.int ---
+	posix_spawn_file_actions_adddup2 :: proc(actions: ^Spawn_Actions, fd, new_fd: c.int) -> c.int ---
+	posix_spawn_file_actions_addclosefrom_np :: proc(actions: ^Spawn_Actions, from: c.int) -> c.int ---
+	posix_spawn_file_actions_addchdir_np :: proc(actions: ^Spawn_Actions, path: cstring) -> c.int ---
+	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
 }
 
 // /bin/sh -c command in root, in its own process group, stdin from /dev/null and

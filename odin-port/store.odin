@@ -3,7 +3,9 @@ package main
 // Durable-storage and approval primitives for versioned behaviour (generations).
 //   (native/sha256 bytes)          -> lowercase hex digest
 //   (native/write-atomic path s)   -> true; temp file, fsync, rename, fsync directory
-//   (native/append path bytes)     -> true; append-only write then fsync (created 0600)
+//   (native/append path bytes)     -> true; append-only write (created 0600), fsync in the
+//                                    background (see Log_Sync)
+//   (native/sync path)             -> true once everything appended to path is fsynced
 //   (native/confirm summary hash)  -> approval token only if a human types "yes" on the
 //                                    controlling terminal. Stdin and model output cannot
 //                                    answer, and isolated workers do not have this native.
@@ -21,6 +23,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 
@@ -68,12 +71,66 @@ native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_boolean(1)
 }
 
+// Appends are written before native/append returns, so a record survives the process
+// crashing at any later point. Its fsync (what survives an OS crash or power loss) runs on
+// a thread and is complete before the next append to the same log starts, and before
+// native/sync returns (agent/context.janet syncs at the end of every turn; the host syncs
+// every log before it exits). So at most one record per log is ever unsynced: after an OS
+// crash a log is a synced prefix plus at most its last record, lost or torn, which is the
+// shape a crash in the middle of an append always had and replay already accepts. The
+// only difference is that the effect of that last record (a cell started, a request
+// sent) may have begun: as if the crash had come just before the record was appended.
+// A failed fsync fails the next append or sync of that log.
+@(private = "file")
+Log_Sync :: struct {
+	path:   string,
+	file:   ^os.File,
+	worker: ^thread.Thread,
+	ok:     bool,
+}
+
+@(private = "file")
+log_syncs: map[string]^Log_Sync
+
+// Waits for the background fsync of path, if any; whether it succeeded.
+@(private = "file")
+settle_log :: proc(path: string) -> bool {
+	p, pending := log_syncs[path]
+	if !pending do return true
+	delete_key(&log_syncs, path)
+	thread.destroy(p.worker) // joins
+	ok := p.ok
+	delete(p.path)
+	free(p)
+	return ok
+}
+
+settle_all_logs :: proc() {
+	for len(log_syncs) > 0 {
+		for path in log_syncs {
+			settle_log(path)
+			break
+		}
+	}
+}
+
 append_durable :: proc(path, data: string) -> bool {
+	if !settle_log(path) do return false
 	f, err := os.open(path, {.Write, .Append, .Create}, {.Read_User, .Write_User})
 	if err != nil do return false
-	defer os.close(f)
 	written, write_err := os.write_string(f, data)
-	return write_err == nil && written == len(data) && os.sync(f) == nil
+	if write_err != nil || written != len(data) {
+		os.close(f)
+		return false
+	}
+	p := new(Log_Sync)
+	p.path, p.file = strings.clone(path), f
+	p.worker = thread.create_and_start_with_poly_data(p, proc(p: ^Log_Sync) {
+		p.ok = os.sync(p.file) == nil
+		os.close(p.file)
+	})
+	log_syncs[p.path] = p
+	return true
 }
 
 native_append :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -87,6 +144,15 @@ native_append :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		else if !append_durable(path, data) do failed = "native/append: write failed"
 	}
 	if failed != nil do janet_panic(failed)
+	return janet_wrap_boolean(1)
+}
+
+native_sync :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	path, path_ok := jbytes(argv[0])
+	if !path_ok do janet_panic("native/sync: expected a path")
+	if !settle_log(path) do janet_panic("native/sync: an append was not made durable")
 	return janet_wrap_boolean(1)
 }
 

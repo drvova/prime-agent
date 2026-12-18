@@ -28,6 +28,18 @@
   (ev/take done)
   (string/find marker out))
 
+# Like read-until, until the TUI's status bar is idle again after marker: the turn has
+# ended, so a Ctrl-C now exits instead of cancelling (keys are read as they arrive).
+(defn read-until-idle [proc out marker]
+  (defn idle? [] (when-let [at (string/find marker out)] (string/find "│ idle │" out at)))
+  (def done (ev/chan))
+  (ev/go (fn []
+           (try (ev/with-deadline 30 (while (and (not (idle?)) (:read (proc :out) 4096 out))))
+             ([_] nil))
+           (ev/give done true)))
+  (ev/take done)
+  (idle?))
+
 (defn start-daemon [socket & args]
   (def daemon (os/spawn [(os/getenv "PRIME_ODIN") "serve" "--socket" socket ;args] :pe (merge child-env {:err :pipe})))
   (var up false)
@@ -217,7 +229,7 @@
     (assert (not (string/find "\e[2J" out)) "question text is escaped")
     (assert (string/find "question · Enter answers" out))
     (:write (tui :in) "yes\r")
-    (assert (read-until tui out "restored 1") out)
+    (assert (read-until-idle tui out "restored 1") out)
     (assert (= "original" (string (slurp (string work "/a.txt")))))
     (:write (tui :in) "\x03")
     (:read (tui :out) :all out)
@@ -230,6 +242,7 @@
     (assert (read-until gated gated-out "first") gated-out)
     (:write (gated :in) "\x03")
     (assert (read-until gated gated-out "[cancelled]" 4) gated-out)
+    (assert (read-until-idle gated gated-out "[cancelled]") gated-out)
     (assert (not (string/find "timed out" gated-out)))
     (:write (gated :in) "\x03")
     (:read (gated :out) :all gated-out)

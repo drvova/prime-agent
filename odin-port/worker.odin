@@ -58,35 +58,54 @@ native_isolate :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !source_ok || janet_indexed_view(files, &entries, &count) == 0 {
 		janet_panic("native/isolate: expected (files source limits)")
 	}
-
-	refusal: cstring
-	result: Janet
-	{
-		defer free_all(context.temp_allocator)
-		command := make([dynamic]string, context.temp_allocator)
-		append(&command, "/proc/self/exe", "--worker",
-			fmt.tprint(limit(limits, "cpu", DEFAULT_LIMITS.cpu_seconds, MAX_LIMITS.cpu_seconds)),
-			fmt.tprint(limit(limits, "memory-mb", DEFAULT_LIMITS.memory_mb, MAX_LIMITS.memory_mb)),
-			fmt.tprint(limit(limits, "wall", DEFAULT_LIMITS.wall_seconds, MAX_LIMITS.wall_seconds)))
-		for i in 0 ..< count {
-			path, ok := jbytes(entries[i])
-			if !ok do refusal = "native/isolate: files must be strings"
-			append(&command, strings.clone(path, context.temp_allocator))
-		}
-		if refusal == nil do result, refusal = run_worker(command[:], source)
+	for i in 0 ..< count {
+		if _, ok := jbytes(entries[i]); !ok do janet_panic("native/isolate: files must be strings")
 	}
-	if refusal != nil do janet_panic(refusal)
-	return result
+	// The worker runs on a thread (offload.odin) while the event loop serves other fibers;
+	// everything it needs is copied to the heap first.
+	h := runtime.heap_allocator()
+	run := new(Isolate_Run, h)
+	run.command = make([]string, 5 + int(count), h)
+	run.command[0] = strings.clone("/proc/self/exe", h)
+	run.command[1] = strings.clone("--worker", h)
+	run.command[2] = fmt.aprint(limit(limits, "cpu", DEFAULT_LIMITS.cpu_seconds, MAX_LIMITS.cpu_seconds), allocator = h)
+	run.command[3] = fmt.aprint(limit(limits, "memory-mb", DEFAULT_LIMITS.memory_mb, MAX_LIMITS.memory_mb), allocator = h)
+	run.command[4] = fmt.aprint(limit(limits, "wall", DEFAULT_LIMITS.wall_seconds, MAX_LIMITS.wall_seconds), allocator = h)
+	for i in 0 ..< count {
+		path, _ := jbytes(entries[i])
+		run.command[5 + i] = strings.clone(path, h)
+	}
+	run.source = strings.clone(source, h)
+	run.output = make([dynamic]u8, h)
+	await_thread(isolate_work, isolate_finish, run)
 }
 
 MAX_WORKER_OUTPUT :: 1024 * 1024
 
-// Runs the worker with source on stdin; stdout and stderr share one pipe read with a
-// byte cap, and a worker that exceeds it is killed.
 @(private = "file")
-run_worker :: proc(command: []string, source: string) -> (result: Janet, refusal: cstring) {
+Isolate_Run :: struct {
+	command:   []string,
+	source:    string,
+	output:    [dynamic]u8,
+	exit_code: int,
+	signal:    int,
+	exceeded:  bool,
+	framed:      bool, // output[reply_start:] is worker-main's framed reply
+	reply_start: int,
+	output_len:  int,  // output[:output_len] is everything else
+	refusal:   cstring, // static text
+}
+
+// On the worker's thread: runs it with source on stdin; stdout and stderr share one pipe
+// read with a byte cap, and a worker that exceeds it, or is interrupted (SIGINT), is killed.
+@(private = "file")
+isolate_work :: proc(data: rawptr) {
+	run := (^Isolate_Run)(data)
 	input, err := os.create_temp_file("", "prime-isolate-*")
-	if err != nil do return result, "native/isolate: cannot create input file"
+	if err != nil {
+		run.refusal = "native/isolate: cannot create input file"
+		return
+	}
 	input_name := strings.clone(os.name(input), context.temp_allocator)
 	defer os.remove(input_name)
 	defer os.close(input)
@@ -97,49 +116,79 @@ run_worker :: proc(command: []string, source: string) -> (result: Janet, refusal
 	// untrusted code runs.
 	os.write_string(input, nonce)
 	os.write_string(input, "\n")
-	os.write_string(input, source)
+	os.write_string(input, run.source)
 	os.seek(input, 0, .Start)
 	r, w, pipe_err := os.pipe()
-	if pipe_err != nil do return result, "native/isolate: cannot create pipe"
+	if pipe_err != nil {
+		run.refusal = "native/isolate: cannot create pipe"
+		return
+	}
 	defer os.close(r)
 	process, start_err := os.process_start(
-		{command = command, env = {"PRIME_WORKER=1"}, stdin = input, stdout = w, stderr = w})
+		{command = run.command, env = {"PRIME_WORKER=1"}, stdin = input, stdout = w, stderr = w})
 	os.close(w)
-	if start_err != nil do return result, "native/isolate: cannot start worker"
-	output := make([dynamic]u8, context.temp_allocator)
+	if start_err != nil {
+		run.refusal = "native/isolate: cannot start worker"
+		return
+	}
 	chunk: [64 * 1024]u8
-	exceeded := false
+	fd := posix.FD(os.fd(r))
 	for {
-		n, read_err := os.read(r, chunk[:])
-		if n > 0 && len(output) + n > MAX_WORKER_OUTPUT {
-			exceeded = true
+		if interrupted() {
 			_ = os.process_kill(process)
 			break
 		}
-		append(&output, ..chunk[:n])
-		if read_err != nil || n == 0 do break
+		pfd := posix.pollfd{fd = fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 100) <= 0 do continue
+		n := posix.read(fd, &chunk[0], len(chunk))
+		if n > 0 && len(run.output) + int(n) > MAX_WORKER_OUTPUT {
+			run.exceeded = true
+			_ = os.process_kill(process)
+			break
+		}
+		if n <= 0 do break
+		append(&run.output, ..chunk[:n])
 	}
 	state, _ := os.process_wait(process)
-	text := string(output[:])
-	reply: Maybe(string)
+	run.exit_code, run.signal = state.exit_code, state.signal
 	// The first nonce header is the frame (the source cannot know the nonce); its body must
-	// end the output exactly.
-	if at := strings.index(text, strings.concatenate({nonce, " "}, context.temp_allocator)); at >= 0 && !exceeded {
+	// end the output exactly. What precedes it is the output.
+	text := string(run.output[:])
+	run.output_len = len(text)
+	if at := strings.index(text, strings.concatenate({nonce, " "}, context.temp_allocator)); at >= 0 && !run.exceeded {
 		rest := text[at + len(nonce) + 1:]
 		if newline := strings.index_byte(rest, '\n'); newline > 0 {
 			if n, ok := strconv.parse_int(rest[:newline], 10); ok && n == len(rest) - newline - 1 {
-				reply = rest[newline + 1:]
-				text = text[:at]
+				run.framed, run.reply_start, run.output_len = true, at + len(nonce) + 1 + newline + 1, at
 			}
 		}
 	}
+}
+
+// On the main thread: the result table, or the refusal raised in the waiting fiber.
+@(private = "file")
+isolate_finish :: proc(data: rawptr, resumed: bool) -> Janet {
+	run := (^Isolate_Run)(data)
+	h := runtime.heap_allocator()
+	defer {
+		for part in run.command do delete(part, h)
+		delete(run.command, h)
+		delete(run.source, h)
+		delete(run.output)
+		free(run, h)
+	}
+	if run.refusal != nil {
+		offload_raise = true
+		return jstring(string(run.refusal))
+	}
+	text := string(run.output[:])
 	t := janet_table(5)
-	if r, framed := reply.?; framed do janet_table_put(t, jkeyword("reply"), jstring(r))
-	janet_table_put(t, jkeyword("exit"), janet_wrap_integer(i32(state.exit_code)))
-	janet_table_put(t, jkeyword("signal"), janet_wrap_integer(i32(state.signal)))
-	janet_table_put(t, jkeyword("output"), jstring(text))
-	janet_table_put(t, jkeyword("exceeded"), janet_wrap_boolean(exceeded ? 1 : 0))
-	return janet_wrap_table(t), nil
+	if run.framed do janet_table_put(t, jkeyword("reply"), jstring(text[run.reply_start:]))
+	janet_table_put(t, jkeyword("exit"), janet_wrap_integer(i32(run.exit_code)))
+	janet_table_put(t, jkeyword("signal"), janet_wrap_integer(i32(run.signal)))
+	janet_table_put(t, jkeyword("output"), jstring(text[:run.output_len]))
+	janet_table_put(t, jkeyword("exceeded"), janet_wrap_boolean(run.exceeded ? 1 : 0))
+	return janet_wrap_table(t)
 }
 
 // Entry point of `prime-odin --worker cpu memory-mb wall trusted-file...` (source on stdin).

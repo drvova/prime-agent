@@ -12,8 +12,10 @@
 #     default $PRIME_DATA/daemon.sock; a cell's questions (checkpoint restore, ask) go to
 #     the client whose turn runs, unanswered ones time out (default 300 s)
 #   ask [--socket path] (run's options) prompt...: one turn on a daemon session; its
-#     questions are answered with a line on stdin
+#     questions are answered with a line on stdin. --steps and --context-budget apply to
+#     this turn; the other options when the prompt creates the session.
 #   sessions [--socket path]: the daemon's open sessions
+#   (ask and sessions are agent/client.janet: the host loads only that for them.)
 #   tui (run's options) [--socket path]: full-screen client of an in-process daemon, or with
 #     --socket attached to a running `serve` (agent/tui.janet)
 #   models --provider id
@@ -36,41 +38,14 @@
                  [--untrusted SOURCE] PROMPT...
   prime-odin chat --provider ID --model M [run's options]
   prime-odin serve [--socket PATH] [--question-timeout SECONDS]
-  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
-                 [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...
+  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
+                 [--access A] [--web yes|no] [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...
   prime-odin sessions [--socket PATH]
   prime-odin tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
                  [--restore-checkpoints yes|no]
   prime-odin models --provider ID
   prime-odin import [--session NAME] RUST-SESSION-FILE|SESSION-ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune`)
-
-(defn- data-dir [& parts]
-  (def base (or (os/getenv "PRIME_DATA")
-                (string (assert (os/getenv "HOME") "HOME or PRIME_DATA required") "/.local/share/prime")))
-  (def dir (string/join [base ;parts] "/"))
-  (var prefix "")
-  (each part (string/split "/" dir)
-    (set prefix (string prefix part "/"))
-    (os/mkdir prefix))
-  dir)
-
-# --name value options followed by positional words.
-(defn- parse-options [args names]
-  (def options @{})
-  (var i 0)
-  (while (and (< i (length args)) (string/has-prefix? "--" (args i)))
-    (def name (keyword (string/slice (args i) 2)))
-    (assert (index-of name names) (string "unknown option " (args i)))
-    (assert (< (+ i 1) (length args)) (string "missing value for " (args i)))
-    (put options name (args (+ i 1)))
-    (+= i 2))
-  [options (array/slice args i)])
-
-(defn- integer-option [options name default]
-  (def value (if-let [v (options name)] (scan-number v) default))
-  (assert (and (int? value) (pos? value)) (string "--" name " must be a positive integer"))
-  value)
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
@@ -85,57 +60,6 @@
         (define-models r (d :id) (d :models))
         (define-provider r d))))
   r)
-
-# Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
-# stdout, tool activity and the summary on stderr.
-(defn- show [message]
-  (case (message :type)
-    "text" (do (prin (tui-sanitize (message :delta))) (flush))
-    "tool" (eprint "\n[" (tui-sanitize (message :name)) "]")
-    "tool-result" (let [text (or (message :text) "")
-                        short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
-                    (eprint "[" (tui-sanitize (message :name)) (if (message :error) " failed" "") "] "
-                            (tui-sanitize short)))
-    "done" (let [u (message :usage)]
-             (print)
-             (def cost (get-in u [:cost :total]))
-             (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
-                     " cache " (u :cache-read) "/" (u :cache-write)
-                     (if cost (string/format "; cost $%.4f" cost) "") "]")
-             (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
-    "error" (eprint "error: " (tui-sanitize (message :error)))
-    # A daemon question (agent/daemon.janet): answered with one line on stdin; end of
-    # input answers nothing (no_user for a confirmation, declined for an ask).
-    "question" (do
-                 (eprint "\n" (tui-sanitize (message :text))
-                         (if-let [choices (message :choices)] (string "\nchoices: " (tui-sanitize (string/join choices " | "))) "")
-                         (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
-                 (def line (file/read stdin :line))
-                 ((message :send) {:type "answer" :id (message :id)
-                                   :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))}))
-    "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
-    "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
-    nil))
-
-(def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
-(def- local-option-names [;turn-option-names :restore-checkpoints])
-# The fields of a daemon prompt request from these options.
-(defn- prompt-fields [turn options]
-  {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
-   :access (string (turn :access)) :web (turn :web)
-   :restore-checkpoints (= "yes" (options :restore-checkpoints))})
-
-(defn- turn-config [options]
-  (def access (keyword (or (options :access) "shell")))
-  (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
-  (def session-name (or (options :session) "default"))
-  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
-          "session names use lowercase letters, digits and dashes")
-  {:provider (keyword (assert (options :provider) "--provider required"))
-   :model (assert (options :model) "--model required")
-   :session session-name :access access :web (not= "no" (options :web))
-   :steps (integer-option options :steps 24)
-   :context-budget (integer-option options :context-budget 100000)})
 
 # The shared configuration of every agent this process opens.
 (defn- base-config []
@@ -185,8 +109,6 @@
           (local-turn agent prompt)))
       0)))
 
-(defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
-
 (defn- serve-command [args]
   (def [options _] (parse-options args [:socket :question-timeout]))
   (def base (base-config))
@@ -196,23 +118,6 @@
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
     (daemon-serve daemon path))
   0)
-
-(defn- ask-command [args]
-  (def [options words] (parse-options args [:socket :untrusted ;local-option-names]))
-  (assert (not (empty? words)) "prompt required")
-  (def turn (turn-config options))
-  (def last (daemon-request (socket-path options)
-                            (merge (prompt-fields turn options)
-                                   {:type "prompt" :session (turn :session) :text (string/join words " ")
-                                    :untrusted (options :untrusted)})
-                            show))
-  (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
-
-(defn- sessions-command [args]
-  (def [options _] (parse-options args [:socket]))
-  (def reply (daemon-request (socket-path options) {:type "sessions"} show))
-  (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
-  (if (= "sessions" (reply :type)) 0 1))
 
 # Without --socket the daemon runs in this process: cells block its event loop, so during a
 # turn Ctrl-C raises SIGINT, which cancels it natively. With --socket the TUI attaches to a
@@ -289,8 +194,8 @@
       "run" (run-command (array/slice args 1))
       "chat" (chat-command (array/slice args 1))
       "serve" (serve-command (array/slice args 1))
-      "ask" (ask-command (array/slice args 1))
-      "sessions" (sessions-command (array/slice args 1))
+      "ask" (client-main args)
+      "sessions" (client-main args)
       "tui" (tui-command (array/slice args 1))
       "models" (models-command (array/slice args 1))
       "import" (import-command (array/slice args 1))

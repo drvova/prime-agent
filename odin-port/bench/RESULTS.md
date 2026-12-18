@@ -70,12 +70,14 @@ A port task fails if any run is incorrect or its median exceeds a budget. The ta
 
 ## Results
 
-Run on 2026-12-18: 16 cores, 3 GB RAM, Linux 6.18, 10 repetitions per task and agent. The machine was shared with other work, so treat differences under about 10 ms as noise.
+Latest run on 2026-12-18, after the performance pass described below: 16 cores, 3 GB RAM,
+Linux 6.18, 5 repetitions per task, the debug build (`/tmp/build.sh`). The machine was
+shared with other work, so treat differences under about 10 ms as noise. "Before" is the
+same command on the commit before that pass (also 5 reps, same machine and day). Every run
+of both was correct and within budget.
 
-A second full run with the final scripts agreed within noise:
-- every run was correct and within budget;
-- Rust took 0.47–0.65 s per tool task, the port 0.18–0.37 s;
-- with 8 concurrent sessions, the daemon took 1.35–1.37 s against 1.26–1.30 s for 8 independent `run` processes.
+    python3 -I odin-port/bench/run.py --rust /tmp/bench-target/release/prime-agent \
+        --port port=/tmp/prime-perf --reps 5 --concurrency 8 --out /tmp/bench-perf
 
 ### Per task
 
@@ -83,93 +85,98 @@ Values are median / p90 over the reps. "tok" means scripted prompt tokens.
 
 | Task | Agent | Correct | Wall ms | Startup ms | Turns | Req KB | Prompt tok | Tool gap ms (med / p90) | RSS MB | CPU ms | Budget |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| hello | rust | 10/10 | 96 / 108 | 72 | 1 | 35.1 | 8986 | - | 79 | 170 | - |
-| hello | port-debug | 10/10 | 82 / 90 | 70 | 1 | 3.3 | 850 | - | 18 | 60 | pass |
-| hello | port-speed | 10/10 | 78 / 88 | 65 | 1 | 3.3 | 850 | - | 18 | 55 | pass |
-| read | rust | 10/10 | 529 / 592 | 63 | 3 | 109.7 | 28076 | 184 / 438 | 123 | 620 | - |
-| read | port-debug | 10/10 | 183 / 195 | 72 | 3 | 13.2 | 3381 | 38 / 82 | 22 | 135 | pass |
-| read | port-speed | 10/10 | 179 / 196 | 68 | 3 | 13.2 | 3381 | 38 / 75 | 22 | 135 | pass |
-| grep | rust | 10/10 | 565 / 588 | 66 | 4 | 143.8 | 36815 | 11 / 460 | 124 | 685 | - |
-| grep | port-debug | 10/10 | 186 / 202 | 59 | 4 | 15.5 | 3962 | 15 / 75 | 22 | 130 | pass |
-| grep | port-speed | 10/10 | 194 / 205 | 60 | 4 | 15.5 | 3962 | 16 / 79 | 22 | 140 | pass |
-| bash | rust | 10/10 | 572 / 607 | 53 | 4 | 143.3 | 36677 | 29 / 435 | 129 | 710 | - |
-| bash | port-debug | 10/10 | 244 / 271 | 64 | 4 | 15.2 | 3894 | 34 / 98 | 22 | 190 | pass |
-| bash | port-speed | 10/10 | 238 / 242 | 60 | 4 | 15.2 | 3894 | 33 / 92 | 22 | 180 | pass |
-| edit | rust | 10/10 | 557 / 586 | 55 | 4 | 143.1 | 36635 | 28 / 438 | 127 | 660 | - |
-| edit | port-debug | 10/10 | 208 / 217 | 62 | 4 | 15.0 | 3846 | 30 / 70 | 22 | 150 | pass |
-| edit | port-speed | 10/10 | 197 / 228 | 55 | 4 | 15.0 | 3846 | 27 / 84 | 22 | 140 | pass |
-| multi | rust | 10/10 | 681 / 728 | 59 | 9 | 340.3 | 87125 | 21 / 394 | 129 | 950 | - |
-| multi | port-debug | 10/10 | 334 / 376 | 53 | 9 | 46.3 | 11851 | 18 / 78 | 23 | 220 | pass |
-| multi | port-speed | 10/10 | 342 / 363 | 63 | 9 | 46.3 | 11851 | 18 / 73 | 22 | 230 | pass |
+| hello | rust | 5/5 | 88 / 113 | 68 | 1 | 30.7 | 7848 | - | 81 | 160 | - |
+| hello | port | 5/5 | 77 / 82 | 64 | 1 | 3.3 | 848 | - | 18 | 60 | pass |
+| read | rust | 5/5 | 493 / 499 | 64 | 3 | 96.3 | 24661 | 180 / 394 | 122 | 580 | - |
+| read | port | 5/5 | 149 / 166 | 69 | 3 | 13.2 | 3378 | 21 / 67 | 18 | 140 | pass |
+| grep | rust | 5/5 | 543 / 551 | 63 | 4 | 126.0 | 32261 | 12 / 429 | 123 | 650 | - |
+| grep | port | 5/5 | 135 / 179 | 56 | 4 | 15.4 | 3956 | 4.2 / 52 | 18 | 130 | pass |
+| bash | rust | 5/5 | 631 / 750 | 91 | 4 | 125.5 | 32125 | 32 / 479 | 128 | 880 | - |
+| bash | port | 5/5 | 180 / 195 | 62 | 4 | 15.2 | 3889 | 18 / 76 | 18 | 170 | pass |
+| edit | rust | 5/5 | 566 / 571 | 62 | 4 | 125.3 | 32083 | 29 / 433 | 127 | 680 | - |
+| edit | port | 5/5 | 154 / 161 | 60 | 4 | 15.0 | 3840 | 18 / 50 | 18 | 140 | pass |
+| multi | rust | 5/5 | 678 / 729 | 62 | 9 | 300.3 | 76882 | 19 / 396 | 128 | 960 | - |
+| multi | port | 5/5 | 257 / 268 | 70 | 9 | 46.2 | 11837 | 5.2 / 63 | 19 | 240 | pass |
 
-Derived budgets for the port:
+The port's budgets (derived from these Rust runs as described above) were 3–14 steps,
+11.8k–115k prompt tokens, 46–451 KB and 0.59–1.18 s; no port run went over any of them.
 
-| Task | Steps | Prompt tokens | Request KB | Wall s |
-|---|---|---|---|---|
-| hello | 3 | 13479 | 52.6 | 0.596 |
-| read | 5 | 42114 | 164.5 | 1.029 |
-| grep | 6 | 55222 | 215.7 | 1.065 |
-| bash | 6 | 55016 | 214.9 | 1.072 |
-| edit | 6 | 54952 | 214.7 | 1.057 |
-| multi | 14 | 130688 | 510.5 | 1.181 |
+### Before and after the performance pass (port)
 
-No port run went over any budget.
-
-### Tool gap split by cell (all tasks)
-
-| Agent | First cell of a run (ms, median) | Later cells (ms, median / p90) | Answer to exit (ms, median) |
+| Measure (median) | Rust | Port before | Port after |
 |---|---|---|---|
-| rust | 424 | 11.0 / 37.6 | 29 |
-| port-debug | 74 | 17.0 / 34.3 | 21 |
-| port-speed | 78 | 16.4 / 34.1 | 20 |
+| Later cells: tool gap, all tasks (ms, median / p90) | 11.6 / 49.6 | 15.7 / 30.6 | 4.9 / 19.5 |
+| First cell of a run (ms) | 413 | 66 | 63 |
+| `multi` wall (ms) | 678 | 335 | 257 |
+| `read`, `grep`, `bash`, `edit` wall (ms) | 493–631 | 163–221 | 135–180 |
+| Peak RSS of a run (MB) | 81–128 | 18–23 | 18–19 |
+| 8 sessions: `run` processes, wall s / total RSS MB / CPU s | 1.565 / 1045 / 8.51 | 1.283 / 181 / 2.15 | 1.113 / 151 / 1.81 |
+| 8 sessions: `serve` + 8 `ask`, wall s / total RSS MB / CPU s | - | 1.392 / 190 / 1.75 | 1.089 / 111 / 1.07 |
+| `ask` client RSS / daemon RSS (MB) | - | 18 / 46 | 11 / 22 |
 
-Per step of `multi`, median ms, in the order grep, read, edit, write, python check, grep count, edit, check.sh:
+### After rebasing onto the MCP HTTP, compatibility and hardening work
+
+The same command (`--out /tmp/bench-perf2`) on the rebased tree, same machine and day. The
+gains hold; every run was again correct and within budget. Requests grew by the new tool
+documentation (MCP namespaces, worktrees), and a turn now also sets the session's trust.
+
+| Measure (median) | Rust | Port after the pass | Port rebased |
+|---|---|---|---|
+| Later cells: tool gap, all tasks (ms) | 10.7 | 4.9 | 5.1 |
+| First cell of a run (ms) | 330 | 63 | 75 |
+| `multi` wall (ms) / request KB | 599 / 300.3 | 257 / 46.2 | 273 / 52.4 |
+| `read`, `grep`, `bash`, `edit` wall (ms) | 443–495 | 135–180 | 174–219 |
+| Peak RSS of a run (MB) | 82–130 | 18–19 | 19.5–19.6 |
+| 8 sessions: `run` processes, wall s / total RSS MB / CPU s | 1.467 / 1044 / 7.28 | 1.113 / 151 / 1.81 | 1.129 / 158 / 2.01 |
+| 8 sessions: `serve` + 8 `ask`, wall s / total RSS MB / CPU s | - | 1.089 / 111 / 1.07 | 1.088 / 112 / 1.10 |
+| `ask` client RSS / daemon RSS (MB) | - | 11 / 22 | 11 / 22 |
+
+Per step of `multi`, median ms, in the order grep, read, edit, write, python check, grep
+count, edit, check.sh (the first is the first cell of the run):
 
 | Agent | grep | read | edit | write | python | grep count | edit | check.sh |
 |---|---|---|---|---|---|---|---|---|
-| rust | 409 | 5.5 | 36 | 8.0 | 71 | 10.6 | 7.8 | 28 |
-| port-speed | 76 | 14.6 | 15.3 | 14.7 | 67 | 20.5 | 15.4 | 29 |
+| rust | 408 | 6.7 | 38 | 10.2 | 70 | 12.3 | 8.4 | 26 |
+| port before | 69 | 15.2 | 14.0 | 15.2 | 70 | 18.2 | 13.8 | 27 |
+| port after | 63 | 5.0 | 4.4 | 4.2 | 63 | 4.3 | 4.8 | 18 |
 
 ### Concurrency
 
-Eight `multi` sessions run in parallel, each in its own workspace, against a server that adds 100 ms of simulated model latency per turn.
+Eight `multi` sessions run in parallel, each in its own workspace, against a server that
+adds 100 ms of simulated model latency per turn. The ideal wall time is 9 turns × 100 ms,
+i.e. 0.9 s plus tool time (the python step alone is about 60 ms).
 
 | Agent | Correct | Wall s | Peak in-flight model requests | Total RSS MB | Largest client RSS MB | Daemon RSS MB | CPU s |
 |---|---|---|---|---|---|---|---|
-| rust (8 processes) | 8/8 | 1.594 | 8 | 1046 | 131 | - | 8.87 |
-| port-debug (8 `run` processes) | 8/8 | 1.275 | 8 | 180 | 23 | - | 1.99 |
-| port-debug (`serve` + 8 `ask`) | 8/8 | 1.376 | 8 | 188 | 18 | 46 | 1.63 |
-| port-speed (8 `run` processes) | 8/8 | 1.289 | 8 | 177 | 22 | - | 2.09 |
-| port-speed (`serve` + 8 `ask`) | 8/8 | 1.343 | 8 | 186 | 18 | 47 | 1.48 |
-
-The ideal wall time is 9 turns × 100 ms, i.e. 0.9 s plus tool time. Every scenario had all 8 sessions' requests in flight at once.
+| rust (8 processes) | 8/8 | 1.565 | 8 | 1045 | 132 | - | 8.51 |
+| port (8 `run` processes) | 8/8 | 1.113 | 8 | 151 | 19 | - | 1.81 |
+| port (`serve` + 8 `ask`) | 8/8 | 1.089 | 8 | 111 | 11 | 22 | 1.07 |
 
 ## Findings
 
 **Where the port is ahead**
-- **Wall time.** About 2–3× faster end to end on every tool task: 0.18–0.34 s against 0.53–0.68 s.
-- **Request size.** Requests are about 7–10× smaller. Rust's first request is 35 KB because of its system prompt and capability reference; the port's is 3.3 KB. Rust's tool results also carry anchors and `[result id]` / `[spend]` footers.
-- **Memory.** Peak RSS is 5–6× lower: 22 MB against 123–131 MB.
+- **Wall time.** About 3–4× faster end to end on every tool task: 0.14–0.26 s against 0.49–0.68 s.
+- **Per cell.** A warm cell plus building and sending the next request now takes about 4–5 ms, against Rust's 6–12 ms for file cells. Shell steps are bound by the commands themselves.
+- **Request size.** Requests are about 7–10× smaller. Rust's first request is 31–35 KB because of its system prompt and capability reference; the port's is 3.3 KB. Rust's tool results also carry anchors and `[result id]` / `[spend]` footers.
+- **Memory.** Peak RSS is 4–7× lower: 18–19 MB against 81–128 MB.
 - **CPU.** 3–4× less CPU per run.
-- **Concurrency.** With 8 sessions the port used 180 MB against 1046 MB and 2 CPU-s against 8.9 CPU-s.
+- **Concurrency.** The daemon now beats independent processes on wall time, memory and CPU: with 8 sessions it used 111 MB and 1.1 CPU-s, against 151 MB and 1.8 CPU-s for 8 `run` processes and 1045 MB and 8.5 CPU-s for Rust.
 
 **Where Rust's cost comes from**
 - Most of Rust's wall-time gap is its first cell, about 410 ms. This is most likely the Chez kernel booting and the session sandbox being built lazily on the first `eval`. Its README puts boot alone at 60–80 ms; the rest is unaccounted.
-- After that first cell, Rust's per-cell time is lower than the port's.
 
-**Port regressions**
-1. **Warm cells cost more.** A warm file-only cell plus the next request takes about 15 ms in the port against 5–11 ms in Rust (read 14.6 vs 5.5 ms, write 14.7 vs 8.0 ms). Likely causes:
-   - each cell is a round trip from host to sandboxed worker to native capability request and back;
-   - the port rebuilds and JSON-encodes the whole request in Janet each turn;
-   - `run` appends every entry to its durable session log, while Rust ran with `--no-session`.
+**What the performance pass changed, and why** (measured with `strace -f`, `perf` and in-process timing of the turn's phases)
+1. **Idle transfers polled every 5 ms.** Each model request waited one poll interval to see its connection complete and another to see the response: about 10 ms per turn, 5 ms of it inside the tool gap. Transfers now wait on their sockets (`native/http-wait`, `curl_multi_poll` on a thread).
+2. **A durable-log fsync blocked every record.** 1–2.5 ms each, two or three per step, on the event loop (so, in the daemon, for every session). The record is now written before it takes effect and fsynced in the background, finishing before the next record of that log and at the end of the turn (crash-safety argument in `store.odin`).
+3. **JSON string escaping ran byte by byte in Janet** (about 14 MB/s): strings are now escaped with native string operations (5× faster for text with escapes, 25× for plain text), and the context-budget estimate caches each recorded message's size instead of re-encoding the whole history every turn.
+4. **Shell commands were started with `fork`.** In a large, multi-threaded host (the daemon) concurrent cells serialized on copying its page tables, and the host then took copy-on-write faults: a `check.sh` step took 63 ms in the daemon against 22 ms in a `run`. They are now started with `posix_spawn` (`CLONE_VM|CLONE_VFORK`).
+5. **Each cell thread zeroed a 4 MiB temporary arena**, kept resident by glibc's per-thread arenas: the daemon grew from 25 to 54 MB with 8 concurrent sessions. Threads now start with a 64 KiB arena that grows as needed (daemon 22 MB, `run` 19 MB).
+6. **Each `ask` client loaded the whole agent** (18 MB, 50 ms of CPU) to relay JSON lines. It now loads only `agent/json.janet` and `agent/client.janet` and skips libcurl's initialization (11 MB, mostly shared libraries).
+7. **The session worker starts with the turn**, so loading its trusted modules overlaps the first model request. With a local, instant model the first cell still waits for most of that (~60 ms); with real model latency it is hidden.
 
-   Exceptions: Rust's `fs-edit` is slower (36 vs 15 ms), probably because it runs the post-edit `check` its result reports. Shell steps are equal (python 71 vs 67 ms, check.sh 28 vs 29 ms).
-2. **The daemon does not beat independent processes.**
-   - **Speed.** `serve` with 8 `ask` clients is 5–8 % slower than 8 independent `run` processes (1.34–1.38 s against 1.28 s).
-   - **Memory.** It saves nothing: each `ask` client is a full 18 MB host only relaying JSON lines, and the daemon adds 46 MB.
-   - **Likely cause.** All sessions' request building, SSE decoding and history writes share the daemon's single Janet event loop. Only cells and native requests run on their own threads.
-3. **`-o:speed` makes no measurable difference.** Run time is spent in libjanet (built separately), process spawns and IPC, not in Odin code.
-4. **Functional gap found:** `ask` does not forward `--steps` or `--context-budget` to the daemon (`prompt-fields` in `agent/cli.janet`), and `agent/daemon.janet` has no step option. Daemon sessions therefore always run with the default 24 steps. In the daemon scenario the derived step budget is enforced only by the runner's post-hoc check, not by the agent.
+**Remaining differences**
+- `-o:speed` made no measurable difference in the earlier run (run time is spent in libjanet, process spawns and IPC, not in Odin code); it was not rerun.
+- The daemon's gain in wall time is small (2 %) because each session's turns are sequential and mostly wait for the model; its main gains are memory and CPU.
 
 ## Equivalence caveats
 

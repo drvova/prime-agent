@@ -108,6 +108,14 @@
     (merge reply {:notice "a new session started; earlier definitions are gone"})
     (do (put session :started true) reply)))
 
+# Starts the worker before the first cell, so its startup (loading the trusted modules)
+# overlaps other work such as the first model request. Only a session that has not run a
+# cell yet is started: after a reset the next cell opens a fresh one and says so. A
+# worker that cannot start is left to the first cell to report.
+(defn prestart-eval-session [session]
+  (unless (or (session :id) (session :started) (session :cancelled))
+    (try (put session :id (native/session-open (session :modules) (session :limits))) ([_] nil))))
+
 # A cancelled session (cancel-eval-session) runs no cells.
 (defn eval-cell [session source &opt timeout]
   (if (session :cancelled)

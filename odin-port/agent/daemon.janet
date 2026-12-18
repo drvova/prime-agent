@@ -5,9 +5,12 @@
 # is written to the client as it arrives. A connection keeps being read while its requests
 # run, so a client can answer questions and cancel. Protocol, one JSON object per line:
 #   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
-#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?,"untrusted":source?}
+#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?,"untrusted":source?,
+#       "steps":n?,"context-budget":tokens?}
 #      "untrusted" names the outside source of the text (e.g. a relayed webhook): the turn runs
 #      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
+#      cwd, provider, model, access, web and restore-checkpoints apply when the prompt
+#      creates the session; steps and context-budget apply to this turn (else 24 / 100000).
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?}
@@ -139,18 +142,30 @@
         (put (daemon :agents) name agent)
         agent)))
 
+(def- default-steps 24)
+(def- default-context-budget 100000)
+
+(defn- turn-limit [request key default]
+  (def value (get request key default))
+  (assert (and (int? value) (pos? value)) (string key " must be a positive integer"))
+  value)
+
 # Handles one request from conn (daemon-connection); replies go to conn.
 (defn daemon-handle [daemon request conn]
   (case (request :type)
     "prompt"
     (one-at-a-time daemon (session-name request)
       (fn []
+        (def steps (turn-limit request :steps default-steps))
+        (def context-budget (turn-limit request :context-budget default-context-budget))
         (def agent (agent-for daemon request))
         (def text (assert (request :text) "text is required"))
         (def untrusted (request :untrusted))
         (assert (or (nil? untrusted) (and (string? untrusted) (<= 1 (length untrusted) 200)))
                 "untrusted names the outside source, 1 to 200 characters")
         (def asker (agent :asker))
+        (put (agent :agent) :budget steps)
+        (put (agent :agent) :context-budget context-budget)
         (put asker :running true)
         (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
@@ -238,25 +253,3 @@
   (os/umask previous)
   (os/chmod path 8r600)
   (net/accept-loop server |(serve-connection daemon $)))
-
-# Sends one request and calls on-message for each reply until the last one: done or error
-# for a prompt, the first reply otherwise. A question carries :send, which sends a request
-# (an answer) on this connection.
-(defn daemon-request [path request on-message]
-  (def conn (net/connect :unix path))
-  (defn send-request [r] (:write conn (string (json-encode r) "\n")))
-  (def final (when (= "prompt" (request :type)) ["done" "error"]))
-  (defer (:close conn)
-    (send-request request)
-    (def pending @"")
-    (var last nil)
-    (while (nil? last)
-      (if-let [newline (string/find "\n" pending)]
-        (let [message (json-decode (string/slice pending 0 newline))]
-          (buffer/blit pending pending 0 (+ newline 1))
-          (buffer/popn pending (+ newline 1))
-          (when (= "question" (message :type)) (put message :send send-request))
-          (on-message message)
-          (when (or (nil? final) (index-of (message :type) final)) (set last message)))
-        (unless (:read conn 65536 pending) (error "the daemon closed the connection"))))
-    last))

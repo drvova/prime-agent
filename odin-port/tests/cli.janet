@@ -110,6 +110,14 @@
     (def second (ask "RUN:(+ y 1)"))
     (assert (string/find "saw: 42" (second :out)) (string (second :out) (second :err)))
     (assert (= 8 (length ((open-context (string data "/sessions/d.jdn")) :history))) "both turns are in the durable log")
+    # ask forwards the turn's step budget: one step is not enough for a cell and its answer;
+    # the next turn without --steps has the default budget again.
+    (def limited (ask "--steps" "1" "--context-budget" "50000" "RUN:(+ y 1)"))
+    (assert (and (= 1 (limited :exit)) (string/find "[budget;" (limited :err))) (string (limited :out) (limited :err)))
+    (assert (= 0 ((ask "RUN:(+ y 1)") :exit)))
+    (def refused (daemon-request socket {:type "prompt" :session "d" :text "hi" :cwd work :provider "script" :model "m"
+                                         :steps 0} (fn [_] nil)))
+    (assert (and (= "error" (refused :type)) (string/find "positive integer" (refused :error))) (string/format "%q" refused))
     (def listed-sessions (prime "sessions" "--socket" socket))
     (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
     (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit)))

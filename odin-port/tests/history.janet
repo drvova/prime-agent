@@ -25,6 +25,10 @@
   # A reopened context keeps appending to the same log.
   (record-entry again (user "third"))
   (assert (= 5 (length ((open-context log) :history))))
+  # A record is in the file as soon as it is recorded (its fsync completes in the
+  # background, before the next append); sync-context waits for it.
+  (assert (sync-context again))
+  (assert (sync-context again) "nothing pending")
 
   # Invalid messages are refused before anything is written.
   (def size (os/stat log :size))

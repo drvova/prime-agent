@@ -58,19 +58,26 @@
   (assert captures "invalid JSON")
   (first captures))
 
+# Strings are escaped with native string operations; the PEG handles only strings with
+# control bytes other than newline, return and tab.
+(def- string-peg
+  (peg/compile
+    ~(% (any (+ (<- (some (if-not (+ (set "\"\\") (range "\0\x1f")) 1)))
+                (/ "\"" "\\\"") (/ "\\" "\\\\") (/ "\n" "\\n") (/ "\r" "\\r") (/ "\t" "\\t")
+                (/ (<- 1) ,|(string/format "\\u%04x" ($ 0))))))))
+(def- plain-bytes (string/from-bytes ;(filter |(not (or (= $ 34) (= $ 92))) (range 32 256))))
+(def- common-bytes (string plain-bytes "\"\\\n\r\t"))
+
 (defn- encode-string [out s]
-  (buffer/push-string out "\"")
-  (each byte s
-    (case byte
-      34 (buffer/push-string out "\\\"")
-      92 (buffer/push-string out "\\\\")
-      10 (buffer/push-string out "\\n")
-      13 (buffer/push-string out "\\r")
-      9 (buffer/push-string out "\\t")
-      (if (< byte 0x20)
-        (buffer/push-string out (string/format "\\u%04x" byte))
-        (buffer/push-byte out byte))))
-  (buffer/push-string out "\""))
+  (buffer/push-string
+    out "\""
+    (cond
+      (string/check-set plain-bytes s) s
+      (string/check-set common-bytes s)
+      (->> s (string/replace-all "\\" "\\\\") (string/replace-all "\"" "\\\"")
+           (string/replace-all "\n" "\\n") (string/replace-all "\r" "\\r") (string/replace-all "\t" "\\t"))
+      (first (peg/match string-peg s)))
+    "\""))
 
 (defn- encode-value [out value]
   (case (type value)

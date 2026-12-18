@@ -10,6 +10,9 @@ package main
 //        last read; a finished transfer reports its outcome once and is released.
 //        :headers holds only the response headers in RESPONSE_HEADERS (lowercase names)
 //        the final response sent so far.
+//   (native/http-wait id) -> nil; suspends the calling fiber until the transfer's sockets
+//        have activity (or curl's own timer is due), at most WAIT_SLICE_MS: the wait runs
+//        on a thread (offload.odin), so an idle transfer costs no polling on the loop.
 //   (native/http-close id) -> nil; aborts and releases (idempotent).
 // agent/transport.janet drives these from a fiber, so other fibers run while it streams.
 import "base:runtime"
@@ -30,6 +33,9 @@ RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id"}
 MAX_RESPONSE_HEADER :: 1024
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
+// A wait ends after this long even without activity, so SIGINT and a session's cancel
+// (both checked by the reading fiber) are noticed promptly.
+WAIT_SLICE_MS :: 50
 
 cancel_requested: bool
 @(private = "file")
@@ -56,6 +62,8 @@ Transfer :: struct {
 	too_large:    bool,
 	error_buffer: [curl.ERROR_SIZE]u8,
 	kept:         [len(RESPONSE_HEADERS)]string, // values of RESPONSE_HEADERS, heap-owned
+	waiting:      bool, // a thread is in curl_multi_poll on it; only that thread's finish frees it
+	closed:       bool, // released while waiting
 }
 
 @(private = "file")
@@ -188,6 +196,18 @@ release :: proc(id: i32) {
 	t, found := transfers[id]
 	if !found do return
 	delete_key(&transfers, id)
+	sync.atomic_sub(&transfers_open, 1)
+	if t.waiting {
+		// The waiting thread returns at once and its finish frees the transfer.
+		t.closed = true
+		curl.multi_wakeup(t.multi)
+		return
+	}
+	free_transfer(t)
+}
+
+@(private = "file")
+free_transfer :: proc(t: ^Transfer) {
 	curl.multi_remove_handle(t.multi, t.easy)
 	curl.easy_cleanup(t.easy)
 	curl.multi_cleanup(t.multi)
@@ -195,7 +215,6 @@ release :: proc(id: i32) {
 	delete(t.pending)
 	for v in t.kept do delete(v)
 	free(t)
-	sync.atomic_sub(&transfers_open, 1)
 }
 
 @(private = "file")
@@ -279,6 +298,7 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id := transfer_arg(argv, "native/http-read: transfer id expected")
 	t, found := transfers[id]
 	if !found do janet_panic("native/http-read: unknown transfer")
+	if t.waiting do janet_panic("native/http-read: the transfer is being waited for")
 	running: c.int
 	curl.multi_perform(t.multi, &running)
 	done := false
@@ -325,6 +345,36 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		release(id)
 	}
 	return janet_wrap_table(result)
+}
+
+native_http_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	t, found := transfers[transfer_arg(argv, "native/http-wait: transfer id expected")]
+	if !found do janet_panic("native/http-wait: unknown transfer")
+	if t.waiting do janet_panic("native/http-wait: the transfer is already waited for")
+	// Activity already pending (a connect that completed at once): no thread needed.
+	ready: c.int
+	if curl.multi_wait(t.multi, nil, 0, 0, &ready) != .OK || ready > 0 do return janet_wrap_nil()
+	t.waiting = true
+	await_thread(wait_transfer, transfer_waited, t)
+}
+
+// On a thread: only curl_multi_poll touches the transfer (the main thread neither reads
+// it nor frees it while it is waited for; a close only wakes this poll).
+@(private = "file")
+wait_transfer :: proc(data: rawptr) {
+	t := (^Transfer)(data)
+	ready: c.int
+	curl.multi_poll(t.multi, nil, 0, WAIT_SLICE_MS, &ready)
+}
+
+@(private = "file")
+transfer_waited :: proc(data: rawptr, resumed: bool) -> Janet {
+	t := (^Transfer)(data)
+	t.waiting = false
+	if t.closed do free_transfer(t)
+	return janet_wrap_nil()
 }
 
 native_http_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {

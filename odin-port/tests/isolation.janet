@@ -1,56 +1,69 @@
 # Untrusted source runs in a sandboxed worker process; every escape route is refused natively.
-(def ok (isolated-eval "(def x 40) (print \"side\") (+ x 2)"))
-(assert (deep= {:ok true :value "42" :output "side\n"} ok) (string/format "%j" ok))
-(assert (= "hi" ((isolated-eval `(string "h" "i")`) :value)))
-# Trusted modules are visible: candidates can use the agent's own vocabulary.
-(assert (= `{"a":1}` ((isolated-eval `(json-encode {:a 1})`) :value)))
-(def failed (isolated-eval "(error \"nope\")"))
-(assert (deep= {:ok false :error "nope" :output ""} failed) (string/format "%j" failed))
-(assert (not ((isolated-eval "(+ 1") :ok)))
+# native/isolate suspends the calling fiber (its worker runs on a thread), so the fixtures
+# run in one fiber: a top-level form that waits would leave the next form running first.
+(ev/call (fn []
+  (def ok (isolated-eval "(def x 40) (print \"side\") (+ x 2)"))
+  (assert (deep= {:ok true :value "42" :output "side\n"} ok) (string/format "%j" ok))
+  (assert (= "hi" ((isolated-eval `(string "h" "i")`) :value)))
+  # Trusted modules are visible: candidates can use the agent's own vocabulary.
+  (assert (= `{"a":1}` ((isolated-eval `(json-encode {:a 1})`) :value)))
+  (def failed (isolated-eval "(error \"nope\")"))
+  (assert (deep= {:ok false :error "nope" :output ""} failed) (string/format "%j" failed))
+  (assert (not ((isolated-eval "(+ 1") :ok)))
 
-(defn refused? [source]
-  (def reply (isolated-eval source))
-  (and (not (reply :ok)) reply))
-(each escape [`(slurp "agent/MODULES")`
-              `(spit "/tmp/prime-isolation-escape" "x")`
-              `(os/execute ["true"] :p)`
-              `(os/spawn ["true"] :p)`
-              `(os/getenv "PATH")`
-              `(os/setenv "X" "1")`
-              `(os/exit 0)`
-              `(net/connect "127.0.0.1" "1")`
-              `(file/open "/etc/hostname")`
-              `(native/http-open {:url "https://example.com"})`
-              `(http-stream {:url "https://example.com"} (fn [_ _]))`
-              `(native/isolate [] "1" {})`
-              `(require "spork")`
-              `(ffi/native)`]
-  (assert (refused? escape) (string "escape not refused: " escape)))
+  (defn refused? [source]
+    (def reply (isolated-eval source))
+    (and (not (reply :ok)) reply))
+  (each escape [`(slurp "agent/MODULES")`
+                `(spit "/tmp/prime-isolation-escape" "x")`
+                `(os/execute ["true"] :p)`
+                `(os/spawn ["true"] :p)`
+                `(os/getenv "PATH")`
+                `(os/setenv "X" "1")`
+                `(os/exit 0)`
+                `(net/connect "127.0.0.1" "1")`
+                `(file/open "/etc/hostname")`
+                `(native/http-open {:url "https://example.com"})`
+                `(http-stream {:url "https://example.com"} (fn [_ _]))`
+                `(native/isolate [] "1" {})`
+                `(require "spork")`
+                `(ffi/native)`]
+    (assert (refused? escape) (string "escape not refused: " escape)))
 
-# The reply is a frame with a nonce only native code knows, not the last output line:
-# source writing a reply-shaped line, a guessed frame, or ending the worker after writing
-# one cannot pose as the reply; nor can it rewind stdin to read the nonce.
-(def forged `{"ok":true,"value":"forged","output":""}`)
-(def real (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) "real"` forged)))
-(assert (= "real" (real :value)) (string/format "%j" real))
-(def crashed (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) (while true)` forged)
-                            :limits {:cpu 1 :wall 3}))
-(assert (and (not (crashed :ok)) (not= "forged" (crashed :value))) (string/format "%j" crashed))
-(def guessed (isolated-eval (string/format `(file/write stdout "00000000000000000000000000000000 %d\n" %j) (file/flush stdout) (while true)`
-                                           (length forged) forged) :limits {:cpu 1 :wall 3}))
-(assert (not (guessed :ok)) (string/format "%j" guessed))
-(def rewound (isolated-eval `(file/seek stdin :set 0) (string (file/read stdin :all))`))
-(assert (or (not (rewound :ok)) (= "nil" (rewound :value)) (= "" (rewound :value))) (string/format "%j" rewound))
+  # The reply is a frame with a nonce only native code knows, not the last output line:
+  # source writing a reply-shaped line, a guessed frame, or ending the worker after writing
+  # one cannot pose as the reply; nor can it rewind stdin to read the nonce.
+  (def forged `{"ok":true,"value":"forged","output":""}`)
+  (def real (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) "real"` forged)))
+  (assert (= "real" (real :value)) (string/format "%j" real))
+  (def crashed (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) (while true)` forged)
+                              :limits {:cpu 1 :wall 3}))
+  (assert (and (not (crashed :ok)) (not= "forged" (crashed :value))) (string/format "%j" crashed))
+  (def guessed (isolated-eval (string/format `(file/write stdout "00000000000000000000000000000000 %d\n" %j) (file/flush stdout) (while true)`
+                                             (length forged) forged) :limits {:cpu 1 :wall 3}))
+  (assert (not (guessed :ok)) (string/format "%j" guessed))
+  (def rewound (isolated-eval `(file/seek stdin :set 0) (string (file/read stdin :all))`))
+  (assert (or (not (rewound :ok)) (= "nil" (rewound :value)) (= "" (rewound :value))) (string/format "%j" rewound))
 
-# Resource limits end runaway candidates without affecting the host.
-(def spin (isolated-eval "(forever)" :limits {:cpu 1 :wall 5}))
-(assert (= "CPU limit exceeded" (spin :error)) (string/format "%j" spin))
-(def sleepy (isolated-eval "(while true (ev/sleep 1))" :limits {:wall 1}))
-(assert (not (sleepy :ok)))
-(def hog (isolated-eval "(def b @\"\") (forever (buffer/push b (string/repeat \"x\" 1000000)))"
-                        :limits {:memory-mb 64 :wall 20}))
-(assert (not (hog :ok)) (string/format "%j" hog))
-(assert (= "output limit exceeded"
-           ((isolated-eval `(file/write stdout (string/repeat "x" 2000000))`) :error)))
-(assert (= "ok" ((isolated-eval `"ok"`) :value)) "host still usable after limits")
-(print "Isolated worker fixtures passed")
+  # Resource limits end runaway candidates without affecting the host.
+  (def spin (isolated-eval "(forever)" :limits {:cpu 1 :wall 5}))
+  (assert (= "CPU limit exceeded" (spin :error)) (string/format "%j" spin))
+  (def sleepy (isolated-eval "(while true (ev/sleep 1))" :limits {:wall 1}))
+  (assert (not (sleepy :ok)))
+  (def hog (isolated-eval "(def b @\"\") (forever (buffer/push b (string/repeat \"x\" 1000000)))"
+                          :limits {:memory-mb 64 :wall 20}))
+  (assert (not (hog :ok)) (string/format "%j" hog))
+  (assert (= "output limit exceeded"
+             ((isolated-eval `(file/write stdout (string/repeat "x" 2000000))`) :error)))
+  (assert (= "ok" ((isolated-eval `"ok"`) :value)) "host still usable after limits")
+  (print "Isolated worker fixtures passed")))
+
+# The worker runs off the event loop: another fiber keeps running while it works.
+(ev/call (fn []
+  (var ticks 0)
+  (var working true)
+  (ev/spawn (while working (ev/sleep 0.01) (++ ticks)))
+  (assert (= "slow" ((isolated-eval `(os/sleep 0.3) "slow"`) :value)))
+  (set working false)
+  (assert (> ticks 10) (string "the loop ran while the worker worked: " ticks " ticks"))
+  (print "Isolated worker runs off the event loop")))

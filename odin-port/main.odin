@@ -38,7 +38,9 @@ main :: proc() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
 		os.exit(2)
 	}
-	if curl.global_init(curl.GLOBAL_DEFAULT) != .E_OK {
+	// A daemon client makes no HTTP requests: it skips libcurl and its TLS libraries.
+	client := !file_mode && is_client_command(os.args[1])
+	if !client && curl.global_init(curl.GLOBAL_DEFAULT) != .E_OK {
 		fmt.eprintln("libcurl initialization failed")
 		os.exit(1)
 	}
@@ -59,10 +61,11 @@ main :: proc() {
 	janet_def(env, "prime/root", jstring(root), "Directory holding agent/.")
 
 	status := run_files(env) if file_mode else run_cli(env, root)
+	settle_all_logs()
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
 	terminal_restore()
 	janet_deinit()
-	curl.global_cleanup()
+	if !client do curl.global_cleanup()
 	os.exit(status)
 }
 
@@ -72,21 +75,38 @@ run_files :: proc(env: ^Janet_Table) -> int {
 	return 0
 }
 
+// Commands that only relay one request to a running daemon: they load just the client
+// (agent/client.janet), not the agent.
+CLIENT_COMMANDS :: [?]string{"ask", "sessions"}
+CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
+
+is_client_command :: proc(command: string) -> bool {
+	for c in CLIENT_COMMANDS do if c == command do return true
+	return false
+}
+
 run_cli :: proc(env: ^Janet_Table, root: string) -> int {
-	modules, modules_err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}), context.allocator)
-	if modules_err != nil {
-		fmt.eprintln("cannot read agent/MODULES under", root, "(set PRIME_ROOT)")
-		return 2
+	client := is_client_command(os.args[1])
+	entry: cstring = "(def prime/status @[1]) (ev/call (fn [] (put prime/status 0 (cli-main prime/args))))"
+	if client {
+		for file in CLIENT_FILES do if !evaluate_file(env, strings.concatenate({root, "/", file})) do return 1
+		entry = "(def prime/status @[1]) (ev/call (fn [] (put prime/status 0 (client-main prime/args))))"
+	} else {
+		modules, modules_err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}), context.allocator)
+		if modules_err != nil {
+			fmt.eprintln("cannot read agent/MODULES under", root, "(set PRIME_ROOT)")
+			return 2
+		}
+		for line in strings.split_lines(strings.trim_space(string(modules)), context.allocator) {
+			if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
+		}
+		if !evaluate_file(env, strings.concatenate({root, "/agent/cli.janet"})) do return 1
 	}
-	for line in strings.split_lines(strings.trim_space(string(modules)), context.allocator) {
-		if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
-	}
-	if !evaluate_file(env, strings.concatenate({root, "/agent/cli.janet"})) do return 1
 	args := janet_array(i32(len(os.args) - 1))
 	for arg in os.args[1:] do janet_array_push(args, jstring(arg))
 	janet_def(env, "prime/args", janet_wrap_array(args), nil)
-	// cli-main runs on the event loop; its result is the exit status.
-	if janet_dostring(env, "(def prime/status @[1]) (ev/call (fn [] (put prime/status 0 (cli-main prime/args))))", "main", nil) != 0 do return 1
+	// The entry runs on the event loop; its result is the exit status.
+	if janet_dostring(env, entry, "main", nil) != 0 do return 1
 	janet_loop()
 	status: Janet
 	janet_dostring(env, "(get prime/status 0)", "main", &status)
@@ -103,6 +123,7 @@ Native :: struct {
 NATIVES :: [?]Native {
 	{"native/http-open", native_http_open, "(native/http-open request)\n\nStarts one HTTP transfer; secrets are injected natively."},
 	{"native/http-read", native_http_read, "(native/http-read id)\n\nAdvances a transfer without blocking: {:status :data :done :error? :cancelled?}."},
+	{"native/http-wait", native_http_wait, "(native/http-wait id)\n\nSuspends the fiber until the transfer's sockets have activity (at most a short slice)."},
 	{"native/turn-start", native_turn_start, "(native/turn-start)\n\nStarts a turn: an interrupt aimed at earlier work no longer applies."},
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
@@ -118,12 +139,14 @@ NATIVES :: [?]Native {
 	{"native/process-close", native_process_close, "(native/process-close id)\n\nKills the helper's process group."},
 	{"native/sha256", native_sha256, "(native/sha256 bytes)"},
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
-	{"native/append", native_append, "(native/append path bytes)\n\nDurably appends to path (created 0600)."},
+	{"native/append", native_append, "(native/append path bytes)\n\nAppends to path (created 0600); fsynced in the background before the next append."},
+	{"native/sync", native_sync, "(native/sync path)\n\nWaits until everything appended to path is fsynced."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
 	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},
+	{"native/terminal-wait", native_terminal_wait, "(native/terminal-wait)\n\nWaits (without polling) until stdin has input, the window is resized or the terminal is restored."},
 	{"native/terminal-read", native_terminal_read, "(native/terminal-read &opt seconds)\n\nBytes from stdin, nil at end of input, :resize, or :timeout after seconds."},
 }
 

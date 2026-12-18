@@ -14,43 +14,6 @@
 
 # --- Text: UTF-8, sanitizing, width, wrapping ---
 
-# [codepoint byte-length] of the UTF-8 sequence at i, or nil if it is invalid.
-(defn- utf8-at [s i]
-  (def b (s i))
-  (def [n low] (cond (< b 0x80) [1 0] (< b 0xc2) [0 0] (< b 0xe0) [2 0x80]
-                     (< b 0xf0) [3 0x800] (< b 0xf5) [4 0x10000] [0 0]))
-  (cond
-    (= n 1) [b 1]
-    (or (= n 0) (> (+ i n) (length s))) nil
-    (do
-      (var cp (band b (case n 2 0x1f 3 0x0f 0x07)))
-      (var ok true)
-      (for k 1 n
-        (def c (s (+ i k)))
-        (if (= 0x80 (band c 0xc0)) (set cp (bor (blshift cp 6) (band c 0x3f))) (set ok false)))
-      (when (and ok (>= cp low) (<= cp 0x10ffff) (not (<= 0xd800 cp 0xdfff))) [cp n]))))
-
-(defn- escaped? [cp]
-  (or (< cp 32) (<= 0x7f cp 0x9f) (<= 0x202a cp 0x202e) (<= 0x2066 cp 0x2069)))
-
-# Text safe to write to a terminal: newlines stay, tabs become spaces, other C0/C1
-# controls (ESC included), bidirectional overrides and invalid UTF-8 are shown escaped.
-(defn tui-sanitize [s]
-  (def out @"")
-  (var i 0)
-  (while (< i (length s))
-    (def [cp n] (or (utf8-at s i) [nil 1]))
-    (cond
-      (nil? cp) (buffer/push out (string/format "\\x%02x" (s i)))
-      (= cp 10) (buffer/push out "\n")
-      (= cp 9) (buffer/push out "    ")
-      (< cp 32) (buffer/push out "^" (string/from-bytes (+ cp 64)))
-      (= cp 0x7f) (buffer/push out "^?")
-      (escaped? cp) (buffer/push out (string/format "\\u%04x" cp))
-      (buffer/push out (string/slice s i (+ i n))))
-    (+= i n))
-  (string out))
-
 (defn- char-width [cp]
   (cond
     (or (<= 0x300 cp 0x36f) (<= 0x200b cp 0x200f) (<= 0xfe00 cp 0xfe0f)) 0
@@ -560,7 +523,7 @@
              (forever
                (def input (native/terminal-read 0))
                (if (= :timeout input)
-                 (ev/sleep 0.02)
+                 (native/terminal-wait)
                  (do (ev/give events [:input input]) (when (nil? input) (break))))))))
   (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore))
     (tui-add state :info (string "Prime — session " (state :session)
