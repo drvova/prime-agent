@@ -30,7 +30,28 @@ import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
+import "core:sys/posix"
 import curl "vendor:curl"
+
+foreign import dl "system:dl"
+@(default_calling_convention = "c")
+foreign dl {
+	dlsym :: proc(handle: rawptr, symbol: cstring) -> rawptr ---
+}
+
+Multi_Waitfds :: #type proc "c" (multi: ^curl.CURLM, fds: [^]curl.waitfd, size: c.uint, count: ^c.uint) -> curl.Mcode
+
+// curl_multi_waitfds came with libcurl 8.8; older libraries (Ubuntu 24.04 has 8.5) lack it.
+@(private = "file")
+multi_waitfds :: proc() -> Multi_Waitfds {
+	@(static) resolved: bool
+	@(static) found: Multi_Waitfds
+	if !resolved {
+		found = Multi_Waitfds(dlsym(nil, "curl_multi_waitfds"))
+		resolved = true
+	}
+	return found
+}
 
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
 MAX_TRANSFERS :: 32
@@ -402,11 +423,30 @@ native_http_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	fds: [MAX_POLLED]curl.waitfd
 	count: c.uint
 	t.polled_count = 0
-	if curl.multi_waitfds(t.multi, &fds[0], len(fds), &count) == .OK {
-		// struct curl_waitfd is struct pollfd, and CURL_WAIT_POLL* are POLL*.
-		for f in fds[:count] {
-			t.polled[t.polled_count] = {fd = linux.Fd(f.fd), events = transmute(linux.Fd_Poll_Events)u16(f.events)}
-			t.polled_count += 1
+	if waitfds := multi_waitfds(); waitfds != nil {
+		if waitfds(t.multi, &fds[0], len(fds), &count) == .OK {
+			// struct curl_waitfd is struct pollfd, and CURL_WAIT_POLL* are POLL*.
+			for f in fds[:count] {
+				t.polled[t.polled_count] = {fd = linux.Fd(f.fd), events = transmute(linux.Fd_Poll_Events)u16(f.events)}
+				t.polled_count += 1
+			}
+		}
+	} else {
+		// libcurl before 8.8: its fd sets. A descriptor beyond FD_SETSIZE is not named and
+		// is then seen when the slice ends.
+		r, w, x: posix.fd_set
+		top: c.int = -1
+		if curl.multi_fdset(t.multi, &r, &w, &x, &top) == .OK {
+			for fd in 0 ..= top {
+				if t.polled_count == MAX_POLLED do break
+				events: linux.Fd_Poll_Events
+				if posix.FD_ISSET(posix.FD(fd), &r) do events += {.IN}
+				if posix.FD_ISSET(posix.FD(fd), &w) do events += {.OUT}
+				if posix.FD_ISSET(posix.FD(fd), &x) do events += {.PRI}
+				if events == {} do continue
+				t.polled[t.polled_count] = {fd = linux.Fd(fd), events = events}
+				t.polled_count += 1
+			}
 		}
 	}
 	if t.wake <= 0 {
