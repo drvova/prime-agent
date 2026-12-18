@@ -350,6 +350,18 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 	case .No: return true, reply_json(Reply{"declined", 0})
 	case .Yes:
 	}
+	// Validate every object needed for this restore before touching the workspace.
+	for change in changes {
+		if entry, write := change.target.?; write {
+			if len(entry.hash) != 64 do return false, "invalid checkpoint object digest"
+			for ch in entry.hash do if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') do return false, "invalid checkpoint object digest"
+			data, err := os.read_entire_file(strings.concatenate({policy.checkpoints, "/objects/", entry.hash}, context.temp_allocator), runtime.heap_allocator())
+			if err != nil do return false, "a checkpoint object is missing"
+			digest := string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
+			delete(data, runtime.heap_allocator())
+			if digest != entry.hash do return false, "a checkpoint object is corrupted"
+		}
+	}
 	// Remove obsolete regular files before writing targets: a file may have
 	// become a directory (or vice versa) since the snapshot.
 	for phase in 0..<2 {

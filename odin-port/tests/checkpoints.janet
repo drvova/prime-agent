@@ -65,6 +65,25 @@
   (assert (= "one\n" (string (slurp (string root "/src/a.txt")))))
   (assert (= "#!/bin/sh\n" (string (slurp (string root "/run.sh")))))
 
+  # Missing or corrupt objects must fail before removing any added files.
+  (def tree (slurp (string store "/trees/" (value writer `(c :id)`))))
+  (def digest (string/slice tree 0 64))
+  (def object (string store "/objects/" digest))
+  (def original (slurp object))
+  (os/rm (string root "/run.sh"))
+  (os/rm (string root "/src/a.txt"))
+  (spit (string root "/added.txt") "keep")
+  (os/rm object)
+  (assert (string/find "object is missing" (refusal writer `(checkpoint :restore (c :id))`)))
+  (assert (= "keep" (string (slurp (string root "/added.txt")))))
+  (assert (nil? (os/stat (string root "/run.sh"))))
+  (spit object "corrupt")
+  (assert (string/find "object is corrupted" (refusal writer `(checkpoint :restore (c :id))`)))
+  (assert (= "keep" (string (slurp (string root "/added.txt")))))
+  (assert (nil? (os/stat (string root "/run.sh"))))
+  (spit object original)
+  (value writer `(checkpoint :restore (c :id))`)
+
   # Restore never writes through a symlink that now leads out of the root.
   (value writer `(fs-write "sub/f.txt" "inside")`)
   (value writer `(def d (checkpoint "with sub"))`)
