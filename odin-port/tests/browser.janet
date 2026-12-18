@@ -34,8 +34,18 @@
   (for _ 0 100 (unless clean (set clean (and (empty? (profiles)) (empty? (browser-processes)))) (unless clean (os/sleep 0.05))))
   clean)
 
-(if (not (find-browser))
-  (print "Browser fixtures skipped: no chromium on PATH")
+# Hosts may forbid unprivileged user namespaces (Ubuntu 24.04's AppArmor default); the
+# jail then refuses to start. CI lifts that and sets PRIME_REQUIRE_BROWSER so it never skips.
+(defn user-namespaces? []
+  (= 0 (try (os/execute ["unshare" "-Ur" "true"] :p {:out (file/open "/dev/null" :w) :err (file/open "/dev/null" :w)}) ([_] 1))))
+
+(def skip-reason (cond (not (find-browser)) "no chromium on PATH"
+                       (not (user-namespaces?)) "unprivileged user namespaces are not allowed here"))
+(when (and skip-reason (os/getenv "PRIME_REQUIRE_BROWSER"))
+  (error (string "browser fixtures required but cannot run: " skip-reason)))
+
+(if skip-reason
+  (print "Browser fixtures skipped: " skip-reason)
   (do
     (os/mkdir root)
     (def server (os/spawn [(os/getenv "PRIME_ODIN") "agent/json.janet" "tests/http-server.janet"] :p))
