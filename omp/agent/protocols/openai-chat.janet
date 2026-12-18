@@ -222,7 +222,8 @@
     (put body :tools (map |{:type "function"
                             :function (merge {:name ($ :name) :description ($ :description)
                                               :parameters ($ :parameters)} strict)}
-                          (request :tools))))
+                          (request :tools)))
+    (when (= :none (request :tool-choice)) (put body :tool_choice "none")))
   # Some proxies require the tools field once the history holds tool calls (Rust
   # has_tool_history): an empty list when there are no tools.
   (when (and (empty? (or (body :tools) []))

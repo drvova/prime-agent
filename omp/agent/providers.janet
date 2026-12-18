@@ -84,6 +84,8 @@
    [:compat dictionary? false]     # compat flags of models without their own
    [:env |(and (indexed? $) (all string? $)) false] # catalog: its key variables, in order
    [:default string? false]        # catalog: the provider's default model
+   # Protocol options: the provider speaks a dialect of its protocol (Responses {:codex true}).
+   [:options dictionary? false]
    [:shape function? false]])      # (fn [http-request model-request] http-request)
 
 (defn new-provider-registry [] @{:protocols @{} :providers @{} :models @{}})
@@ -165,6 +167,7 @@
   # Protocols adapt to the provider as Rust's compat detection does (by id or endpoint).
   (put request :provider id)
   (put request :endpoint endpoint)
+  (put request :options (cell :options))
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))

@@ -51,7 +51,12 @@
 (def request-fields
   [[:model string? true] [:system string? false] [:messages message-list? true]
    [:tools tool-list? false] [:max-tokens |(and (int? $) (pos? $)) false] [:temperature number? false]
-   [:reasoning |(has-value? thinking-levels $) false]])
+   [:reasoning |(has-value? thinking-levels $) false]
+   # The conversation's id (OMP's sessionId): prompt-cache and session routing where a
+   # protocol sends one (Codex).
+   [:session-id string? false]
+   # :none offers the tools but forbids calling one (OMP's handoff request).
+   [:tool-choice |(= :none $) false]])
 
 (defn model-request [input] (contract-decode request-fields input))
 

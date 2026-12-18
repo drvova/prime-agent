@@ -5,8 +5,8 @@
 # sends that key, as OMP prefers its stored key over the environment's.
 #   models: agent/omp-config.janet omp-models; credentials: (native/omp-credentials).
 # Request shaping per provider for an OAuth login (Anthropic's Claude Code fingerprint).
-# openai-codex logins are bound and renewed natively, but its Codex Responses lane is not
-# a provider cell here yet.
+# openai-codex needs none: its catalog cell speaks the Codex dialect of Responses (:options
+# {:codex true}) with a bearer token, and the token's account headers are added natively.
 (def- oauth-shapes {:anthropic anthropic-oauth-shape})
 
 (defn omp-apply-providers [registry models credentials]

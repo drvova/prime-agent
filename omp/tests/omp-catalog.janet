@@ -8,10 +8,13 @@
   (json-decode ((provider-request registry id (merge {:messages hello} input)) :body)))
 
 # --- The generated catalog loads as provider cells.
-(assert (= 65 (length (data :providers))) (string (length (data :providers))))
+(assert (= 66 (length (data :providers))) (string (length (data :providers))))
 (def skipped (tabseq [[id reason] :in (data :skipped)] id reason))
-(each id ["amazon-bedrock" "cursor" "openai-codex" "github-copilot" "google-vertex"]
+(each id ["amazon-bedrock" "cursor" "github-copilot" "google-vertex"]
   (assert (skipped id) id))
+# Codex is the Codex dialect of Responses (tests/codex.janet sends it).
+(assert (deep= {:codex true} (get-in registry [:providers :openai-codex :options])))
+(assert (= "OPENAI_CODEX_OAUTH_TOKEN" (get-in registry [:providers :openai-codex :credential])))
 (var models 0)
 (each p (data :providers)
   (def id (keyword (p :id)))

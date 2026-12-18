@@ -14,6 +14,64 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 22 — compaction methods (`agent/compaction.janet`, `assembly.janet`, `daemon.janet`;
+  tests `compaction.janet`, `commands.janet`): `compaction.methodOrder` (OMP's ids, default
+  order, first-occurrence filtering) drives every pass: automatic passes walk it (unported
+  remote/snapcompact/spotlight/shake/smolscan are unavailable and skipped; handoff skipped for
+  input overflow; a failed method advances), manual `/compact` appends soft, `/compact <mode>`
+  and `/handoff [focus]` pin OMP's chains. `handoff` ported: the live request (system prompt,
+  tools with tool choice none — new `:tool-choice` on all four protocols, retried without on
+  refusal), OMP's handoff prompt and auto focus, 16384-token cap, `handoffTimeoutSeconds`;
+  committed as OMP's `compaction` entry (`method "handoff"`, no shortSummary).
+  `compaction.asyncEnabled`: OMP's speculation (band `[threshold − lead, threshold)`, lead
+  clamp(12.5%, 8192, 32000)) runs the first LLM method on a snapshot as a background job
+  (`omp-jobs-start`, under the agent's cancel), commits the armed result at the threshold with
+  post-snapshot entries kept verbatim, defers blocking passes up to the grace cap, discards
+  results on a newer compaction, no shrink, or growth; a manual pass supersedes it.
+  `compaction.midTurnEnabled` honoured (subagents always check). One owner of model wiring:
+  `open-agent`'s `set-model` (call/caller, thinking, provider, recorded model) and one
+  `compaction-hooks` object (hook, `/compact`, speculation state, close); the daemon's
+  `apply-model` duplicate (which also dropped the background-task results hook after `/model`),
+  its pre-open backend-model update and `context-window` are gone.
+- Slice 21 — Codex lane (`agent/protocols/openai-responses.janet` Codex dialect, `oauth.odin`
+  `token_headers` + forced refresh, `transport.odin`, `agent/transport.janet`,
+  `tools/gen-catalog.py`, `store.odin` `native/uuid-v5`; test `codex.janet` on the
+  `http-server.janet` fixture): `openai-codex` is a generated catalog cell (13 bundled models,
+  `OPENAI_CODEX_OAUTH_TOKEN` bound to chatgpt.com) on the one Responses protocol with
+  `:options {:codex true}` (provider field; models.yml `api: openai-codex-responses` too).
+  The dialect is OMP's SSE turn (`buildCodexRequestBody`, `transformRequestBody` without
+  Lite, `createCodexHeaders`): `<base>/codex/responses`; the system prompt as the leading
+  `model.base_instructions` developer message (id `msg_<uuidv5>` from the cache key), no
+  `instructions`; `store:false`, `stream`, encrypted reasoning always included, effort +
+  `summary:auto`, no output cap or sampling params, replayed items without ids; the OMP session
+  id (new request field `:session-id`, set by the loop) as `prompt_cache_key`, `session-id`,
+  `x-client-request-id`; `originator: omp`, `version` 0.172.0 (`PI_AI_CODEX_CLIENT_VERSION`),
+  `omp/<version>` user agent, routing hint, per-session thread/window ids and per-turn ids
+  (tool results continue a turn) as headers, `x-codex-turn-metadata` (OMP's key order) and
+  `client_metadata`; OMP's `~/.omp/install-id`. The token's `chatgpt-account-id` and
+  residency header are derived from its JWT claims natively for the oauth row and the
+  variable (a request's own residency wins); Janet never sees them. A 401 to an OAuth login
+  renews it natively (`refresh_reason=unauthorized_recovery`, a peer's newer token adopted)
+  and retries once (`native/credential-fresh name true`), for every OAuth provider.
+- Slice 20 — hashline block locators, registers and OMP's edit preview (`agent/omp-tools.janet`,
+  `treesitter.odin`, capability op `syntax`, `agent/cell-api.janet`; tests `omp-tools.janet`,
+  `ast.janet`): `PUT N*:`, `PUT >N*:`, `CUT N*`, `PUT N* @r` resolve through crates/ast's
+  block rules ported natively (outermost node beginning on the line, statement-sequence stop,
+  Rust outer attributes/doc comments through their item, markdown sections; markdown grammar
+  added), with OMP's resolution notes, single-line/unresolved/blank-anchor diagnostics and
+  `>N*` lowering warnings. Registers as clipboard.rs: `CUT … @name` / colonless anonymous
+  `CUT`, gap and span pastes, ambiguity/empty errors and warnings; named registers persist
+  for the session (io `:registers`). Locators parse as OMP's tokenizer (`N-M`, `N..M`, single
+  `N`, `<N*`), error rows count per section body, blank rows between body rows are kept.
+  The post-edit preview is OMP's: jsdiff Myers runs over newline-terminated line tokens,
+  numbered rows with 2 context lines, tree-sitter enclosing-block boundary rows (lexical
+  bracket scan without a grammar), gap normalization and the compact renumbered preview
+  (diffs past a step budget fall back to one removed/added run). One native `ast_syntax`
+  serves both the host (`native/ast-syntax`) and cells (`syntax`, pure, reads no file).
+  Bench (`--only edits`, 10 reps, grammars via `OMP_GRAMMAR_PATH`, now passed to native):
+  replace 140/140 and hashline 140/140 for both agents; all 28 read and 28 edit result texts
+  byte-identical to OMP 19.8.2 (was 20/28); 18 extra block/register/preview probes also
+  identical. Edit wall p50 122 ms native vs 1841 ms OMP.
 - Slice 19 — benchmark rerun on the full feature set (`bench/omp_bench.py`,
   `bench/RESULTS-omp.md` "Rerun"): both agents configured identically through `models.yml`/
   `config.yml` in an isolated HOME, 1500 runs, all correct. Native vs OMP (p50): `--version`
@@ -244,11 +302,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. Hashline block locators (`N*`, tree-sitter) and registers; OMP's edit preview context rows.
-2. Codex provider lane (Responses over chatgpt.com with the OAuth token); hosted web search;
-   remaining OMP slash commands; eval for py/js kernels (eval here is Janet).
-3. Live verification against real providers (the sandbox gateway was rate-limited).
-4. Self-improvement surface on OMP sessions (generations exist; propose/approve from the TUI).
+1. Hosted web search; remaining OMP slash commands; eval for py/js kernels (eval here is Janet).
+2. Live verification against real providers (the sandbox gateway was rate-limited).
+3. Self-improvement surface on OMP sessions (generations exist; propose/approve from the TUI).
 
 ## Compatibility gaps (known)
 
@@ -256,8 +312,11 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   opened natively without OMP's keychain entry.
 - OMP tools (slice 1): bash's timeout is capped by the session cell's 300 s wall limit; no
   artifact spill files (long output is elided, not saved); no background/PTY bash. Hashline:
-  no block locators (`N*`), registers, `REM`/`MV`, or stale-tag relocation/recovery. Edit
-  previews use a plain LCS diff without OMP's bracket-context rows. read: no images, PDFs,
+  no `REM`/`MV`, stale-tag relocation/recovery or seen-line guard; OMP's apply heuristics are
+  not ported (echo/boundary repair, `>N*` landing rejection, parse-regression checks, bare-row
+  auto-piping, duplicate-hunk coalescing, no-change loop diagnostics); invalid-range errors
+  lack the "block at N" suggestion; block locators and preview context need the grammar
+  installed (not bundled). read: no images, PDFs,
   notebooks, archives, URLs or `:conflicts`; a directory read ignores selectors. write: no
   shebang chmod. grep: no context lines or `[col N]`; regex is `core:text/regex` syntax.
   glob: OMP's space-separated pattern heuristic is not implemented.
@@ -278,12 +337,17 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 - TTSR: non-interrupting matches are not delivered afterwards, no contextMode keep, no AST or
   judged (`question`) rules, no `agents` filter, inline `(?m)`/`(?s)` ignored, regex dialect
   is core:text/regex (no lookarounds/backreferences; such conditions are rejected).
-- Catalog: bespoke apis not ported (bedrock, cursor, devin, codex OAuth, vertex, copilot,
+- Catalog: bespoke apis not ported (bedrock, cursor, devin, vertex, copilot,
   gitlab-duo, xai-oauth); account-configured endpoints (azure, cloudflare, snowflake) only via
   models.yml; no whenThinking, strict tools, storeResponses, stream healing flags, cache TTL,
   model discovery merge, role/glob resolution.
-- Compaction: only "soft" (no remote/snapcompact/handoff/shake/idle); bytes/4 token estimates;
-  threshold checked before the next request rather than at turn end.
+- Compaction: methods soft and handoff only (remote/snapcompact/spotlight/shake/smolscan count
+  as unavailable; no idle maintenance, context promotion, `modelThresholds`, `remoteEndpoint`,
+  `handoffSaveToDisk`, legacy `strategy`/`remoteEnabled` migration, `autoContinue` — moot, as
+  compaction runs before the next request rather than at turn end); bytes/4 token estimates;
+  handoff and manual `/compact` run inline (OMP generates a manual handoff in the background);
+  speculation results are checked against estimates only (no non-message token accounting) and
+  a failed speculation is retried at the next in-band request; no status-line speculation icon.
 - todo/ask/task: tasks complete synchronously (no background spawn + `wait`, `wake` ignored),
   max 6 per call, no per-call model/effort/schema, no model roles; ask has no images.
 - LSP: no `rename_file`, workspace-wide diagnostics, lspmux, idle shutdown, file watching or
@@ -304,13 +368,20 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   `~/.omp/agent`; an agent.db `-wal` created after startup is unguarded; session appends check
   file size only (small race with a concurrent OMP writer); a single huge line with a costly
   regex cannot be interrupted.
-- OAuth/MCP: no Codex provider lane yet (token bound and refreshed, unused); Anthropic OAuth
-  shaping lacks the billing header, tool-name prefix and per-turn headers; no refresh-on-401,
-  other OAuth providers or device-code logins; MCP `disabledServers`, `sse`, `auth` blocks and
+- OAuth/MCP: Anthropic OAuth shaping lacks the billing header, tool-name prefix and per-turn
+  headers; refresh-on-401 retries once and only for agent.db logins (not a token variable);
+  no other OAuth providers or device-code logins; MCP `disabledServers`, `sse`, `auth` blocks and
   Claude/Cursor imports are not read.
 - Cells: no `ctx.ui`, renderers, shortcuts, flags, `appendEntry` or timers; the system prompt's
   tool list is fixed at session open; host-run hooks have no CPU budget; cells load on the
   launch path only (not `serve`/`tui`/`run`).
 - web_search: no hosted (Anthropic/OpenAI server-tool) search, keyless Parallel/Exa, scraped
   engines or per-provider timeouts.
-- Compaction ignores `compaction.asyncEnabled`/`methodOrder` (always the synchronous soft path).
+- Codex: SSE only (no WebSocket transport, Responses Lite, `x-codex-turn-state`/models-etag
+  sticky routing — response headers are not exposed — or attestation); the client version is
+  the pin or the variable (no npm/disk record); no `/models?client_version=` discovery, so
+  OMP's default `gpt-5.5` is not listed and selection skips Codex unless `--model` names one;
+  no remote compaction, service tiers, access programs, stable-effort `configuration_update`,
+  text verbosity, freeform `apply_patch` tools, orphan tool-pair repair, Harmony token
+  escaping, routing-fields-first body order, zstd bodies, `wham` usage/limits, `persistent`
+  effort or Codex-specific error retries; compaction summaries go without `:session-id`.

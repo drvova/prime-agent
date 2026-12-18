@@ -8,7 +8,9 @@
             :anthropic-messages "/v1/messages" :gemini "/models/m-1:streamGenerateContent?alt=sse"})
 (each cell provider-cells
   (def http (provider-request registry (cell :id) request))
-  (assert (= (string (cell :endpoint) (paths (cell :protocol))) (http :url)) (string (cell :id)))
+  # A dialect (Codex) keeps its protocol's functions under its own path.
+  (def path (if (get-in cell [:options :codex]) "/codex/responses" (paths (cell :protocol))))
+  (assert (= (string (cell :endpoint) path) (http :url)) (string (cell :id)))
   (assert (= (cell :credential) (http :credential)))
   (def body (json-decode (http :body)))
   (assert (or (= "m-1" (body :model)) (= :gemini (cell :protocol))))

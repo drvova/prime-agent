@@ -29,11 +29,11 @@ agent/omp-session.janet
 agent/todo.janet
 agent/import.janet
 agent/loop.janet
-agent/compaction.janet
 agent/frontmatter.janet
 agent/discovery.janet
 agent/omp-ask.janet
 agent/omp-task.janet
+agent/compaction.janet
 agent/ttsr.janet
 agent/system-prompt.janet
 agent/isolation.janet

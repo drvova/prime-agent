@@ -191,6 +191,8 @@ refuse :: proc(reason: string, args: ..string) -> cstring {
 @(private = "file")
 build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, refusal: cstring) {
 	auth_header := ""
+	// Headers the bound token implies (oauth.odin token_headers), sent after Janet's.
+	implied: []Token_Header
 	credential := jfield(request, "credential")
 	if !jis(credential, .Nil) {
 		name, _ := jbytes(credential)
@@ -212,6 +214,7 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		// libcurl keeps its own copy; scrub ours before the temp allocator reuses them.
 		mem.zero_slice(transmute([]u8)line)
 		mem.zero(rawptr(cline), len(line))
+		implied = token_headers(name, secret)
 	}
 	entries: [^]Janet_KV
 	count, capacity: i32
@@ -235,7 +238,23 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 				return list, refuse("header is reserved for the transport", name)
 			}
 		}
+		// The token's own identity wins over Janet's; a caller-wins header is kept instead.
+		skip := false
+		for &h in implied {
+			if h.name != lower do continue
+			if h.caller_wins {
+				h.name = ""
+			} else {
+				skip = true
+			}
+		}
+		if skip do continue
 		line := strings.concatenate({name, ": ", value}, context.temp_allocator)
+		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
+	}
+	for h in implied {
+		if h.name == "" || !header_safe(h.value) do continue
+		line := strings.concatenate({h.name, ": ", h.value}, context.temp_allocator)
 		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
 	}
 	return list, nil

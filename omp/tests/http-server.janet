@@ -122,10 +122,41 @@
                            (length body) "\r\n\r\n" body)))
     (set req (read-request conn))))
 
+# The Codex backend (tests/codex.janet). A bearer whose signature part is "stale" is
+# refused (401); otherwise one Responses turn whose text is the request as JSON (path,
+# headers, body), the bearer reduced to its signature part. /oauth/token renews the
+# fixture login (refresh token cx-refresh) only as OMP's 401 recovery asks, minting the
+# "fresh" token (account acct-1, residency eu).
+(def- codex-fresh "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC0xIiwiY2hhdGdwdF9kYXRhX3Jlc2lkZW5jeSI6ImV1In19.fresh")
+(defn- codex-turn [conn req]
+  (def bearer (last (string/split "." (get-in req [:headers "authorization"] ""))))
+  (if (= "stale" bearer)
+    (respond conn "401 Unauthorized" "application/json" `{"error":{"message":"token expired"}}`)
+    (let [text (json-encode {:path (req :path) :headers (merge (req :headers) {"authorization" bearer})
+                             :body (json-decode (req :body))})
+          item {:type "message" :id "msg_1" :role "assistant" :content [{:type "output_text" :text text}]}]
+      (respond conn "200 OK" "text/event-stream"
+               ;(map |(string "data: " (json-encode $) "\n\n")
+                     [{:type "response.created" :response {:id "resp_1" :model "codex"}}
+                      {:type "response.output_item.added" :output_index 0 :item (merge item {:content []})}
+                      {:type "response.output_text.delta" :output_index 0 :delta text}
+                      {:type "response.output_item.done" :output_index 0 :item item}
+                      {:type "response.completed" :response {:status "completed" :usage {:input_tokens 3 :output_tokens 1}}}])))))
+
+(defn- codex-token [conn req]
+  (def body (tabseq [pair :in (string/split "&" (req :body)) :let [[k v] (string/split "=" pair)]] k v))
+  (if (and (= "refresh_token" (body "grant_type")) (= "cx-refresh" (body "refresh_token"))
+           (= "app_EMoamEEZ73f0CkXaXp7hrann" (body "client_id")) (= "unauthorized_recovery" (body "refresh_reason")))
+    (respond conn "200 OK" "application/json"
+             (json-encode {:access_token codex-fresh :refresh_token "cx-refresh-2" :expires_in 3600}))
+    (respond conn "400 Bad Request" "application/json" `{"error":"invalid_grant"}`)))
+
 (defn- serve [conn req]
   (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
   (case (req :path)
     "/ready" (respond conn "200 OK" "text/plain" "ok")
+    "/backend-api/codex/responses" (codex-turn conn req)
+    "/oauth/token" (codex-token conn req)
     "/gate/chat/completions" (gated-turn conn)
     "/gate-open" (do (put gate :open true) (respond conn "200 OK" "text/plain" "ok"))
     "/v1/chat/completions"

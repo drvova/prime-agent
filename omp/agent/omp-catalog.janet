@@ -70,6 +70,7 @@
             :credential (or (find credential-available? env) (first env)) :env env}
            (anthropic-gateway (p :id))
            (if (p :default) {:default (p :default)} {})
+           (if (p :options) {:options (p :options)} {})
            (if (p :compat) {:compat ((data :compat) (p :compat))} {}))))
 
 # --- Model resolution (OMP coding-agent config/model-resolver.ts, model-selector.ts).

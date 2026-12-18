@@ -46,20 +46,32 @@
     (buffer/push error-body (string/slice chunk 0 (min (length chunk) (- max-error-body (length error-body)))))))
 
 # Streams one model turn. on-event sees each normalized event; returning :cancel stops the turn.
+# A 401 to an OAuth login renews it natively and retries once (OMP's auth-recovery refresh;
+# nothing was streamed: events only arrive from a 2xx response).
 (defn provider-call [registry id request &named on-event transport cancel]
-  (def stream (provider-stream registry id))
-  (def error-body @"")
+  (var stream nil)
+  (var error-body nil)
   (var cancel? false)
-  (def on-chunk
-     (fn [status chunk]
-       (if (< status 300)
-         (each event (stream-feed stream chunk)
-           (when (and on-event (= :cancel (on-event event))) (set cancel? true)))
-         (collect-errors error-body chunk))
-       (when cancel? :cancel)))
-  (def outcome (if cancel
-                 ((or transport http-stream) (provider-request registry id request) on-chunk cancel)
-                 ((or transport http-stream) (provider-request registry id request) on-chunk)))
+  (defn attempt []
+    (set stream (provider-stream registry id))
+    (set error-body @"")
+    (def http (provider-request registry id request))
+    (def on-chunk
+      (fn [status chunk]
+        (if (< status 300)
+          (each event (stream-feed stream chunk)
+            (when (and on-event (= :cancel (on-event event))) (set cancel? true)))
+          (collect-errors error-body chunk))
+        (when cancel? :cancel)))
+    [http (if cancel
+            ((or transport http-stream) http on-chunk cancel)
+            ((or transport http-stream) http on-chunk))])
+  (def [http first-outcome] (attempt))
+  (def outcome
+    (if (and (= 401 (first-outcome :status)) (string? (http :credential))
+             (nil? (try (native/credential-fresh (http :credential) true) ([err] err))))
+      ((attempt) 1)
+      first-outcome))
   (def message (stream-finish stream))
   (def cost (usage-cost (provider-model registry id (request :model)) (message :usage)))
   (settle (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message)

@@ -411,6 +411,10 @@ def omp_ts_setup(home, port, edit_mode="replace", compaction=""):
 
 def native_setup(home, port, edit_mode="replace", compaction="", root=None):
     env = omp_config(home, port, edit_mode, compaction)  # the binary binds models.yml's apiKey itself
+    # OMP links its tree-sitter grammars; native loads them at run time (block locators, edit
+    # preview context), so the harness's OMP_GRAMMAR_PATH is passed on.
+    if os.environ.get("OMP_GRAMMAR_PATH"):
+        env["OMP_GRAMMAR_PATH"] = os.environ["OMP_GRAMMAR_PATH"]
     if root:
         env["OMP_ROOT"] = root
     return env

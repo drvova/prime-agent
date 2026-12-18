@@ -10,8 +10,9 @@ Run offline; both outputs are checked in. Sources (oh-my-pi, packages/catalog):
 
 Covered: every provider row whose api is one of the four wire protocols spoken here
 (openai-completions and OpenRouter's chat variant, openai-responses incl. azure where
-the endpoint is concrete, anthropic-messages, google-generative-ai). Skipped: other
-apis (bedrock, cursor, codex, vertex, ...), endpoints with placeholders (<account>,
+the endpoint is concrete and the Codex dialect, anthropic-messages, google-generative-ai).
+A dialect of a protocol becomes the provider's protocol :options (API_OPTIONS). Skipped:
+other apis (bedrock, cursor, vertex, ...), endpoints with placeholders (<account>,
 {location}, .invalid) and providers without an API-key variable or that need a token
 exchange (OAUTH_ONLY). Compat flags are projected onto the closed vocabulary the
 protocols implement (COMPAT_KEYS) and interned, like thinking configs.
@@ -28,12 +29,17 @@ PROTOCOLS = {
     "openrouter": "openai-chat",
     "openai-responses": "openai-responses",
     "azure-openai-responses": "openai-responses",
+    "openai-codex-responses": "openai-responses",
     "anthropic-messages": "anthropic-messages",
     "google-generative-ai": "gemini",
 }
 
-# Providers whose env credential is not an API key the endpoint accepts as is.
-OAUTH_ONLY = {"github-copilot", "gitlab-duo", "openai-codex", "xai-oauth", "qwen-portal"}
+# Protocol options of an api spoken as a dialect of a protocol (agent/protocols/*.janet).
+API_OPTIONS = {"openai-codex-responses": {"codex": True}}
+
+# Providers whose env credential is not an API key the endpoint accepts as is. (openai-codex's
+# OAuth access token is: it goes as a bearer with headers derived natively from its claims.)
+OAUTH_ONLY = {"github-copilot", "gitlab-duo", "xai-oauth", "qwen-portal"}
 
 # The compat flags each protocol module implements (OMP name -> kebab keyword).
 CHAT_KEYS = [
@@ -343,6 +349,10 @@ def main():
             entry[Kw("default")] = rule["default"]
         if default_compat is not None:
             entry[Kw("compat")] = default_compat
+        apis = {m["api"] for m in models if (PROTOCOLS[m["api"]], m["baseUrl"].rstrip("/")) == primary}
+        options = [API_OPTIONS[a] for a in sorted(apis) if a in API_OPTIONS]
+        if options:
+            entry[Kw("options")] = kw_map(options[0])
         if extra:
             entry[Kw("lanes")] = [[Kw(p), e] for p, e in extra]
         entry[Kw("models")] = rows

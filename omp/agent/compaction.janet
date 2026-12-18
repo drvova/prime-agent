@@ -1,20 +1,42 @@
 # Context compaction (oh-my-pi packages/agent/src/compaction/compaction.ts and utils.ts,
-# prompts/*.md; MIT): when a session's context nears its window, the older history is
-# summarized by the session's own model and the projection becomes the summary followed by
-# the recent history kept verbatim. This is OMP's local ("soft") method.
+# prompts/*.md, coding-agent session/compaction/registry.ts and session-maintenance.ts; MIT):
+# when a session's context nears its window, the older history is summarized and the
+# projection becomes the summary followed by the recent history kept verbatim.
+#
+# Methods (compaction.methodOrder, OMP's ids and default order): "soft" (a structured summary
+# by the session's own model) and "handoff" (a handoff document the live model writes from
+# the live request: its system prompt, tools offered with tool choice none, its messages and
+# a trailing handoff prompt) are ported. "remote", "snapcompact", "spotlight", "shake" and
+# "smolscan" are not; like a method OMP finds unavailable for the model, they are skipped and
+# the chain advances. An automatic pass walks the configured order (handoff is skipped for an
+# input overflow, whose request would carry the same oversized input); a failed method
+# advances to the next. Manual /compact walks the order with soft appended when it is
+# missing, handoff only when pinned (/compact handoff); `/compact <mode>` pins OMP's chain.
 #
 # The result is one context record (agent/context.janet compact-history): for a context
 # whose durable history is an OMP session (agent/omp-session.janet) it is a real OMP
 # `compaction` entry {summary, shortSummary?, firstKeptEntryId, tokensBefore, tokensAfter,
-# method "soft", details {readFiles, modifiedFiles}}, so OMP rebuilds the same context; a
-# JDN-logged context replays the same record.
+# method "soft"|"handoff", details {readFiles, modifiedFiles}}, so OMP rebuilds the same
+# context (a handoff through handoff-summary-context.md); a JDN-logged context replays it.
 #
 # Triggers:
-#   (compact-context agent :instructions s)   manual (/compact [instructions])
+#   (compact-context agent :instructions s :mode m)   manual (/compact [mode] [focus])
 #   (compaction-hooks agent :window n)        a :model-request around-hook: before a request
 #     over the threshold the context is compacted first (OMP compacts after the turn and,
-#     mid-turn, before the next request; here both are "before the next request"); a reply
-#     that is a context overflow compacts and asks once more.
+#     mid-turn, before the next request; here both are "before the next request";
+#     compaction.midTurnEnabled false skips requests that follow a tool result, except in
+#     subagents); a reply that is a context overflow compacts and asks once more.
+#
+# Async compaction (compaction.asyncEnabled, OMP's speculation): when the context enters
+# the band [threshold - lead, threshold) the first configured LLM-backed method (handoff or
+# soft) summarizes a snapshot in the background, as a job of the session's job machinery
+# (agent/omp-task.janet omp-jobs-start, under the agent's cancel); the armed result is
+# committed at once when the threshold is crossed, and the entries recorded after the
+# snapshot stay after it verbatim. Over the threshold while a run is still summarizing,
+# requests go out uncompacted up to a grace cap (threshold + lead, at least the minimum lead
+# under the window). An armed result is discarded when the prefix it summarized changed
+# (a newer compaction), when it would not shrink the context, or when the context grew
+# past keepRecentTokens (or the lead) since it started (a fresh run replaces it).
 #
 # Token accounting follows OMP: the newest non-error assistant usage recorded since the last
 # compaction is the anchor, plus an estimate of later messages, floored by an estimate of
@@ -28,21 +50,36 @@
 (def- max-summary-tokens compaction-default-reserve)
 (def- recovery-band 0.8)
 
+# OMP's compaction methods in its default order (registry.ts DEFAULT_COMPACTION_METHOD_ORDER).
+(def compaction-methods ["remote" "snapcompact" "handoff" "spotlight" "shake" "smolscan" "soft"])
+
 # :reserve-tokens nil means "not configured" (OMP keeps that provenance).
 (def compaction-defaults
   {:enabled true :threshold-percent -1 :threshold-tokens -1 :reserve-tokens nil
-   :keep-recent-tokens 20000 :summary-max-tokens nil :short-summary true})
+   :keep-recent-tokens 20000 :summary-max-tokens nil :short-summary true
+   :method-order compaction-methods :async-enabled true :mid-turn-enabled true :handoff-timeout-seconds 0})
 
 (defn- positive [x] (when (and (number? x) (> x 0) (not (nan? x)) (< x math/inf)) x))
+
+# OMP resolveCompactionMethodOrder: known methods, first occurrence order; anything but a
+# list is no method at all.
+(defn compaction-method-order [value]
+  (def out @[])
+  (when (indexed? value)
+    (each m value (when (and (has-value? compaction-methods m) (not (has-value? out m))) (array/push out m))))
+  out)
 
 # Compaction settings from OMP settings (agent/omp-config.janet omp-settings).
 (defn compaction-settings [settings]
   (def out @{})
   (eachp [k path] {:enabled "compaction.enabled" :threshold-percent "compaction.thresholdPercent"
                    :threshold-tokens "compaction.thresholdTokens" :reserve-tokens "compaction.reserveTokens"
-                   :keep-recent-tokens "compaction.keepRecentTokens" :summary-max-tokens "compaction.summaryMaxTokens"}
+                   :keep-recent-tokens "compaction.keepRecentTokens" :summary-max-tokens "compaction.summaryMaxTokens"
+                   :method-order "compaction.methodOrder" :async-enabled "compaction.asyncEnabled"
+                   :mid-turn-enabled "compaction.midTurnEnabled"
+                   :handoff-timeout-seconds "compaction.handoffTimeoutSeconds"}
     (def v (setting settings path))
-    (unless (nil? v) (put out k v)))
+    (unless (nil? v) (put out k (if (= k :method-order) (compaction-method-order v) v))))
   (merge compaction-defaults out))
 
 (defn- reserve-floor [s] (or (s :reserve-tokens) compaction-default-reserve))
@@ -502,15 +539,56 @@ NEVER mention tests, builds, or other validation steps; explain user request; as
     (math/floor n)
     (min (math/floor (* 0.8 (reserve-floor s))) max-summary-tokens)))
 
-# --- compaction ---------------------------------------------------------------------
+# --- methods (coding-agent session/compaction/registry.ts) ----------------------------
 
-# Compacts agent's context ({:context :call :model :reasoning?}) with OMP's soft method.
-# Returns {:summary :short-summary :first-kept :tokens-before :tokens-after :details} or nil
-# when there is nothing to summarize; a failed summary request raises and changes nothing.
-(defn compact-context [agent &named instructions settings window]
-  (def ctx (agent :context))
-  (def prep (prepare-compaction ctx settings window))
-  (when (nil? prep) (break nil))
+# Whether an automatic pass for reason (:threshold, :overflow, :incomplete) can run method
+# here (isCompactionMethodUsable over the methods ported; the others are unavailable).
+(defn- method-usable? [method reason]
+  (case method
+    "soft" true
+    "handoff" (not= reason :overflow)
+    false))
+
+# The configured methods an automatic pass for reason walks, in order.
+(defn compaction-chain [settings reason]
+  (filter |(method-usable? $ reason) (compaction-method-order ((merge compaction-defaults settings) :method-order))))
+
+# resolveSpeculationMethod: the method a threshold pass would run first, when LLM-backed.
+(defn- speculation-method [s]
+  (def m (first (compaction-chain s :threshold)))
+  (when (has-value? ["handoff" "soft"] m) m))
+
+# resolveSpeculationLeadTokens: how far under the threshold speculation starts.
+(def- lead-min 8192)
+(defn speculation-lead [threshold] (min 32000 (max lead-min (math/floor (* threshold 0.125)))))
+
+# /compact [mode] [focus] (parseCompactArgs): a leading mode pins its chain (manualOverrides).
+(def- manual-chains
+  {"remote" ["remote" "soft"] "snapcompact" ["snapcompact"] "handoff" ["handoff"] "spotlight" ["spotlight"]
+   "shake" ["shake"] "smolscan" ["smolscan"] "soft" ["soft"]})
+(def- rejects-focus {"snapcompact" true "shake" true})
+
+(defn parse-compact-args [text]
+  (def trimmed (string/trim (or text "")))
+  (def space (peg/find '(set " \t\r\n") trimmed))
+  (def mode (string/ascii-lower (if space (string/slice trimmed 0 space) trimmed)))
+  (def focus (if space (string/trim (string/slice trimmed space)) ""))
+  (cond
+    (empty? trimmed) {}
+    (nil? (manual-chains mode)) {:instructions trimmed}
+    (and (rejects-focus mode) (not (empty? focus))) (errorf "/compact %s does not take focus instructions." mode)
+    {:mode mode :instructions (unless (empty? focus) focus)}))
+
+# The methods a manual pass runs: the configured order ending in soft (a manual pass always
+# compacts), or the mode's pinned chain; handoff only when pinned.
+(defn- manual-chain [s mode]
+  (def order (compaction-method-order (s :method-order)))
+  (filter |(case $ "soft" true "handoff" (= mode "handoff") false)
+          (cond mode (manual-chains mode) (has-value? order "soft") order [;order "soft"])))
+
+# --- soft: the structured summary -----------------------------------------------------
+
+(defn- soft-summary [agent prep instructions window]
   (def s (prep :settings))
   (def reserve (reserve-floor s))
   (def max-tokens (history-max-tokens s))
@@ -542,17 +620,158 @@ NEVER mention tests, builds, or other validation steps; explain user request; as
                               (min 512 (math/floor (* 0.2 reserve))) "Short summary")]
           (unless (empty? (string/trim text)) text))
         ([_] nil))))
+  [summary short])
+
+# --- handoff: the live model's handoff document ---------------------------------------
+
+(def- handoff-prompt
+  ``<critical>
+Write a handoff document for another instance of yourself.
+The handoff MUST be sufficient for seamless continuation without access to this conversation.
+Output ONLY the handoff document. No preamble, no commentary, no wrapper text.
+</critical>
+
+<instruction>
+Capture exact technical state, not abstractions.
+- File paths, symbol names, commands run
+- Test results, observed failures
+- Decisions made
+- Partial work affecting the next step
+Register: address the successor directly in the imperative ("Fix X", "Run Y") — never first person ("I need to…", "my attempt…").
+The handoff mechanism is invisible to the document: NEVER list writing, generating, or delivering a handoff/summary/context document as progress or a next step. Progress and Next Steps cover the user's task only.
+</instruction>
+
+<output>
+Use exactly this structure:
+
+## Goal
+[What the user is trying to accomplish]
+
+## Constraints & Preferences
+- [Any constraints, preferences, or requirements mentioned]
+
+## Progress
+### Done
+- [x] [Completed tasks with specifics]
+
+### In Progress
+- [ ] [Current work if any]
+
+### Pending
+- [ ] [Tasks mentioned but not started]
+
+## Key Decisions
+- **[Decision]**: [Rationale]
+
+## Critical Context
+- Code snippets, file paths, function/type names, error messages, data essential to continue
+- Repository state if relevant
+
+## Next Steps
+1. [What should happen next]
+</output>``)
+
+# auto-handoff-threshold-focus.md: the focus of an automatic handoff.
+(def- auto-handoff-focus "Threshold-triggered maintenance: preserve critical implementation state and immediate next actions.")
+
+(defn handoff-prompt-text [&opt focus]
+  (if (and focus (not (empty? focus)))
+    (string handoff-prompt "\n\n<instruction>\nAdditional focus: " focus "\n</instruction>")
+    handoff-prompt))
+
+# One request by agent; with seconds, under a cancel of its own (the agent's :caller, inside
+# its :cancel) that expires then. [reply timed-out?]
+(defn- timed-call [agent request seconds]
+  (def caller (agent :caller))
+  (if (and seconds caller)
+    (let [parent (or (agent :cancel) @{})
+          own @{:cancelled (truthy? (parent :cancelled)) :sessions @{}}
+          timer (ev/spawn (ev/sleep seconds) (put own :timed-out true) (put own :cancelled true))]
+      (unless (parent :children) (put parent :children @{}))
+      (put (parent :children) own true)
+      (defer (do (put (parent :children) own nil) (try (ev/cancel timer "done") ([_] nil)))
+        [((caller own) request nil) (own :timed-out)]))
+    [((agent :call) request nil) false]))
+
+# generateHandoffFromContext over request (the live request: system prompt, tools and
+# messages): the handoff prompt is appended as a user message and the tools are offered
+# with tool choice none (asked again without it when the provider refuses the choice);
+# only the reply's text is taken. compaction.handoffTimeoutSeconds bounds it.
+(defn- handoff-document [agent request focus s]
+  (def ask @{:model (request :model)
+             :messages [;(request :messages) {:role :user :content [{:type :text :text (handoff-prompt-text focus)}]}]
+             :max-tokens max-summary-tokens})
+  (each k [:system :reasoning :tools] (when (request k) (put ask k (request k))))
+  (unless (empty? (or (ask :tools) [])) (put ask :tool-choice :none))
+  (def seconds (positive (s :handoff-timeout-seconds)))
+  (def first-try (timed-call agent ask seconds))
+  (def [reply timed-out]
+    (if (and (= :error ((first-try 0) :stop)) (ask :tool-choice)
+             (string/find "tool_choice" (string/ascii-lower (or ((first-try 0) :error-message) ""))))
+      (timed-call agent (put ask :tool-choice nil) seconds)
+      first-try))
+  (def text (text-of (reply :content)))
+  (cond
+    timed-out (errorf "Handoff timed out after %ds" seconds)
+    (= :aborted (reply :stop)) (error "Handoff generation aborted")
+    (= :error (reply :stop)) (error (string "Handoff generation failed: " (or (reply :error-message) "Unknown error")))
+    (= :length (reply :stop)) (error "Handoff generation failed: model output ended incomplete (stopReason: length)")
+    (empty? (string/trim text)) (error "Handoff returned no document"))
+  text)
+
+# --- one compaction -------------------------------------------------------------------
+
+# A method's result over prep (not yet committed): {:method :summary :short-summary
+# :first-kept :tokens-before :details}. request is the live request (handoff), else the
+# agent's next one.
+(defn- produce [agent method prep &named instructions window request]
   (def lists (file-lists (prep :file-ops)))
-  (def summary (upsert-file-operations summary (lists :readFiles) (lists :modifiedFiles) ((prep :file-ops) :read)))
-  (def message (omp-compaction-summary-message summary "soft"))
-  (def projected (merge ctx {:compaction {:first-kept (prep :first-kept) :message message}}))
-  (def tokens-after (estimate-tokens (visible-messages projected) (sizes-of ctx)))
-  (def fields {:summary summary :shortSummary short :tokensBefore (prep :tokens-before) :tokensAfter tokens-after
-               :method "soft" :details lists})
-  (compact-history ctx (prep :first-kept) message fields)
+  (def [text short]
+    (case method
+      "soft" (soft-summary agent prep instructions window)
+      "handoff" [(handoff-document agent (or request (agent-request agent)) instructions (prep :settings)) nil]
+      (errorf "compaction method %s is not available" method)))
+  @{:method method :summary (upsert-file-operations text (lists :readFiles) (lists :modifiedFiles) ((prep :file-ops) :read))
+    :short-summary short :first-kept (prep :first-kept) :tokens-before (prep :tokens-before) :details lists})
+
+(defn- projected-tokens [ctx first-kept message]
+  (estimate-tokens (visible-messages (merge ctx {:compaction {:first-kept first-kept :message message}})) (sizes-of ctx)))
+
+# Records result as the context's compaction (OMP's `compaction` entry); tokens-before is
+# raised to the live trigger size when known.
+(defn- commit [ctx result &opt trigger]
+  (def message (omp-compaction-summary-message (result :summary) (result :method)))
+  (def tokens-after (projected-tokens ctx (result :first-kept) message))
+  (def before (max (result :tokens-before) (or trigger 0)))
+  (compact-history ctx (result :first-kept) message
+                   {:summary (result :summary) :shortSummary (result :short-summary) :tokensBefore before
+                    :tokensAfter tokens-after :method (result :method) :details (result :details)})
   (sync-context ctx)
-  {:summary summary :short-summary short :first-kept (prep :first-kept) :tokens-before (prep :tokens-before)
-   :tokens-after tokens-after :details lists})
+  {:method (result :method) :summary (result :summary) :short-summary (result :short-summary)
+   :first-kept (result :first-kept) :tokens-before before :tokens-after tokens-after :details (result :details)})
+
+# Walks methods until one commits; a failed method advances, the last failure is raised.
+(defn- run-chain [agent prep methods &named instructions window request automatic]
+  (var done nil)
+  (var failure nil)
+  (loop [m :in methods :until done]
+    (try (set done (commit (agent :context)
+                           (produce agent m prep :window window :request request
+                                    :instructions (if (and automatic (= m "handoff")) auto-handoff-focus instructions))))
+      ([err] (set failure err))))
+  (or done (error failure)))
+
+# Manual compaction of agent's context ({:context :call :model :reasoning? :caller?}):
+# mode pins a chain (parse-compact-args). Returns {:method :summary :short-summary
+# :first-kept :tokens-before :tokens-after :details} or nil when there is nothing to
+# summarize; when every method fails, the last failure is raised and nothing changes.
+(defn compact-context [agent &named instructions settings window mode]
+  (def s (merge compaction-defaults (or settings {})))
+  (def methods (manual-chain s mode))
+  (when (empty? methods)
+    (errorf "/compact %s is not available here (only soft and handoff compaction are ported)" mode))
+  (when-let [prep (prepare-compaction (agent :context) s window)]
+    (run-chain agent prep methods :instructions instructions :window window)))
 
 # --- overflow and hooks -------------------------------------------------------------
 
@@ -570,32 +789,121 @@ NEVER mention tests, builds, or other validation steps; explain user request; as
 
 # A :model-request around-hook for agent (agent/loop.janet :hooks), outermost of the agent's
 # own (last in the list) so the retried request passes through the others:
-#   (put agent :hooks {:model-request [;others ;((compaction-hooks agent :window n) :model-request)]})
+#   (def c (compaction-hooks agent :window n))
+#   (put agent :hooks {:model-request [;others ;(c :model-request)]})
 # window: the model's context window (a number, or a function returning one; nil disables
 # the threshold, not overflow recovery). settings: compaction-settings. on-event also sees
-# {:type :compaction :phase :start|:end|:error :reason :threshold|:overflow :result? :error?}.
+# {:type :compaction :phase :start|:end|:error :reason :threshold|:overflow|:incomplete
+#  :method :result? :error?}. Besides :model-request:
+#   (c :compact) [text]   manual /compact [mode] [focus] (supersedes a speculation)
+#   (c :speculation)      :idle, :running or :armed (OMP's speculationState)
+#   (c :close)            cancels a speculation
 (defn compaction-hooks [agent &named settings window]
   (def s (merge compaction-defaults (or settings {})))
   (defn window-now [] (if (function? window) (window) window))
-  (defn run [reason w on-event]
-    (when on-event (on-event {:type :compaction :phase :start :reason reason}))
-    (def [ok result] (try [true (compact-context agent :settings s :window w)] ([err] [false err])))
-    (when on-event
-      (on-event (if ok {:type :compaction :phase :end :reason reason :result result}
-                  {:type :compaction :phase :error :reason reason :error (string result)})))
-    (and ok result))
+  (def jobs (omp-jobs-new :parallelism 1))
+  (var spec nil)
+  (defn spec-job [] (when spec (find |(= spec ($ :id)) (jobs :jobs))))
+  (defn running? [] (= :running (get (spec-job) :status)))
+  (defn armed [] (get-in (spec-job) [:result :armed]))
+  (defn cancel-spec []
+    (when-let [job (spec-job)] (put (job :cancel) :cancelled true))
+    (array/clear (jobs :jobs))
+    (set spec nil))
+  # The prefix an armed result summarized: this context, under its latest compaction.
+  (defn prefix-mark [] (let [ctx (agent :context)] [ctx (ctx :compaction)]))
+  # #armedSpeculationValid: the prefix is intact, committing shrinks the context and, once
+  # the context grew past the snapshot, lands in the recovery band under the trigger.
+  (defn valid? [a trigger]
+    (def ctx (agent :context))
+    (and (= (a :mark) (prefix-mark))
+         (let [projected (projected-tokens ctx (a :first-kept) (omp-compaction-summary-message (a :summary) (a :method)))
+               current (estimate-tokens (visible-messages ctx) (sizes-of ctx))
+               w (window-now)]
+           (and (< projected current)
+                (or (= (length (ctx :history)) (+ 1 (a :leaf)))
+                    (and (or (not (positive w)) (<= projected (math/floor (* (compaction-threshold w s) recovery-band))))
+                         (or (nil? trigger) (< projected trigger))))))))
+  # One background run of method over a snapshot of the context (and, for handoff, of the
+  # live request), under a cancel of its own inside the agent's.
+  (defn start [tokens method request]
+    (def ctx (agent :context))
+    (when-let [prep (prepare-compaction ctx s (window-now))]
+      (def snapshot {:mark (prefix-mark) :leaf (- (length (ctx :history)) 1) :at-start tokens})
+      (set spec (omp-jobs-start jobs {:name "compaction"}
+                  (fn [job-cancel]
+                    (def runner (if-let [caller (agent :caller)]
+                                  (merge agent {:call (caller job-cancel) :cancel job-cancel})
+                                  agent))
+                    {:armed (merge (produce runner method prep :window (window-now) :request request
+                                            :instructions (when (= method "handoff") auto-handoff-focus))
+                                   snapshot)})
+                  (or (agent :cancel) @{})))))
+  # maybeStartSpeculativeCompaction: inside the band under the threshold.
+  (defn maybe-start [tokens w request]
+    (def threshold (compaction-threshold w s))
+    (def lead (speculation-lead threshold))
+    (when (and (s :async-enabled) (< tokens threshold) (<= (- threshold tokens) lead))
+      (def a (armed))
+      (unless (or (running?)
+                  (and a (<= (- tokens (a :at-start)) (max (s :keep-recent-tokens) lead)) (valid? a nil)))
+        (cancel-spec)
+        (when-let [m (speculation-method s)] (start tokens m request)))))
+  # deferThresholdCompactionToSpeculation: over the threshold, a running speculation (or one
+  # started now) absorbs the blocking pass up to the grace cap.
+  (defn defer? [tokens w request]
+    (when-let [m (and (s :async-enabled) (speculation-method s))]
+      (def threshold (compaction-threshold w s))
+      (cond
+        (>= tokens (min (+ threshold (speculation-lead threshold)) (- w lead-min))) false
+        (running?) true
+        (armed) (do (unless (valid? (armed) tokens) (cancel-spec)) false)
+        (do (cancel-spec) (start tokens m request) (running?)))))
+  # #claimArmedSpeculation: a real pass consumes the slot; a valid armed result is returned.
+  (defn claim [trigger]
+    (def a (armed))
+    (def ok (and a (s :async-enabled) (valid? a trigger)))
+    (cancel-spec)
+    (when ok a))
+  (defn run [reason w request on-event]
+    (def methods (compaction-chain s reason))
+    (unless (empty? methods)
+      (def ctx (agent :context))
+      (def tokens ((context-tokens ctx) :tokens))
+      (def a (claim tokens))
+      (def method (if a (a :method) (first methods)))
+      (when on-event (on-event {:type :compaction :phase :start :reason reason :method method}))
+      (def [ok result]
+        (try [true (if a
+                     (commit ctx a tokens)
+                     (when-let [prep (prepare-compaction ctx s w)]
+                       (run-chain agent prep methods :window w :request request :automatic true)))]
+          ([err] [false err])))
+      (when on-event
+        (on-event (if ok {:type :compaction :phase :end :reason reason :method (get result :method method) :result result}
+                    {:type :compaction :phase :error :reason reason :method method :error (string result)})))
+      (and ok result)))
   (defn rebuild [request] (merge request {:messages (visible-messages (agent :context))}))
-  {:model-request
-   [(fn compaction-hook [next request on-event]
-      (def w (window-now))
-      (var request request)
-      (when (and (s :enabled) (positive w)
-                 (should-compact? ((context-tokens (agent :context)) :tokens) w s)
-                 (run :threshold w on-event))
-        (set request (rebuild request)))
-      (def reply (next request on-event))
-      # Only a failed or cut-off reply is asked again; a completed one is kept.
-      (if (and (s :enabled) (has-value? [:error :length] (reply :stop)) (context-overflow? reply w)
-               (run :overflow w on-event))
-        (next (rebuild request) on-event)
-        reply))]})
+  @{:model-request
+    [(fn compaction-hook [next request on-event]
+       (def w (window-now))
+       (var request request)
+       (def mid-turn (= :tool-result (get (last (request :messages)) :role)))
+       (when (and (s :enabled) (positive w) (or (s :mid-turn-enabled) (agent :nested) (not mid-turn)))
+         (def tokens ((context-tokens (agent :context)) :tokens))
+         (if (should-compact? tokens w s)
+           (unless (defer? tokens w request)
+             (when (run :threshold w request on-event) (set request (rebuild request))))
+           (maybe-start tokens w request)))
+       (def reply (next request on-event))
+       # Only a failed or cut-off reply is asked again; a completed one is kept.
+       (if (and (s :enabled) (has-value? [:error :length] (reply :stop)) (context-overflow? reply w)
+                (run (if (= :length (reply :stop)) :incomplete :overflow) w request on-event))
+         (next (rebuild request) on-event)
+         reply))]
+    :compact (fn [&opt text]
+               (def {:mode mode :instructions instructions} (parse-compact-args text))
+               (cancel-spec)
+               (compact-context agent :instructions instructions :mode mode :settings s :window (window-now)))
+    :speculation (fn [] (cond (running?) :running (armed) :armed :idle))
+    :close cancel-spec})

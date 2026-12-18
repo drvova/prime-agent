@@ -36,6 +36,7 @@ import "core:crypto/hash"
 import "core:encoding/base64"
 import "core:encoding/hex"
 import "core:encoding/json"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -68,7 +69,8 @@ Oauth_Provider :: struct {
 	window_ms:        i64,
 	origins:          []string, // where the access token is sent
 	anthropic_map:    bool, // token response identity paths (account.uuid, ...)
-	codex_profile:    bool, // OMP's openai-codex-profile hook (JWT claims)
+	codex_profile:    bool, // OMP's openai-codex-profile hook (JWT claims); token headers below
+	token_env:        string, // the provider's token variable (catalog env), also a token of this kind
 }
 
 // Claude Code's axios version (OMP claude-code-fingerprint.ts), sent on Anthropic refreshes.
@@ -130,6 +132,7 @@ OAUTH_PROVIDERS := [?]Oauth_Provider {
 		window_ms = DEFAULT_WINDOW_MS,
 		origins = {"https://chatgpt.com"},
 		codex_profile = true,
+		token_env = "OPENAI_CODEX_OAUTH_TOKEN",
 	},
 }
 
@@ -594,11 +597,12 @@ token_failure :: proc(def: ^Oauth_Provider, what: string, status: int, body: str
 }
 
 // One refresh grant (OMP engine/refresh.ts): the stored row's fields -> the merged row.
+// recovery: the provider refused the access token (OMP's "auth-recovery" refresh reason).
 @(private = "file")
-refresh_grant :: proc(def: ^Oauth_Provider, stored: []Json_Field) -> (merged: [dynamic]Json_Field, access: string, expires: i64, err: string) {
+refresh_grant :: proc(def: ^Oauth_Provider, stored: []Json_Field, recovery := false) -> (merged: [dynamic]Json_Field, access: string, expires: i64, err: string) {
 	refresh := field_string(stored, "refresh")
 	if refresh == "" do return nil, "", 0, strings.concatenate({def.id, " credentials are missing refresh; sign in again (omp login ", def.id, ")"})
-	vars := [?][2]string{{"claude_code_axios_version", CLAUDE_CODE_AXIOS_VERSION}, {"refresh_reason", "proactive_expiry"}}
+	vars := [?][2]string{{"claude_code_axios_version", CLAUDE_CODE_AXIOS_VERSION}, {"refresh_reason", "unauthorized_recovery" if recovery else "proactive_expiry"}}
 	headers := make([dynamic][2]string, context.temp_allocator)
 	for h in def.refresh_headers do append(&headers, [2]string{h[0], template(h[1], vars[:])})
 	url := endpoint(def, def.refresh_url, context.temp_allocator)
@@ -713,6 +717,10 @@ Refresh_Job :: struct {
 	db_path: string,
 	row:     i64,
 	name:    string,
+	// refused: the access token the provider answered 401 to (heap; zeroed when done).
+	// The row is then renewed even when it looks fresh, unless it holds another token
+	// already (a peer renewed it: adopted), as OMP's forceRefresh with rejectedAccessToken.
+	refused: string,
 	// out (heap)
 	data:    string,
 	access:  string,
@@ -745,7 +753,8 @@ refresh_row :: proc(job: ^Refresh_Job) {
 			return
 		}
 		expires, _ := field_number(fields[:], "expires")
-		if expires - now_ms() > def.window_ms {
+		stored_access := field_string(fields[:], "access")
+		if job.refused != "" ? stored_access != job.refused : expires - now_ms() > def.window_ms {
 			job.data = strings.clone(data)
 			job.access = strings.clone(field_string(fields[:], "access"))
 			job.expires = expires
@@ -766,7 +775,7 @@ refresh_row :: proc(job: ^Refresh_Job) {
 			continue
 		}
 		defer release_lease(db, job.row, owner)
-		merged, access, new_expires, grant_err := refresh_grant(def, fields[:])
+		merged, access, new_expires, grant_err := refresh_grant(def, fields[:], job.refused != "")
 		if grant_err != "" {
 			job.err = strings.clone(grant_err)
 			return
@@ -861,10 +870,13 @@ refresh_done :: proc(data: rawptr, resumed: bool) -> Janet {
 		if job.err == "" {
 			replace_credential_secret(job.name, job.access)
 			live.expires = job.expires
-		} else if live.expires <= now_ms() {
+		} else if job.refused != "" || live.expires <= now_ms() {
 			result = jstring(strings.concatenate({job.name, " could not be refreshed: ", job.err}, context.temp_allocator))
 		}
 	}
+	mem.zero_slice(transmute([]u8)job.refused)
+	delete(job.refused)
+	if len(job.access) > 0 do mem.zero_slice(transmute([]u8)job.access)
 	delete(job.data)
 	delete(job.access)
 	delete(job.err)
@@ -873,21 +885,68 @@ refresh_done :: proc(data: rawptr, resumed: bool) -> Janet {
 	return result
 }
 
-// (native/credential-fresh name) -> nil, or why an expired login could not be renewed.
-// Renews an oauth login's access token within its refresh window (on a thread; the
-// calling fiber waits); anything else returns at once.
+// (native/credential-fresh name &opt refused) -> nil, or why an expired login could not
+// be renewed. Renews an oauth login's access token within its refresh window (on a
+// thread; the calling fiber waits); anything else returns at once. With refused (the
+// provider answered 401 to the token, agent/transport.janet) the login is renewed now
+// whatever its expiry, once: nil means its token changed and the request may be retried;
+// anything that is not a renewable login answers why not.
 native_credential_fresh :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	janet_fixarity(argc, 1)
+	janet_arity(argc, 1, 2)
 	name, ok := jbytes(argv[0])
 	if !ok do return janet_wrap_nil()
+	refused := argc > 1 && janet_truthy(argv[1]) != 0
 	live, found := oauth_live[name]
-	// While a refresh runs the current token stays valid (the window is before expiry).
-	if !found || live.refreshing || live.expires - now_ms() > live.def.window_ms do return janet_wrap_nil()
+	if refused {
+		if !found do return jstring("not an OAuth login")
+		if live.refreshing do return jstring("its refresh is already running")
+	} else if !found || live.refreshing || live.expires - now_ms() > live.def.window_ms {
+		// While a refresh runs the current token stays valid (the window is before expiry).
+		return janet_wrap_nil()
+	}
 	live.refreshing = true
 	job := new(Refresh_Job)
 	job^ = {def = live.def, db_path = live.db_path, row = live.row, name = strings.clone(name)}
+	if refused {
+		secret, _ := credential_secret(name)
+		job.refused = strings.clone(secret)
+	}
 	await_thread(refresh_work, refresh_done, job)
+}
+
+// Request headers an access token implies (sent with it, never seen by Janet): a Codex
+// token's ChatGPT account (OMP getCodexAccountId: chatgpt-account-id) and its workspace's
+// data residency (getCodexResidency: x-openai-internal-codex-residency, unless the request
+// names one; an unconstrained account sends none). name: the bound credential, an oauth
+// login ("omp:<provider>") or the provider's token variable.
+Token_Header :: struct {
+	name, value:  string,
+	caller_wins:  bool, // a request header of the same name is kept instead
+}
+
+token_headers :: proc(name, secret: string, allocator := context.temp_allocator) -> []Token_Header {
+	def: ^Oauth_Provider
+	if live, found := oauth_live[name]; found do def = live.def
+	for &p in OAUTH_PROVIDERS do if p.token_env != "" && p.token_env == name do def = &p
+	if def == nil || !def.codex_profile do return nil
+	auth, _ := jwt_payload(secret)["https://api.openai.com/auth"].(json.Object)
+	if auth == nil do return nil
+	out := make([dynamic]Token_Header, allocator)
+	if account, ok := auth["chatgpt_account_id"].(json.String); ok && account != "" {
+		append(&out, Token_Header{"chatgpt-account-id", strings.clone(account, allocator), false})
+	}
+	// The first present claim is authoritative (data residency, then compute residency).
+	for claim in ([?]string{"chatgpt_data_residency", "chatgpt_compute_residency"}) {
+		value, ok := auth[claim].(json.String)
+		if !ok || strings.trim_space(value) == "" do continue
+		residency := strings.trim_space(value)
+		if strings.to_lower(residency, context.temp_allocator) != "no_constraint" {
+			append(&out, Token_Header{"x-openai-internal-codex-residency", strings.clone(residency, allocator), true})
+		}
+		break
+	}
+	return out[:]
 }
 
 // --- Writing logins -------------------------------------------------------------------------

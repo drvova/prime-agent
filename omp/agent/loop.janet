@@ -80,11 +80,14 @@
   (def own (wrap-hooks (or (get-in agent [:hooks key]) []) base))
   (if-let [runtime (agent :runtime)] (run-hook runtime key own ;args) (own ;args)))
 
-(defn- request-for [agent]
+# The request the agent's next step sends (before its hooks): the context's visible
+# messages under its system prompt, tools and settings.
+(defn agent-request [agent]
   (when-let [limit (agent :context-budget)] (fit-context (agent :context) limit))
   (def request @{:model (agent :model) :messages (visible-messages (agent :context))})
   (each key [:system :max-tokens :temperature :reasoning]
     (when (agent key) (put request key (agent key))))
+  (when-let [id (get-in agent [:context :omp :session-id])] (put request :session-id id))
   (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
   request)
 
@@ -112,7 +115,7 @@
       (break))
     (++ step)
     (def message (extended agent :model-request (partial call-model agent)
-                           (request-for agent) on-event))
+                           (agent-request agent) on-event))
     (set total (add-usage total (message :usage)))
     (if-let [injected (message :inject)]
       (each {:message m :meta meta} injected (record-entry ctx m meta))

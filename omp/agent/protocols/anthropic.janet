@@ -178,7 +178,9 @@
                             (if (= false (flags :supports-eager-tool-input-streaming)) {} {:eager_input_streaming true}))
                     (request :tools)))
     (put tools (dec (length tools)) (with-cache (last tools)))
-    (put body :tools tools))
+    (put body :tools tools)
+    # :tool-choice :none offers the tools without letting the model call one (OMP's handoff).
+    (when (= :none (request :tool-choice)) (put body :tool_choice {:type "none"})))
   (cache-messages messages (- max-breakpoints (if (request :system) 1 0) (if (request :tools) 1 0)))
   (def reasoning (if (= :off (request :reasoning)) nil (request :reasoning)))
   # The budget folds into max_tokens, capped by the model's max output (Rust

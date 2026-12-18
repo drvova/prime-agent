@@ -15,6 +15,8 @@ import "core:crypto"
 import "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:encoding/hex"
+import "core:encoding/uuid"
+import uuid_legacy "core:encoding/uuid/legacy"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -33,6 +35,29 @@ native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !ok do janet_panic("native/sha256: expected bytes")
 	digest := hash.hash_string(.SHA256, data, context.temp_allocator)
 	return jstring(string(hex.encode(digest, context.temp_allocator)))
+}
+
+// (native/uuid-v5 namespace name): RFC 4122 name-based (SHA-1) UUID, as Bun.randomUUIDv5;
+// namespace "dns", "url", "oid", "x500" or a UUID string.
+native_uuid_v5 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 2)
+	ns_text, ns_ok := jbytes(argv[0])
+	name, name_ok := jbytes(argv[1])
+	if !ns_ok || !name_ok do janet_panic("native/uuid-v5: expected bytes")
+	namespace: uuid.Identifier
+	switch ns_text {
+	case "dns": namespace = uuid.Namespace_DNS
+	case "url": namespace = uuid.Namespace_URL
+	case "oid": namespace = uuid.Namespace_OID
+	case "x500": namespace = uuid.Namespace_X500
+	case:
+		parsed, err := uuid.read(ns_text)
+		if err != nil do janet_panic("native/uuid-v5: namespace is not a UUID")
+		namespace = parsed
+	}
+	return jstring(uuid.to_string(uuid_legacy.generate_v5(namespace, name), context.temp_allocator))
 }
 
 write_atomic :: proc(path, data: string) -> bool {

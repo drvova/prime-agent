@@ -241,7 +241,7 @@
 (tui-key cm "/zz")
 (assert (nil? (tui-completions cm)))
 (set-input-text cm "/")
-(assert (= 19 (length (tui-completions cm))) "every command and file command")
+(assert (= 20 (length (tui-completions cm))) "every command and file command")
 (assert (string/has-prefix? " /help" ((texts cm) 6)) "at most 8 rows above the status line")
 (assert (= "\e[7m" ((((tui-render cm) :lines) 6) 0)))
 (tui-key cm :down)

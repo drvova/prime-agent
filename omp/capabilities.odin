@@ -6,8 +6,8 @@ package main
 // Janet can widen a policy afterwards.
 //
 //   access  :none   nothing (the default)
-//           :read   read, find, grep (and lines, walk, search, image: tools.odin; ast:
-//                   treesitter.odin) under root
+//           :read   read, find, grep (and lines, walk, search, image: tools.odin; ast,
+//                   syntax: treesitter.odin) under root; syntax reads no file
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
@@ -69,7 +69,7 @@ Policy :: struct {
 // commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
 // MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
 // by native/session-eval; a cell cannot change it.
-UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "image", "ast", "todo"}
+UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "todo"}
 
 untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	if !policy.untrusted do return ""
@@ -77,7 +77,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -322,7 +322,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
 	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image", "web-key": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
-	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines": want = 3
+	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines", "syntax": want = 3
 	case "walk", "search": want = 6
 	case "ast", "web-api": want = 7
 	}
@@ -378,6 +378,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "search": return search_files(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
 	case "image": return read_image_file(policy, args[0])
 	case "ast": return ast_search(policy^, args[0], args[1], args[2], args[3], args[4], args[5], args[6], deadline)
+	case "syntax": return ast_syntax(args[0], args[1], args[2], deadline)
 	case "bash": return run_shell(policy^, args[0], args[1], deadline)
 	case "job-start": return job_start(policy, args[0])
 	case "job-status": return job_status(policy, args[0], args[1])

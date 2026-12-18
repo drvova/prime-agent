@@ -136,7 +136,8 @@
     (put body :tools [{:functionDeclarations
                        (map |{:name ($ :name) :description ($ :description)
                               :parametersJsonSchema ($ :parameters)}
-                            (request :tools))}]))
+                            (request :tools))}])
+    (when (= :none (request :tool-choice)) (put body :toolConfig {:functionCallingConfig {:mode "NONE"}})))
   (def config @{})
   (when (request :max-tokens) (put config :maxOutputTokens (request :max-tokens)))
   (when (request :temperature) (put config :temperature (request :temperature)))

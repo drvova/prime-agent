@@ -68,22 +68,85 @@
 (assert (deep= @["head" "1" "two" "4" "6" "tail"]
                (omp-apply-hashline ["1" "2" "3" "4" "5" "6"] (section :ops) warnings)))
 (assert (deep= @["x"] (omp-apply-hashline [] ((get-in (omp-parse-hashline "[e#0000]\nPUT >$:\n+x") [:sections 0]) :ops) @[])))
-(defn hashline-error [input &opt lines]
-  (try (do (omp-apply-hashline (or lines ["a" "b"]) ((get-in (omp-parse-hashline input) [:sections 0]) :ops) @[]) nil)
+(defn hashline-error [input &opt lines env]
+  (try (do (omp-apply-hashline (or lines ["a" "b"]) ((get-in (omp-parse-hashline input) [:sections 0]) :ops) @[] env) nil)
     ([err] err)))
-(assert (string/has-prefix? "line 2: Block locators" (hashline-error "[a#0000]\nPUT 1*:\n+x")))
-(assert (string/has-prefix? "line 2: Registers" (hashline-error "[a#0000]\nCUT 1.=1 @r")))
-(assert (string/has-prefix? "line 2: Registers" (hashline-error "[a#0000]\nPUT >1")))
-(assert (string/has-prefix? "line 2: `REM` and `MV`" (hashline-error "[a#0000]\nREM")))
-(assert (string/has-prefix? "line 3: `-` rows are not valid" (hashline-error "[a#0000]\nPUT 1.=1:\n-a\n+b")))
-(assert (string/has-prefix? "line 2: Invalid absolute range: start 2, end 1." (hashline-error "[a#0000]\nPUT 2.=1:\n+x")))
+(assert (string/has-prefix? "line 1: `REM` and `MV`" (hashline-error "[a#0000]\nREM")))
+(assert (string/has-prefix? "line 2: `-` rows are not valid" (hashline-error "[a#0000]\nPUT 1.=1:\n-a\n+b")))
+(assert (= "line 1: Invalid absolute range: start 5, end 3. The value after `.=` is an absolute source line, not a line count or replacement length. For one line use `PUT 5:`. For 3 lines starting at 5, use `PUT 5.=7:`."
+           (hashline-error "[a#0000]\nPUT 5.=3:\n+x")) "parity: invalid_absolute_range_message")
+(assert (string/has-suffix? "For one line use `CUT 2 @r`. For 1 lines starting at 2, use `CUT 2.=2 @r`." (hashline-error "[a#0000]\nCUT 2.=1 @r")))
 (assert (= "Line 9 does not exist (file has 2 lines)" (hashline-error "[a#0000]\nPUT 9.=9:\n+x")))
-(assert (string/has-prefix? "line 4: anchor line 2 is already targeted" (hashline-error "[a#0000]\nPUT 1.=2:\n+x\nCUT 2.=2")))
-(assert (string/has-prefix? "line 2: `PUT <N:` / `PUT >N:` promises body rows" (hashline-error "[a#0000]\nPUT >1:")))
+(assert (string/has-prefix? "line 3: anchor line 2 is already targeted" (hashline-error "[a#0000]\nPUT 1.=2:\n+x\nCUT 2.=2")))
+(assert (string/has-prefix? "line 1: `PUT <N:` / `PUT >N:` promises body rows" (hashline-error "[a#0000]\nPUT >1:")))
+# Locator forms (tokenizer.rs): N-M, N..M and a single N are ranges too; <N* drops the star.
+(defn ops-of [input] ((get-in (omp-parse-hashline input) [:sections 0]) :ops))
+(assert (deep= @[[:put :range 2 3] [:put :range 4 4] [:put :block 5 nil] [:put :after-block 6 nil] [:put :before 7 nil]
+                [:cut :block 8 nil] [:paste :after nil :eof] [:paste :range 9 9]]
+               (map |[($ :op) ($ :at) ($ :start) ($ :end)]
+                    (ops-of "[a#0000]\nPUT 2-3:\n+x\nPUT 4:\n+x\nPUT 5*:\n+x\nPUT >6*:\n+x\nPUT <7*:\n+x\nCUT 8* @r\nPUT >$\nPUT 9 @r"))))
+(assert (string/has-prefix? "line 3: Invalid absolute range" (hashline-error "*** Begin Patch\n[a#0000]\nPUT 1.=1:\n+x\n[b#0000]\nPUT >1:\n+y\n[a#0000]\nPUT 2.=1:\n+z"))
+        "rows count each section's body; a merged section counts on")
+(assert (string/has-prefix? "input must begin with \"[PATH#HASH]\"" (hashline-error "PUT 1.=1:\n+x")))
+(assert (deep= @["a" "" "  " "b"] ((first (ops-of "[a#0000]\nPUT 1.=1:\n+a\n\n  \n+b\n\n")) :body)) "blanks between body rows are kept")
+# Register syntax errors (parser.rs).
+(assert (string/has-prefix? "line 1: `PUT … @name` pastes the register and never takes `:`" (hashline-error "[a#0000]\nPUT >1 @r:")))
+(assert (string/has-prefix? "line 2: A register `PUT` pastes captured lines and takes no `+` body rows." (hashline-error "[a#0000]\nPUT >1 @r\n+x")))
+(assert (string/has-prefix? "line 2: `PUT` without `:` is clipboard-backed and takes no body rows." (hashline-error "[a#0000]\nPUT >1\n+x")))
+(assert (string/has-prefix? "line 2: `CUT` deletes (and captures)" (hashline-error "[a#0000]\nCUT 1.=1\n+x")))
+(assert (string/has-prefix? "line 1: Colonless `PUT` is clipboard-backed, and span targets need a named register" (hashline-error "[a#0000]\nPUT 1.=2")))
+(let [w @[]]
+  (assert (deep= @["b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT 1.=1:") w)))
+  (assert (deep= @["Interpreted an empty `PUT` body as deletion. Use `CUT N.=M` or `CUT N*` for bodyless deletes."]
+                 ((omp-parse-hashline "[a#0000]\nPUT 1.=1:") :warnings))))
+# Registers (clipboard.rs): an anonymous CUT moves to a colonless PUT; named registers
+# outlive the call through the clipboard they are kept in.
+(assert (deep= @["b" "c" "a"] (omp-apply-hashline ["a" "b" "c"] (ops-of "[a#0000]\nCUT 1.=1\nPUT >3") @[])))
+(assert (deep= @["gamma" "alpha" "beta"] (omp-apply-hashline ["alpha" "beta" "gamma"] (ops-of "[r#0000]\nCUT 3.=3 @g\nPUT <1 @g") @[])))
+(def clip (omp-new-clipboard))
+(assert (deep= @["b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nCUT 1.=1 @keep") @[] {:clipboard clip})))
+(assert (deep= @["x" "a" "y"] (omp-apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @keep") @[] {:clipboard clip})))
+(assert (deep= @["a" "z"] (omp-apply-hashline ["y" "z"] (ops-of "[b#0000]\nPUT 1 @keep") @[] {:clipboard clip})) "a named paste over a span")
+(let [w @[]]
+  (assert (deep= @["x" "y"] (omp-apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @nope") w {:clipboard clip})))
+  (assert (deep= @["line 1: `@nope` was empty — no `CUT … @nope` precedes this op in this call and no persisted register has that name — so nothing was pasted. Available registers: `@keep`."] w)))
+(assert (string/has-prefix? "line 1: `@nope` is empty — no `CUT … @nope` precedes this op in this call" (hashline-error "[a#0000]\nPUT 1.=1 @nope")))
+(assert (string/has-prefix? "line 1: Nothing to paste: no unlabeled `CUT` precedes this `PUT` in this call" (hashline-error "[a#0000]\nPUT >1")))
+(assert (= "line 3: 2 unlabeled `CUT`s are pending (CUT 1, CUT 2) — an unlabeled paste cannot tell which one you meant. Label the moves (`CUT … @name` → `PUT … @name`), or keep at most one unlabeled `CUT` before each unlabeled paste."
+           (hashline-error "[a#0000]\nCUT 1.=1\nCUT 2.=2\nPUT >$" ["a" "b" "c"])))
+(assert (= "line 1: `CUT 3.=4 @r` is out of range (file has 2 lines)." (hashline-error "[a#0000]\nCUT 3.=4 @r")))
+# Block locators without a grammar (block.rs messages).
+(assert (= "line 1: `PUT 1*:` could not resolve a syntactic block beginning on line 1 (block locators need a tree-sitter grammar, and this file type has none). Use `PUT 1.=M:` with explicit lines.\n\n*1:a\n 2:b"
+           (hashline-error "[a#0000]\nPUT 1*:\n+x")))
+(assert (string/has-prefix? "line 1: `CUT 2* @r` could not resolve" (hashline-error "[a#0000]\nCUT 2* @r")))
+(let [w @[]]
+  (assert (deep= @["a" "x" "b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT >1*:\n+x") w)))
+  (assert (deep= @["`PUT >1*:` could not resolve a syntactic block on line 1, so it was applied as plain `PUT >1:`. Verify the landing line; anchor on a line that OPENS a construct."] w)))
+(let [w @[]]
+  (omp-apply-hashline ["f() {" "}"] (ops-of "[a#0000]\nPUT >2*:\n+x") w)
+  (assert (deep= @["`PUT >2*:` anchors on a closing delimiter, so it was applied as plain `PUT >2:`. Anchor on the line that OPENS the construct."] w)))
 
-(assert (= "1:a\n2:b\n3:X\n4:d\n5:e\n…\n9:i\n10:j\n11:Y\n12:l"
+# The post-edit preview (diff_string.rs): jsdiff runs, 2 context lines, no elision between
+# distant hunks, enclosing brackets past the window, long added runs collapsed.
+(assert (deep= @[{:count 1 :added false :removed false} {:count 1 :added false :removed true} {:count 2 :added true :removed false}]
+               (omp-diff-runs ["a\n" "b"] ["a\n" "b\n" "c"])))
+(assert (= "1:a\n2:b\n3:X\n4:d\n5:e\n9:i\n10:j\n11:Y\n12:l"
            (omp-edit-preview "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n" "a\nb\nX\nd\ne\nf\ng\nh\ni\nj\nY\nl\n")))
 (assert (= "1:new" (omp-edit-preview "" "new\n")))
+(assert (= "1:one\n2:two\n3:three\n4:four" (omp-edit-preview "one\ntwo\nthree" "one\ntwo\nthree\nfour" "n.txt"))
+        "bench no-final-newline: the unterminated last line is changed too")
+(def body (string/join (map |(string "  v" $ ";") (range 1 9)) "\n"))
+(assert (= "1:function renamed() {\n2:  v1;\n3:  v2;\n…\n10:}"
+           (omp-edit-preview (string "function outer() {\n" body "\n}\n") (string "function renamed() {\n" body "\n}\n")))
+        "lexical scan: the closing brace of the changed opener")
+(def added (string/join (map |(string "n" $) (range 1 46)) "\n"))
+(assert (= (string/join [;(map |(string $ ":n" $) (range 1 21)) "…" ;(map |(string $ ":n" $) (range 26 46))] "\n")
+           (omp-edit-preview "" (string added "\n"))) "45 added rows keep 20 on each side")
+(def rewrite (omp-edit-preview (string/join (map |(string "old " $) (range 800)) "\n")
+                               (string/join (map |(string "new " $) (range 800)) "\n")))
+(assert (and (string/has-prefix? "1:new 0\n" rewrite) (string/find "\n20:new 19\n…\n781:new 780\n" rewrite)
+             (string/has-suffix? "\n800:new 799" rewrite))
+        "a rewrite past the diff budget: one removed and one added run")
 
 # Path entries and grouped listings.
 (def entries (omp-path-entries "src/**/*.ts;*.md;!**/*.test.ts;lib"))
@@ -249,6 +312,16 @@
                               (failure writer (hl `(tool/edit :input "[h.txt]\nCUT 1.=1")`))))
   (value writer (hl (string/format "(tool/edit :input %j)" (string "[h.txt#" new-tag "]\nCUT 2.=3"))))
   (assert (= "one\nfour\n" (file "h.txt")))
+  # A named register outlives the call: CUT … @name here, PUT … @name in a later edit.
+  (spit (string root "/m1.txt") "keep\nmove me\n")
+  (spit (string root "/m2.txt") "first\n")
+  (value writer (hl `(tool/read "m1.txt")`))
+  (value writer (hl `(tool/read "m2.txt")`))
+  (value writer (hl (string/format "(tool/edit :input %j)" (string "[m1.txt#" (native/hashline-tag "keep\nmove me\n") "]\nCUT 2.=2 @mv"))))
+  (assert (= "keep\n" (file "m1.txt")))
+  (def pasted (value writer (hl (string/format "(tool/edit :input %j)" (string "[m2.txt#" (native/hashline-tag "first\n") "]\nPUT >$ @mv")))))
+  (assert (= "first\nmove me\n" (file "m2.txt")))
+  (assert (string/has-suffix? "]\n1:first\n2:move me" pasted) pasted)
   (close-eval-session writer)
 
   # bash: output, notices, failures.

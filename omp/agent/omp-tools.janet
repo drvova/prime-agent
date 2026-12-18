@@ -13,6 +13,9 @@
 #      :write (fn [path text])  :bash (fn [command timeout-ms]) -> {:exit :elapsed :output} or
 #      {:timed-out true :output} | {:cancelled true :output}
 #      :tags @{path @{tag true}}: the snapshot tags this session has shown
+#      :registers @{name lines}: hashline named registers, kept across calls
+#      :syntax (fn [path text request]) -> the "syntax" capability's reply (treesitter.odin):
+#      block spans for hashline `N*` locators, block boundaries for edit previews
 #      :image (fn [path]) -> "none" | "large <mime> <size>" | "<mime> <size> <attachment>"
 #      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}}
 # read may return {:content [blocks]} instead of text: an image block carries base64 :data,
@@ -36,6 +39,7 @@
 (def- added-run-context 20)
 
 (defn- edit-mode [] (dyn :omp-edit-mode :replace))
+(defn- one-of? [x xs] (not (nil? (index-of x xs))))
 (defn- bucket [t k] (or (t k) (let [a @[]] (put t k a) a)))
 (defn- hashline? [] (= :hashline (edit-mode)))
 
@@ -532,7 +536,8 @@
     "\n"))
 
 # ---------------------------------------------------------------------------
-# Edit support: line endings, the post-edit preview (crates/edit text.rs, diff_string.rs)
+# Edit support: line endings, the post-edit preview (crates/edit text.rs, diff_string.rs,
+# crates/diff: jsdiff's line diff)
 
 (defn- file-text
   "A file for editing: {:text LF text without BOM :crlf b :bom b :tag t}."
@@ -550,83 +555,301 @@
 (defn- file-bytes [file text]
   (string (if (file :bom) "\xEF\xBB\xBF" "") (if (file :crlf) (string/replace-all "\n" "\r\n" text) text)))
 
-(def- max-diff-cells 250000)
+(defn- syntax-reply
+  "The \"syntax\" capability's reply as lines after its status, or nil (no grammar, or no io)."
+  [io path text request]
+  (when-let [syntax (and io (io :syntax))]
+    (def reply (syntax path text request))
+    (unless (= reply "none") (slice (string/split "\n" reply) 1))))
 
-(defn- diff-runs
-  "[kind lines] runs turning old into new (:same, :del, :add), removals before additions."
-  [old new]
-  (def n (length old))
-  (def m (length new))
-  (var p 0)
-  (while (and (< p n) (< p m) (= (old p) (new p))) (++ p))
-  (var s 0)
-  (while (and (< s (- n p)) (< s (- m p)) (= (old (- n s 1)) (new (- m s 1)))) (++ s))
-  (def a (slice old p (- n s)))
-  (def b (slice new p (- m s)))
-  (def runs @[])
-  (defn push [kind line]
-    (if (= kind (get (last runs) 0))
-      (array/push ((last runs) 1) line)
-      (array/push runs [kind @[line]])))
-  (each line (slice old 0 p) (push :same line))
-  (if (> (* (length a) (length b)) max-diff-cells)
-    (do (each line a (push :del line)) (each line b (push :add line)))
-    (let [la (length a) lb (length b) w (+ lb 1)
-          table (array/new-filled (* (+ la 1) w) 0)]
-      # LCS lengths of the suffixes, then a walk that prefers removals first.
-      (loop [i :down-to [(- la 1) 0] j :down-to [(- lb 1) 0]]
-        (put table (+ (* i w) j)
-             (if (= (a i) (b j))
-               (+ 1 (table (+ (* (+ i 1) w) j 1)))
-               (max (table (+ (* (+ i 1) w) j)) (table (+ (* i w) j 1))))))
-      (var i 0)
-      (var j 0)
-      (while (or (< i la) (< j lb))
+(defn- line-tokens
+  "jsdiff's line tokens: each line with its \"\\n\"."
+  [text]
+  (def tokens @[])
+  (var start 0)
+  (while (< start (length text))
+    (def nl (string/find "\n" text start))
+    (def end (if nl (+ nl 1) (length text)))
+    (array/push tokens (string/slice text start end))
+    (set start end))
+  tokens)
+
+(def- max-diff-steps 250000)
+
+(defn omp-diff-runs
+  "jsdiff's Myers diff (crates/diff myers_diff_within): [{:count :added :removed}] runs in
+  order, with jsdiff's tie-breaking and run coalescing; nil past steps diagonal steps."
+  [old new &opt steps]
+  (var steps (or steps math/inf))
+  (def old-len (length old))
+  (def new-len (length new))
+  # A path is [old-pos last-component]; a component is [count prev kind].
+  (defn extract [path diagonal]
+    (var old-pos (path 0))
+    (var new-pos (- old-pos diagonal))
+    (var common 0)
+    (while (and (< (+ new-pos 1) new-len) (< (+ old-pos 1) old-len) (= (old (+ old-pos 1)) (new (+ new-pos 1))))
+      (++ new-pos) (++ old-pos) (++ common))
+    [[old-pos (if (pos? common) [common (path 1) :same] (path 1))] new-pos])
+  (defn add [path kind inc]
+    (def last-c (path 1))
+    [(+ (path 0) inc) (if (and last-c (= kind (last-c 2))) [(+ 1 (last-c 0)) (last-c 1) kind] [1 last-c kind])])
+  (defn runs [component]
+    (def out @[])
+    (var c component)
+    (while c
+      (array/push out {:count (c 0) :added (= :added (c 2)) :removed (= :removed (c 2))})
+      (set c (c 1)))
+    (reverse out))
+  (def [seed seed-new] (extract [-1 nil] 0))
+  (if (and (>= (+ (seed 0) 1) old-len) (>= (+ seed-new 1) new-len))
+    (runs (seed 1))
+    (do
+      (def best @{0 seed})
+      (var min-diagonal math/-inf)
+      (var max-diagonal math/inf)
+      (var result nil)
+      (var edit-length 1)
+      (while (and (nil? result) (<= edit-length (+ old-len new-len)))
+        (var diagonal (max min-diagonal (- edit-length)))
+        (while (and (nil? result) (<= diagonal (min max-diagonal edit-length)))
+          (when (neg? (-- steps)) (set edit-length math/inf) (break))
+          (def remove-path (best (- diagonal 1)))
+          (put best (- diagonal 1) nil)
+          (def add-path (best (+ diagonal 1)))
+          (def can-add (and add-path (<= 0 (- (add-path 0) diagonal)) (< (- (add-path 0) diagonal) new-len)))
+          (def can-remove (and remove-path (< (+ (remove-path 0) 1) old-len)))
+          (if (not (or can-add can-remove))
+            (put best diagonal nil)
+            (let [base (if (or (not can-remove) (and can-add (< (remove-path 0) (add-path 0))))
+                         (add add-path :added 0)
+                         (add remove-path :removed 1))
+                  [path new-pos] (extract base diagonal)]
+              (if (and (>= (+ (path 0) 1) old-len) (>= (+ new-pos 1) new-len))
+                (set result (runs (path 1)))
+                (do
+                  (when (>= (+ (path 0) 1) old-len) (set max-diagonal (min max-diagonal (- diagonal 1))))
+                  (when (>= (+ new-pos 1) new-len) (set min-diagonal (max min-diagonal (+ diagonal 1))))
+                  (put best diagonal path)))))
+          (+= diagonal 2))
+        (++ edit-length))
+      result)))
+
+# Numbered diff rows: [:add n text] (new numbering), [:del n text] and [:ctx n text] (old
+# numbering), and :gap.
+(defn- source-line [row] (when (and (tuple? row) (not= :add (row 0))) (row 1)))
+(defn- change-row? [row] (and (tuple? row) (not= :ctx (row 0))))
+
+(defn- lexical-bracket-context
+  "Matching brackets of visible lines that lie outside the window (diff_string.rs
+  lexical_bracket_context): [[line text]]."
+  [lines visible]
+  (def context @{})
+  (def stack @[])
+  (var mode :code)
+  (var escaped false)
+  (eachp [index line] lines
+    (def n (+ index 1))
+    (def shown (visible n))
+    (var j 0)
+    (var done false)
+    (while (and (not done) (< j (length line)))
+      (def c (line j)) # openers ( [ { are 40 91 123
+      (def next (get line (+ j 1)))
+      (++ j)
+      (cond
+        (= mode :block) (when (and (= c (chr "*")) (= next (chr "/"))) (set mode :code) (++ j))
+        (one-of? mode [:single :double :template])
         (cond
-          (and (< i la) (< j lb) (= (a i) (b j))) (do (push :same (a i)) (++ i) (++ j))
-          (and (< i la) (or (= j lb) (>= (table (+ (* (+ i 1) w) j)) (table (+ (* i w) j 1)))))
-          (do (push :del (a i)) (++ i))
-          (do (push :add (b j)) (++ j))))))
-  (each line (slice old (- n s)) (push :same line))
-  # A change's removals come before its additions.
-  (def ordered @[])
-  (var k 0)
-  (while (< k (length runs))
-    (def run (runs k))
-    (if (and (= :add (run 0)) (= :del (get-in runs [(+ k 1) 0])))
-      (do (array/push ordered (runs (+ k 1)) run) (+= k 2))
-      (do (array/push ordered run) (++ k))))
-  ordered)
+          escaped (set escaped false)
+          (= c (chr "\\")) (set escaped true)
+          (or (and (= mode :single) (= c (chr "'"))) (and (= mode :double) (= c (chr `"`)))
+              (and (= mode :template) (= c (chr "`"))))
+          (set mode :code))
+        (and (= c (chr "/")) (= next (chr "/"))) (set done true)
+        (and (= c (chr "/")) (= next (chr "*"))) (do (set mode :block) (++ j))
+        (and (= c (chr "#")) (all |(or (= $ 32) (= $ 9)) (string/slice line 0 (- j 1)))) (set done true)
+        (= c (chr "'")) (do (set mode :single) (set escaped false))
+        (= c (chr `"`)) (do (set mode :double) (set escaped false))
+        (= c (chr "`")) (do (set mode :template) (set escaped false))
+        (index-of c [40 91 123]) (array/push stack {:opener c :line n :text line :shown shown})
+        (when-let [opener ({(chr ")") (chr "(") (chr "]") (chr "[") (chr "}") (chr "{")} c)]
+          (var at nil)
+          (loop [k :down-to [(- (length stack) 1) 0] :while (nil? at)]
+            (when (= opener ((stack k) :opener)) (set at k)))
+          (when at
+            (def matched (stack at))
+            (array/remove stack at (- (length stack) at))
+            (when (and shown (not (matched :shown))) (put context (matched :line) (matched :text)))
+            (when (and (matched :shown) (not shown)) (put context n line))))))
+    (when (one-of? mode [:single :double]) (set mode :code) (set escaped false)))
+  (each n (keys visible) (put context n nil))
+  (map |[$ (context $)] (sort (keys context))))
+
+(defn- block-context-lines
+  "Off-window boundary lines of the blocks that cross the visible window (diff_string.rs
+  find_block_context_lines): tree-sitter boundaries when the file's grammar parses it,
+  else the lexical bracket scan."
+  [io path lines visible-list]
+  (def visible (tabseq [n :in visible-list] n true))
+  (if (or (empty? visible) (and (not (empty? lines)) (>= (length visible) (length lines))))
+    []
+    (let [spans @[]]
+      (each n (sort (keys visible))
+        (if (and (not (empty? spans)) (<= n (+ 1 ((last spans) 1))))
+          (put (last spans) 1 n)
+          (array/push spans @[n n])))
+      (if-let [reply (and path (syntax-reply io path (string/join lines "\n")
+                                             (string "bounds " (string/join (map |(string ($ 0) "-" ($ 1)) spans) " "))))]
+        (seq [w :in (string/split " " (get reply 0 "")) :when (not (empty? w))
+              :let [n (scan-number w)] :unless (visible n)]
+          [n (get lines (- n 1) "")])
+        (lexical-bracket-context lines visible)))))
+
+(defn- insert-context-rows [rows context]
+  (each [n text] context
+    (def row [:ctx n text])
+    (unless (find |(deep= $ row) rows)
+      (var at (length rows))
+      (var previous nil)
+      (var next nil)
+      (loop [[i candidate] :pairs rows :while (nil? next)]
+        (when-let [line (source-line candidate)]
+          (if (< line n) (set previous line) (do (set next line) (set at i)))))
+      (def chunk @[])
+      (when (and previous (> n (+ previous 1))) (array/push chunk :gap))
+      (array/push chunk row)
+      (when (and next (> next (+ n 1))) (array/push chunk :gap))
+      # Not between a change's rows.
+      (var start at)
+      (while (and (> start 0) (change-row? (rows (- start 1)))) (-- start))
+      (var end at)
+      (while (and (< end (length rows)) (change-row? (rows end))) (++ end))
+      (array/insert rows (if (and (> at start) (< at end)) end at) ;chunk))))
+
+(defn- normalize-gaps
+  "Gap rows stay only between rows whose source lines are not adjacent, never doubled."
+  [rows]
+  (def out @[])
+  (eachp [i row] rows
+    (cond
+      (not= row :gap) (array/push out row)
+      (or (empty? out) (= :gap (last out))) nil
+      (let [before (some source-line (reverse out))
+            after (some source-line (slice rows (+ i 1)))]
+        (when (and before after (> after (+ before 1))) (array/push out :gap)))))
+  out)
+
+(defn- numbered-diff
+  "OMP's numbered diff rows (diff_string.rs LineDiff::numbered) with 2 context lines and
+  enclosing-block boundary rows."
+  [io path old-text new-text]
+  (def context-lines 2)
+  (def old-tokens (line-tokens old-text))
+  (def new-tokens (line-tokens new-text))
+  (defn strip [token] (if (string/has-suffix? "\n" token) (string/slice token 0 -2) token))
+  (def old-rows (map strip old-tokens))
+  (def new-rows (map strip new-tokens))
+  # A diff past the step budget (a wholesale rewrite of a long file) is shown as the
+  # common head and tail around one removed and one added run.
+  (def runs
+    (or (omp-diff-runs old-tokens new-tokens max-diff-steps)
+        (let [n (length old-tokens) m (length new-tokens)
+              head (do (var p 0) (while (and (< p n) (< p m) (= (old-tokens p) (new-tokens p))) (++ p)) p)
+              tail (do (var q 0) (while (and (< q (- n head)) (< q (- m head)) (= (old-tokens (- n q 1)) (new-tokens (- m q 1)))) (++ q)) q)]
+          (filter |(pos? ($ :count))
+                  [{:count head} {:count (- n head tail) :removed true} {:count (- m head tail) :added true} {:count tail}]))))
+  (def rows @[])
+  (var old-line 1)
+  (var new-line 1)
+  (var old-pos 0)
+  (var new-pos 0)
+  (var last-change false)
+  (eachp [index run] runs
+    (def count (run :count))
+    (def raw (if (run :removed)
+               (do (+= old-pos count) (slice old-rows (- old-pos count) old-pos))
+               (do (+= new-pos count) (unless (run :added) (+= old-pos count)) (slice new-rows (- new-pos count) new-pos))))
+    (if (or (run :added) (run :removed))
+      (do
+        (each line raw
+          (if (run :added)
+            (do (array/push rows [:add new-line line]) (++ new-line))
+            (do (array/push rows [:del old-line line]) (++ old-line))))
+        (set last-change true))
+      (let [next (get runs (+ index 1))
+            next-change (and next (or (next :added) (next :removed)))
+            n (length raw)]
+        (if (or last-change next-change)
+          (let [[leading middle trailing shown]
+                (cond
+                  (and last-change next-change)
+                  (if (> n (* 2 context-lines))
+                    [0 (- n (* 2 context-lines)) 0 [;(slice raw 0 context-lines) ;(slice raw (- n context-lines))]]
+                    [0 0 0 raw])
+                  next-change (let [skip (max 0 (- n context-lines))] [skip 0 0 (slice raw skip)])
+                  [0 0 (max 0 (- n context-lines)) (slice raw 0 (min n context-lines))])
+                first-chunk (if (pos? middle) context-lines (length shown))]
+            (+= old-line leading)
+            (+= new-line leading)
+            (each line (slice shown 0 first-chunk)
+              (array/push rows [:ctx old-line line]) (++ old-line) (++ new-line))
+            (when (pos? middle)
+              (+= old-line middle)
+              (+= new-line middle)
+              (each line (slice shown first-chunk)
+                (array/push rows [:ctx old-line line]) (++ old-line) (++ new-line)))
+            (+= old-line trailing)
+            (+= new-line trailing))
+          (do (+= old-line n) (+= new-line n)))
+        (set last-change false))))
+  # Boundary rows of the blocks the visible rows cross, from the old and the new text.
+  (def old-visible @[])
+  (def new-visible @[])
+  (def changes @[])
+  (var offset 0)
+  (each [kind n] rows
+    (case kind
+      :del (do (array/push old-visible n) (array/push changes [(+ n offset) -1]) (-- offset))
+      :add (do (array/push new-visible n) (array/push changes [n 1]) (++ offset))
+      :ctx (do (array/push old-visible n) (when (>= (+ n offset) 0) (array/push new-visible (+ n offset))))))
+  (defn to-old [n] (- n (sum (seq [[at delta] :in changes :when (<= at n)] delta))))
+  (def context @{})
+  (each [n text] (block-context-lines io path (string/split "\n" old-text) old-visible) (put context n text))
+  (each [n text] (block-context-lines io path (string/split "\n" new-text) new-visible)
+    (def old-n (to-old n))
+    (when (and (>= old-n 0) (nil? (context old-n))) (put context old-n text)))
+  (insert-context-rows rows (map |[$ (context $)] (sort (keys context))))
+  (normalize-gaps rows))
 
 (defn omp-edit-preview
-  "OMP's compact post-edit preview: changed and nearby rows as `N:text` in the new file's
-  numbering (2 context lines, long added runs collapsed), … where rows are skipped."
-  [old-text new-text]
-  (def runs (diff-runs (file-lines old-text) (file-lines new-text)))
-  (def rows @[]) # [new-line text] or :gap
-  (var line 1)
-  (defn row [n text]
-    (def previous (last rows))
-    (when (and previous (not= previous :gap) (> n (+ 1 (previous 0)))) (array/push rows :gap))
-    (array/push rows [n text]))
-  (eachp [k [kind lines]] runs
-    (def changed |(and (>= $ 0) (< $ (length runs)) (not= :same (get-in runs [$ 0]))))
-    (case kind
-      :del nil
-      :add (let [count (length lines) edge added-run-context]
-             (if (<= count (+ 1 (* 2 edge)))
-               (eachp [i text] lines (row (+ line i) text))
-               (do (each i (range edge) (row (+ line i) (lines i)))
-                 (array/push rows :gap)
-                 (each i (range (- count edge) count) (row (+ line i) (lines i)))))
-             (+= line count))
-      :same (let [count (length lines) before (changed (- k 1)) after (changed (+ k 1))]
-              (each i (range count)
-                (when (or (and before (< i 2)) (and after (>= i (- count 2))))
-                  (row (+ line i) (lines i))))
-              (+= line count))))
-  (while (= :gap (last rows)) (array/pop rows))
-  (string/join (map |(if (= $ :gap) "…" (string ($ 0) ":" ($ 1))) rows) "\n"))
+  "OMP's compact post-edit preview (diff_string.rs build_compact_diff_preview): the numbered
+  diff's context and added rows as `N:text` in the new file's numbering, long added runs
+  collapsed, … where rows are skipped. path selects the grammar for block context rows;
+  io's :syntax answers (none: the lexical bracket scan)."
+  [old-text new-text &opt path io]
+  (def out @[])
+  (defn emit [line]
+    (unless (and (= line "…") (or (empty? out) (= "…" (last out)))) (array/push out line)))
+  (def run @[])
+  (defn flush []
+    (if (<= (length run) (+ 1 (* 2 added-run-context)))
+      (each line run (emit line))
+      (do (each line (slice run 0 added-run-context) (emit line))
+        (emit "…")
+        (each line (slice run (- (length run) added-run-context)) (emit line))))
+    (array/clear run))
+  (var added 0)
+  (var removed 0)
+  (each row (numbered-diff io path old-text new-text)
+    (match row
+      [:add n text] (do (++ added) (array/push run (string n ":" text)))
+      [:del] (do (flush) (++ removed))
+      [:ctx n text] (do (flush) (emit (string (+ n added (- removed)) ":" text)))
+      _ (do (flush) (emit "…"))))
+  (flush)
+  (while (= "…" (last out)) (array/pop out))
+  (string/join out "\n"))
 
 # ---------------------------------------------------------------------------
 # edit, replace mode (crates/edit fuzzy.rs, text.rs, modes/replace.rs)
@@ -903,17 +1126,15 @@
   (def after (omp-replace-text (file :text) (args :old_string) (args :new_string) (args :replace_all) path))
   (when (= after (file :text)) (errorf "Edits to %s resulted in no changes being made." path))
   ((io :write) path (file-bytes file after))
-  (string/join (filter |(not (empty? $)) [(string "[" path "]") (omp-edit-preview (file :text) after)]) "\n"))
+  (string/join (filter |(not (empty? $)) [(string "[" path "]") (omp-edit-preview (file :text) after path io)]) "\n"))
 
 # ---------------------------------------------------------------------------
 # edit, hashline mode (crates/edit modes/hashline): [PATH#TAG] sections of PUT/CUT ops on
-# the tagged snapshot's line numbers. Block locators (N*), registers (@name, colonless
-# pastes), REM and MV are not supported here and are refused as such.
+# the tagged snapshot's line numbers. Block locators (`N*`) resolve to the syntactic block
+# beginning on line N (tree-sitter, the "syntax" capability); `CUT … @name` captures lines
+# into a register a bodyless `PUT … @name` pastes (anonymous: colonless `CUT`/`PUT`).
+# Named registers persist in io's :registers across calls. REM and MV are refused.
 
-(def- block-unavailable
-  "Block locators (`N*` in `PUT N*:`, `PUT >N*`, `CUT N*`) are not available here (no block resolver configured). Use a concrete line range.")
-(def- registers-unavailable
-  "Registers (`@name`, colonless `PUT` pastes) are not available here. Use `PUT N.=M:` with `+TEXT` rows, or `CUT N.=M` to delete.")
 (def- file-ops-unavailable "`REM` and `MV` are not available here; use bash to delete or move files.")
 (def- minus-row-rejected
   "`-` rows are not valid; the range already names the lines being changed. For Markdown bullets or other literal `-` lines, prefix the literal row with `+`: `+- item`.")
@@ -921,74 +1142,203 @@
   "`PUT <N:` / `PUT >N:` promises body rows and got none. Write `+TEXT` rows, or drop the `:` to paste a register (`PUT >N` = anonymous, `PUT >N @name` = named).")
 (def- cut-takes-no-body
   "`CUT` deletes (and captures) the named lines and takes no body rows. To write new content, use `PUT N.=M:` with `+TEXT` rows.")
+(def- colon-on-register-put
+  "`PUT … @name` pastes the register and never takes `:` — the colon promises body rows. Drop the colon (`PUT >40 @name`), or drop `@name` and write `+TEXT` body rows.")
+(def- register-put-takes-no-body
+  "A register `PUT` pastes captured lines and takes no `+` body rows. To write literal text, drop the `@name` and use `PUT …:` with body rows.")
+(def- colonless-put-takes-no-body
+  "`PUT` without `:` is clipboard-backed and takes no body rows. Add `:` after the locator to write literal content (`PUT >40:` then `+TEXT` rows).")
+(def- colonless-span-put
+  "Colonless `PUT` is clipboard-backed, and span targets need a named register (`PUT 5.=9 @name`); the anonymous register pastes only at gaps (`PUT >40`). To write literal content, add `:` and `+TEXT` body rows.")
+(def- empty-paste
+  "Nothing to paste: no unlabeled `CUT` precedes this `PUT` in this call, and the anonymous register never carries across calls. Put `CUT N.=M` / `CUT N*` above it, or use named registers (`CUT … @name` → `PUT … @name`) for cross-call moves.")
 (def- empty-put-warning "Interpreted an empty `PUT` body as deletion. Use `CUT N.=M` or `CUT N*` for bodyless deletes.")
 (def- cut-colon-warning "Ignored a trailing `:` on bodyless `CUT`. Prefer `CUT N.=M` / `CUT N*` without a colon.")
+(def- max-range-lines 100000)
+(def- block-scan-limit 64)
 
 (def- hashline-header-peg (peg/compile ~(* "[" (<- (some (if-not (+ (* "#" (4 :h) "]" -1) (* "]" -1)) 1))) (? (* "#" (<- (4 :h)))) "]" -1)))
-(def- op-peg
-  (peg/compile
-    ~{:num (/ (<- :d+) ,scan-number)
-      :main (* (<- (+ "PUT" "CUT")) (some " ")
-               (+ (* (constant :range) :num ".=" :num)
-                  (* (constant :before) "<" :num (constant 0))
-                  (* (constant :after) ">" (+ :num (/ "$" :eof)) (constant 0))
-                  (* (constant :block) (? (set "<>")) :d+ "*" (constant 0) (constant 0))
-                  (* (constant :other) (constant 0) (constant 0) (any 1)))
-               (any " ") (<- (any 1)))}))
 
 (defn- hashline-error [line message] (errorf "line %d: %s" line message))
 
+# Locators (tokenizer.rs parse_put_target, parse_cut_target): a target is
+# {:kind :range|:block|:before|:after|:after-block :start :end :register :colon}.
+
+(defn- number-at [s i]
+  (when (and (< i (length s)) (<= (chr "1") (s i) (chr "9")))
+    (var j (+ i 1))
+    (while (and (< j (length s)) (<= (chr "0") (s j) (chr "9"))) (++ j))
+    [(scan-number (string/slice s i j)) j]))
+
+(defn- skip-space [s i]
+  (var j i)
+  (while (and (< j (length s)) (index-of (s j) [32 9 10 11 12 13])) (++ j))
+  j)
+
+(defn- parse-range
+  "[start end next separated] for `N.=M`, `N-M`, `N..M`, `N…M` or a single `N`."
+  [s]
+  (when-let [[start i] (number-at s (skip-space s 0))]
+    (var j i)
+    (var saw false)
+    (var going true)
+    (while (and going (< j (length s)))
+      (cond
+        (index-of (s j) [32 9 10 11 12 13]) (++ j)
+        (index-of (s j) [45 46 61]) (do (set saw true) (++ j)) # - . =
+        (= "…" (string/slice s j (min (length s) (+ j 3)))) (do (set saw true) (+= j 3))
+        (set going false)))
+    (if-let [[end k] (number-at s j)]
+      [start end (skip-space s k) true]
+      (if (and saw (or (= j (length s)) (index-of (s j) [58 64]))) # : @
+        [start start j true]
+        [start start j false]))))
+
+(defn- register-and-colon [tail target]
+  (var rest (string/triml tail))
+  (var ok true)
+  (when (string/has-prefix? "@" rest)
+    (def name (or (peg/match ~(<- (some (+ :w (set "_-")))) rest 1) []))
+    (def n (length (get name 0 "")))
+    (if (or (zero? n) (> n 64))
+      (set ok false)
+      (do (put target :register (name 0)) (set rest (string/triml (string/slice rest (+ 1 n)))))))
+  (when ok
+    (def colon (string/has-prefix? ":" rest))
+    (when colon (set rest (string/triml (string/slice rest 1))))
+    (when (empty? rest) (put target :colon colon))))
+
+(defn- star-tail [s i] (if (string/has-prefix? "*" (string/slice s i)) [true (+ i 1)] [false i]))
+
+(defn- put-target [raw]
+  (def s (string/triml raw))
+  (cond
+    (string/has-prefix? ">" s)
+    (let [after (string/triml (string/slice s 1))]
+      (if (string/has-prefix? "$" after)
+        (register-and-colon (string/slice after 1) @{:kind :after :end :eof})
+        (when-let [[line i] (number-at after 0)]
+          (def [block next] (star-tail after i))
+          (register-and-colon (string/slice after next)
+                              (if block @{:kind :after-block :start line} @{:kind :after :end line})))))
+    (string/has-prefix? "<" s)
+    (let [after (string/triml (string/slice s 1))]
+      (when-let [[line i] (number-at after 0)]
+        (def [_ next] (star-tail after i))
+        (register-and-colon (string/slice after next) @{:kind :before :start line})))
+    (when-let [[start end next separated] (parse-range s)]
+      (def [block after] (star-tail s next))
+      (cond
+        (and block separated) nil
+        block (register-and-colon (string/slice s after) @{:kind :block :start start})
+        (register-and-colon (string/slice s next) @{:kind :range :start start :end end})))))
+
+(defn- cut-target [raw]
+  (def s (string/triml raw))
+  (when-let [[start end next separated] (parse-range s)]
+    (def [block after] (star-tail s next))
+    (cond
+      (and block separated) nil
+      block (register-and-colon (string/slice s after) @{:kind :block :start start :cut true})
+      (register-and-colon (string/slice s next) @{:kind :range :start start :end end :cut true}))))
+
+(defn- op-target [line]
+  (def t (string/trim line))
+  (defn tail [kw] (when (and (string/has-prefix? kw t)
+                             (or (= (length t) 3) (index-of (t 3) [58 32 9 10 11 12 13])))
+                    (string/slice t 3)))
+  (if-let [rest (tail "PUT")] (put-target rest) (when-let [rest (tail "CUT")] (cut-target rest))))
+
+(defn- invalid-range [row target]
+  (def {:start a :end b :register reg :cut cut} target)
+  (def suffix (if reg (string " @" reg) ""))
+  (def single (cond cut (string "CUT " a suffix) reg (string "PUT " a suffix) (string "PUT " a ":")))
+  (def counted (cond cut (string "CUT " a ".=" (+ a b -1) suffix) reg (string "PUT " a ".=" (+ a b -1) suffix)
+                     (string "PUT " a ".=" (+ a b -1) ":")))
+  (hashline-error row (string "Invalid absolute range: start " a ", end " b ". The value after `.=` is an absolute source line, not a line count or replacement length. For one line use `" single "`. For " b " lines starting at " a ", use `" counted "`.")))
+
+(defn- finish-op
+  "An op from its target and body (parser.rs flush_pending)."
+  [target warnings]
+  (def {:kind kind :row row :register reg :colon colon :body body :cut cut} target)
+  (def base (merge target {:at kind}))
+  (cond
+    cut (merge base {:op :cut})
+    reg (merge base {:op :paste})
+    (and (empty? body) (one-of? kind [:range :block]))
+    (if colon
+      (do (array/push warnings empty-put-warning) (merge base {:op :put}))
+      (hashline-error row colonless-span-put))
+    (empty? body) (if colon (hashline-error row empty-insert) (merge base {:op :paste}))
+    (merge base {:op :put})))
+
 (defn omp-parse-hashline
-  "Sections of hashline input: [{:path :tag :row n :ops [{:op :put|:cut :at kind :start :end :body :row}]}]."
+  "Sections of hashline input: [{:path :tag :ops [op]}], an op {:op :put|:cut|:paste :at
+  :range|:block|:before|:after|:after-block :start :end :register :body :row}. Rows count a
+  section's body lines (as OMP numbers them; same-path sections merge and count on)."
   [input]
   (def sections @[])
-  (var op nil)
+  (def by-path @{})
+  (var section nil)
+  (var pending nil)
+  (var ended false)
   (def warnings @[])
-  (eachp [i line] (string/split "\n" (string/replace-all "\r\n" "\n" input))
-    (def row (+ i 1))
+  (defn flush []
+    (when pending (array/push (section :ops) (finish-op pending warnings)) (set pending nil)))
+  (defn bodyless [target]
+    (cond (target :cut) cut-takes-no-body (target :register) register-put-takes-no-body
+          (not (target :colon)) colonless-put-takes-no-body))
+  (each line (string/split "\n" (string/replace-all "\r\n" "\n" input))
     (def trimmed (string/trimr line))
+    (def header (and (not ended) (string/has-prefix? "[" trimmed) (peg/match hashline-header-peg trimmed)))
+    (def row (if (and section (not header)) (++ (section :rows)) 0))
     (cond
-      (or (= trimmed "*** Begin Patch") (= trimmed "*** End Patch")) (set op nil)
+      ended nil
+      (= trimmed "*** End Patch") (do (flush) (set ended true))
+      (= trimmed "*** Begin Patch") (when section (-- (section :rows)))
+      header
+      (let [[path tag] header
+            path (display-path path)]
+        (flush)
+        (set section (or (by-path path)
+                         (let [new @{:path path :tag (when tag (string/ascii-upper tag)) :ops @[] :rows 0}]
+                           (put by-path path new)
+                           (array/push sections new)
+                           new))))
+      (and (nil? section) (not (empty? trimmed)))
+      (errorf `input must begin with "[PATH#HASH]" on the first non-blank line for anchored edits; got: "%s". Example: "[src/foo.ts#1A2B]" then edit ops.`
+              (string/replace-all `"` `\"` (string/replace-all `\` `\\` (string/slice trimmed 0 (min 120 (length trimmed))))))
+      (empty? trimmed)
+      (when (and pending (not (bodyless pending)) (not (empty? (pending :body))))
+        (array/push (pending :blanks) line))
+      (string/has-prefix? "[" trimmed)
+      (hashline-error row (string "malformed header " trimmed "; write `[PATH#TAG]` with the tag from the latest read."))
+      (op-target line)
+      (let [target (op-target line)]
+        (flush)
+        (when (and (= :range (target :kind)) (< (target :end) (target :start))) (invalid-range row target))
+        (when (and (= :range (target :kind)) (> (- (target :end) (target :start) -1) max-range-lines))
+          (hashline-error row (string (if (target :cut) "cut" "replace") " range spans " (- (target :end) (target :start) -1)
+                                      " lines; the maximum is " max-range-lines ". Split it into smaller hunks.")))
+        (when (and (target :colon) (target :cut)) (array/push warnings cut-colon-warning))
+        (when (and (target :colon) (target :register)) (hashline-error row colon-on-register-put))
+        (set pending (merge-into target {:row row :body @[] :blanks @[]})))
       (string/has-prefix? "+" line)
       (cond
-        (nil? op) (hashline-error row "a `+` body row needs a `PUT N.=M:`, `PUT <N:` or `PUT >N:` above it.")
-        (= :cut (op :op)) (hashline-error row cut-takes-no-body)
-        (array/push (op :body) (string/slice line 1)))
-      (empty? trimmed) nil
-      (string/has-prefix? "[" trimmed)
-      (if-let [[path tag] (peg/match hashline-header-peg trimmed)]
-        (do (set op nil)
-          (array/push sections @{:path (display-path path) :tag (when tag (string/ascii-upper tag)) :row row :ops @[]}))
-        (hashline-error row (string "malformed header " trimmed "; write `[PATH#TAG]` with the tag from the latest read.")))
+        (nil? pending) (hashline-error row "a `+` body row needs a `PUT N.=M:`, `PUT <N:` or `PUT >N:` above it.")
+        (bodyless pending) (hashline-error row (bodyless pending))
+        (do (array/concat (pending :body) (pending :blanks))
+          (array/clear (pending :blanks))
+          (array/push (pending :body) (string/slice line 1))))
       (or (string/has-prefix? "REM" trimmed) (string/has-prefix? "MV " trimmed)) (hashline-error row file-ops-unavailable)
       (string/has-prefix? "-" line) (hashline-error row minus-row-rejected)
-      (if-let [[keyword kind a b rest] (peg/match op-peg trimmed)]
-        (let [colon (string/has-prefix? ":" rest)
-              after-colon (string/trim (if colon (string/slice rest 1) rest))]
-          (when (empty? sections) (hashline-error row "an op needs a `[PATH#TAG]` header above it."))
-          (cond
-            (= kind :block) (hashline-error row block-unavailable)
-            (= kind :other) (hashline-error row (string "unrecognized op `" trimmed "`; use `PUT N.=M:`, `PUT <N:`, `PUT >N:`, `PUT >$:` or `CUT N.=M`."))
-            (or (string/has-prefix? "@" after-colon) (and (= keyword "PUT") (not colon))) (hashline-error row registers-unavailable)
-            (not (empty? after-colon)) (hashline-error row (string "unexpected text after the op: " after-colon)))
-          (when (and (= keyword "CUT") (not= kind :range)) (hashline-error row "`CUT` takes a range: `CUT N.=M`."))
-          (when (and (= kind :range) (< b a))
-            (def single (string keyword " " a ".=" a (if (= keyword "PUT") ":" "")))
-            (def counted (string keyword " " a ".=" (+ a b -1) (if (= keyword "PUT") ":" "")))
-            (hashline-error row (string "Invalid absolute range: start " a ", end " b ". The value after `.=` is an absolute source line, not a line count or replacement length. For one line use `" single "`. For " b " lines starting at " a ", use `" counted "`.")))
-          (when (and (= keyword "CUT") colon) (array/push warnings cut-colon-warning))
-          (set op @{:op (if (= keyword "PUT") :put :cut) :at kind :start a :end (if (= kind :range) b a)
-                    :body @[] :row row})
-          (array/push ((last sections) :ops) op))
-        (hashline-error row (string "unrecognized row `" trimmed "`; body rows start with `+`.")))))
+      (or (string/has-prefix? "PUT" trimmed) (string/has-prefix? "CUT" trimmed))
+      (hashline-error row (string "unrecognized op `" trimmed "`; use `PUT N.=M:`, `PUT N*:`, `PUT <N:`, `PUT >N:`, `PUT >$:`, `CUT N.=M` or `CUT N*`."))
+      (hashline-error row (string "unrecognized row `" trimmed "`; body rows start with `+`."))))
+  (flush)
+  (def sections (filter |(not (empty? ($ :ops))) sections))
   (when (empty? sections) (error "no `[PATH#TAG]` section: start each file's ops with its header from the latest read."))
-  # Same-path sections merge into the first.
-  (def merged @[])
-  (each section sections
-    (if-let [first-section (find |(= ($ :path) (section :path)) merged)]
-      (array/concat (first-section :ops) (section :ops))
-      (array/push merged section)))
-  {:sections merged :warnings warnings})
+  {:sections sections :warnings warnings})
 
 (defn- context-rows [lines anchors]
   (def shown (sorted (distinct (mapcat |(range (max 1 (- $ 2)) (+ 1 (min (length lines) (+ $ 2))))
@@ -1005,7 +1355,7 @@
 (defn- tag-mismatch [io section file lines]
   (def path (section :path))
   (def actual (file :tag))
-  (def anchors (map |($ :start) (section :ops)))
+  (def anchors (map |(or ($ :start) ($ :end)) (section :ops)))
   (def rows (context-rows lines anchors))
   (def advice
     (if (empty? rows)
@@ -1019,9 +1369,180 @@
       (string "Edit rejected for " path ": hash #" (section :tag) " is not from this session.")))
   (string/join [head advice ;(if (empty? rows) [] ["" ;rows])] "\n"))
 
+# Block locators (block.rs resolve_block_edits).
+
+(defn- block-resolver
+  "(fn [lines]) -> {line [start end] | false} for the blocks beginning on lines of text
+  (path's grammar); :no-grammar true when there is none."
+  [io path text]
+  (def spans @{})
+  (fn [lines]
+    (def wanted (filter |(nil? (spans $)) (distinct lines)))
+    (unless (empty? wanted)
+      (def reply (syntax-reply io path text (string "block " (string/join (map string wanted) " "))))
+      (unless reply (put spans :no-grammar true))
+      (eachp [i n] wanted
+        (def w (get reply i "-"))
+        (put spans n (if (= w "-") false (map scan-number (string/split " " w))))))
+    spans))
+
+(defn- blank? [lines n] (empty? (string/trim (get lines (- n 1) ""))))
+
+(defn- block-form [op line reg]
+  (def suffix (if reg (string " @" reg) ""))
+  (case op
+    :replace (if reg (string "PUT " line "*" suffix) (string "PUT " line "*:"))
+    :cut (string "CUT " line "*" suffix)))
+
+(defn- block-op-forms [mode line]
+  (case mode
+    :replace [(string "PUT " line "*:") (string "PUT " line ":")]
+    :insert-after [(string "PUT >" line "*:") (string "PUT >" line ":")]
+    :cut [(string "CUT " line "*") (string "CUT " line)]
+    :paste-after [(string "PUT >" line "*") (string "PUT >" line)]))
+
+(defn- structural-closer? [line]
+  (def t (string/trim line))
+  (def closers (if (or (string/has-suffix? ";" t) (string/has-suffix? "," t)) (string/slice t 0 -2) t))
+  (and (not (empty? closers)) (all |(index-of $ [41 93 125]) closers)))
+
+(defn- nearby-block
+  "The next multi-line block after a blank anchor, or the nearest enclosing one before it."
+  [resolve text-lines anchor kind]
+  (def candidates
+    (if (= kind :next)
+      (range (+ anchor 1) (+ 1 (min (length text-lines) (+ anchor block-scan-limit))))
+      (range (- anchor 1) (- (max 1 (- anchor block-scan-limit)) 1) -1)))
+  (def lines (filter |(not (blank? text-lines $)) candidates))
+  (def spans (resolve lines))
+  (some (fn [n]
+          (when-let [[s e] (spans n)]
+            (when (and (= s n) (> e n) (or (= kind :next) (>= e anchor))) [s e])))
+        lines))
+
+(defn- enclosing-note [kind form-fn span]
+  (if span
+    (string " The nearest enclosing multi-line block begins at line " (span 0) " and ends at line " (span 1)
+            "; use `" (form-fn (span 0)) "` to target it.")
+    ""))
+
+(defn- block-unresolved [row anchor op reg text-lines resolve no-grammar]
+  (def next (when (and (<= anchor (length text-lines)) (blank? text-lines anchor)) (nearby-block resolve text-lines anchor :next)))
+  (def enclosing (unless next (nearby-block resolve text-lines anchor :enclosing)))
+  (def fallback (case op
+                  :replace (if reg (string "PUT " anchor ".=M @" reg) (string "PUT " anchor ".=M:"))
+                  :cut (string "CUT " anchor ".=M" (if reg (string " @" reg) ""))))
+  (def head
+    (if next
+      (string "Line " anchor " is blank; no syntactic block can begin there. The next multi-line block begins at line "
+              (next 0) " and ends at line " (next 1) ". Retry `" (block-form op (next 0) reg) "`.")
+      (string "`" (block-form op anchor reg) "` could not resolve a syntactic block beginning on line " anchor " "
+              (if no-grammar "(block locators need a tree-sitter grammar, and this file type has none)"
+                "(blank/closer line, or parse error)")
+              ". Use `" fallback "` with explicit lines.")))
+  (def context (context-rows (file-lines (string/join text-lines "\n")) [anchor]))
+  (hashline-error row (string head (enclosing-note :block |(block-form op $ reg) enclosing)
+                              (if (empty? context) "" (string "\n\n" (string/join context "\n"))))))
+
+(defn- resolution-note [anchor mode [s e]]
+  (def [template suffix] (case mode
+                           :replace ["PUT N*:" nil] :cut ["CUT N*" nil]
+                           :insert-after ["PUT >N*:" "; body lands after line "]
+                           :paste-after ["PUT >N*" "; clipboard lands after line "]))
+  (def count (+ 1 (- e s)))
+  (string (string/replace "N" (string anchor) template) " → resolved "
+          (if (= s e) (string "line " s) (string "lines " s "-" e))
+          " (" count " line" (if (= count 1) "" "s") ")" (if suffix (string suffix e) "")))
+
+(defn- resolve-blocks
+  "Block ops as range and gap ops over their resolved spans; notes collect each resolution."
+  [ops text resolve warnings notes]
+  (def text-lines (string/split "\n" text))
+  (resolve (seq [op :in ops :when (one-of? (op :at) [:block :after-block])] (op :start)))
+  (seq [op :in ops]
+    (def {:at at :start anchor :row row :register reg :op kind} op)
+    (if-not (one-of? at [:block :after-block])
+      op
+      (let [mode (cond (= kind :cut) :cut (= at :block) :replace (= kind :paste) :paste-after :insert-after)
+            spans (resolve [anchor])
+            span (spans anchor)]
+        (cond
+          (and (not span) (= at :after-block))
+          (let [[form plain] (block-op-forms mode anchor)]
+            (array/push warnings
+                        (if (structural-closer? (get text-lines (- anchor 1) ""))
+                          (string "`" form "` anchors on a closing delimiter, so it was applied as plain `" plain "`. Anchor on the line that OPENS the construct.")
+                          (string "`" form "` could not resolve a syntactic block on line " anchor ", so it was applied as plain `" plain "`. Verify the landing line; anchor on a line that OPENS a construct.")))
+            (merge op {:at :after :end anchor}))
+          (not span) (block-unresolved row anchor (if (= mode :cut) :cut :replace) reg text-lines resolve (spans :no-grammar))
+          (= (span 0) (span 1))
+          (let [[form plain] (block-op-forms mode anchor)]
+            (hashline-error row (string "`" form "` resolved a single-line block — line " anchor
+                                        " is a bare statement, not the opening line of a multi-line construct. For only this statement use `"
+                                        plain "`."
+                                        (enclosing-note mode |((block-op-forms mode $) 0)
+                                                        (nearby-block resolve text-lines anchor :enclosing)))))
+          (do
+            (array/push notes (resolution-note anchor mode span))
+            (if (= at :block)
+              (merge op {:at :range :start (span 0) :end (span 1)})
+              (merge op {:at :after :end (span 1)}))))))))
+
+# Registers (clipboard.rs): a clipboard is @{:named @{name lines} :lines anonymous :pending [cut]}.
+
+(defn- describe-cut [{:start s :end e :register reg}]
+  (string "CUT " (if (= s e) s (string s ".=" e)) (if reg (string " @" reg) "")))
+
+(defn- known-registers [clipboard]
+  (def names (sort (keys (clipboard :named))))
+  (if (empty? names) "" (string " Available registers: " (string/join (map |(string "`@" $ "`") names) ", ") ".")))
+
+(defn- resolve-clipboard
+  "Cuts captured (then deleted) and pastes filled from the registers, in order."
+  [ops lines clipboard warnings]
+  (def n (length lines))
+  (seq [op :in ops]
+    (def {:op kind :at at :start s :end e :row row :register reg} op)
+    (case kind
+      :cut (do
+             (when (or (< s 1) (> e n))
+               (hashline-error row (string "`" (describe-cut op) "` is out of range (file has " n " lines).")))
+             (def captured (slice lines (- s 1) e))
+             (if reg
+               (put (clipboard :named) reg captured)
+               (do (put clipboard :lines captured) (array/push (clipboard :pending) (describe-cut op))))
+             (merge op {:op :put :body @[]}))
+      :paste (let [span (= at :range)
+                   body (if reg
+                          (or ((clipboard :named) reg)
+                              (if span
+                                (hashline-error row (string "`@" reg "` is empty — no `CUT … @" reg "` precedes this op in this call and no persisted register has that name — so pasting it over a range would delete those lines and write nothing back. Capture the register first (`CUT … @" reg "`), or use `CUT` if deleting the range is what you meant." (known-registers clipboard)))
+                                (do (array/push warnings (string "line " row ": `@" reg "` was empty — no `CUT … @" reg "` precedes this op in this call and no persisted register has that name — so nothing was pasted." (known-registers clipboard)))
+                                  @[])))
+                          (do
+                            (when (> (length (clipboard :pending)) 1)
+                              (hashline-error row (string (length (clipboard :pending)) " unlabeled `CUT`s are pending (" (string/join (clipboard :pending) ", ") ") — an unlabeled paste cannot tell which one you meant. Label the moves (`CUT … @name` → `PUT … @name`), or keep at most one unlabeled `CUT` before each unlabeled paste.")))
+                            (unless (clipboard :lines) (hashline-error row empty-paste))
+                            (array/clear (clipboard :pending))
+                            (clipboard :lines)))]
+               (when (and span (or (< s 1) (> e n)))
+                 (hashline-error row (string "`PUT " s ".=" e (if reg (string " @" reg) "") "` is out of range (file has " n " lines).")))
+               (merge op {:op :put :body (array/slice body) :paste true}))
+      op)))
+
+(defn omp-new-clipboard [&opt named] @{:named (table/clone (or named @{})) :lines nil :pending @[]})
+
 (defn omp-apply-hashline
-  "lines after a section's ops (all numbered against the snapshot); warnings collect notes."
-  [lines ops warnings]
+  "lines after a section's ops (all numbered against the snapshot); warnings collect notes.
+  env: {:text snapshot :resolve (block-resolver …) :clipboard (omp-new-clipboard) :notes @[]}."
+  [lines ops warnings &opt env]
+  (def env (or env @{}))
+  (def clipboard (or (env :clipboard) (omp-new-clipboard)))
+  (def ops (if (some |(one-of? ($ :at) [:block :after-block]) ops)
+             (resolve-blocks ops (or (env :text) (string/join lines "\n"))
+                             (or (env :resolve) (fn [_] @{:no-grammar true})) warnings (or (env :notes) @[]))
+             ops))
+  (def ops (resolve-clipboard ops lines clipboard warnings))
   (def n (length lines))
   (def before @{})
   (def after @{})
@@ -1029,21 +1550,21 @@
   (def replaced @{}) # first line of a range -> body
   (defn gap [table line op] (array/push (bucket table line) op))
   (each op ops
-    (def {:at at :start start :end end :row row} op)
+    (def {:at at :start start :end end :row row :body body} op)
     (def last-line (if (= end :eof) n end))
     (unless (or (and (= at :before) (= start 1)) (and (= at :after) (= end :eof)))
-      (each line [start last-line]
+      (each line (if (= at :before) [start] (if (= at :after) [last-line] [start last-line]))
         (unless (<= 1 line n) (errorf "Line %d does not exist (file has %d lines)" line n))))
     (case at
       :range (do
-               (when (and (= :put (op :op)) (empty? (op :body))) (array/push warnings empty-put-warning))
                (for line start (+ end 1)
                  (when-let [other (owner line)]
                    (hashline-error row (string "anchor line " line " is already targeted by another hunk on line " other ". Issue ONE hunk per range; payload is only the final desired content, never a before/after pair.")))
                  (put owner line row))
-               (put replaced start (if (= :put (op :op)) (op :body) @[])))
-      :before (do (when (empty? (op :body)) (hashline-error row empty-insert)) (gap before start (op :body)))
-      :after (do (when (empty? (op :body)) (hashline-error row empty-insert)) (gap after (if (= end :eof) (max n 0) end) (op :body)))))
+               (put replaced start body))
+      :before (do (when (and (empty? body) (not (op :paste))) (hashline-error row empty-insert)) (gap before start body))
+      :after (do (when (and (empty? body) (not (op :paste))) (hashline-error row empty-insert))
+               (gap after (if (= end :eof) (max n 0) end) body))))
   (def out @[])
   (each body (or (before 1) []) (array/concat out body))
   (when (zero? n) (each body (or (after 0) []) (array/concat out body)))
@@ -1058,23 +1579,30 @@
 
 (defn- edit-hashline [args io]
   (def {:sections sections :warnings warnings} (omp-parse-hashline (args :input)))
+  (def registers (or (io :registers) @{}))
+  (def clipboard (omp-new-clipboard registers))
   (def staged
     (seq [section :in sections]
       (def path (section :path))
       (def file (file-text io path))
       (def lines (file-lines (file :text)))
       (unless (= (section :tag) (file :tag)) (error (tag-mismatch io section file lines)))
-      (def result (omp-apply-hashline lines (section :ops) warnings))
+      (def notes @[])
+      (def result (omp-apply-hashline lines (section :ops) warnings
+                                      {:text (file :text) :resolve (block-resolver io path (file :text))
+                                       :clipboard clipboard :notes notes}))
       (def newline (or (empty? (file :text)) (string/has-suffix? "\n" (file :text))))
       (def text (if (empty? result) "" (string (string/join result "\n") (if newline "\n" ""))))
       (when (= text (file :text)) (errorf "Edits to %s resulted in no changes being made." path))
-      {:path path :file file :after text}))
+      {:path path :file file :after text :notes notes}))
   (def texts
-    (seq [{:path path :file file :after text} :in staged]
+    (seq [{:path path :file file :after text :notes notes} :in staged]
       (def bytes (file-bytes file text))
       ((io :write) path bytes)
-      (string/join (filter |(not (empty? $)) [(hashline-header io path (native/hashline-tag bytes))
-                                              (omp-edit-preview (file :text) text)]) "\n")))
+      (string/join (filter |(not (empty? $)) [(hashline-header io path (native/hashline-tag bytes)) ;notes
+                                              (omp-edit-preview (file :text) text path io)]) "\n")))
+  # Named registers outlive the call once its files are written.
+  (merge-into registers (clipboard :named))
   (string (string/join texts "\n\n")
           (if (empty? warnings) "" (string "\n\nWarnings:\n" (string/join (distinct warnings) "\n")))))
 
@@ -1455,22 +1983,26 @@ Success: the file is modified in place and the changed rows are shown. Failure (
     :description
     `Hashline patches existing files; new files: write. Each file: [PATH#TAG], TAG the required 4-hex snapshot from the latest read/grep/edit. Numbers: original LINE:TEXT, never hunk-shifted.
 Ops:
-- PUT N.=M: replaces inclusive N–M with the + body (N.=N for one line).
-- PUT <N: / PUT >N: insert before/after N (<1 head, >$ tail).
-- CUT N.=M deletes lines N–M.
+- PUT N.=M: replaces inclusive N–M with the + body (N.=N for one line); PUT N*: replaces block N.
+- PUT <N: / PUT >N: insert before/after N (<1 head, >$ tail). PUT >N*: inserts after block N at sibling depth; inside, use PUT >M: at the closer.
+- CUT N.=M / CUT N* delete and capture, optionally as @name.
+- PUT <N @name / PUT >N @name paste at the gap (omit the name for the anonymous CUT); PUT N.=M @name / PUT N* @name paste over a range/block (name REQUIRED). Register pastes have NO body; named registers persist across calls.
 Rules:
-- Body rows +TEXT verbatim incl. indent; lone + is a blank line. Literal "- item"/"+ item" → "+- item"/"++ item". NEVER -/bare context rows. Body length is independent of the range; delete with CUT, not an empty PUT.
-- Touch displayed changed lines only; re-read first. Split nonadjacent changes; NEVER include keepers or start/end mid-expression.
+- : ops only: body rows +TEXT verbatim incl. indent; lone + is a blank line. Literal "- item"/"+ item" → "+- item"/"++ item". NEVER -/bare context rows. Body length is independent of the range; delete with CUT, not an empty PUT.
+- Touch displayed changed lines only; re-read first. Split nonadjacent changes; NEVER include keepers or start/end mid-expression/block. Pure addition uses a gap PUT.
+- * requires a multi-line opener, NEVER a closer/last/inner statement; use a range/gap for one statement. Anchor the first decorator/attribute/doc comment to include it.
+- Markdown heading blocks run through deeper headings until the next same/higher heading.
 - After EVERY edit the tag and numbers change: use the edit response or a fresh read; stale tag → STOP, re-read.
-- Block locators (N*), registers (@name), REM and MV are not available here.
+- REM and MV are not available here.
 Example:
 [greet.py#A1B2]
-PUT 2.=3:
+PUT 1*:
 +def greet(name):
 +    print(name)
 [PLAN.md#3C4D]
 PUT >$:
-+- task`}
++- task
+Cross-file move: CUT 1* @fn in the source, then PUT <1 @fn in the destination section.`}
    "grep"
    {:run omp-grep
     :params [[:pattern :string true "Regular expression"]

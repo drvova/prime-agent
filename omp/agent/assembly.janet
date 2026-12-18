@@ -375,19 +375,31 @@ you may only read files.`)
                       session-prompt (string/join [((session-prompt :system) 0) eval-guide ;(slice (session-prompt :system) 1)] "\n\n")
                       default-system-prompt))
     (def system (if-let [extra (config :append-system)] (string system "\n\n" extra) system))
-    (def agent @{:context ctx :model (config :model) :tools tools :cell-tools (when runtime cell-tools) :runtime runtime
-                 :system system :reasoning (config :reasoning)
-                 :budget (config :steps) :retries 3 :context-budget (config :context-budget)
-                 :deadline (config :deadline) :nested (> depth 0) :cancel cancel
-                 :call (fn [request on-event] (provider-call (config :registry) (config :provider) request
-                                                             :on-event on-event :cancel cancel))})
+    (def agent @{:context ctx :tools tools :cell-tools (when runtime cell-tools) :runtime runtime
+                 :system system :budget (config :steps) :retries 3 :context-budget (config :context-budget)
+                 :deadline (config :deadline) :nested (> depth 0) :cancel cancel})
+    (def handle @{:agent agent :context ctx :session session :prompt session-prompt :jobs jobs})
+    # The one owner of what follows the model (opening, and /model in agent/daemon.janet):
+    # where requests go (:caller makes a call under a given cancel, e.g. a background
+    # compaction's), the thinking level, the window compaction measures, and the model the
+    # session's assistant entries are recorded under. Subagents keep the model they opened with.
+    (defn set-model [provider model reasoning]
+      (put agent :model model)
+      (put agent :reasoning reasoning)
+      (put agent :caller (fn [c] (fn [request on-event] (provider-call (config :registry) provider request
+                                                                       :on-event on-event :cancel c))))
+      (put agent :call ((agent :caller) cancel))
+      (put handle :provider provider)
+      (when-let [m (get-in ctx [:backend :model])]
+        (put m :provider (string provider))
+        (put m :model model)))
+    (set-model (config :provider) (config :model) (config :reasoning))
     # The model's context window, for compaction thresholds.
-    (defn window [] (get (provider-model (config :registry) (config :provider) (config :model)) :context))
-    (def compaction (compaction-settings (or (config :settings) @{})))
-    (put agent :hooks {:model-request [;(get-in session-prompt [:hooks :model-request] [])
-                                       ;(if (and (not= false (config :compaction)) (compaction :enabled))
-                                          ((compaction-hooks agent :settings compaction :window window) :model-request)
-                                          [])]})
+    (defn window [] (get (provider-model (config :registry) (handle :provider) (agent :model)) :context))
+    # OMP's compaction (agent/compaction.janet): the threshold/overflow hook, async
+    # speculation and /compact, per the session's compaction.* settings.
+    (def compaction (compaction-hooks agent :settings (compaction-settings (or (config :settings) @{})) :window window))
+    (put agent :hooks {:model-request [;(get-in session-prompt [:hooks :model-request] []) ;(compaction :model-request)]})
     (when session-prompt (ttsr-restore (session-prompt :watcher) ctx))
     # Finished background results join the conversation at the next model request, and a
     # turn the model ends while results are owed waits for them (agent/loop.janet :hold).
@@ -403,24 +415,25 @@ you may only read files.`)
                          (when (omp-jobs-owed? jobs)
                            (if (omp-jobs-await jobs cancel (agent :deadline)) [(notice (take-results))] @[])))))
     (defn cancel-sessions [on] (each s (keys (cancel :sessions)) (cancel-eval-session s on)))
-    @{:agent agent :context ctx :session session :prompt session-prompt :jobs jobs
-      # /compact [instructions]: OMP's soft compaction of this context.
-      :compact (fn [&opt instructions]
-                 (compact-context agent :instructions instructions :settings compaction :window (window)))
-      # A root turn starts uncancelled; a subagent's turn is part of its parent's.
-      # untrusted-source names the outside source of an untrusted turn (nil: the owner's).
-      :run (fn [prompt &opt on-event untrusted-source]
-             (when (zero? depth) (put cancel :cancelled false) (cancel-sessions false))
-             (def untrusted (not (nil? untrusted-source)))
-             (put turn :untrusted untrusted)
-             (put session :untrusted untrusted)
-             (prestart-eval-session session)
-             # The runtime's :turn hooks (cells) wrap the whole turn.
-             (defn turn-of [text] (agent-turn agent text :on-event on-event))
-             (def text (if untrusted (marked-untrusted untrusted-source prompt) prompt))
-             (defer (do (put turn :untrusted false) (put session :untrusted false) (when jobs (end-jobs)))
-               (if runtime (run-hook runtime :turn turn-of text) (turn-of text))))
-      :cancel (fn [] (cancel-tree cancel true))
-      :close (fn [] (when jobs (end-jobs)) (put (cancel :sessions) session nil) (close-eval-session session)
-               (when own-lsp (lsp-close own-lsp))
-               (when own-dap (dap-close own-dap)))}))
+    (merge-into handle
+      @{:set-model set-model :window window :compaction compaction
+        # /compact [mode] [focus] (agent/compaction.janet).
+        :compact (compaction :compact)
+        # A root turn starts uncancelled; a subagent's turn is part of its parent's.
+        # untrusted-source names the outside source of an untrusted turn (nil: the owner's).
+        :run (fn [prompt &opt on-event untrusted-source]
+               (when (zero? depth) (put cancel :cancelled false) (cancel-sessions false))
+               (def untrusted (not (nil? untrusted-source)))
+               (put turn :untrusted untrusted)
+               (put session :untrusted untrusted)
+               (prestart-eval-session session)
+               # The runtime's :turn hooks (cells) wrap the whole turn.
+               (defn turn-of [text] (agent-turn agent text :on-event on-event))
+               (def text (if untrusted (marked-untrusted untrusted-source prompt) prompt))
+               (defer (do (put turn :untrusted false) (put session :untrusted false) (when jobs (end-jobs)))
+                 (if runtime (run-hook runtime :turn turn-of text) (turn-of text))))
+        :cancel (fn [] (cancel-tree cancel true))
+        :close (fn [] (when jobs (end-jobs)) ((compaction :close))
+                 (put (cancel :sessions) session nil) (close-eval-session session)
+                 (when own-lsp (lsp-close own-lsp))
+                 (when own-dap (dap-close own-dap)))})))

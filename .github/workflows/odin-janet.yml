@@ -51,6 +51,10 @@ jobs:
           build_grammar go tree-sitter-go v0.25.0
           build_grammar javascript tree-sitter-javascript v0.25.0
           build_grammar json tree-sitter-json v0.24.8
+          # Markdown (block grammar, as OMP's tree-sitter-md): hashline heading blocks, preview context.
+          git clone --depth 1 --branch v0.5.3 https://github.com/tree-sitter-grammars/tree-sitter-markdown.git "$RUNNER_TEMP/src-md"
+          dir="$RUNNER_TEMP/src-md/tree-sitter-markdown/src"
+          cc -O2 -shared -fPIC -I "$dir" "$dir/parser.c" "$dir/scanner.c" -o "$grammars/markdown.so"
           git clone --depth 1 --branch v0.23.2 https://github.com/tree-sitter/tree-sitter-typescript.git "$RUNNER_TEMP/src-ts"
           for g in typescript tsx; do
             dir="$RUNNER_TEMP/src-ts/$g/src"

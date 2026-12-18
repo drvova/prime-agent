@@ -52,6 +52,7 @@ CATALOG_BINDINGS := [?][2]string {
 	{"NOVITA_API_KEY", "https://api.novita.ai"},
 	{"NVIDIA_API_KEY", "https://integrate.api.nvidia.com"},
 	{"OPENAI_API_KEY", "https://api.openai.com"},
+	{"OPENAI_CODEX_OAUTH_TOKEN", "https://chatgpt.com"},
 	{"OPENCODE_API_KEY", "https://opencode.ai"},
 	{"OPENROUTER_API_KEY", "https://openrouter.ai"},
 	{"QIANFAN_API_KEY", "https://qianfan.baidubce.com"},

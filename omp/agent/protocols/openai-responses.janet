@@ -91,14 +91,131 @@
                   (if (flags :supports-reasoning-summary)
                     {:summary (string (or (flags :reasoning-summary-default) "auto"))} {}))))))
 
+# --- The Codex dialect: ChatGPT's Codex backend (provider openai-codex, :options {:codex
+# true}), as OMP sends a turn over SSE (ai/src/providers/openai-codex-responses.ts
+# buildCodexRequestBody, createCodexRequestMetadata, createCodexHeaders;
+# openai-codex/request-transformer.ts transformRequestBody without Responses Lite):
+# POST <base>/codex/responses; the system prompt as a leading developer message tagged
+# model.base_instructions (no `instructions`); store false; no output cap or sampling
+# params; replayed items without ids; encrypted reasoning always included; the session
+# id as prompt_cache_key and session-id; OMP's client identity (originator omp, the Codex
+# client version, user agent) and per-session thread/window/turn metadata as headers and
+# client_metadata. The token's account id and residency are added natively (oauth.odin
+# token_headers); Janet never sees the token.
+(def codex-client-version
+  "The Codex client version presented (OMP CODEX_CLIENT_VERSION; PI_AI_CODEX_CLIENT_VERSION
+  replaces it)."
+  "0.172.0")
+
+(defn- uuid-v4 []
+  (def b (os/cryptorand 16))
+  (put b 6 (bor 0x40 (band (b 6) 0x0f)))
+  (put b 8 (bor 0x80 (band (b 8) 0x3f)))
+  (def h (string/join (map |(string/format "%02x" $) b)))
+  (string (string/slice h 0 8) "-" (string/slice h 8 12) "-" (string/slice h 12 16) "-"
+          (string/slice h 16 20) "-" (string/slice h 20 32)))
+
+(def- uuid-peg (peg/compile ~(* (repeat 8 :h) "-" (repeat 4 :h) "-" (repeat 4 :h) "-" (repeat 4 :h) "-" (repeat 12 :h) -1)))
+
+# OMP's install id (utils dirs.ts getInstallId): <config base>/install-id, created once.
+(var- install-id nil)
+(defn- codex-install-id []
+  (unless install-id
+    (def path (try (string ((omp-dirs) :base-root) "/install-id") ([_] nil)))
+    (def existing (when path (try (string/trim (slurp path)) ([_] nil))))
+    (set install-id
+         (if (and existing (peg/match uuid-peg existing))
+           existing
+           (let [fresh (uuid-v4)]
+             (when path
+               (try (do (os/mkdir ((omp-dirs) :base-root))
+                      (when existing (os/rm path))
+                      (with [f (os/open path :wcx 8r600)] (:write f fresh)))
+                    ([_] nil)))
+             fresh))))
+  install-id)
+
+(defn- codex-version []
+  (def pinned (try (os/getenv "PI_AI_CODEX_CLIENT_VERSION") ([_] nil)))
+  (if (and pinned (not (empty? pinned))) pinned codex-client-version))
+
+# Per conversation (OMP's metadata session state, process lifetime): thread and window ids,
+# and the turn a request belongs to. A turn starts with each request that does not only
+# carry tool results after the model's last reply (isCodexWithinTurnContinuation).
+(def- codex-sessions @{})
+
+(defn- continuation? [messages]
+  (def last-other (find |(not= :tool-result ($ :role)) (reverse messages)))
+  (= :assistant (get last-other :role)))
+
+(defn- codex-session [session-id messages]
+  (def state (or (and session-id (codex-sessions session-id))
+                 (let [s @{:id (or session-id (uuid-v4)) :thread (uuid-v4) :window (uuid-v4)}]
+                   (when session-id (put codex-sessions session-id s))
+                   s)))
+  (when (or (nil? (state :turn)) (not (continuation? messages)))
+    (put state :turn (uuid-v4))
+    (put state :started (math/floor (* 1000 (os/clock :realtime)))))
+  state)
+
+(defn- codex-dialect [request body]
+  (def session-id (request :session-id))
+  # OMP's prompt-cache key: the session id (normalizeOpenAIPromptCacheKey keeps <= 64).
+  (def cache-key (when (and session-id (<= (length session-id) 64)) session-id))
+  (def state (codex-session cache-key (request :messages)))
+  (def install (codex-install-id))
+  # toAsciiJsonString of the turn metadata, in OMP's key order.
+  (def turn-metadata
+    (string "{" (string/join (seq [[k v] :in [["installation_id" install] ["session_id" (state :id)]
+                                              ["thread_id" (state :thread)] ["turn_id" (state :turn)]
+                                              ["window_id" (state :window)] ["request_kind" "turn"]
+                                              ["turn_started_at_unix_ms" (state :started)]]]
+                               (string (json-encode k) ":" (json-encode v))) ",") "}"))
+  # Replayed items go without their ids (filterInput, store false).
+  (def input (seq [item :in (body :input)]
+               (if (get item :id) (put (merge item @{}) :id nil) item)))
+  (when-let [text (request :system)]
+    (unless (empty? text)
+      (array/insert input 0
+                    (merge {:type "message" :role "developer" :content [{:type "input_text" :text text}]
+                            :internal_chat_message_metadata_passthrough {:content_item_kinds ["model.base_instructions"]}}
+                           (if cache-key {:id (string "msg_" (native/uuid-v5 (native/uuid-v5 "oid" cache-key) text))} {})))))
+  (put body :input input)
+  (put body :store false)
+  (put body :stream true)
+  (when cache-key (put body :prompt_cache_key cache-key))
+  (put body :include ["reasoning.encrypted_content"])
+  (put body :max_output_tokens nil)
+  (each k [:temperature :top_p] (put body k nil))
+  # A requested effort carries the default summary (getReasoningConfig), "none" none.
+  (def reasoning (body :reasoning))
+  (when (and reasoning (reasoning :effort) (not= "none" (reasoning :effort)) (nil? (reasoning :summary))
+             (get (request :compat) :supports-reasoning-summary))
+    (put body :reasoning (merge reasoning {:summary "auto"})))
+  (put body :client_metadata {"x-codex-installation-id" install "session_id" (state :id)
+                              "thread_id" (state :thread) "x-codex-window-id" (state :window)
+                              "turn_id" (state :turn) "x-codex-turn-metadata" turn-metadata})
+  (def headers @{"originator" "omp" "version" (codex-version) "user-agent" (string "omp/" omp-version)
+                 "x-codex-routing-hint" (string "model=" (request :model))
+                 "session-id" (state :id) "thread-id" (state :thread)
+                 "x-codex-window-id" (state :window) "x-codex-turn-metadata" turn-metadata})
+  (when cache-key (put headers "x-client-request-id" cache-key))
+  # resolveCodexResponsesUrl: a base ending in /codex or /codex/responses is kept.
+  (def base (string/trimr (or (request :endpoint) "") "/"))
+  {:path (cond (string/has-suffix? "/codex/responses" base) ""
+               (string/has-suffix? "/codex" base) "/responses"
+               "/codex/responses")
+   :body body :headers headers})
+
 (defn- responses-request [request]
   (def input @[])
   # Reasoning models take the system prompt in the developer role; a model missing
   # from the catalog counts as reasoning when the request asks for reasoning.
   (def info (or (request :model-info) {}))
   (def flags (request :compat))
+  (def codex (get-in request [:options :codex]))
   (def reasons (get info :reasoning (truthy? (request :reasoning))))
-  (when (request :system)
+  (when (and (request :system) (not codex))
     (array/push input {:role (if (and reasons (if flags (flags :supports-developer-role) true))
                                "developer" "system")
                        :content (request :system)}))
@@ -114,7 +231,8 @@
   (when (request :tools)
     (put body :tools (map |{:type "function" :name ($ :name) :description ($ :description)
                             :parameters ($ :parameters) :strict false}
-                          (request :tools))))
+                          (request :tools)))
+    (when (= :none (request :tool-choice)) (put body :tool_choice "none")))
   (when (request :max-tokens) (put body :max_output_tokens (request :max-tokens)))
   (when (and (request :temperature) (not (and flags (= false (flags :supports-sampling-params)))))
     (put body :temperature (request :temperature)))
@@ -128,7 +246,7 @@
       (put body :include ["reasoning.encrypted_content"]))
     (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
     (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))
-  {:path "/responses" :body body})
+  (if codex (codex-dialect request body) {:path "/responses" :body body}))
 
 # OpenAI counts cached tokens inside input_tokens; normalized input excludes them.
 (defn- responses-usage [raw]

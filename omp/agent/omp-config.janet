@@ -16,6 +16,9 @@
 # evaluates the three in a scratch environment at startup to learn which models.yml
 # providers name a key (omp-startup-credentials), before any agent code runs.
 
+# This build's version (`omp --version`; OMP's VERSION in its user agent omp/<version>).
+(def omp-version "0.1.0-native")
+
 (defn- env-reader [env]
   (cond (nil? env) os/getenv
         (function? env) env
@@ -58,7 +61,7 @@
           (when (dir? candidate) candidate)))))
   (def data-dir (or xdg-data agent-dir))
   (def session-override (let [d (getenv "PI_CODING_AGENT_SESSION_DIR")] (when (and d (not (empty? d))) d)))
-  @{:home home :cwd cwd :profile profile :config-root config-root :agent-dir agent-dir
+  @{:home home :cwd cwd :profile profile :base-root base-root :config-root config-root :agent-dir agent-dir
     :data-dir data-dir :sessions-root (join data-dir "sessions") :session-dir-override session-override
     :blobs-dir (join data-dir "blobs") :agent-db (join data-dir "agent.db")
     :history-db (join data-dir "history.db")
@@ -152,10 +155,13 @@
         :errors (if (or (nil? providers) (dictionary? providers)) []
                   [{:path (file :path) :error "providers must be a map"}])})))
 
-# OMP api names -> this runtime's protocols.
+# OMP api names -> this runtime's protocols, and the options of an api that is a dialect of
+# one (agent/protocols/openai-responses.janet's Codex dialect).
 (def omp-apis
   {"openai-completions" :openai-chat "openai-responses" :openai-responses
+   "openai-codex-responses" :openai-responses
    "anthropic-messages" :anthropic-messages "google-generative-ai" :gemini})
+(def omp-api-options {"openai-codex-responses" {:codex true}})
 
 # The credential name a provider's OMP key is bound to natively (omp_data.odin).
 (defn omp-credential-name [provider] (string "omp:" provider))
@@ -214,5 +220,6 @@
       (def headers (tabseq [[k v] :pairs (or (get p "headers") {}) :when (string? v)] (string/ascii-lower k) v))
       (array/push out (merge {:id (keyword id) :protocol protocol :endpoint (string/trimr (p "baseUrl") "/")
                               :credential (omp-credential-name id) :models model-info}
+                             (if-let [o (omp-api-options (p "api"))] {:options o} {})
                              (if (empty? headers) {} {:headers headers})))))
   out)

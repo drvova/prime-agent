@@ -184,6 +184,25 @@
   (assert (and (= "switch" (made :action)) (made :fresh) (string/has-prefix? "new-" (made :session))))
   (assert (deep= @[{:action "exit"}] (actions (ok (send id "/quit")))))
 
+  # Compaction methods (agent/compaction.janet): over the threshold (this model's window is
+  # 2000) the default order runs a handoff, before the request or armed in the background;
+  # /handoff and /compact <mode> pin a chain; unported modes are refused.
+  (def long (string/repeat "lorem ipsum " 120))
+  (each n [1 2 3 4] (ok (send "hand" (string n " " long))))
+  (defn compactions [] (filter |(= "compaction" ($ :type))
+                               ((omp-read-session (omp-context-path (get-in daemon [:agents "hand" :context]))) :entries)))
+  (assert (not (empty? (compactions))) "compacted automatically")
+  (assert (all |(= "handoff" ($ :method)) (compactions)))
+  (def refused (send "hand" "/compact shake"))
+  (assert (= "error" ((find |(= "done" ($ :type)) refused) :status)))
+  (assert (string/find "/compact shake is not available" ((find |(= "done" ($ :type)) refused) :error)))
+  (assert (string/find "does not take focus" ((find |(= "done" ($ :type)) (send "hand" "/compact snapcompact now")) :error)))
+  (ok (send "hand" (string "5 " long)))
+  (def handed (said (ok (send "hand" "/handoff the parser"))))
+  (assert (or (string/has-prefix? "Compacted (handoff): " handed) (= "Nothing to compact." handed)) handed)
+  (def soft (said (ok (send "hand" "/compact soft"))))
+  (assert (or (string/has-prefix? "Compacted (soft): " soft) (= "Nothing to compact." soft)) soft)
+
   # Print mode runs the same registry (`omp -p "/cmd"`).
   (spit (string data "/providers.jdn")
         (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script") :credential "OMP_TEST_KEY"}]))

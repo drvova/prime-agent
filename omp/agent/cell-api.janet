@@ -39,6 +39,8 @@
 # OMP's coding tools (agent/omp-tools.janet) on this session's capabilities: the same
 # functions back the model's read/write/edit/grep/glob/bash tools.
 (def- shown-tags @{})
+# Hashline named registers (`CUT … @name`), kept for the session like OMP's edit store.
+(def- registers @{})
 
 (defn- snapshot [path start count]
   (def reply (request "lines" path start count))
@@ -97,7 +99,8 @@
 
 # :fetch is added below, where fetch is defined.
 (def- tool-io @{:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
-                :bash run-command :tags shown-tags
+                :bash run-command :tags shown-tags :registers registers
+                :syntax (fn [path text query] (request "syntax" path text query))
                 :image (fn [path] (request "image" path))
                 :ast (fn [& fields] (json-decode (request "ast" ;fields)))})
 

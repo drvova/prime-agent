@@ -619,9 +619,13 @@ Reading the deltas:
    file and shell tools. There is no way to match `omp --tools read,edit,...`.
 4. **Edit-result preview context differs from OMP** in 6 of 28 cases (listed above). The
    file bytes are identical in all of them; only the text the model sees differs.
+   *Fixed in slice 20* (OMP's jsdiff runs, block-boundary rows and compact preview ported):
+   `--only edits` now gives 28/28 identical edit results.
 5. **Hashline block locators (`N*`) and registers (`@name`) are unsupported.** This is a
    documented gap. Those calls are refused, so native passes 120/140 hashline runs against
-   OMP's 140/140.
+   OMP's 140/140. *Fixed in slice 20*: native passes 140/140 hashline runs with OMP's
+   result texts (native needs the grammars on `OMP_GRAMMAR_PATH`, which the harness now
+   passes on).
 6. **Compaction has no asynchronous or handoff path.** `compaction.asyncEnabled` and
    `methodOrder` are ignored. Native always runs OMP's synchronous soft summary. This is a
    behaviour difference rather than a defect in this scenario.

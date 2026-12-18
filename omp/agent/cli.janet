@@ -202,8 +202,6 @@
 # --- omp [flags] [@file...] [prompt...]: OMP's launch command --------------------------
 #
 # One declaration per flag: [name aliases value? help]. Parsing and help derive from it.
-(def omp-version "0.1.0-native")
-
 (def- launch-flags
   [[:model ["-m"] "SELECTOR" "provider/id[:thinking]; fuzzy ids as OMP resolves them"]
    [:provider [] "ID" "provider of --model when the id alone is ambiguous"]

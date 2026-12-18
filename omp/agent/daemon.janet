@@ -182,9 +182,6 @@
                          (request :thinking) (keyword (request :thinking))))
         (def info (provider-model registry provider model))
         (def level (if (and level info) (clamp-thinking info level) level))
-        (when-let [m (get-in ctx [:backend :model])]
-          (put m :provider (string provider))
-          (put m :model model))
         (def agent (open-agent (merge config
                                       {:provider provider :model model
                                        :root cwd :access access :web (not= false (request :web))
@@ -200,9 +197,7 @@
                                               (fn [kind text] (when-let [f (asker :ask)] (f kind text))))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
-        (put agent :provider provider)
         (put agent :dirs dirs)
-        (put agent :settings settings)
         (put agent :request request)
         (put (daemon :agents) name agent)
         # OMP's session_start for cells; a failing hook is recorded, the session opens.
@@ -289,30 +284,6 @@
 
 (defn- model-info [daemon provider model] (provider-model (get-in daemon [:config :registry]) provider model))
 
-# Points the open agent at provider/model with thinking level (nil: none): its next request
-# goes there, its compaction thresholds follow the new window, and the session's next
-# assistant turns are recorded under it. Subagents it spawns keep the model it opened with.
-(defn- apply-model [daemon agent provider model thinking]
-  (def config (daemon :config))
-  (def registry (config :registry))
-  (def inner (agent :agent))
-  (def cancel (inner :cancel))
-  (put inner :model model)
-  (put inner :reasoning thinking)
-  (put inner :call (fn [request on-event] (provider-call registry provider request :on-event on-event :cancel cancel)))
-  (put agent :provider provider)
-  (defn window [] (get (provider-model registry provider model) :context))
-  (def compaction (compaction-settings (or (agent :settings) @{})))
-  (put inner :hooks {:model-request [;(get-in agent [:prompt :hooks :model-request] [])
-                                     ;(if (and (not= false (config :compaction)) (compaction :enabled))
-                                        ((compaction-hooks inner :settings compaction :window window) :model-request)
-                                        [])]})
-  (put agent :compact (fn [&opt instructions]
-                        (compact-context inner :instructions instructions :settings compaction :window (window))))
-  (when-let [m (get-in agent [:context :backend :model])]
-    (put m :provider (string provider))
-    (put m :model model)))
-
 (defn- record [cmd type fields]
   (when-let [w (writer-of cmd)] (omp-append w type fields)))
 
@@ -355,7 +326,7 @@
           level (if (empty? (thinking-ladder info)) nil
                   (thinking-for info (or (picked :thinking) (if (= :off previous) :off previous))))
           name (string provider "/" model)]
-      (apply-model daemon agent provider model (get-in agent [:agent :reasoning]))
+      ((agent :set-model) provider model (get-in agent [:agent :reasoning]))
       (put (override-of daemon (cmd :name)) :model [provider model])
       (unless (= name current)
         (record cmd "model_change" {:model name})
@@ -382,10 +353,12 @@
       (set-thinking cmd level requested)
       (out cmd "Thinking: " (or level "off")))))
 
-(defn- cmd-compact [cmd]
-  (def r ((get-in cmd [:agent :compact]) (unless (empty? (cmd :arg)) (cmd :arg))))
+# /compact [mode] [focus] (agent/compaction.janet parse-compact-args); /handoff [focus] is
+# /compact handoff [focus], as in OMP.
+(defn- cmd-compact [cmd &opt mode]
+  (def r ((get-in cmd [:agent :compact]) (string/join (filter |(not (empty? $)) [(or mode "") (cmd :arg)]) " ")))
   (out cmd (if (nil? r) "Nothing to compact."
-             (string "Compacted: " (r :tokens-before) " → " (r :tokens-after) " tokens."))))
+             (string "Compacted (" (r :method) "): " (r :tokens-before) " → " (r :tokens-after) " tokens."))))
 
 (defn- fresh-name [] (string "new-" (os/time) "-" (string/join (map |(string/format "%02x" $) (os/cryptorand 3)))))
 
@@ -547,13 +520,11 @@
       (each t (p :tasks)
         (out cmd "  " (case (t :status) "completed" "[x]" "in_progress" "[>]" "abandoned" "[-]" "[ ]") " " (t :content) "\n")))))
 
-(defn- context-window [daemon agent] (get (model-info daemon (agent :provider) (get-in agent [:agent :model])) :context))
-
 (defn- cmd-context [cmd]
   (def agent (cmd :agent))
   (def inner (agent :agent))
   (def ctx (agent :context))
-  (def window (context-window (cmd :daemon) agent))
+  (def window ((agent :window)))
   (def system (math/ceil (/ (length (or (inner :system) "")) 4)))
   (def tools (math/ceil (/ (length (json-encode (tool-specs (or (inner :tools) {})))) 4)))
   (def by-role @{})
@@ -632,7 +603,8 @@
   [{:name "help" :aliases [] :description "Show the commands" :run cmd-help}
    {:name "model" :aliases ["models"] :args "[selector]" :description "Switch model for this session" :run cmd-model}
    {:name "effort" :aliases ["thinking"] :args "[level]" :description "Set the thinking level (Shift+Tab cycles)" :run cmd-effort}
-   {:name "compact" :aliases [] :args "[focus]" :description "Compact the session context" :run cmd-compact}
+   {:name "compact" :aliases [] :args "[mode] [focus]" :description "Compact the session context (modes: soft, handoff)" :run cmd-compact}
+   {:name "handoff" :aliases [] :args "[focus]" :description "Compact into a handoff document" :run |(cmd-compact $ "handoff")}
    {:name "new" :aliases [] :description "Start a new session" :run cmd-new}
    {:name "resume" :aliases [] :args "[session id]" :description "Resume a different session" :run cmd-resume}
    {:name "fork" :aliases [] :description "Fork this session into a new session file" :run cmd-fork}
