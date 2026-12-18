@@ -8,8 +8,9 @@ package main
 // output is whatever else reached stdout or stderr (capped). The worker:
 //   - inherits no environment (no credentials) and has no transport natives,
 //   - is bounded by CPU, address-space, file-size and wall-clock limits,
-//   - loads the given trusted files, then enables janet_sandbox for everything but
-//     in-process compilation, then calls the trusted `worker-main` with the source.
+//   - loads the given trusted files (from their image, image.odin, when the host has a
+//     current one), then enables janet_sandbox for everything but in-process
+//     compilation, then calls the trusted `worker-main` with the source.
 // The limits and the sandbox are native; nothing evaluated can relax them.
 import "base:runtime"
 import c "core:c"
@@ -19,7 +20,9 @@ import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
+import "core:slice"
 import "core:strings"
+import "core:sys/linux"
 import "core:sys/posix"
 
 JANET_SANDBOX_ALL :: max(u32)
@@ -65,15 +68,17 @@ native_isolate :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	// everything it needs is copied to the heap first.
 	h := runtime.heap_allocator()
 	run := new(Isolate_Run, h)
-	run.command = make([]string, 5 + int(count), h)
+	// argv: --worker cpu memory-mb wall image-hash file...; the image is chosen on the thread.
+	run.command = make([]string, 6 + int(count), h)
 	run.command[0] = strings.clone("/proc/self/exe", h)
 	run.command[1] = strings.clone("--worker", h)
 	run.command[2] = fmt.aprint(limit(limits, "cpu", DEFAULT_LIMITS.cpu_seconds, MAX_LIMITS.cpu_seconds), allocator = h)
 	run.command[3] = fmt.aprint(limit(limits, "memory-mb", DEFAULT_LIMITS.memory_mb, MAX_LIMITS.memory_mb), allocator = h)
 	run.command[4] = fmt.aprint(limit(limits, "wall", DEFAULT_LIMITS.wall_seconds, MAX_LIMITS.wall_seconds), allocator = h)
+	run.command[5] = strings.clone("-", h)
 	for i in 0 ..< count {
 		path, _ := jbytes(entries[i])
-		run.command[5 + i] = strings.clone(path, h)
+		run.command[6 + i] = strings.clone(path, h)
 	}
 	run.source = strings.clone(source, h)
 	run.output = make([dynamic]u8, h)
@@ -124,10 +129,12 @@ isolate_work :: proc(data: rawptr) {
 		return
 	}
 	defer os.close(r)
-	process, start_err := os.process_start(
-		{command = run.command, env = {"PRIME_WORKER=1"}, stdin = input, stdout = w, stderr = w})
+	image, _ := worker_image("isolate", run.command[6:], IMAGE_WAIT)
+	command := slice.clone(run.command, context.temp_allocator)
+	if image != nil do command[5] = image.hash
+	process, started := spawn_worker(command, posix.FD(os.fd(input)), posix.FD(os.fd(w)), posix.FD(os.fd(w)), image)
 	os.close(w)
-	if start_err != nil {
+	if !started {
 		run.refusal = "native/isolate: cannot start worker"
 		return
 	}
@@ -191,9 +198,11 @@ isolate_finish :: proc(data: rawptr, resumed: bool) -> Janet {
 	return janet_wrap_table(t)
 }
 
-// Entry point of `prime-odin --worker cpu memory-mb wall trusted-file...` (source on stdin).
+// Entry point of `prime-odin --worker cpu memory-mb wall image-hash trusted-file...`
+// (source on stdin; the image, unless the hash is "-", on descriptor 3).
 worker_main :: proc(args: []string) -> int {
-	if len(args) < 3 do return 2
+	if len(args) < 4 do return 2
+	linux.close_range(3 if args[3] == "-" else 4, max(linux.Fd), {})
 	cpu, _ := strconv.parse_int(args[0])
 	memory, _ := strconv.parse_int(args[1])
 	wall, _ := strconv.parse_int(args[2])
@@ -213,7 +222,7 @@ worker_main :: proc(args: []string) -> int {
 	null := posix.open("/dev/null", {})
 	if null < 0 || posix.dup2(null, 0) < 0 do return 2
 	posix.close(null)
-	env, ok := sandboxed_env(args[3:])
+	env, ok := sandboxed_env(args[4:], args[3])
 	if !ok do return 2
 	janet_def(env, "worker/source", jstring(source), "Untrusted source for worker-main.")
 	reply: Janet
@@ -226,10 +235,10 @@ worker_main :: proc(args: []string) -> int {
 	return 0
 }
 
-// A Janet VM with the trusted files loaded, every host native refusing, and the
-// sandbox enabled for everything but in-process compilation. Lives until exit.
-sandboxed_env :: proc(files: []string, extra: []Native = nil) -> (^Janet_Table, bool) {
-	if janet_init() != 0 do return nil, false
+// The VM of a worker before its trusted files: the core, every host native refusing
+// (but the pure native/cell-env) and the worker's own natives. nil if Janet cannot start.
+worker_vm :: proc(extra: []Native) -> ^Janet_Table {
+	if janet_init() != 0 do return nil
 	env := janet_core_env(nil)
 	snapshot_cell_core(env)
 	// Trusted modules may name host natives; in a worker each one refuses, except the pure
@@ -237,9 +246,25 @@ sandboxed_env :: proc(files: []string, extra: []Native = nil) -> (^Janet_Table, 
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
 	janet_def(env, "native/cell-env", janet_wrap_cfunction(native_cell_env), nil)
 	for n in extra do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
-	for path in files {
-		if !evaluate_file(env, path) do return nil, false
+	return env
+}
+
+// A Janet VM with the trusted files loaded (from the image on descriptor 3 when
+// image_hash is not "-"), and the sandbox enabled for everything but in-process
+// compilation. Lives until exit. prime/worker-image tells whether the image was used.
+sandboxed_env :: proc(files: []string, image_hash: string, extra: []Native = nil) -> (^Janet_Table, bool) {
+	env := worker_vm(extra)
+	if env == nil do return nil, false
+	if image_hash != "-" {
+		image, ok := read_image(image_hash)
+		if !ok || !unmarshal_modules(env, image, extra) do return nil, false
+		delete(image)
+	} else {
+		for path in files {
+			if !evaluate_file(env, path) do return nil, false
+		}
 	}
+	janet_def(env, "prime/worker-image", janet_wrap_boolean(image_hash != "-" ? 1 : 0), "Whether the trusted modules came from the host's image.")
 	janet_sandbox(JANET_SANDBOX_ALL & ~u32(JANET_SANDBOX_COMPILE))
 	return env, true
 }

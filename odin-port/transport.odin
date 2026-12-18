@@ -12,7 +12,15 @@ package main
 //        the final response sent so far.
 //   (native/http-wait id) -> nil; suspends the calling fiber until the transfer's sockets
 //        have activity (or curl's own timer is due), at most WAIT_SLICE_MS: the wait runs
-//        on a thread (offload.odin), so an idle transfer costs no polling on the loop.
+//        on a thread (offload.odin), so an idle transfer costs no polling on the loop. The
+//        thread only poll(2)s the descriptors curl named on the main thread; every curl
+//        call stays on the main thread.
+// Connections, TLS sessions and DNS answers are reused across transfers through one curl
+// share per credential name (none being one more): a connection carries requests that
+// all send the same credential, to the origin curl opened it for (curl reuses a
+// connection only for the same scheme, host and port, with the same TLS settings and no
+// proxy). Web fetches (web.odin) use no share: each of their connections passes the
+// address check.
 //   (native/http-close id) -> nil; aborts and releases (idempotent).
 // agent/transport.janet drives these from a fiber, so other fibers run while it streams.
 import "base:runtime"
@@ -21,6 +29,7 @@ import libc "core:c/libc"
 import "core:mem"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import curl "vendor:curl"
 
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
@@ -62,8 +71,33 @@ Transfer :: struct {
 	too_large:    bool,
 	error_buffer: [curl.ERROR_SIZE]u8,
 	kept:         [len(RESPONSE_HEADERS)]string, // values of RESPONSE_HEADERS, heap-owned
-	waiting:      bool, // a thread is in curl_multi_poll on it; only that thread's finish frees it
+	waiting:      bool, // a thread polls its sockets; only that thread's finish frees it
 	closed:       bool, // released while waiting
+	// What the waiting thread polls: curl's descriptors (struct pollfd layout) and wake,
+	// which a close signals; filled on the main thread before the wait.
+	polled:       [MAX_POLLED + 1]linux.Poll_Fd,
+	polled_count: int,
+	poll_ms:      i32,
+	wake:         linux.Fd,
+}
+
+@(private = "file")
+MAX_POLLED :: 8
+
+// Shares by credential name ("" for none). Used from the main thread only.
+@(private = "file")
+shares: map[string]^curl.CURLSH
+
+@(private = "file")
+share_for :: proc(credential: string) -> ^curl.CURLSH {
+	if share, found := shares[credential]; found do return share
+	share := curl.share_init()
+	if share == nil do return nil
+	for data in ([?]curl.lock_data{.CONNECT, .SSL_SESSION, .DNS}) {
+		curl.share_setopt(share, .CURLSHOPT_SHARE, data)
+	}
+	shares[strings.clone(credential)] = share
+	return share
 }
 
 @(private = "file")
@@ -200,7 +234,8 @@ release :: proc(id: i32) {
 	if t.waiting {
 		// The waiting thread returns at once and its finish frees the transfer.
 		t.closed = true
-		curl.multi_wakeup(t.multi)
+		one := u64(1)
+		if t.wake > 0 do linux.write(t.wake, ([^]u8)(&one)[:8])
 		return
 	}
 	free_transfer(t)
@@ -212,6 +247,7 @@ free_transfer :: proc(t: ^Transfer) {
 	curl.easy_cleanup(t.easy)
 	curl.multi_cleanup(t.multi)
 	curl.slist_free_all(t.headers)
+	if t.wake > 0 do linux.close(t.wake)
 	delete(t.pending)
 	for v in t.kept do delete(v)
 	free(t)
@@ -247,6 +283,7 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", url)
 		headers: ^curl.slist
 		if refusal == nil do headers, refusal = build_headers(request, origin)
+		credential, _ := jbytes(jfield(request, "credential"))
 		if refusal != nil {
 			curl.slist_free_all(headers)
 		} else {
@@ -267,6 +304,7 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .LOW_SPEED_TIME, c.long(STALL_SECONDS))
 			curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 			curl.easy_setopt(e, .HTTPHEADER, headers)
+			if share := share_for(credential); share != nil do curl.easy_setopt(e, .SHARE, share)
 			curl.easy_setopt(e, .ERRORBUFFER, &t.error_buffer[0])
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
 			curl.easy_setopt(e, .WRITEDATA, t)
@@ -353,20 +391,40 @@ native_http_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	t, found := transfers[transfer_arg(argv, "native/http-wait: transfer id expected")]
 	if !found do janet_panic("native/http-wait: unknown transfer")
 	if t.waiting do janet_panic("native/http-wait: the transfer is already waited for")
-	// Activity already pending (a connect that completed at once): no thread needed.
+	// Activity already pending (a connect that completed at once) or curl's timer due: no
+	// thread needed.
 	ready: c.int
+	timeout: c.long
 	if curl.multi_wait(t.multi, nil, 0, 0, &ready) != .OK || ready > 0 do return janet_wrap_nil()
+	if curl.multi_timeout(t.multi, &timeout) != .OK || timeout == 0 do return janet_wrap_nil()
+	t.poll_ms = i32(WAIT_SLICE_MS if timeout < 0 else min(timeout, WAIT_SLICE_MS))
+	fds: [MAX_POLLED]curl.waitfd
+	count: c.uint
+	t.polled_count = 0
+	if curl.multi_waitfds(t.multi, &fds[0], len(fds), &count) == .OK {
+		// struct curl_waitfd is struct pollfd, and CURL_WAIT_POLL* are POLL*.
+		for f in fds[:count] {
+			t.polled[t.polled_count] = {fd = linux.Fd(f.fd), events = transmute(linux.Fd_Poll_Events)u16(f.events)}
+			t.polled_count += 1
+		}
+	}
+	if t.wake <= 0 {
+		// Without one (no descriptor left), a close is seen when the slice ends.
+		wake, err := linux.eventfd(0, {.CLOEXEC})
+		t.wake = wake if err == .NONE else -1
+	}
+	t.polled[t.polled_count] = {fd = t.wake, events = {.IN}}
 	t.waiting = true
 	await_thread(wait_transfer, transfer_waited, t)
 }
 
-// On a thread: only curl_multi_poll touches the transfer (the main thread neither reads
-// it nor frees it while it is waited for; a close only wakes this poll).
+// On a thread: polls the descriptors curl named (no curl call: the connection share is
+// the main thread's). The main thread neither reads the transfer nor frees it while it
+// is waited for; a close only signals wake.
 @(private = "file")
 wait_transfer :: proc(data: rawptr) {
 	t := (^Transfer)(data)
-	ready: c.int
-	curl.multi_poll(t.multi, nil, 0, WAIT_SLICE_MS, &ready)
+	linux.poll(t.polled[:t.polled_count + 1], t.poll_ms)
 }
 
 @(private = "file")

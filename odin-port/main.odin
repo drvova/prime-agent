@@ -9,17 +9,15 @@ package main
 import libc "core:c/libc"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
-import "core:sys/linux"
 import curl "vendor:curl"
 
 main :: proc() {
-	// Workers keep only stdin, stdout and stderr of whatever the host held open.
-	if len(os.args) > 1 && (os.args[1] == "--worker" || os.args[1] == "--session") {
-		linux.close_range(3, max(linux.Fd), {})
-	}
+	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
+	if len(os.args) > 1 && os.args[1] == "--image" do os.exit(image_main(os.args[2:]))
 	if len(os.args) < 2 {
 		fmt.println("usage: prime-odin <command> [args...] | prime-odin <file.janet>...")
 		return
@@ -30,6 +28,7 @@ main :: proc() {
 		dir, dir_err := os.get_executable_directory(context.allocator)
 		root = "." if file_mode || dir_err != nil else dir
 	}
+	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do prebuild_session_image(root)
 	load_approval_settings()
 	questions_to_host = !file_mode && os.args[1] == "serve"
 	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
@@ -79,6 +78,22 @@ run_files :: proc(env: ^Janet_Table) -> int {
 // (agent/client.janet), not the agent.
 CLIENT_COMMANDS :: [?]string{"ask", "sessions"}
 CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
+
+// Commands whose turns run cells in a session worker: its image (image.odin) is built
+// while the host loads the agent, for the files agent/isolation.janet gives session
+// workers (any other list just misses).
+SESSION_COMMANDS := []string{"run", "chat", "serve", "tui"}
+
+prebuild_session_image :: proc(root: string) {
+	modules, err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}, context.temp_allocator), context.temp_allocator)
+	if err != nil do return
+	files := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(strings.trim_space(string(modules)), context.temp_allocator) {
+		append(&files, strings.concatenate({root, "/", line}, context.temp_allocator))
+	}
+	append(&files, strings.concatenate({root, "/agent/cell-api.janet"}, context.temp_allocator))
+	worker_image("session", files[:])
+}
 
 is_client_command :: proc(command: string) -> bool {
 	for c in CLIENT_COMMANDS do if c == command do return true
@@ -157,6 +172,10 @@ evaluate_file :: proc(env: ^Janet_Table, path: string) -> bool {
 		return false
 	}
 	defer delete(bytes)
+	return evaluate_source(env, bytes, path)
+}
+
+evaluate_source :: proc(env: ^Janet_Table, bytes: []u8, path: string) -> bool {
 	source := strings.clone_to_cstring(string(bytes))
 	defer delete(source)
 	name := strings.clone_to_cstring(path)

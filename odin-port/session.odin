@@ -1,7 +1,9 @@
 package main
 
 // Persistent sandboxed evaluation sessions: one worker process per session keeps
-// definitions across cells. The worker loads the trusted files, enables the sandbox,
+// definitions across cells. The worker loads the trusted files (from their image when the
+// host has a current one, image.odin; while one is being built, the worker starts with
+// the first cell and waits for it), enables the sandbox,
 // then serves cells over stdin/stdout with a native loop. Every reply frame starts
 // with a nonce only native code knows, so cell code printing to stdout cannot forge a
 // reply. The parent bounds each cell by wall clock and reply size; a cell that
@@ -34,6 +36,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:time"
 
@@ -43,9 +46,12 @@ SESSION_CPU_SECONDS :: 3600 // per worker lifetime; cells are bounded by wall cl
 
 @(private = "file")
 Session :: struct {
-	process: os.Process,
+	process: os.Process, // pid 0 until the worker starts
 	to:      ^os.File,
 	from:    ^os.File,
+	worker_in, worker_out: ^os.File, // the worker's ends of to and from, until it starts
+	command:  []string, // the worker's (heap), its image hash at [3]
+	pending:  bool, // the worker starts with the first cell (its image is being built)
 	nonce:    string,
 	policy:   Policy,
 	deadline: time.Time, // of the running cell
@@ -75,7 +81,7 @@ end_session :: proc(id: i32) {
 	s, found := sessions[id]
 	if !found do return
 	delete_key(&sessions, id)
-	_ = os.process_kill(s.process)
+	if s.process.pid > 0 do _ = os.process_kill(s.process)
 	if s.running {
 		// The worker is gone, so the cell thread finishes promptly and frees the session.
 		sync.atomic_store(&s.closed, true)
@@ -95,10 +101,14 @@ set_awaiting :: proc(s: ^Session, awaiting: bool) {
 @(private = "file")
 free_session :: proc(s: ^Session) {
 	set_awaiting(s, false)
-	_ = os.process_kill(s.process)
-	os.close(s.to)
-	os.close(s.from)
-	_, _ = os.process_wait(s.process)
+	if s.process.pid > 0 do _ = os.process_kill(s.process)
+	if s.to != nil do os.close(s.to)
+	if s.from != nil do os.close(s.from)
+	if s.worker_in != nil do os.close(s.worker_in)
+	if s.worker_out != nil do os.close(s.worker_out)
+	if s.process.pid > 0 do _, _ = os.process_wait(s.process)
+	for part in s.command do delete(part, runtime.heap_allocator())
+	delete(s.command, runtime.heap_allocator())
 	delete(s.nonce)
 	delete(s.question, runtime.heap_allocator())
 	delete(s.digest, runtime.heap_allocator())
@@ -134,47 +144,61 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		nonce_bytes: [16]u8
 		crypto.rand_bytes(nonce_bytes[:])
 		nonce := string(hex.encode(nonce_bytes[:], context.allocator))
-		command := make([dynamic]string, context.temp_allocator)
-		append(&command, "/proc/self/exe", "--session", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(memory), 10))
+		h := runtime.heap_allocator()
+		command := make([]string, 4 + int(count), h)
+		command[0] = strings.clone("/proc/self/exe", h)
+		command[1] = strings.clone("--session", h)
+		command[2] = strconv.write_int(make([]u8, 24, h), i64(memory), 10)
+		command[3] = strings.clone("-", h)
 		for i in 0 ..< count {
 			path, ok := jbytes(entries[i])
 			if !ok do refusal = "native/session-open: files must be strings"
-			append(&command, strings.clone(path, context.temp_allocator))
+			command[4 + i] = strings.clone(path, h)
 		}
 		in_r, in_w, err1 := os.pipe()
 		out_r, out_w, err2 := os.pipe()
 		if refusal == nil && (err1 != nil || err2 != nil) do refusal = "native/session-open: cannot create pipes"
-		process: os.Process
+		s := new(Session)
+		s^ = {to = in_w, from = out_r, worker_in = in_r, worker_out = out_w, command = command, nonce = nonce, policy = policy}
 		if refusal == nil {
-			// Cell stderr is discarded: it must neither corrupt frames nor reach the terminal.
-			null, null_err := os.open("/dev/null", {.Write})
-			start_err: os.Error = null_err
-			if null_err == nil {
-				process, start_err = os.process_start({command = command[:], env = {"PRIME_WORKER=1"},
-					stdin = in_r, stdout = out_w, stderr = null})
-				os.close(null)
+			image, building := worker_image("session", command[4:])
+			if image != nil || !building {
+				if !start_worker(s, image) do refusal = "native/session-open: cannot start worker"
+			} else {
+				s.pending = true
 			}
-			if start_err != nil do refusal = "native/session-open: cannot start worker"
 		}
-		os.close(in_r)
-		os.close(out_w)
 		if refusal == nil {
-			line := strings.concatenate({nonce, "\n"}, context.temp_allocator)
-			write_all(posix.FD(os.fd(in_w)), transmute([]u8)line)
 			next_session += 1
 			id = next_session
-			s := new(Session)
-			s^ = {process = process, to = in_w, from = out_r, nonce = nonce, policy = policy}
 			sessions[id] = s
 		} else {
-			if in_w != nil do os.close(in_w)
-			if out_r != nil do os.close(out_r)
-			delete(nonce)
-			release_policy(policy)
+			free_session(s)
 		}
 	}
 	if refusal != nil do janet_panic(refusal)
 	return janet_wrap_integer(id)
+}
+
+// Starts the session's worker (with the image when given) and sends it the nonce. Any
+// thread that owns the session.
+@(private = "file")
+start_worker :: proc(s: ^Session, image: ^Worker_Image) -> bool {
+	if image != nil {
+		delete(s.command[3], runtime.heap_allocator())
+		s.command[3] = strings.clone(image.hash, runtime.heap_allocator())
+	}
+	// Cell stderr is discarded: it must neither corrupt frames nor reach the terminal.
+	null := posix.open("/dev/null", {.WRONLY, .CLOEXEC})
+	process, started := spawn_worker(s.command, posix.FD(os.fd(s.worker_in)), posix.FD(os.fd(s.worker_out)), null, image)
+	posix.close(null)
+	os.close(s.worker_in)
+	os.close(s.worker_out)
+	s.worker_in, s.worker_out = nil, nil
+	if !started do return false
+	s.process = process
+	line := strings.concatenate({s.nonce, "\n"}, context.temp_allocator)
+	return write_all(posix.FD(os.fd(s.to)), transmute([]u8)line)
 }
 
 @(private = "file")
@@ -341,9 +365,19 @@ continue_cell :: proc(data: rawptr) {
 			run.failure = .Closed
 			return
 		}
-	} else if !write_all(posix.FD(os.fd(s.to)), run.frame) {
-		run.failure = .Closed
-		return
+	} else {
+		if s.pending {
+			s.pending = false
+			image, _ := worker_image("session", s.command[4:], IMAGE_WAIT)
+			if !start_worker(s, image) {
+				run.failure = .Closed
+				return
+			}
+		}
+		if !write_all(posix.FD(os.fd(s.to)), run.frame) {
+			run.failure = .Closed
+			return
+		}
 	}
 	for {
 		// Each request's memory is released once it is answered.
@@ -494,6 +528,9 @@ read_exact :: proc(fd: posix.FD, n: int) -> ([]u8, bool) {
 	return data, true
 }
 
+// The natives of a session worker beyond those of any worker.
+SESSION_NATIVES := [?]Native{{"cap/call", native_cap_call, "(cap/call op & args)\n\nAsks the host to perform a capability under the session policy."}}
+
 @(private = "file")
 channel_nonce: string
 
@@ -539,8 +576,11 @@ native_cap_call :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 }
 
 // Entry point of `prime-odin --session memory-mb trusted-file...`; nonce then frames on stdin.
+// Entry point of `prime-odin --session memory-mb image-hash trusted-file...` (the image,
+// unless the hash is "-", on descriptor 3).
 session_main :: proc(args: []string) -> int {
-	if len(args) < 1 do return 2
+	if len(args) < 2 do return 2
+	linux.close_range(3 if args[1] == "-" else 4, max(linux.Fd), {})
 	memory, ok := strconv.parse_int(args[0])
 	if !ok || memory <= 0 do return 2
 	if !cap_resource(.CPU, SESSION_CPU_SECONDS, 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
@@ -550,7 +590,7 @@ session_main :: proc(args: []string) -> int {
 	nonce, nonce_ok := read_line(0, 64)
 	if !nonce_ok do return 2
 	channel_nonce = strings.clone(nonce)
-	env, env_ok := sandboxed_env(args[1:], {{"cap/call", native_cap_call, "(cap/call op & args)\n\nAsks the host to perform a capability under the session policy."}})
+	env, env_ok := sandboxed_env(args[2:], args[1], SESSION_NATIVES[:])
 	if !env_ok do return 2
 	// Resolved once, before any cell runs: a cell may rebind names in its environment
 	// but cannot replace the function that frames its replies.

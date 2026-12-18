@@ -144,4 +144,36 @@
   (assert (= :complete (turn :status)) (string/format "%j" turn))
   (assert (= "The sum is 42." (get-in turn [:message :content 0 :text])))
   (assert (= 2 (turn :steps)))
+  # Connection reuse (tests/http-server.janet numbers each /keep/ connection): transfers
+  # that send the same credential to the same origin share a connection; another
+  # credential (or none), another host name for the same address, and a transfer that
+  # was aborted mid-body each get a connection of their own.
+  (defn keep [path &opt credential host]
+    (def body @"")
+    (def request (merge {:url (string "http://" (or host "127.0.0.1") ":" port path) :method "GET"}
+                        (if credential {:credential "PRIME_TEST_KEY"
+                                        :auth {:header "authorization" :prefix "Bearer "}} {})))
+    (def outcome (http-stream request (fn [_ chunk] (buffer/push body chunk) nil)))
+    (assert (= 200 (outcome :status)) (string/format "%q" outcome))
+    (json-decode body))
+  (def keyed (keep "/keep/echo" true))
+  (assert (= "Bearer test-secret" (keyed :authorization)))
+  (def anonymous-keep (keep "/keep/echo"))
+  (assert (nil? (anonymous-keep :authorization)))
+  (assert (not= (keyed :conn) (anonymous-keep :conn)) "no credential, no credentialed connection")
+  (for _ 0 3
+    (assert (= (keyed :conn) ((keep "/keep/echo" true) :conn)) "a credential's connection is reused")
+    (assert (= (anonymous-keep :conn) ((keep "/keep/echo") :conn)) "an anonymous connection is reused"))
+  (def other-host (keep "/keep/echo" nil "localhost"))
+  (assert (not (has-value? [(keyed :conn) (anonymous-keep :conn)] (other-host :conn))) "connections stay with their host")
+  (assert (= "cancelled" ((http-stream {:url (string origin "/keep/slow") :credential "PRIME_TEST_KEY"
+                                        :auth {:header "authorization" :prefix "Bearer "}}
+                                       (fn [_ _] :cancel)) :error)))
+  (def after-abort (keep "/keep/echo" true))
+  (assert (> (after-abort :conn) (other-host :conn)) "an aborted transfer's connection is not reused")
+  # Model turns reuse it too (a fresh registry: providers hold no transport state).
+  (define-provider registry {:id :keep :protocol :openai-chat :endpoint (string origin "/keep/v1")
+                             :credential "PRIME_TEST_KEY"})
+  (def turns (seq [_ :range [0 3]] (get-in (provider-call registry :keep request) [:content 0 :text])))
+  (assert (deep= @[(string "conn " (after-abort :conn))] (distinct turns)) (string/format "%q" turns))
   (print "Native transport end-to-end fixtures passed"))

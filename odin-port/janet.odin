@@ -50,6 +50,7 @@ foreign janet {
 	janet_csymbol :: proc(s: cstring) -> [^]u8 ---
 	janet_table :: proc(capacity: i32) -> ^Janet_Table ---
 	janet_table_put :: proc(t: ^Janet_Table, key, value: Janet) ---
+	janet_table_clone :: proc(t: ^Janet_Table) -> ^Janet_Table ---
 	janet_array :: proc(capacity: i32) -> rawptr ---
 	janet_array_push :: proc(array: rawptr, x: Janet) ---
 	janet_wrap_array :: proc(x: rawptr) -> Janet ---

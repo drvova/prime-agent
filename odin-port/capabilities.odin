@@ -635,6 +635,35 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 	return pid, fds[0]
 }
 
+// Starts this executable as a worker (or image builder) the same way: posix_spawn, so a
+// large host does not copy its page tables; the given stdin, stdout and stderr, the
+// image's sealed memfd as descriptor 3 when given, no other descriptor, and only
+// PRIME_WORKER=1 in the environment (no credentials).
+spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: ^Worker_Image = nil) -> (os.Process, bool) {
+	argv := make([]cstring, len(command) + 1, context.temp_allocator)
+	for arg, i in command do argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)
+	env := [?]cstring{"PRIME_WORKER=1", nil}
+	actions: Spawn_Actions
+	attributes: Spawn_Attributes
+	posix_spawn_file_actions_init(&actions)
+	posix_spawnattr_init(&attributes)
+	defer {
+		posix_spawn_file_actions_destroy(&actions)
+		posix_spawnattr_destroy(&attributes)
+	}
+	ready := posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0 &&
+		(image == nil || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
+		posix_spawn_file_actions_addclosefrom_np(&actions, 3 if image == nil else 4) == 0
+	pid: posix.pid_t
+	if !ready || posix.posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, raw_data(argv), raw_data(env[:])) != .NONE {
+		return {}, false
+	}
+	process, _ := os.process_open(int(pid))
+	return process, true
+}
+
 // glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
 @(private = "file")
 Spawn_Actions :: struct {

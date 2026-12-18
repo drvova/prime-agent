@@ -140,6 +140,45 @@ count, edit, check.sh (the first is the first cell of the run):
 | port before | 69 | 15.2 | 14.0 | 15.2 | 70 | 18.2 | 13.8 | 27 |
 | port after | 63 | 5.0 | 4.4 | 4.2 | 63 | 4.3 | 4.8 | 18 |
 
+### Connection reuse and worker images
+
+Same command (`--port before=… --port port=…`, `--out /tmp/bench-conn`), same machine and
+day, both debug builds: "before" is the commit before this change, "after" adds provider
+connection reuse and precompiled worker images (LEDGER.md). Every run was correct and
+within budget. The model server closes every connection (`Connection: close`), so the
+benchmark does not show reuse; the keep-alive rows come from loopback fixtures run in a
+host (`tests/http-server.janet`'s `/keep/` routes; a Python HTTPS server with a throwaway
+self-signed certificate trusted through `NIX_SSL_CERT_FILE`, a measurement only).
+
+| Measure (median) | Rust | Port before | Port after |
+|---|---|---|---|
+| First cell of a run (ms, all tasks, median / p90) | 374 / 439 | 65.5 / 82.7 | 36.1 / 55.5 |
+| First cell of `multi` (ms) | 404 | 59 | 23 |
+| Later cells: tool gap (ms) | 8.6 | 4.9 | 3.9 |
+| `read`, `grep`, `bash`, `edit` wall (ms) | 456–506 | 163–195 | 120–141 |
+| `multi` wall (ms) | 634 | 230 | 208 |
+| CPU of a run (ms) / peak RSS (MB) | 570 / 78–129 | 150 / 19.6 | 170 / 19.9 |
+| 8 sessions: `run` processes, wall s / total RSS MB / CPU s | 1.476 / 1044 / 7.86 | 1.096 / 158 / 1.76 | 1.124 / 159 / 2.10 |
+| 8 sessions: `serve` + 8 `ask`, wall s / total RSS MB / CPU s / daemon MB | - | 1.057 / 111 / 0.82 / 22.2 | 1.071 / 113 / 0.78 / 23.4 |
+| A later session's worker: open + first cell, back to back (ms) | - | 58.6 | 14.2 |
+| `native/isolate` of `1` (ms) | - | 65.1 | 18.7 |
+| Model turn on a keep-alive loopback HTTP server (ms, 200 turns, median / p90; connections) | - | 0.43 / 0.98; 200 | 0.35 / 0.48; 1 |
+| Model turn on a keep-alive loopback HTTPS server (ms, 100 turns, median / p90; connections) | - | 2.92 / 3.79; 100 | 0.44 / 0.48; 1 |
+
+- **First cell.** A run's session image is built by a child process while the host loads
+  the agent; the first cell waits for whatever is left of that build (the two run side by
+  side, so a few ms to ~20 ms) and then for a worker that unmarshals instead of
+  compiling (~13 ms from spawn to reply: 2 ms VM, 2 ms reading and hashing the image,
+  3 ms unmarshaling, the rest exec and the cell). Later sessions in a host (the daemon,
+  subagents, resets) and isolated workers find the image ready.
+- **Cost.** A `run` now compiles the modules once more in the builder and marshals them,
+  so CPU per run rises by ~20 ms (8 processes: +0.34 CPU-s); the daemon builds once and
+  saves the compile in every session (0.82 → 0.78 CPU-s). A worker started from the image
+  peaks at 12 MB instead of 16 MB.
+- **Connections.** On loopback a reused connection saves little (0.1 ms per turn); with
+  TLS it saves the handshake (2.5 ms on loopback with a P-256 key), and against a real
+  provider one to two round trips more.
+
 ### Concurrency
 
 Eight `multi` sessions run in parallel, each in its own workspace, against a server that
@@ -172,7 +211,7 @@ i.e. 0.9 s plus tool time (the python step alone is about 60 ms).
 4. **Shell commands were started with `fork`.** In a large, multi-threaded host (the daemon) concurrent cells serialized on copying its page tables, and the host then took copy-on-write faults: a `check.sh` step took 63 ms in the daemon against 22 ms in a `run`. They are now started with `posix_spawn` (`CLONE_VM|CLONE_VFORK`).
 5. **Each cell thread zeroed a 4 MiB temporary arena**, kept resident by glibc's per-thread arenas: the daemon grew from 25 to 54 MB with 8 concurrent sessions. Threads now start with a 64 KiB arena that grows as needed (daemon 22 MB, `run` 19 MB).
 6. **Each `ask` client loaded the whole agent** (18 MB, 50 ms of CPU) to relay JSON lines. It now loads only `agent/json.janet` and `agent/client.janet` and skips libcurl's initialization (11 MB, mostly shared libraries).
-7. **The session worker starts with the turn**, so loading its trusted modules overlaps the first model request. With a local, instant model the first cell still waits for most of that (~60 ms); with real model latency it is hidden.
+7. **The session worker starts with the turn**, so loading its trusted modules overlaps the first model request. With a local, instant model the first cell still waited for most of that (~60 ms); precompiled worker images (above) cut it to ~36 ms in a run and ~14 ms for later sessions.
 
 **Remaining differences**
 - `-o:speed` made no measurable difference in the earlier run (run time is spent in libjanet, process spawns and IPC, not in Odin code); it was not rerun.

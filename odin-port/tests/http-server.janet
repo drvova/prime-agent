@@ -1,5 +1,6 @@
 # Loopback HTTP fixture server for transport tests: (prime-odin tests/http-server.janet).
-# Close-delimited HTTP/1.1 responses; one request per connection.
+# Close-delimited HTTP/1.1 responses; one request per connection, except under /keep/,
+# where a connection stays open for further /keep/ requests (see keep-alive).
 (def port (or (os/getenv "PRIME_TEST_PORT") "18471"))
 (def fixture (string (slurp "tests/fixtures/openai-chat-reasoning.sse")))
 
@@ -87,65 +88,93 @@
                 (string "data: " (json-encode {:id "g" :choices [{:index 0 :delta {} :finish_reason "stop"}]}) "\n\n")
                 "data: [DONE]\n\n"))
 
+# Keep-alive: every request a connection serves under /keep/ is answered with the
+# connection's ordinal, so a client can count the connections it opened. /keep/echo
+# reports the request's authorization; /keep/v1/chat/completions is a one-delta model turn
+# ("conn N"); /keep/slow sends part of a body then waits (a client aborts it).
+(def- keep @{:connections 0})
+(defn- keep-alive [conn req]
+  (def n (+ 1 (keep :connections)))
+  (put keep :connections n)
+  (var req req)
+  (while req
+    (def body
+      (case (req :path)
+        "/keep/v1/chat/completions"
+        (string "data: " (json-encode {:id "k" :model "m" :choices [{:index 0 :delta {:content (string "conn " n)}
+                                                                     :finish_reason "stop"}]}) "\n\ndata: [DONE]\n\n")
+        (json-encode {:conn n :authorization (get-in req [:headers "authorization"])})))
+    (if (= "/keep/slow" (req :path))
+      (do (:write conn "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100000\r\n\r\nfirst")
+        (ev/sleep 5))
+      (:write conn (string "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                           (length body) "\r\n\r\n" body)))
+    (set req (read-request conn))))
+
+(defn- serve [conn req]
+  (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
+  (case (req :path)
+    "/ready" (respond conn "200 OK" "text/plain" "ok")
+    "/gate/chat/completions" (gated-turn conn)
+    "/gate-open" (do (put gate :open true) (respond conn "200 OK" "text/plain" "ok"))
+    "/v1/chat/completions"
+    (cond
+      (not authorized) (respond conn "401 Unauthorized" "application/json"
+                                `{"error":{"message":"Incorrect API key provided"}}`)
+      (not= "POST" (req :method)) (respond conn "405 Method Not Allowed" "text/plain" "")
+      (respond conn "200 OK" "text/event-stream"
+               ;(seq [i :range [0 (length fixture) 97]]
+                  (string/slice fixture i (min (length fixture) (+ i 97))))))
+    "/v1/models" (respond conn "200 OK" "application/json"
+                          `{"object":"list","data":[{"id":"glm-5.3-flash"},{"id":"glm-5.3"}]}`)
+    "/limited/chat/completions"
+    (respond conn "429 Too Many Requests" "application/json" `{"error":{"message":"slow down"}}`)
+    "/overflow/chat/completions"
+    (respond conn "400 Bad Request" "application/json"
+             `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`)
+    "/redirect/chat/completions"
+    (respond conn (string "302 Found\r\nLocation: http://127.0.0.1:" port "/v1/chat/completions")
+             "text/plain" "")
+    "/cut/chat/completions"
+    (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
+    "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
+    "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
+    "/script/chat/completions" (if (= "pair" ((json-decode (req :body)) :model))
+                                 (paired-turn conn)
+                                 (scripted-turn conn req))
+    "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
+    "/page" (respond conn "200 OK" "text/html; charset=utf-8"
+                     `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
+                     `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
+    "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
+    "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
+    # A small site for web-crawl: /site/ links to a, b (and its fragment), a private
+    # page robots.txt disallows, a missing page, an off-site link and redirect; a links to c.
+    "/robots.txt" (respond conn "200 OK" "text/plain" "User-agent: *\nDisallow: /site/private\n")
+    "/site/" (respond conn "200 OK" "text/html"
+                      `<title>Home</title><a href="a">A</a> <a href="/site/b#top">B</a> <a href="b">B again</a>`
+                      `<a href="/site/private">P</a> <a href="/site/missing">M</a> <a href="/site/away">Away</a>`
+                      `<a href="http://example.invalid/x">X</a>`)
+    "/site/a" (respond conn "200 OK" "text/html" `<title>A</title><p>Page a.</p><a href="c">C</a>`)
+    "/site/b" (respond conn "200 OK" "text/html" `<title>B</title><p>Page b.</p>`)
+    "/site/c" (respond conn "200 OK" "text/html" `<title>C</title><p>Page c.</p>`)
+    "/site/private" (respond conn "200 OK" "text/html" `<title>Private</title>`)
+    "/site/away" (respond conn (string "302 Found\r\nLocation: http://localhost:" port "/page") "text/plain" "")
+    "/slow/" (respond conn "200 OK" "text/html" `<title>Slow</title><a href="1">1</a><a href="2">2</a><a href="3">3</a>`)
+    "/slow/1" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>1</title>`))
+    "/slow/2" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>2</title>`))
+    "/slow/3" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>3</title>`))
+    "/drip/chat/completions"
+    (do (respond conn "200 OK" "text/event-stream")
+      (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
+               (ev/sleep 0.01)))
+    (respond conn "404 Not Found" "text/plain" "missing")))
+
 (defn- handle [conn]
   (defer (:close conn)
     (def req (read-request conn))
-    (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
-    (case (req :path)
-      "/ready" (respond conn "200 OK" "text/plain" "ok")
-      "/gate/chat/completions" (gated-turn conn)
-      "/gate-open" (do (put gate :open true) (respond conn "200 OK" "text/plain" "ok"))
-      "/v1/chat/completions"
-      (cond
-        (not authorized) (respond conn "401 Unauthorized" "application/json"
-                                  `{"error":{"message":"Incorrect API key provided"}}`)
-        (not= "POST" (req :method)) (respond conn "405 Method Not Allowed" "text/plain" "")
-        (respond conn "200 OK" "text/event-stream"
-                 ;(seq [i :range [0 (length fixture) 97]]
-                    (string/slice fixture i (min (length fixture) (+ i 97))))))
-      "/v1/models" (respond conn "200 OK" "application/json"
-                            `{"object":"list","data":[{"id":"glm-5.3-flash"},{"id":"glm-5.3"}]}`)
-      "/limited/chat/completions"
-      (respond conn "429 Too Many Requests" "application/json" `{"error":{"message":"slow down"}}`)
-      "/overflow/chat/completions"
-      (respond conn "400 Bad Request" "application/json"
-               `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`)
-      "/redirect/chat/completions"
-      (respond conn (string "302 Found\r\nLocation: http://127.0.0.1:" port "/v1/chat/completions")
-               "text/plain" "")
-      "/cut/chat/completions"
-      (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
-      "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
-      "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
-      "/script/chat/completions" (if (= "pair" ((json-decode (req :body)) :model))
-                                   (paired-turn conn)
-                                   (scripted-turn conn req))
-      "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
-      "/page" (respond conn "200 OK" "text/html; charset=utf-8"
-                       `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
-                       `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
-      "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
-      "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
-      # A small site for web-crawl: /site/ links to a, b (and its fragment), a private
-      # page robots.txt disallows, a missing page, an off-site link and redirect; a links to c.
-      "/robots.txt" (respond conn "200 OK" "text/plain" "User-agent: *\nDisallow: /site/private\n")
-      "/site/" (respond conn "200 OK" "text/html"
-                        `<title>Home</title><a href="a">A</a> <a href="/site/b#top">B</a> <a href="b">B again</a>`
-                        `<a href="/site/private">P</a> <a href="/site/missing">M</a> <a href="/site/away">Away</a>`
-                        `<a href="http://example.invalid/x">X</a>`)
-      "/site/a" (respond conn "200 OK" "text/html" `<title>A</title><p>Page a.</p><a href="c">C</a>`)
-      "/site/b" (respond conn "200 OK" "text/html" `<title>B</title><p>Page b.</p>`)
-      "/site/c" (respond conn "200 OK" "text/html" `<title>C</title><p>Page c.</p>`)
-      "/site/private" (respond conn "200 OK" "text/html" `<title>Private</title>`)
-      "/site/away" (respond conn (string "302 Found\r\nLocation: http://localhost:" port "/page") "text/plain" "")
-      "/slow/" (respond conn "200 OK" "text/html" `<title>Slow</title><a href="1">1</a><a href="2">2</a><a href="3">3</a>`)
-      "/slow/1" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>1</title>`))
-      "/slow/2" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>2</title>`))
-      "/slow/3" (do (ev/sleep 1.2) (respond conn "200 OK" "text/html" `<title>3</title>`))
-      "/drip/chat/completions"
-      (do (respond conn "200 OK" "text/event-stream")
-        (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
-                 (ev/sleep 0.01)))
-      (respond conn "404 Not Found" "text/plain" "missing"))))
+    (if (string/has-prefix? "/keep/" (get req :path ""))
+      (keep-alive conn req)
+      (serve conn req))))
 
 (net/server "127.0.0.1" port (fn [conn] (try (handle conn) ([_] nil))))

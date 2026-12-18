@@ -39,6 +39,17 @@
     (assert (string/find "not on the public internet" (reply :error)) (string url ": " (reply :error)))
     (assert (< (- (os/clock) started) 3) (string url " is refused before connecting")))
   (assert (string/find "only http and https" ((cell `(web-read "file:///etc/passwd")`) :error)))
+  # Fetches share no connection with provider transfers (whose connections are reused,
+  # tests/transport.janet): each fetch connects, so the address check sees every connection.
+  (defn keep-conn [] (def body @"")
+    (http-stream {:url (string origin "/keep/echo") :method "GET"} (fn [_ chunk] (buffer/push body chunk) nil))
+    ((json-decode body) :conn))
+  (def provider-conn (keep-conn))
+  (defn fetched-conn [] (scan-number (last (peg/match ~(* (thru `"conn":`) (<- :d+))
+                                                      ((cell (string `((web-read "` origin `/keep/echo") :text)`)) :value)))))
+  (def fetches [(fetched-conn) (fetched-conn)])
+  (assert (and (not= provider-conn (fetches 0)) (not= (fetches 0) (fetches 1))) (string/format "%q" fetches))
+  (assert (= provider-conn (keep-conn)) "the provider connection survives, unused by fetches")
 
   # web-crawl: same site, robots.txt, depth/page/size/deadline limits, failures noted.
   (defn crawl [args]
