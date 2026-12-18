@@ -355,10 +355,10 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 		if entry, write := change.target.?; write {
 			if len(entry.hash) != 64 do return false, "invalid checkpoint object digest"
 			for ch in entry.hash do if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') do return false, "invalid checkpoint object digest"
-			data, err := os.read_entire_file(strings.concatenate({policy.checkpoints, "/objects/", entry.hash}, context.temp_allocator), runtime.heap_allocator())
-			if err != nil do return false, "a checkpoint object is missing"
-			digest := string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
-			delete(data, runtime.heap_allocator())
+			object_data, object_err := os.read_entire_file(strings.concatenate({policy.checkpoints, "/objects/", entry.hash}, context.temp_allocator), runtime.heap_allocator())
+			if object_err != nil do return false, "a checkpoint object is missing"
+			digest := string(hex.encode(hash.hash_bytes(.SHA256, object_data, context.temp_allocator), context.temp_allocator))
+			delete(object_data, runtime.heap_allocator())
 			if digest != entry.hash do return false, "a checkpoint object is corrupted"
 		}
 	}
