@@ -1,6 +1,6 @@
 # OMP's model catalog as provider cells, model resolution and the default model.
 # The data is agent/cells/omp-catalog.janet (quoted data), generated offline from oh-my-pi's
-# packages/catalog (models.json + rules/providers/*.kdl) by omp/tools/gen-catalog.py:
+# packages/catalog (models.json + rules/providers/*.kdl) by omp/tools/gen-catalog.janet:
 # every provider on the four wire protocols spoken here, its endpoint (and further
 # lanes for models on another protocol), key variables, default model, and per model the
 # context window, output limit, reasoning, input kinds, prices, thinking ladder and the

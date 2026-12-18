@@ -14,12 +14,51 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 32 — bench harness in Janet (decision: the repository is Odin + Janet only, including
+  build and bench tooling). `bench/omp_bench.py`, `run.py`, `tasks.py` and `model_server.py`
+  are replaced by one harness that runs on the pinned Janet CLI and imports `agent/json.janet`:
+  - `bench/core.janet`: the one scripted model server (`--serve PORT LOG [MS]`), process
+    measurement, the incremental log reader, statistics and tables;
+  - `bench/tasks.janet`: both task sets and the 28 edit cases, as data;
+  - `bench/bench.janet`: the CLI and the two suites. `omp` covers every scenario and option of
+    `omp_bench.py`. `rust` ports `run.py`: budgets, concurrency, daemon. Without `--rust` it
+    judges the port's correctness only.
+  - Peak RSS and CPU come from GNU or BusyBox time (`%M %U %S`, probed). The fallback is
+    `/proc` sampling (`--time none` forces it). Tree RSS and detached processes are read
+    from `/proc` as before.
+  - Fixes: the server truncates its log at start (reusing `--out` used to double the turn
+    counts). The runner reads the log behind a `/bench/sync` barrier.
+  - `multi`'s parse check is `grep` instead of `python3 ast.parse`.
+  - `package.sh`'s smoke model is `"${JANET:-janet}" bench/bench.janet --serve`. CI exports
+    `JANET` (the CLI built with libjanet).
+  - QA against OMP 19.8.2 and the native binary, in `RESULTS-omp.md` "Janet harness":
+    correctness is identical, and `edits.md` is byte-identical to the Python harness's. Timings
+    are in the same range as before. The server costs about 1 ms more per request (Janet JSON
+    decode).
+  - The `rust` suite ran against the Rust prime-agent built from `crates/`, next to `run.py`
+    (`RESULTS.md` "Janet harness"): every run was correct and every budget passed, under both
+    harnesses, with the same numbers.
+  - Found: the native agent sometimes makes an extra model turn after its final answer in
+    the subagents scenario (1–3 of 5 runs, under both harnesses). This is open.
+  - No Python left in `omp/` (the catalog generator is Janet: slice 31).
+
+- Slice 31 — catalog generator in Janet (decision: the repository is Odin + Janet only, no
+  Python even at build time). `tools/gen-catalog.py` is replaced by `tools/gen-catalog.janet`,
+  run with the pinned Janet CLI (`janet omp/tools/gen-catalog.janet /path/to/oh-my-pi`). It
+  imports `agent/json.janet` for models.json, reads the provider rules' `default-model`/`env`/
+  `base-url` with a minimal line-based KDL reader (comments, quoted strings, brace depth), keeps
+  insertion-ordered maps so the interned compat/thinking lists and every map print in the old
+  order, writes strings as `json.dumps(ensure_ascii=False)` did and gets the rev via `os/spawn`
+  git. QA: for oh-my-pi 56a55dcbf7d8 both outputs `cmp` byte-identical to the Python
+  generator's (header renamed in both); the only diff to the checked-in
+  `agent/cells/omp-catalog.janet` and `catalog_bindings.odin` is the generator name in the
+  header line. No Python remains in `omp/` (bench: slice 32).
 - Slice 30 — Python eval removed (decision: the runtime is Odin + Janet only). Slices 25/26
   (OMP's `python_runner.py`/`python_prelude.py` run in the user's python3, `kernel.odin`, the
   `py-run`/`py-reply` ops, `agent/omp-eval.janet`, the cell `py` and the policy's
   `:python`/`:python-env`) are deleted; the eval tool is Janet only again (`code`, `timeout`).
   OMP sessions whose model asks for `language: "py"` get a contract error. Python remains
-  only in build/bench tooling (`tools/gen-catalog.py`, `bench/`), never at runtime.
+  only in bench tooling (`bench/`; the catalog generator moved to Janet in slice 31), never at runtime.
 - Slice 29 — one OMP directory resolver, Prime names retired (tests `omp-config.janet`,
   `generations.janet`, `worktree.janet`, `checkpoint-store.janet`). `omp-config.janet`
   `omp-dirs` is the only resolver of OMP's directories. The new `omp-agent-dir` is just its
@@ -99,7 +138,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   (`agent/omp-web-search.janet`, `assembly.janet`, `cell-api.janet`, `model.janet`,
   `protocols/anthropic.janet`, `protocols/openai-responses.janet`, `transport.janet`,
   `loop.janet`, `omp-session.janet`, `omp-catalog.janet`, `mcp.janet`, `json.janet`,
-  `tools/gen-catalog.py`, `transport.odin`, `oauth.odin`; tests `web-search-hosted.janet`,
+  `tools/gen-catalog.janet`, `transport.odin`, `oauth.odin`; tests `web-search-hosted.janet`,
   `omp-oauth.janet`, `omp-mcp-config.janet`): the catalog carries OMP's `web-search`
   grounding and `web-search-model` swap for Anthropic-on-Messages and OpenAI-on-Responses
   models (provider-level groups). `web/hosted` expands as OMP's expandHostedCandidate (swap,
@@ -176,7 +215,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   its pre-open backend-model update and `context-window` are gone.
 - Slice 21 — Codex lane (`agent/protocols/openai-responses.janet` Codex dialect, `oauth.odin`
   `token_headers` + forced refresh, `transport.odin`, `agent/transport.janet`,
-  `tools/gen-catalog.py`, `store.odin` `native/uuid-v5`; test `codex.janet` on the
+  `tools/gen-catalog.janet`, `store.odin` `native/uuid-v5`; test `codex.janet` on the
   `http-server.janet` fixture): `openai-codex` is a generated catalog cell (13 bundled models,
   `OPENAI_CODEX_OAUTH_TOKEN` bound to chatgpt.com) on the one Responses protocol with
   `:options {:codex true}` (provider field; models.yml `api: openai-codex-responses` too).
@@ -338,7 +377,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   `<files>`; a real OMP `compaction` entry that reopens to the identical projection; triggers:
   `compact-context` (manual) and `compaction-hooks` (before a request over threshold; on
   overflow compact and retry once). Overflow evidence = OMP's `flags.ts` patterns.
-- Slice 4 — model catalog (`tools/gen-catalog.py` → generated `agent/cells/omp-catalog.janet`
+- Slice 4 — model catalog (`tools/gen-catalog.janet` → generated `agent/cells/omp-catalog.janet`
   + `catalog_bindings.odin`, `agent/omp-catalog.janet`, four protocols): 65 OMP providers /
   ~5400 models on the four wire protocols as declarative data (interned compat/thinking sets);
   each provider's key variables bound natively to its origins (`native/credential-available?`
@@ -445,6 +484,8 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 1. Live verification against real providers (the sandbox gateway was rate-limited).
 2. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
+3. Subagents scenario: the parent sometimes sends one more model request after its final
+   answer (`bench.janet omp --only subagents`, 1-3 of 5 runs; slice 32 QA).
 
 ## Compatibility gaps (known)
 

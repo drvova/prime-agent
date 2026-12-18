@@ -215,7 +215,7 @@
                               (string "[" path "#" (native/hashline-tag (file path)) "]\n" (string/join ops "\n")))))
   (def PY "import os\n\n\ndef load(path):\n    with open(path) as f:\n        data = f.read()\n    return data\n\n\ndef save(path, data):\n    with open(path, 'w') as f:\n        f.write(data)\n")
   (when (have? "python")
-    # The bench cases (omp/bench/omp_bench.py), with OMP's result texts.
+    # The bench cases (omp/bench/tasks.janet `edit-cases`), with OMP's result texts.
     (put-file "m.py" PY)
     (def block-edit (hl-edit "m.py" "PUT 10*:" "+def save(path, data):" "+    open(path, 'w').write(data)"))
     (assert (= (string "[m.py#" (native/hashline-tag (file "m.py")) "]\nPUT 10*: → resolved lines 10-12 (3 lines)\n9:\n10:def save(path, data):\n11:    open(path, 'w').write(data)")

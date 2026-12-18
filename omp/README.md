@@ -15,6 +15,8 @@ and the development libraries for libcurl, zlib, SQLite 3 and tree-sitter (>= 0.
     omp/build.sh [out]                  # default ./omp-bin; OMP_LDFLAGS adds linker flags
     OMP_BIN=$PWD/omp-bin omp/run-tests.sh [tests/x.janet ...]   # every suite by default
     omp/package.sh [dir]                # release tarball, smoke-tested from a clean HOME
+                                        # (its model server needs the Janet CLI: $JANET or janet)
+    janet omp/tools/gen-catalog.janet /path/to/oh-my-pi   # regenerate the model catalog
 
 The build has two stages. The first compiles `agent/` into a marshaled image. The second
 embeds that image, so `omp` starts in about 15 ms from any directory without the sources.
@@ -50,6 +52,7 @@ libsqlite3 and zlib.
     agent/cells/                     built-in cells (providers, the model catalog)
     tests/                           Janet suites run in the host; fixtures in tests/fixtures
     bench/                           end-to-end benchmarks against OMP and the Rust release
+                                     (Janet: `janet omp/bench/bench.janet omp|rust ...`)
     examples/cells/                  example extension cells
 
 ## Ownership

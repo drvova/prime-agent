@@ -4,8 +4,9 @@
 #   omp/agent_image.odin), README, LICENSE, NOTICE and licenses/ of what the binary contains.
 # Builds with omp/build.sh (same requirements; OMP_BUILD_MODE defaults to -o:speed here),
 # checks that the embedded image is reproducible from the sources, then smoke-tests the
-# packaged binary from a temporary directory with a clean HOME (python3 runs the loopback
-# model of omp/bench/omp_bench.py). omp/package.sh --smoke TARBALL repeats only the test.
+# packaged binary from a temporary directory with a clean HOME (the loopback model of
+# omp/bench/bench.janet, run by the Janet CLI: $JANET, default `janet` on PATH, v1.43.1).
+# omp/package.sh --smoke TARBALL repeats only the test.
 #
 # Runtime dependencies (dynamically linked; Janet and the Odin runtime are static):
 # glibc, libcurl 4 (with its TLS library), libsqlite3, zlib. Debian/Ubuntu:
@@ -31,7 +32,9 @@ smoke() {
   run models anthropic > "$dir/models.txt"
   head -3 "$dir/models.txt"
   grep -q '^anthropic/' "$dir/models.txt" || { echo "smoke: models lists no anthropic model" >&2; return 1; }
-  python3 -I "$here/bench/omp_bench.py" --serve "$port" "$dir/server.jsonl" & server=$!
+  local janet=${JANET:-janet}
+  command -v "$janet" > /dev/null || { echo "smoke: no Janet CLI ($janet); set JANET" >&2; return 1; }
+  "$janet" "$here/bench/bench.janet" --serve "$port" "$dir/server.jsonl" & server=$!
   for _ in $(seq 100); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.05; done
   printf '[{:id :smoke :protocol :openai-chat :endpoint "http://127.0.0.1:%s/v1" :credential "SMOKE_KEY" :models {"bench" {:context 131072 :max-output 8192}}}]\n' \
     "$port" > "$dir/home/data/providers.jdn"

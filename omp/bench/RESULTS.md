@@ -1,19 +1,30 @@
 # End-to-end benchmark: Rust prime-agent vs the Odin + Janet port
 
 Both agents run real tool work in a fixture workspace against the same local, deterministic
-OpenAI-compatible Chat Completions (SSE) model (`model_server.py`). No real provider is
+OpenAI-compatible Chat Completions (SSE) model (`bench.janet --serve`). No real provider is
 contacted: every run gets a minimal environment (no provider keys), and its only model is
 the loopback server.
 
 ## How to rerun
 
-    python3 -I odin-port/bench/run.py --rust /tmp/bench-target/release/prime-agent \
+    janet omp/bench/bench.janet rust --rust /tmp/bench-target/release/prime-agent \
         --port port-debug=/tmp/prime-bench --port port-speed=/tmp/prime-bench-speed \
-        --reps 10 --concurrency 8 --out /tmp/bench-run
+        --reps 10 --concurrency 8 --out /tmp/bench-run [--time /path/to/gnu-time]
 
-`run.py` builds nothing. It resolves GNU time through `nix-shell -p time` (or pass `--time`)
-and writes `OUT/results.json` and `OUT/summary.md`. It exits non-zero if any port task
-fails its budget or its correctness check. Logs, workspaces and homes stay under `--out`.
+`janet` is the pinned Janet CLI (v1.43.1). The harness builds nothing. Peak RSS and CPU come
+from GNU time (`--time`, else `/usr/bin/time` or `time` on PATH, e.g. from
+`nix shell nixpkgs#time`); without it they are sampled from `/proc`. It writes
+`OUT/results.json` and `OUT/summary.md` and exits non-zero if any port task fails its budget
+or its correctness check. Logs, workspaces and homes stay under `--out`. Without `--rust`
+only the port runs and only correctness is judged. Like the OMP suite it runs inside
+`unshare -rn` unless `--net host` is given.
+
+Until slice 32 this suite was `run.py`, `tasks.py` and `model_server.py` (Python); the
+numbers below come from that harness. The Janet harness (`bench.janet`, `core.janet`,
+`tasks.janet`, one model server for both suites) keeps the tasks, budgets and measurements.
+Two changes: the `multi` task's parse step is `grep -q '^def '` per file instead of
+`python3 -c ast.parse`, so the bench needs no Python, and the tags are
+`[bench:rust-TASK:RUN]`.
 
 Binaries used for the numbers below:
 
@@ -27,7 +38,7 @@ Binaries used for the numbers below:
 
 ## What runs
 
-Each task in `tasks.py` is a scripted conversation. The server replays `eval` tool calls,
+Each task in `tasks.janet` (`rust-tasks`) is a scripted conversation. The server replays `eval` tool calls,
 then gives a final answer.
 
 - **Dialect.** The server picks the dialect from the request's `eval` schema. If the description mentions Scheme, it sends cells for Rust's Chez kernel. If it mentions Janet, it sends cells for the port.
@@ -74,9 +85,9 @@ Latest run on 2026-12-18, after the performance pass described below: 16 cores, 
 Linux 6.18, 5 repetitions per task, the debug build (`/tmp/build.sh`). The machine was
 shared with other work, so treat differences under about 10 ms as noise. "Before" is the
 same command on the commit before that pass (also 5 reps, same machine and day). Every run
-of both was correct and within budget.
+of both was correct and within budget. (Run with the former `run.py`; the equivalent command:)
 
-    python3 -I odin-port/bench/run.py --rust /tmp/bench-target/release/prime-agent \
+    janet omp/bench/bench.janet rust --rust /tmp/bench-target/release/prime-agent \
         --port port=/tmp/prime-perf --reps 5 --concurrency 8 --out /tmp/bench-perf
 
 ### Per task
@@ -233,3 +244,38 @@ i.e. 0.9 s plus tool time (the python step alone is about 60 ms).
 - **Concurrency is not like for like.** Rust has a runtime daemon (`--mode daemon`), but its CLI can only `send` to sessions that already exist; nothing creates a session there. So Rust's concurrency figure is 8 independent print-mode processes, while the port is measured both as 8 processes and through its daemon.
 - **Exit status.** Rust's JSON-mode exit status ignores the turn result, so for Rust correctness rests on the server log and the workspace check.
 - **Binary sizes.** The Rust binary is unstripped. That affects disk size, not the measured run times or RSS in any material way.
+
+## Janet harness (slice 32, 2026-12-18)
+
+The suite was ported to Janet: `janet omp/bench/bench.janet rust ...`, sharing the model
+server and runner with the OMP suite. Before `run.py` was deleted, both harnesses ran back to
+back with the same arguments: `--rust /tmp/bench-target/release/prime-agent` (built as above
+from this worktree's `crates/`, `RUSTC_BOOTSTRAP=1`, nix rustc 1.96, 17 min at `-j 2`),
+`--port port=omp-bin` (`tembo/omp-bench` debug build), `--reps 3 --concurrency 4`, and GNU
+time 1.10. Every run of both was correct, and every port task passed its budget under both.
+
+| task | rust wall s (Python / Janet) | port wall s (Python / Janet) | rust / port req KB (Python / Janet) | rust / port RSS MB (Python / Janet) |
+|---|---|---|---|---|
+| hello | 0.089 / 0.071 | 0.255 / 0.236 | 35.2 / 31.4 · 34.8 / 31.4 | 84 / 27 · 72 / 27 |
+| read | 0.446 / 0.423 | 0.356 / 0.336 | 109.8 / 97.5 · 108.9 / 97.5 | 123 / 28 · 123 / 28 |
+| grep | 0.463 / 0.439 | 0.349 / 0.340 | 144.0 / 127.9 · 142.8 / 127.9 | 124 / 28 · 124 / 28 |
+| bash | 0.485 / 0.531 | 0.352 / 0.374 | 143.5 / 127.6 · 142.3 / 127.6 | 130 / 28 · 129 / 28 |
+| edit | 0.469 / 0.474 | 0.333 / 0.358 | 143.3 / 127.4 · 142.1 / 127.5 | 127 / 28 · 128 / 28 |
+| multi | 0.588 / 0.582 | 0.461 / 0.423 | 340.8 / 299.2 · 337.9 / 299.1 | 129 / 29 · 131 / 29 |
+
+| concurrency (4 × `multi`, 100 ms latency) | Python: wall s / total RSS MB / CPU s | Janet |
+|---|---|---|
+| rust (4 processes) | 1.464 / 526 / 3.83 | 1.414 / 529 / 3.36 |
+| port (4 `run` processes) | 1.353 / 115 / 2.64 | 1.378 / 114 / 2.57 |
+| port (`serve` + 4 `ask`) | 1.148 / 81 / 1.06 | 1.222 / 81 / 1.10 |
+
+- Same results and same range. Rust's requests are about 1 KB smaller under Janet; the
+  run environment differs slightly (`TMPDIR` is under the run's home, as in the OMP suite).
+  The port's requests are identical.
+- Against the numbers above, the port is now slower to its first request: about 0.23 s
+  against 0.06 s. Two likely causes:
+  - the suite runs `run` with `OMP_ROOT` set, so the now much larger `agent/` is compiled
+    from source at every start, not taken from the embedded image;
+  - requests now carry OMP's system prompt and tools, 31 KB against 3.3 KB.
+
+  Its RSS rose from 19 to 28 MB. Rust's numbers are unchanged.

@@ -1,11 +1,16 @@
 # Benchmark: original OMP (TypeScript/Bun) vs native omp (Odin + Janet)
 
 Both agents run one-shot prompts and scripted tool tasks against the same loopback,
-deterministic OpenAI Chat Completions (SSE) model. That model lives in `omp_bench.py --serve`.
-No real provider is contacted. By default the whole harness re-executes itself inside
-`unshare -rn`, a user and network namespace whose only interface is loopback, so neither agent
-can reach the internet. Every run gets a minimal environment with no provider keys and an
-isolated `HOME` under `--out`.
+deterministic OpenAI Chat Completions (SSE) model. That model lives in `bench.janet --serve`
+(`core.janet` `serve`; the tasks are data in `tasks.janet`). No real provider is contacted.
+By default the whole harness re-executes itself inside `unshare -rn`, a user and network
+namespace whose only interface is loopback, so neither agent can reach the internet. Every
+run gets a minimal environment with no provider keys and an isolated `HOME` under `--out`.
+
+The harness is Janet, run by the pinned Janet CLI (v1.43.1) since slice 32. The numbers in
+the sections before "Janet harness" at the end came from its Python predecessor
+(`omp_bench.py`, deleted). The Janet port keeps every scenario, option, request split and
+correctness check; that last section compares the two.
 
 ## Reproduce
 
@@ -14,25 +19,30 @@ isolated `HOME` under `--out`.
     bun add @oh-my-pi/pi-coding-agent@19.8.2        # bin: node_modules/.bin/omp -> src/cli.ts
 
     # native omp from this worktree (debug build: build.sh defaults to -debug)
-    nix shell nixpkgs#clang nixpkgs#python3 -c /tmp/bw.sh /workspace/wt-bench build-only   # -> omp-bin
+    nix shell nixpkgs#clang nixpkgs#sqlite -c /tmp/bw.sh /workspace/wt-bench build-only   # -> omp-bin
 
-    python3 -I omp/bench/omp_bench.py \
+    janet omp/bench/bench.janet omp \
         --agent omp-ts=/tmp/omp-orig/node_modules/.bin/omp \
         --agent omp-ts-6tools=/tmp/omp-orig/node_modules/.bin/omp \
         --agent omp-native=/workspace/wt-bench/omp-bin \
-        --reps 10 --out /tmp/omp-bench
+        --reps 10 --out /tmp/omp-bench [--time $(nix build --no-link --print-out-paths nixpkgs#time)/bin/time]
 
 Options:
 
 - `--net host` skips the namespace.
-- `--only startup,oneshot,tasks` and `--tasks edit,multi` select parts of the run.
+- `--only startup,oneshot,tasks,edits,resume,compact,subagents`, `--tasks edit,multi` and
+  `--cases NAME,...` (edit cases) select parts of the run. `--timeout S` kills a run (120).
 - An agent is given as `[LABEL:]KIND=BINARY`.
+- `--time PATH` is GNU time, which gives the agent's peak RSS and CPU (`%M %U %S`, from
+  `wait4` as before; CPU has 10 ms resolution). Without it the harness looks for
+  `/usr/bin/time` or `time` on PATH, and failing that samples `/proc/PID/status` VmHWM and
+  `/proc/PID/stat` every 5 ms.
 
 The script writes `OUT/results.json` (every run) and `OUT/summary.md` (the table below). It
-exits 1 if any run is incorrect. Each CLI's flags and configuration are in one table, `AGENTS`
-in `omp_bench.py`: a command template per scenario (`version`, `help`, `prompt` with
-`{prompt}` `{session}` `{ws}`) and a `setup(home, port)` function. When the native CLI gains
-OMP's flags (`-p`, `--model`, `--version`), only that entry has to change.
+exits 1 if any run is incorrect. Each CLI's flags and configuration are in one table, `agents`
+in `bench.janet`: a command template per scenario (`version`, `help`, `prompt` with
+`{prompt}` `{session}` `{ws}` `{model}`) and a `setup(home, port, edit-mode, compaction)` function.
+When the native CLI gains OMP's flags (`-p`, `--model`, `--version`), only that entry has to change.
 
 ## How each agent is configured
 
@@ -80,7 +90,7 @@ Tool tasks (warm `HOME`, a fresh fixture workspace per run). The server replays 
 tool calls to both agents:
 
 - **edit** (4 turns): `read config.ini`, `edit` (`max_retries = 3` → `5`), `bash sh check.sh`, answer.
-- **multi** (8 turns): `grep TODO src`, `read src/a.py`, `edit` (fixes `add`), `edit` (config.ini), `write NOTES.md`, `glob src/*.py`, `bash` (check.sh, grep and `python3 ast.parse`), answer.
+- **multi** (8 turns): `grep TODO src`, `read src/a.py`, `edit` (fixes `add`), `edit` (config.ini), `write NOTES.md`, `glob src/*.py`, `bash` (check.sh, grep and `python3 ast.parse`; since slice 32 `grep -c '^def '` instead, so the bench needs no Python), answer.
 
 A run counts as correct only if all of these hold:
 
@@ -286,7 +296,7 @@ prompt (context files, skills, rules and the eval section), OMP's launch path
 todo/ask/task/wait, LSP/DAP and the ast tools. The binary is a `-debug` build, 9.6 MB.
 The comparison is the same `@oh-my-pi/pi-coding-agent` 19.8.2 on Bun 1.4.5.
 
-### What changed in the harness (`omp_bench.py`)
+### What changed in the harness (`omp_bench.py`, now `bench.janet`)
 
 **Configuration.** Both agents are now configured the same way, through OMP's own files in the
 isolated `HOME`:
@@ -366,14 +376,16 @@ Every run now also requires `Authorization: Bearer bench-local-dummy`.
 
 ### Commands
 
-    nix shell nixpkgs#clang nixpkgs#python3 -c /tmp/bw.sh /workspace/wt-bench2 build-only   # -> omp-bin
-    python3 -I omp/bench/omp_bench.py \
+Run with the former `omp_bench.py`; the equivalent Janet commands:
+
+    nix shell nixpkgs#clang nixpkgs#sqlite -c /tmp/bw.sh /workspace/wt-bench2 build-only   # -> omp-bin
+    janet omp/bench/bench.janet omp \
         --agent omp-ts=/tmp/omp-orig/node_modules/.bin/omp \
         --agent omp-ts-6tools=/tmp/omp-orig/node_modules/.bin/omp \
         --agent omp-native-keyfix=/workspace/wt-bench2/omp-bin \
         --reps 10 --out /tmp/omp-bench2              # ~40 min, all 1500 runs correct
     # the key-binding bug (every run fails only the Authorization check):
-    python3 -I omp/bench/omp_bench.py --agent omp-native=/workspace/wt-bench2/omp-bin \
+    janet omp/bench/bench.janet omp --agent omp-native=/workspace/wt-bench2/omp-bin \
         --reps 10 --out /tmp/omp-bench2-auth --only oneshot
 
 Run conditions:
@@ -645,3 +657,66 @@ Reading the deltas:
   real model's handoff document.
 - **Same limits as before.** Token counts are bytes/4. The only dialect is OpenAI Chat
   Completions streaming. Both builds are `-debug`, and OMP runs from TypeScript through Bun.
+
+## Janet harness (slice 32, 2026-12-18)
+
+`omp_bench.py` was ported to Janet (`bench.janet` entry and suites, `core.janet` server and
+measurement, `tasks.janet` task sets as data) and deleted. Before deleting it, both
+harnesses ran the same reduced set back to back on the same machine and binaries:
+`--agent omp-ts=… --agent omp-native=… --reps 3 --only startup,oneshot,tasks,edits
+--tasks edit,multi` (`omp-native`: worktree `tembo/omp-bench` debug build; the keyfix
+workaround is no longer needed). The Janet run used GNU time 1.10 for RSS and CPU.
+
+| row (p50) | Python: omp-ts | Janet: omp-ts | Python: native | Janet: native |
+|---|---|---|---|---|
+| `--version` cold / warm (ms) | 826 / 902 | 821 / 860 | 28 / 29 | 58 / 55 |
+| `--help` cold / warm (ms) | 981 / 993 | 805 / 847 | 51 / 51 | 56 / 27 |
+| hello cold / warm wall (ms) | 1808 / 1781 | 1646 / 1545 | 95 / 86 | 72 / 92 |
+| edit wall / tool gap / exit after answer (ms) | 3305 / 113 / 106 | 3230 / 100 / 88 | 124 / 13 / 10 | 139 / 16 / 15 |
+| multi wall (ms) | 3879 | 4082 | 212 | 214 |
+| edit RSS / tree RSS (MB), CPU (ms) | 403 / 685, 4051 | 405 / 668, 4270 | 27 / 45, 126 | 27 / 47, 120 |
+| first request: system / tools bytes | 14357 / 20796 | 14357 / 20796 | 11488 / 22458 | 11488 / 22458 |
+| edit cases: files as expected | 84/84 | 84/84 | 84/84 | 84/84 |
+| edit case wall / edit step (ms) | 1816 / 73 | 1765 / 69 | 118 / 8 | 131 / 10 |
+
+- **Correctness is identical.** Every run was correct under both harnesses. `edits.md` (every
+  read and edit result text of both agents, all 28 cases) is byte-identical between them.
+  Request bytes differ only by the length of the `--out` path in the prompt.
+- **Timings are in the same range** as each other and as the 10-rep rerun above.
+  - Native `--version`/`--help` is bimodal on this machine: about 22–26 ms or 50–55 ms. A bash
+    loop, Python `subprocess` and Janet `os/execute` all show the same split, so a 3-rep median
+    can land on either mode.
+  - Two interleaved native-only runs per harness (5 reps, P J P J) agree:
+    - edit wall: Python 141 / 155 ms, Janet 162 / 169 ms;
+    - tool gap: 18 / 18 ms against 17 / 20 ms;
+    - exit after answer: 14 / 15 ms against 14 / 17 ms;
+    - hello: 73–94 ms in both.
+  - The Janet server takes 2.2–2.5 ms per request (t_recv to t_done) against Python's 1.2 ms,
+    mostly decoding the JSON body with `agent/json.janet`. That is about 1 ms more per
+    model turn.
+- **Differences by design.**
+  - `multi`'s bash step no longer runs `python3 -c ast.parse`. It runs
+    `grep -c '^def '`, so native multi is about 30 ms faster and its tree RSS about 10 MB
+    lower.
+  - RSS comes from GNU time (`wait4`, as before). Python's `ru_maxrss` of a forked child
+    counted the Python parent's pages, so it showed native startup at 20 MB; GNU time shows
+    18 MB. CPU from GNU time has a resolution of 10 ms.
+- **Fixed on the way: the server log.** The log is now truncated when the server starts. The
+  Python server appended to an existing `server.jsonl`, so reusing `--out` doubled every run's
+  turn count.
+- **Fixed on the way: a race.** The runner now reads the log behind a barrier
+  (`GET /bench/sync` waits until every received request is logged). Logging after the
+  response could otherwise race the agent's exit.
+- **Found, native: an extra model turn in subagents.** The native agent sometimes sends one
+  more request after its final answer in the `subagents` scenario ("4 model turns, expected
+  3"). This happened in 3 of 5 runs under the Python harness and 1 of 5 under Janet, against
+  10/10 correct in the rerun above. It is the agent, not the harness, and is left open in the
+  ledger.
+
+Commands:
+
+    janet omp/bench/bench.janet omp --agent omp-ts=/tmp/omp-orig/node_modules/.bin/omp \
+        --agent omp-native=/workspace/wt-bench/omp-bin --reps 3 \
+        --only startup,oneshot,tasks,edits --tasks edit,multi --out /tmp/jb/qa-janet-final \
+        --time /nix/store/…-time-1.10/bin/time
+    # (python3 -I omp/bench/omp_bench.py with the same arguments, before its deletion)
