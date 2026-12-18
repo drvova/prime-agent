@@ -154,6 +154,103 @@
   (def named (prime "import" "--session" "demo" (fixture "compacted")))
   (assert (= 0 (named :exit)) (named :err))
   (def missing (prime "import" "ffffffff"))
-  (assert (and (= 1 (missing :exit)) (string/find "export-jsonl" (missing :err)))))
+  (assert (and (= 1 (missing :exit)) (string/find "no Rust session matches ffffffff" (missing :err))))
+
+  # Rust's agent.db (tests/fixtures/rust-db, written by the Rust release: make-agent-db.sh):
+  # a session it created natively, and the fixture files its boot import stored. Read from
+  # the database, each imports exactly as its JSONL file does.
+  (def agent (string dir "/db-agent"))
+  (os/mkdir agent)
+  (spit (string agent "/agent.db") (slurp "tests/fixtures/rust-db/agent.db"))
+  (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" agent)
+  (os/setenv "PRIME_AGENT_TRANSCRIPT_DB_DIR" nil)
+  (defn same-import [source jsonl what]
+    (def [a b] [(string dir "/" what "-db.jdn") (string dir "/" what "-file.jdn")])
+    (def from-db (import-rust-session source a))
+    (def from-file (import-rust-session (fixture jsonl) b))
+    (assert (string/has-prefix? (string (source :db) " (/tmp/prime-rust-db-fixture/agent/sessions/") (from-db :source)) what)
+    (assert (deep= (put (table/clone from-db) :source nil) (put (table/clone from-file) :source nil)) what)
+    (assert (deep= (slurp a) (slurp b)) what)
+    from-db)
+  (each [selector jsonl] [["0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" "compacted"] ["captured-chain" "captured-chain"]
+                          ["foreign-shapes" "foreign-message-shapes"] ["01a28a53" "rust-native"]]
+    (def source (rust-session-source selector "/nowhere"))
+    (assert (= agent (string/slice (source :db) 0 (length agent))) selector)
+    (same-import source jsonl jsonl))
+  (def native (map |($ :message) ((open-context (string dir "/rust-native-db.jdn")) :history)))
+  (assert (deep= @["[bench:hello:fx1] say hello" "Hello from the bench."]
+                 (map |(get-in $ [:content 0 :text]) (slice native -3))))
+  # --resume's order: exact, then prefix (hex ids also suffix), each in this cwd first.
+  (defn id-for [selector cwd] ((rust-session-source selector cwd) :id))
+  (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c2" "/work/demo")))
+  (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c2" "/work/./demo/")))
+  (assert (= "0197a3c2-0000-7000-8000-000000000001" (id-for "0197A3C2" "/work/other")))
+  (assert (= "0197a3c2-0000-7000-8000-000000000001" (id-for "000000000001" "/work/demo")) "a global suffix match")
+  (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c25d1e7a108b2c3d4e5f607182" "/work/other")) "a global exact match beats a local prefix")
+  (def ambiguous (protect (rust-session-source "0197a3c2" "/elsewhere")))
+  (assert (and (not (ambiguous 0)) (string/find "ambiguous session 0197a3c2" (ambiguous 1))) (ambiguous 1))
+  (assert (not ((protect (rust-session-source "chain" "/nowhere")) 0)) "a plain id matches by prefix only")
+  # A path is read from the database when it holds that locator; a file it does not hold
+  # is read as a file, and found by id beside the database's sessions.
+  (assert ((rust-session-source "/tmp/prime-rust-db-fixture/agent/sessions/other-project.jsonl") :db))
+  (os/mkdir (string agent "/sessions"))
+  (spit (string agent "/sessions/loose.jsonl") (string `{"type":"session","id":"loose-1","timestamp":"t","cwd":"/w"}` "\n"))
+  (assert (= (string agent "/sessions/loose.jsonl") ((rust-session-source "loose" "/nowhere") :path)))
+  # The CLI finds the native session by id.
+  (def db-env (merge env {"PRIME_AGENT_CODING_AGENT_DIR" agent}))
+  (def by-id (let [proc (os/spawn [(os/getenv "PRIME_ODIN") "import" "01a28a53-3540"] :pe (merge db-env {:out :pipe :err :pipe}))]
+               [(:read (proc :out) :all) (:read (proc :err) :all) (os/proc-wait proc)]))
+  (assert (= 0 (by-id 2)) (string (by-id 1)))
+  (assert (string/find "Imported Rust session 01a28a53-3540-763e-bf31-51e45a5fa172 from " (by-id 0)))
+  (assert (deep= (slurp (string dir "/rust-native-file.jdn"))
+             (slurp (string dir "/data/sessions/rust-01a28a53-3540-763e-bf31-51e45a5fa172.jdn"))))
+
+  # A running Rust agent: its commits wait in agent.db-wal and it may hold a write
+  # transaction. The import reads the last commit and writes nothing; a database locked
+  # against readers is reported after the busy timeout. Python's sqlite3 plays the writer.
+  (def python (try (do (def p (os/spawn ["python3" "-I" "-c" "import sqlite3"] :p)) (= 0 (os/proc-wait p))) ([_] false)))
+  (if (not python)
+    (print "skipped: the live-writer checks need python3 with sqlite3")
+    (do
+      (def live (string dir "/live"))
+      (os/mkdir live)
+      (spit (string live "/agent.db") (slurp "tests/fixtures/rust-db/agent.db"))
+      (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" live)
+      (defn writer [script]
+        (def proc (os/spawn ["python3" "-I" "-c" script (string live "/agent.db")] :p {:in :pipe :out :pipe}))
+        (assert (= "ready\n" (string (:read (proc :out) 6))) "the writer is ready")
+        proc)
+      (def holder (writer ```
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma wal_autocheckpoint=0")
+c.execute("delete from transcript_lines where transcript in (select id from transcripts where session = 'foreign-shapes')")
+c.execute("delete from transcripts where session = 'foreign-shapes'")
+c.execute("begin immediate")
+c.execute("delete from transcript_lines")
+print("ready", flush=True)
+sys.stdin.read()
+c.execute("rollback")
+```))
+      (def before (map |(slurp (string live "/agent.db" $)) ["" "-wal"]))
+      (assert (> (length (before 1)) 0) "the commit is in the WAL")
+      (same-import (rust-session-source "0197a3c2-5d1e" "/nowhere") "compacted" "live")
+      (assert (not ((protect (rust-session-source "foreign-shapes" "/nowhere")) 0)) "the WAL's commit is read")
+      (assert (deep= before (map |(slurp (string live "/agent.db" $)) ["" "-wal"])) "nothing written")
+      (:close (holder :in))
+      (assert (= 0 (os/proc-wait holder)))
+      (def locker (writer ```
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("pragma locking_mode=exclusive")
+c.execute("begin exclusive")
+print("ready", flush=True)
+sys.stdin.read()
+c.execute("rollback")
+```))
+      (def locked (protect (rust-session-source "0197a3c2-5d1e" "/nowhere")))
+      (assert (and (not (locked 0)) (string/find "database is locked" (locked 1))) (string (locked 1)))
+      (:close (locker :in))
+      (assert (= 0 (os/proc-wait locker))))))
 
 (print "Rust session import fixtures passed")

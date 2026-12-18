@@ -242,12 +242,142 @@
       (gap report (string "messages with role " (string/format "%j" (m :role))))))
   out)
 
-# Reads a Rust session file and writes its import to the context log at `log`, which must
-# not exist yet. Returns the report: {:session :cwd :messages :todos :model :scheme-cells :gaps}.
-(defn import-rust-session [path log]
+# Where Rust keeps sessions (pa-core session/store): the agent dir is
+# $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent (pa-cli config.rs). The transcript store
+# is its SQLite database, <agent dir>/agent.db (under $PRIME_AGENT_TRANSCRIPT_DB_DIR, Rust's
+# test seam, <sha256 of the agent dir>.db), each transcript byte for byte under its locator,
+# the canonical <sessions dir>/<file>.jsonl path. JSONL files it does not hold (sessions
+# from before the database, or `"transcriptStore": "file"`) are read as files.
+(defn- rust-agent-dir []
+  (or (os/getenv "PRIME_AGENT_CODING_AGENT_DIR")
+      (string (assert (os/getenv "HOME") "HOME required") "/.prime/agent")))
+
+(defn- realpath [p] (try (os/realpath p) ([_] nil)))
+
+(defn- rust-database []
+  (def dir (rust-agent-dir))
+  (def isolated (os/getenv "PRIME_AGENT_TRANSCRIPT_DB_DIR"))
+  (def db (if (and isolated (not (empty? isolated)))
+            (string isolated "/" (native/sha256 (or (realpath dir) dir)) ".db")
+            (string dir "/agent.db")))
+  (when (= :file (os/stat db :mode)) db))
+
+# The database's rows: transcripts arrived in schema 2 (pa-log schema.rs). Opened
+# read-only (sqlite.odin), so a running Rust agent may go on writing it.
+(defn- db-read [db sql & params]
+  (if (empty? (native/sqlite-read db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_lines'"))
+    @[]
+    (native/sqlite-read db sql ;params)))
+
+(defn- header-of [line]
+  (def header (try (json-decode (or line "")) ([_] nil)))
+  (when (and (dictionary? header) (= "session" (header :type)) (string? (header :id))) header))
+
+(defn- source-of-header [header source]
+  (merge source {:id (header :id) :cwd (if (string? (header :cwd)) (header :cwd) "")}))
+
+# Every transcript the database holds, by its header line (pa-log transcripts.rs: line 0).
+(defn- db-sessions [db]
+  (seq [[locator line] :in (db-read db "SELECT t.locator, l.bytes FROM transcripts t JOIN transcript_lines l ON l.transcript = t.id AND l.seq = 0")
+        :let [header (header-of line)] :when header]
+    (source-of-header header {:db db :locator locator :label (string db " (" locator ")")})))
+
+(defn- file-session [path]
+  (when-let [header (with [f (file/open path :r)] (header-of (file/read f :line)))]
+    (source-of-header header {:path path :label path})))
+
+(defn- session-files [dir]
+  (def out @[])
+  (defn walk [d]
+    (each name (or (try (os/dir d) ([_] nil)) [])
+      (def p (string d "/" name))
+      (case (os/lstat p :mode)
+        :directory (walk p)
+        :file (when (string/has-suffix? ".jsonl" name) (array/push out p)))))
+  (walk dir)
+  out)
+
+# A locator as Rust's store keys it (session/store/sqlite.rs `key`): the canonical
+# directory (absolute when it does not exist) joined with the file name.
+(defn- locator-of [path]
+  (def target (or (realpath path) path))
+  (def cut (last (string/find-all "/" target)))
+  (def [dir name] (if cut [(string/slice target 0 cut) (string/slice target (+ cut 1))] ["." target]))
+  (def dir (or (realpath (if (empty? dir) "/" dir)) dir))
+  (string (if (string/has-prefix? "/" dir) dir (string (os/cwd) "/" dir)) (if (= "/" dir) "" "/") name))
+
+(defn- rust-sessions []
+  (def db (rust-database))
+  (def stored (if db (db-sessions db) @[]))
+  (def held (tabseq [s :in stored] (s :locator) true))
+  (array/concat stored
+                (seq [f :in (session-files (string (rust-agent-dir) "/sessions"))
+                      :unless (held (locator-of f))
+                      :let [s (file-session f)] :when s]
+                  s)))
+
+(defn rust-session-text
+  "A Rust session's bytes: from the database when it holds the session, else its file."
+  [source]
+  (if (source :db)
+    (string/join (map first (db-read (source :db) "SELECT l.bytes FROM transcript_lines l JOIN transcripts t ON l.transcript = t.id WHERE t.locator = ?1 ORDER BY l.seq"
+                                      (source :locator))))
+    (slurp (source :path))))
+
+# --resume's selector (pa-core session/discovery.rs resolve_session_path): a path (a
+# separator or a .jsonl suffix) as given, read from the database when it holds that
+# locator; else an id, matched exactly (dashes and case ignored), then by prefix (hex ids
+# also by suffix), each first among the sessions that ran in cwd, then among all. Sessions
+# without a cwd are not matched by id.
+(defn- normalized-id [id] (string/ascii-lower (string/replace-all "-" "" id)))
+(defn- hex-id [id]
+  (def n (normalized-id id))
+  (when (peg/match '(* (some (+ (range "09") (range "af"))) -1) n) n))
+(defn- partial-match? [candidate selector]
+  (def [c s] [(hex-id candidate) (hex-id selector)])
+  (if (and c s)
+    (or (string/has-prefix? s c) (string/has-suffix? s c))
+    (string/has-prefix? selector candidate)))
+(defn- path-parts [p]
+  (filter |(not (or (= "" $) (= "." $)))
+          (string/split "/" (if (string/has-prefix? "/" p) p (string (os/cwd) "/" p)))))
+
+(defn rust-session-source
+  "The Rust session a selector names: {:id :cwd :label} with :db and :locator, or :path."
+  [selector &opt cwd]
+  (default cwd (os/cwd))
+  (if (or (string/find "/" selector) (string/find "\\" selector)
+          (string/has-suffix? ".jsonl" (string/ascii-lower selector)))
+    (let [db (rust-database)
+          locator (locator-of selector)
+          stored (when db (find |(= locator ($ :locator)) (db-sessions db)))]
+      (cond
+        stored stored
+        (not (os/stat selector)) (errorf "no such file: %s" selector)
+        (or (file-session selector) (errorf "%s is not a Rust session file (no session header line)" selector))))
+    (let [sessions (filter |(not (empty? ($ :cwd))) (rust-sessions))
+          here (path-parts cwd)
+          local (filter |(deep= here (path-parts ($ :cwd))) sessions)
+          wanted (normalized-id selector)
+          exact? |(= wanted (normalized-id ($ :id)))
+          partial? |(partial-match? ($ :id) selector)]
+      (defn pick [found]
+        (when (> (length found) 1)
+          (errorf "ambiguous session %s: matches %s" selector (string/join (map |($ :id) found) ", ")))
+        (first found))
+      (or (pick (filter exact? local)) (pick (filter exact? sessions))
+          (pick (filter partial? local)) (pick (filter partial? sessions))
+          (errorf "no Rust session matches %s in %s or under %s/sessions" selector
+                  (or (rust-database) "agent.db (none)") (rust-agent-dir))))))
+
+# Reads a Rust session (a file path, or a source from rust-session-source) and writes its
+# import to the context log at `log`, which must not exist yet. Returns the report:
+# {:session :cwd :messages :todos :model :scheme-cells :gaps}.
+(defn import-rust-session [source log]
   (assert (not (os/stat log)) (string "refusing to overwrite " log))
-  (def report @{:gaps @{} :source path})
-  (def entries (parse-lines report (slurp path)))
+  (def source (if (string? source) {:path source :label source} source))
+  (def report @{:gaps @{} :source (source :label)})
+  (def entries (parse-lines report (rust-session-text source)))
   (def header (find |(= "session" ($ :type)) entries))
   (assert header "not a Rust session file: no session header line")
   (put report :session (header :id))
@@ -295,53 +425,6 @@
   (each [kind n] (sort (pairs (report :gaps)))
     (array/push lines (string "  - " n " " kind)))
   (string/join lines "\n"))
-
-# Rust's session files: <agent dir>/sessions, recursively. The agent dir is
-# $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent (pa-cli config.rs).
-(defn- rust-sessions-dir []
-  (string (or (os/getenv "PRIME_AGENT_CODING_AGENT_DIR")
-              (string (assert (os/getenv "HOME") "HOME required") "/.prime/agent"))
-          "/sessions"))
-
-(defn rust-session-id
-  "The session id in a Rust session file's header line, or nil."
-  [file]
-  (with [f (file/open file :r)]
-    (def line (file/read f :line))
-    (def header (try (json-decode (or line "")) ([_] nil)))
-    (when (and (dictionary? header) (= "session" (header :type)) (string? (header :id))) (header :id))))
-
-(defn- session-files [dir]
-  (def out @[])
-  (defn walk [d]
-    (each name (or (try (os/dir d) ([_] nil)) [])
-      (def p (string d "/" name))
-      (case (os/lstat p :mode)
-        :directory (walk p)
-        :file (when (string/has-suffix? ".jsonl" name) (array/push out p)))))
-  (walk dir)
-  out)
-
-(defn- normalized-id [id] (string/ascii-lower (string/replace-all "-" "" id)))
-
-# A path (separators or a .jsonl suffix), else a session id or id prefix as Rust's
-# --resume selector matches it (pa-core session/discovery.rs).
-(defn rust-session-path [selector]
-  (if (or (string/find "/" selector) (string/has-suffix? ".jsonl" (string/ascii-lower selector)))
-    selector
-    (let [dir (rust-sessions-dir)
-          headers (seq [f :in (session-files dir) :let [id (rust-session-id f)] :when id] [id f])
-          wanted (normalized-id selector)
-          exact (filter |(= wanted (normalized-id ($ 0))) headers)
-          partial (filter |(or (string/has-prefix? wanted (normalized-id ($ 0)))
-                               (string/has-suffix? wanted (normalized-id ($ 0)))) headers)
-          found (if (empty? exact) partial exact)]
-      (cond
-        (one? (length found)) ((first found) 1)
-        (empty? found)
-        (errorf "no Rust session file matches %s under %s; Rust keeps sessions in its agent.db by default: export one with `prime-agent export-jsonl --session %s --out DIR` and import the file"
-                selector dir selector)
-        (errorf "ambiguous session %s: matches %s" selector (string/join (map first found) ", "))))))
 
 # The port's session name for a Rust session id.
 (defn import-session-name [id]

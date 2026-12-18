@@ -40,7 +40,8 @@
 # Unanswered within the question timeout it settles as timed_out (a confirmation
 # declines); a closed connection gives no_user and a cancel cancelled. Each session's
 # turn asks its own client; a cancel reaches only the named session's turn (its eval
-# sessions, subagents included, and its model streams; agent/assembly.janet).
+# sessions, subagents included, also those running on after their turn, and its model
+# streams; agent/assembly.janet).
 
 (def- session-name-peg '(* (some (+ (range "az" "09") "-")) -1))
 
@@ -138,6 +139,20 @@
 # Rust's rlm.create_session (set below, after daemon-handle): a cell's rlm-spawn :root.
 (var- create-root nil)
 
+# A child's notice reached the session (Rust wakes a root for the rows delivered to it):
+# once no turn of it runs, a turn of its own takes what notices are still waiting (none:
+# nothing runs). Nobody is connected to it, so its questions get no_user; its transcript
+# is the session's (history).
+(defn- wake-session [daemon name]
+  (ev/go (fn []
+           (try (one-at-a-time daemon name
+                  (fn []
+                    (when-let [agent (get-in daemon [:agents name])]
+                      (def asker (agent :asker))
+                      (put asker :running true)
+                      (defer (put asker :running false) ((agent :run) nil)))))
+             ([_] nil)))))
+
 (defn- agent-for [daemon request]
   (def name (session-name request))
   (or (get-in daemon [:agents name])
@@ -157,6 +172,7 @@
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
                                        :create-root (fn [spec] (create-root daemon spec))
+                                       :on-notice (fn [] (wake-session daemon name))
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
@@ -221,9 +237,11 @@
                                               {:answer (request :answer) :more (request :more) :notes (request :notes)})])
           (send conn {:type "answered" :id id}))))
     "cancel"
+    # It reaches the session's running turn and its children, also those running on after
+    # their turn.
     (let [agent (get-in daemon [:agents (request :session)])
           asker (when agent (agent :asker))
-          hit (truthy? (and asker (asker :running)))]
+          hit (truthy? (and asker (or (asker :running) (pos? ((agent :children-running))))))]
       (when hit
         ((agent :cancel))
         (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))

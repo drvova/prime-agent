@@ -75,7 +75,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "browse", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "browse", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove", "mcp-login"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -206,7 +206,7 @@ beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 
 	// The approval key file (store.odin) is not reachable through any name or link.
 	if ret >= 0 && key_file_fd(posix.FD(ret)) {
 		linux.close(linux.Fd(ret))
-		return -1, "the approval key file is not reachable from cells"
+		return -1, "the approval key file (or the MCP login store) is not reachable from cells"
 	}
 	if ret >= 0 do return linux.Fd(ret), ""
 	#partial switch linux.Errno(-ret) {
@@ -314,7 +314,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "browse": want = 1
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "browse", "mcp-login": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge": want = 3
 	}
@@ -323,7 +323,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	switch op {
 	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
-	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
+	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove", "mcp-login": level = .Shell
 	}
 	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
 	// it, or under `run`/`chat` the terminal (the time spent asking does not count against
@@ -371,6 +371,8 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
 	case "checkpoint-list": return checkpoint_list(policy^)
 	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
+	// The second half of a cell's MCP login (oauth.odin): the host began it, the user answers.
+	case "mcp-login": return oauth_login_perform(args[0], clock, asking)
 	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove":
 		return worktree_perform(policy^, op, args, deadline)
 	}

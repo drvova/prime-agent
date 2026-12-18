@@ -63,6 +63,13 @@
   (assert (= 0 (second-run :exit)) (second-run :err))
   (assert (= 4 (length ((open-context log) :history))) "the session resumes from its log")
 
+  # run settles the session before it exits (Rust's print mode): a child spawned in the
+  # turn finishes and its notice is taken, in the turn or in one of its own.
+  (def spawning (prime "run" "--provider" "script" "--model" "m" "--session" "spawner"
+                       `RUN:(rlm-spawn "RUN:(+ 1 2)" :name "kid")`))
+  (assert (= 0 (spawning :exit)) (spawning :err))
+  (assert (string/find "echo: [child-exited: no-reply child:kid]" (spawning :out)) (spawning :out))
+
   # Failures are reported with a non-zero exit, not a crash.
   (def refused (prime "run" "--provider" "overflow" "--model" "m" "--session" "demo" "hi"))
   (assert (= 1 (refused :exit)))

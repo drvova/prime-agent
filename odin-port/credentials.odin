@@ -10,7 +10,9 @@ package main
 // release) or one header {"env": NAME, "prefix"?: p} binds the credential "mcp:<server>"
 // to the origin of u, and to that header only. A variable another binding already owns
 // (a provider key) is never rebound, and plain-HTTP origins other than loopback are not
-// bound. Janet reads mcp.json too, but only learns the credential's name.
+// bound. Janet reads mcp.json too, but only learns the credential's name. An entry with
+// "oauth": true and neither binds "mcp:<server>" the same way to a token a login stores
+// (oauth.odin).
 // At startup each bound secret is copied from the environment variable of the same
 // name into native memory and removed from the process environment, so Janet code
 // (os/getenv, os/environ) and child processes never see it.
@@ -87,15 +89,16 @@ load_credential_bindings :: proc() -> bool {
 @(private = "file")
 PR_SET_DUMPABLE :: 4
 
+// $PRIME_DATA, default ~/.local/share/prime ("" without either).
 @(private = "file")
-mcp_config_path :: proc() -> string {
+data_dir :: proc() -> string {
 	data := os.get_env("PRIME_DATA", context.temp_allocator)
 	if data == "" {
 		home := os.get_env("HOME", context.temp_allocator)
 		if home == "" do return ""
 		data = strings.concatenate({home, "/.local/share/prime"}, context.temp_allocator)
 	}
-	return strings.concatenate({data, "/mcp.json"}, context.temp_allocator)
+	return data
 }
 
 // Header names a configuration may bind a credential to: a token, not one the transport owns.
@@ -113,8 +116,9 @@ bindable_header :: proc(name: string) -> bool {
 // file or entry binds nothing; Janet then reports the credential as unbound.
 @(private = "file")
 load_mcp_credentials :: proc() {
-	path := mcp_config_path()
-	if path == "" do return
+	dir := data_dir()
+	if dir == "" do return
+	path := strings.concatenate({dir, "/mcp.json"}, context.temp_allocator)
 	text, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil do return
 	parsed, parse_err := json.parse(text, allocator = context.temp_allocator)
@@ -146,11 +150,27 @@ load_mcp_credentials :: proc() {
 				count += 1
 			}
 		}
-		// One credential per server; an ambiguous entry binds none.
-		if count != 1 || variable == "" || !bindable_header(header) do continue
 		name := strings.concatenate({"mcp:", server}, context.temp_allocator)
 		origin, origin_ok := url_origin(url)
-		if !origin_ok || !origin_allowed(origin) || name in bindings || variable in bindings do continue
+		if !origin_ok || !origin_allowed(origin) || name in bindings do continue
+		// "oauth": true without another credential: the token comes from a login
+		// (oauth.odin), sent as "Authorization: Bearer"; a configured client secret is
+		// named {"env": NAME} and read here like any other.
+		if oauth, _ := config["oauth"].(json.Boolean); oauth && count == 0 {
+			client_secret := ""
+			if reference, is_reference := config["clientSecret"].(json.Object); is_reference {
+				env, env_ok := reference["env"].(json.String)
+				if !env_ok || env in bindings do continue
+				append(&scrub, env)
+				client_secret, _ = os.lookup_env(env, context.allocator)
+			} else if _, given := config["clientSecret"]; given do continue
+			if !bind(name, url) do continue
+			credential_headers[strings.clone(name)] = "authorization"
+			oauth_register(name, url, client_secret)
+			continue
+		}
+		// One credential per server; an ambiguous entry binds none.
+		if count != 1 || variable == "" || !bindable_header(header) || variable in bindings do continue
 		append(&scrub, variable)
 		if !bind(name, url) do continue
 		credential_headers[strings.clone(name)] = strings.clone(header)
@@ -160,6 +180,7 @@ load_mcp_credentials :: proc() {
 		}
 	}
 	for variable in scrub do scrub_env(variable)
+	oauth_open_store(dir)
 }
 
 credential_header :: proc(name: string) -> (string, bool) {
@@ -177,6 +198,7 @@ scrub_env :: proc(name: string) {
 }
 
 credential_secret :: proc(name: string) -> (string, bool) {
+	if oauth_uses(name) do return oauth_access(name)
 	return secrets[name]
 }
 

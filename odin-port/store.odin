@@ -220,6 +220,22 @@ Key_Identity :: struct {
 // Set once at startup, read-only afterwards (cell threads compare against it).
 @(private = "file")
 key_identity: Key_Identity
+// The other file guarded the same way: the MCP login store (oauth.odin), set at startup.
+@(private = "file")
+login_store_identity: Key_Identity
+
+// Guards one more native secret file like the approval key; startup only, before Janet runs.
+protect_file :: proc(dev, ino: u64) {
+	login_store_identity = {dev, ino, true}
+}
+
+@(private = "file")
+protected :: proc "contextless" (st: posix.stat_t) -> bool {
+	for id in ([2]Key_Identity{key_identity, login_store_identity}) {
+		if id.known && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino do return true
+	}
+	return false
+}
 // Test-only: PRIME_APPROVE_WITHOUT_TTY=yes|no answers confirmations when there is no
 // terminal. Snapshotted at startup, so evaluated code cannot set it.
 @(private = "file")
@@ -270,19 +286,17 @@ load_approval_key :: proc() -> bool {
 	return key_identity.known
 }
 
-// Whether fd is the approval key file (any name or link to it).
+// Whether fd is the approval key file or the MCP login store (any name or link to it).
 key_file_fd :: proc "contextless" (fd: posix.FD) -> bool {
-	if !key_identity.known do return false
 	st: posix.stat_t
-	return posix.fstat(fd, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+	return posix.fstat(fd, &st) == .OK && protected(st)
 }
 
 @(private = "file")
 key_file_path :: proc(path: string) -> bool {
-	if !key_identity.known do return false
 	st: posix.stat_t
 	name := strings.clone_to_cstring(path, context.temp_allocator)
-	return posix.stat(name, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+	return posix.stat(name, &st) == .OK && protected(st)
 }
 
 @(private = "file")
@@ -291,7 +305,7 @@ original: struct {
 }
 
 @(private = "file")
-KEY_REFUSED :: "the approval key file is not readable from Janet"
+KEY_REFUSED :: "the approval key file (or the MCP login store) is not readable from Janet"
 
 // Whether an opened file or stream value is the key file.
 @(private = "file")
@@ -496,8 +510,10 @@ Line_Status :: enum {
 // Shows prompt on the controlling terminal and reads one line typed after it (at most
 // limit bytes, within wait when positive). Keys typed ahead are discarded and the terminal
 // is in line mode with echo even if a full-screen client set it raw; Ctrl-C (SIGINT)
-// cancels. One question at a time: cells run on their own threads.
-terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0) -> (string, Line_Status) {
+// cancels. One question at a time: cells run on their own threads. When stop (atomic)
+// turns true first, the question ends as answered with an empty line (an MCP login's
+// browser redirect arrived, oauth.odin).
+terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0, stop: ^bool = nil) -> (string, Line_Status) {
 	sync.mutex_lock(&asking)
 	defer sync.mutex_unlock(&asking)
 	tty, err := os.open("/dev/tty", {.Read, .Write})
@@ -522,6 +538,10 @@ terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0) -> (s
 		if interrupted() {
 			fmt.fprintln(tty)
 			return "", .Cancelled
+		}
+		if stop != nil && sync.atomic_load(stop) {
+			fmt.fprintln(tty)
+			return "", .Answered
 		}
 		if wait > 0 && time.since(started) >= wait {
 			fmt.fprintln(tty, "\n[no answer in time]")

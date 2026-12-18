@@ -21,7 +21,11 @@
 #   models --provider id
 #   import [--session name] <rust-session.jsonl | session id>: a Rust prime-agent session as
 #     the durable session `name` (default rust-<id>), with a report of what was not migrated
-#     (agent/import.janet); an id is looked up under the Rust agent dir's sessions/
+#     (agent/import.janet); an id is looked up as Rust's --resume does (this directory's
+#     sessions first) in the Rust agent dir's agent.db (read-only) and sessions/ files
+#   mcp login <server> | logout <server>: the user's OAuth login to an HTTP MCP server with
+#     "oauth": true (agent/mcp.janet, oauth.odin): its address is shown here, the browser's
+#     redirect (or the pasted address) completes it; logout forgets the stored login
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
 #     (prune removes rejected and declined generations no activation history names)
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
@@ -45,7 +49,8 @@
                  [--restore-checkpoints yes|no]
   prime-odin models --provider ID
   prime-odin import [--session NAME] RUST-SESSION-FILE|SESSION-ID
-  prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune`)
+  prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune
+  prime-odin mcp login SERVER | logout SERVER`)
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
@@ -92,7 +97,13 @@
   (def [options words] (parse-options args [;local-option-names :untrusted]))
   (assert (not (empty? words)) "prompt required")
   (with-local-agent options
-    (fn [agent] (if (= :complete ((local-turn agent (string/join words " ") (options :untrusted)) :status)) 0 1))))
+    (fn [agent]
+      (def status ((local-turn agent (string/join words " ") (options :untrusted)) :status))
+      # Rust's print mode settles the session: its children finish and their notices run.
+      (when-let [woken ((agent :settle) |(when-let [m (event-message $)] (show m)))]
+        (show {:type "done" :status (string (woken :status)) :usage (woken :usage)
+               :error (get-in woken [:failure :message])}))
+      (if (= :complete status) 0 1))))
 
 (defn- chat-command [args]
   (def [options _] (parse-options args local-option-names))
@@ -154,10 +165,8 @@
 (defn- import-command [args]
   (def [options words] (parse-options args [:session]))
   (assert (one? (length words)) "import takes one Rust session file or session id")
-  (def source (rust-session-path (first words)))
-  (assert (os/stat source) (string "no such file: " source))
-  (def id (assert (rust-session-id source) (string source " is not a Rust session file (no session header line)")))
-  (def name (or (options :session) (import-session-name id)))
+  (def source (rust-session-source (first words)))
+  (def name (or (options :session) (import-session-name (source :id))))
   (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) name)
           "session names use lowercase letters, digits and dashes")
   (def log (string (data-dir "sessions") "/" name ".jdn"))
@@ -189,6 +198,19 @@
     "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
     (do (eprint usage-text) 2)))
 
+(defn- mcp-command [[action server]]
+  (unless (and (index-of action ["login" "logout"]) server)
+    (eprint usage-text)
+    (break 2))
+  (if (= action "login")
+    (let [r (native/oauth-login-terminal (mcp-login-begin (load-mcp (string (data-dir) "/mcp.json")) server))]
+      (print (r :message))
+      (if (= "logged_in" (r :status)) 0 1))
+    (do (print (if (native/oauth-logout (string "mcp:" server))
+                 (string "Logged out of " server ".")
+                 (string "No login is stored for " server ".")))
+      0)))
+
 (defn cli-main [args]
   (try
     (case (first args)
@@ -201,5 +223,6 @@
       "models" (models-command (array/slice args 1))
       "import" (import-command (array/slice args 1))
       "generations" (generations-command (array/slice args 1))
+      "mcp" (mcp-command (array/slice args 1))
       (do (eprint usage-text) 2))
     ([err] (eprint "error: " err) 1)))

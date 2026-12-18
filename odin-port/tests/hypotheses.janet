@@ -147,22 +147,25 @@
 
   (def a (agent :shell "s2"))
   (defer ((a :close))
-    # A task list's :timeout-ms stops the children still running then.
+    # A task list's :timeout-ms leaves the children still running then running (Rust's
+    # "running"); the slow one goes on until it is cancelled.
     (def rows (cell a `(map |($ :status) (rlm-spawn [{:name "slow" :prompt "RUN:(bash \"sleep 30\")"}
                                                     {:name "quick" :prompt "RUN:1"}] :timeout-ms 2000))`))
-    (assert (deep= rows @["timeout" "done"]) (string/format "%q" rows))
+    (assert (deep= rows @["running" "done"]) (string/format "%q" rows))
+    (assert (= "aborted" ((cell a `(job-cancel "slow")`) :outcome)))
+    (assert (= "cancelled" ((cell a `(job-wait "slow" 30)`) :status)))
     # :thinking sets the child's reasoning effort (Rust's levels; xhigh and max are high).
     (each [level effort] [["xhigh" "high"] ["Medium" "medium"] ["off" "none"]]
-      (def child (cell a (string/format `(rlm-spawn "ECHO-EFFORT" :name "t" :thinking %j)` level)))
-      (assert (= (string "effort: " effort) (child :answer)) (string/format "%q" child)))
+      (def child (cell a (string/format `(job-wait (rlm-spawn "ECHO-EFFORT" :name %j :thinking %j) 30)` level level)))
+      (assert (= (string "effort: " effort) (child :answer-text)) (string/format "%q" child)))
     (def [task-row] (cell a `(rlm-spawn [{:name "t" :prompt "ECHO-EFFORT" :thinking "low"}])`))
     (assert (= "effort: low" (task-row :answer)) (string/format "%q" task-row))
-    (def bad (cell a `(rlm-spawn "x" :name "t" :thinking "lots")`))
-    (assert (and (= "refused" (bad :status)) (string/find "thinking must be one of: off, minimal" (bad :error))) (string/format "%q" bad))
+    (def bad (refused a `(rlm-spawn "x" :name "t2" :thinking "lots")`))
+    (assert (string/find "thinking must be one of: off, minimal" bad) bad)
     # :better sends the brief the helper returns, or the prompt when it is unchanged.
-    (def rewritten (cell a `(rlm-spawn "REWRITE-TO:(+ 40 2)" :name "b" :better true)`))
-    (assert (= "saw: 42" (rewritten :answer)) (string/format "%q" rewritten))
-    (assert (= "saw: 2" ((cell a `(rlm-spawn "RUN:(+ 1 1)" :name "u" :better true)`) :answer)))
+    (def rewritten (cell a `(job-wait (rlm-spawn "REWRITE-TO:(+ 40 2)" :name "b" :better true) 30)`))
+    (assert (= "saw: 42" (rewritten :answer-text)) (string/format "%q" rewritten))
+    (assert (= "saw: 2" ((cell a `(job-wait (rlm-spawn "RUN:(+ 1 1)" :name "u" :better true) 30)`) :answer-text)))
     # A child has a worktree store of its own (Rust's child kernels each have one).
     (def [own] (cell a `(rlm-spawn [{:name "lane-x" :prompt "RUN:((worktree-create \"inner\") :path)"}] :worktree true)`))
     (assert (string/find "/s2.lane-x/inner" (own :answer)) (string/format "%q" own))
@@ -174,8 +177,8 @@
   # commands makes no worktree.
   (def a (agent :shell "s3" {:max-depth 1}))
   (defer ((a :close))
-    (def child (cell a `(rlm-spawn "RUN:(rlm-spawn \"t\" :approaches [\"a\" \"b\"] :check \"true\")" :name "c")`))
-    (assert (string/find "unknown capability request" (child :answer)) (string/format "%q" child)))
+    (def child (cell a `(job-wait (rlm-spawn "RUN:(rlm-spawn \"t\" :approaches [\"a\" \"b\"] :check \"true\")" :name "c") 30)`))
+    (assert (string/find "unknown capability request" (child :answer-text)) (string/format "%q" child)))
   (def w (agent :write "s4"))
   (defer ((w :close))
     (def error (refused w `(rlm-spawn "t" :approaches ["a" "b"] :check "true")`))
@@ -201,7 +204,7 @@
     (assert (= "echo: hello root" (text-of (get-in (last ((kid :context) :history)) [:message :content]))))
     (assert (= :write (get-in kid [:session :limits :access])) "the root session has the creator's access")
     (def nested @[])
-    (daemon-local daemon {:type "prompt" :session "maker" :text `RUN:((rlm-spawn "RUN:(rlm-spawn \"x\" :root true)" :name "c") :answer)`}
+    (daemon-local daemon {:type "prompt" :session "maker" :text `RUN:((job-wait (rlm-spawn "RUN:(rlm-spawn \"x\" :root true)" :name "c") 30) :answer-text)`}
                   |(array/push nested $))
     (def nested-result (find |(= "tool-result" ($ :type)) nested))
     (assert (string/find ":root needs a daemon-backed depth-0 session" (nested-result :text)) (nested-result :text)))

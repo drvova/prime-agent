@@ -72,10 +72,21 @@
   (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
   request)
 
+# Notices waiting in the agent's :inbox ({:text :meta}, a settled child's, agent/assembly.janet)
+# are taken as user messages before the prompt and before each later step, as Rust steers
+# a delivered row onto a running turn; the history keeps them.
+(defn- take-notices [agent ctx]
+  (when-let [inbox (agent :inbox)]
+    (while (not (empty? inbox))
+      (def {:text text :meta meta} (inbox 0))
+      (array/remove inbox 0)
+      (record-entry ctx {:role :user :content [{:type :text :text text}]} meta))))
+
 # on-event receives the model's stream events and {:type :tool-result :name :result}
 # after each tool runs.
 # Runs one user turn to completion, a failure, the step budget or the agent's :deadline
-# (an (os/clock :monotonic) time, checked before each model request).
+# (an (os/clock :monotonic) time, checked before each model request). A nil prompt runs a
+# turn on the waiting notices alone.
 # Returns {:status :complete|:length|:error|:aborted|:budget|:timeout :message m? :usage u}.
 (defn agent-turn [agent prompt &named on-event]
   (def ctx (agent :context))
@@ -83,7 +94,8 @@
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
   # A subagent's turn is part of its parent's: it must not forget the parent's interrupt.
   (unless (agent :nested) (native/turn-start))
-  (record-entry ctx {:role :user :content [{:type :text :text prompt}]})
+  (take-notices agent ctx)
+  (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}))
   (var result nil)
   (var total nil)
   (var step 0)
@@ -94,6 +106,7 @@
     (when (and (agent :deadline) (>= (os/clock :monotonic) (agent :deadline)))
       (set result {:status :timeout})
       (break))
+    (take-notices agent ctx)
     (++ step)
     (def message (extended agent :model-request (partial call-model agent)
                            (request-for agent) on-event))

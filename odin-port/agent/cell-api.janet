@@ -46,6 +46,28 @@
   (unless (string? name) (error "a worktree is the row worktree-create returned, or its name"))
   (string/trim name))
 
+# A child (Rust's jobs/api.scm kind "child"): :kind "child", a spawn handle or row (it has
+# :rlm-child-id), a list of them, or a name or id string (a string of digits is a bash job).
+(defn- child? [handle kind]
+  (or (= kind "child")
+      (and (nil? kind)
+           (or (and (dictionary? handle) (not (nil? (handle :rlm-child-id))))
+               (indexed? handle)
+               (and (string? handle) (nil? (scan-number (string/trim handle))))))))
+
+(defn- child-selector [who target]
+  (cond
+    (string? target) (string/trim target)
+    (and (dictionary? target) (string? (target :rlm-child-id))) (target :rlm-child-id)
+    (error (string who ": the target must be a name, an id, a spawn handle, or a subagent row"))))
+
+# Collected rows of children (Rust's rlm.collect): rows for a list, the row for one; ms 0
+# does not wait.
+(defn- children [who handle ms]
+  (def many (indexed? handle))
+  (def rows (json-decode (request "rlm-collect" (json-encode (map |(child-selector who $) (if many handle [handle]))) ms)))
+  (if many rows (first rows)))
+
 (defn- job-state [id reply]
   (def newline (string/find "\n" reply))
   (def state (string/slice reply 0 newline))
@@ -57,9 +79,13 @@
 (defn job-status
   "Where a background job stands; :tail limits output to its last lines. For a worktree,
   its row, or with :diff true its changes since it was made (the carried changes
-  excluded) as a patch."
+  excluded) as a patch. For a child (a spawn handle, its name or id, or a list of them),
+  its row without waiting: {:rlm-child-id :session-name :status \"running\"|\"done\"|
+  \"error\"|\"cancelled\" :settled :answer-preview :answer-text :error :duration-ms}."
   [handle &named tail kind diff]
   (cond
+    (child? handle kind)
+    (if (or tail diff) (error "job-status: tail: and diff: are not for a child job") (children "job-status" handle 0))
     (worktree? handle kind)
     (if diff
       (json-decode (request "worktree-diff" (worktree-name handle)))
@@ -69,26 +95,43 @@
     diff (error "job-status: diff: is for a worktree")
     (job-state (job-id handle) (request "job-status" (job-id handle) (or tail 0)))))
 
-(defn job-wait "Waits up to seconds (default 10) for a job to end, then its status."
+(defn job-wait
+  "Waits up to seconds (default 10) for a job to end, then its status. For a child, its
+  row once it settles (rows for a list of children, once all have)."
   [handle &opt seconds]
-  (job-state (job-id handle) (request "job-wait" (job-id handle) (math/round (* 1000 (or seconds 10))))))
+  (def ms (math/round (* 1000 (or seconds 10))))
+  (if (child? handle nil)
+    (children "job-wait" handle ms)
+    (job-state (job-id handle) (request "job-wait" (job-id handle) ms))))
 
 (defn job-cancel
   "Kills a job's process group; whether it was still running. A worktree is removed
-  (true); unmerged changes refuse that unless :force true."
-  [handle &named kind force]
-  (if (worktree? handle kind)
+  (true); unmerged changes refuse that unless :force true. A child's task is stopped:
+  {:subagent row :outcome \"aborted\"|\"idle\"}; with :delete true it also leaves the
+  roster (its row)."
+  [handle &named kind force delete]
+  (cond
+    (child? handle kind)
+    (if force
+      (error "job-cancel: force: is for a worktree, not a child job")
+      (json-decode (request (if delete "rlm-delete" "rlm-abort") (child-selector "job-cancel" handle))))
+    delete (error "job-cancel: delete: is for a child job")
+    (worktree? handle kind)
     (json-decode (request "worktree-remove" (worktree-name handle) (if force "true" "false")))
     (= "true" (request "job-cancel" (job-id handle)))))
 
-(defn job-list "This session's background jobs; with :kind \"worktree\" its worktrees." [&named kind]
+(defn job-list
+  "This session's background jobs; with :kind \"worktree\" its worktrees, with :kind
+  \"child\" its children's rows (as job-status gives them)."
+  [&named kind]
   (case kind
     "worktree" (json-decode (request "worktree-list"))
+    "child" (json-decode (request "rlm-collect" "[]" 0))
     nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
           (def [id state] (string/split " " line 0 3))
           {:job (scan-number id) :status state
            :command (string/slice line (+ (length id) (length state) 2))})
-    (errorf "job-list: kind %j is not \"worktree\"" kind)))
+    (errorf "job-list: kind %j is not \"worktree\" or \"child\"" kind)))
 
 (defn worktree-create
   "A new git checkout of :base (a commit, default \"HEAD\") of the session's repository,
@@ -569,8 +612,13 @@
                                                      (run :rows))}))))))
 
 (defn rlm-spawn
-  "Runs subagents one level deeper, each on its own context with this session's reach,
-  until they finish or this cell's time runs out. A prompt (with :name) returns one row;
+  "Spawns subagents one level deeper, each on its own context with this session's reach.
+  A prompt (with :name, unique among this session's children) returns the child's handle
+  at once, {:rlm-child-id :name :model :queued-ms}, while the child works on beyond this
+  cell; (job-wait handle seconds) waits for its row, (job-status handle) reads it,
+  (job-cancel handle) stops it, (job-list :kind \"child\") lists every child's, and when
+  it settles a notice ([child-exited: no-reply child:NAME] with its answer's start, or
+  [child-failed child:NAME] with the error) reaches this session's next step.
   :cwd runs that child in a directory inside the session's or in one of its worktrees
   (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path)));
   :model and :thinking (\"off\" \"minimal\" \"low\" \"medium\" \"high\" \"xhigh\" \"max\") choose the
@@ -579,11 +627,13 @@
   session on the prompt instead (serve or tui; a depth-0 session only):
   {:active-session-id :session-id :name :session-file :model}.
   A list of up to 6 {:name :prompt :model? :thinking?} tasks returns a row per task once all
-  have finished or :timeout-ms (default 1800000) has passed; with :worktree true each child
+  have settled or :timeout-ms (default 1800000) has passed (those still running go on:
+  status \"running\"; no notice comes for them); with :worktree true each child
   starts in a worktree of its own named after its task (a checkout of HEAD with this
   session's uncommitted changes; needs :shell), and its row carries :worktree and :diff
-  (its changes) to bring home with (worktree-merge (row :worktree)). A row is
-  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}.
+  (its changes when the list returned) to bring home with (worktree-merge (row :worktree)).
+  A row is {:name :status \"done\"|\"error\"|\"cancelled\"|\"running\"|\"refused\" :answer :error
+  :rlm-child-id}.
   :approaches (2 to 6 distinct strings) fans the prompt out instead, one child per approach
   in its own worktree, and once :check (a shell command run from each checkout's root,
   exit 0 passes, or a function taking the checkout path: an integer is an exit code,
@@ -610,15 +660,18 @@
     (and single root)
     (json-decode (request "rlm-root" (json-encode {:prompt (if better (request "better" prompt-or-tasks cwd) prompt-or-tasks)
                                                    :name name :model model :thinking thinking :cwd cwd})))
+    single
     (do
-      (def tasks (if single
-                   [{:name (or name (error "rlm-spawn: :name is required"))
-                     :prompt (if better (request "better" prompt-or-tasks cwd) prompt-or-tasks)
-                     :model model :thinking thinking :cwd cwd}]
-                   (map |(do
-                           (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model? :thinking?}"))
-                           {:name ($ :name) :prompt ($ :prompt) :model ($ :model) :thinking ($ :thinking)})
-                        prompt-or-tasks)))
+      (unless (string? name) (error "rlm-spawn: :name is required and must be a string"))
+      (json-decode (request "rlm-run" (json-encode {:name name :model model :thinking thinking :cwd cwd
+                                                    :prompt (if better (request "better" prompt-or-tasks cwd) prompt-or-tasks)}))))
+    (do
+      (def tasks (map |(do
+                         (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model? :thinking?}"))
+                         (each key [:name :prompt]
+                           (unless (string? ($ key)) (error (string "rlm-spawn: a task's " key " must be a string"))))
+                         {:name ($ :name) :prompt ($ :prompt) :model ($ :model) :thinking ($ :thinking)})
+                      prompt-or-tasks))
       # One worktree per task, one after another (a worktree is a write of the repository);
       # a task named as an earlier one gets none (the host refuses it).
       (def checkouts @{})
@@ -650,7 +703,7 @@
                 (merge row {:worktree wt
                             :diff (try (json-decode (request "worktree-diff" (wt :name)))
                                     ([err] (string "diff failed: " err)))}))))))
-      (if single (first by-task) by-task))))
+      by-task)))
 
 # MCP (Rust's kernel mcp-list / mcp-call / mcp-reload and server namespaces). Each sends
 # one JSON payload to the host's MCP client; failures start with the function's name.
@@ -722,9 +775,25 @@
   (mcp-request "mcp-call" "mcp-call" {:server server :tool tool :arguments (or arguments {})}))
 
 (defn mcp-reload
-  "Closes the connection to server, or every connection; the next call opens it again."
-  [&opt server]
-  (mcp-request "mcp-reload" "mcp-reload" {:server server}))
+  "Closes the connection to server, or every connection; the next call opens it again.
+  (mcp-reload server :login true) starts the user's OAuth login to server instead and waits
+  for it: {:server :status :message}, status \"logged_in\" (usable now), \"unavailable\"
+  (nobody can be asked here: ask the user to run prime-odin mcp login server) or
+  \"failed\". The user sees the login's address; no credential is returned."
+  [& args]
+  (def [server options] (leading-and-options "mcp-reload" args))
+  (eachk option options
+    (unless (= option :login) (errorf "mcp-reload: %j is not an option; it takes :login" option)))
+  (cond
+    (not (options :login)) (mcp-request "mcp-reload" "mcp-reload" {:server server})
+    (nil? server) (error "mcp-reload: :login needs the server to log in to")
+    (let [begun (mcp-request "mcp-reload" "mcp-reload" {:server server :login true})]
+      (if-let [handle (begun :login)]
+        (let [r (merge {:server server} (json-decode (request "mcp-login" handle)))]
+          # A connection opened before the login is not the one to keep.
+          (when (= "logged_in" (r :status)) (mcp-request "mcp-reload" "mcp-reload" {:server server}))
+          r)
+        begun))))
 
 # What a namespace function (server/tool) does: (server/tool [arguments] :option value ...),
 # each option one of the tool's schema properties, winning over the same key in arguments.
