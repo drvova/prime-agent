@@ -15,7 +15,7 @@ package main
 //     ("**" spans directories); flags: h hidden entries, g honour .gitignore and
 //     .git/info/exclude (ignore.odin), d list directories too, i ignore case.
 // Walks (walk_tree below, the one directory walk) stop at the cell's deadline, on
-// cancellation, or after MAX_VISITED entries.
+// cancellation, or after MAX_VISITED entries (checkpoint captures have their own limits).
 import "base:runtime"
 import "core:encoding/base64"
 import "core:hash/xxhash"
@@ -153,9 +153,11 @@ read_snapshot :: proc(policy: Policy, path, start_text, count_text: string) -> (
 // (store.odin) are never read here, whatever their name or link. With gitignore,
 // .git/info/exclude and the .gitignore files from the root down apply (ignore.odin): each
 // entry says whether they ignore it, and the visitor decides what that means. The visitor
-// sees every entry and says whether to enter a directory. The walk stops (stopped) on
-// cancellation, after MAX_VISITED entries, at the deadline, when ignore matching runs out
-// of steps, or when the visitor sets stopped. A strict walk (a checkpoint, which must be
+// sees every entry and says whether to enter a directory. Before each entry (ignored ones
+// too, but nothing under a directory the visitor does not enter) the walk stops (stopped)
+// on cancellation, at the deadline, after max_visited entries when set (the listing walks:
+// MAX_VISITED; a capture has only the checkpoint's own limits), when ignore matching runs
+// out of steps, or when the visitor has set stopped. A strict walk (a checkpoint, which must be
 // whole) also stops at a directory it cannot read or that is too deep, and at an ignore
 // file over the budget, which other walks pass over.
 Tree_Walk :: struct {
@@ -164,6 +166,7 @@ Tree_Walk :: struct {
 	hidden:    bool, // dot entries too
 	gitignore: bool,
 	strict:    bool,
+	max_visited: int, // entries before the walk stops; 0: no cap (a checkpoint has its own limits)
 	visited:   int,
 	stopped:   string,
 	ignores:   [dynamic]Ignore_List, // in effect for the directory being walked
@@ -246,8 +249,8 @@ walk_stop :: proc(w: ^Tree_Walk) -> bool {
 	switch {
 	case w.stopped != "":
 	case interrupted(): w.stopped = WALK_CANCELLED
-	case w.visited > MAX_VISITED: w.stopped = WALK_TOO_MANY
-	case w.visited % 256 == 0 && time.diff(time.now(), w.deadline) <= 0: w.stopped = WALK_TIMEOUT
+	case w.max_visited > 0 && w.visited > w.max_visited: w.stopped = WALK_TOO_MANY
+	case time.diff(time.now(), w.deadline) <= 0: w.stopped = WALK_TIMEOUT
 	case match_limits.stopped: w.stopped = WALK_IGNORE_SLOW
 	}
 	return w.stopped != ""
@@ -452,6 +455,7 @@ walk_open :: proc(policy: Policy, w: ^Walk, path, flags: string) -> (fd: linux.F
 	if err != "" do return -1, false, err
 	w.start = "" if rel == "." else rel
 	w.visit = walk_entry
+	w.max_visited = MAX_VISITED
 	w.hidden = strings.contains_rune(flags, 'h')
 	w.gitignore = strings.contains_rune(flags, 'g')
 	w.dirs = strings.contains_rune(flags, 'd')

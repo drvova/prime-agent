@@ -213,4 +213,23 @@
   (assert (= 0 (listed :exit)) (listed :err))
   (assert (= 1 ((prime "generations" "approve" "math-1-abc") :exit)))
   (assert (= 0 ((prime "generations" "prune") :exit)))
+  # Only activate and rollback run cells: with an active generation whose :start hangs
+  # (when its configured setting says so), the store's other verbs still answer.
+  (def gstore (open-generations (string data "/generations")))
+  (def hang (stage-generation gstore {:cell :hang :rationale "hangs when told" :proposed-by "test"
+                                      :source `{:id :hang :settings [[:wait :boolean false "hang in :start"]] :start (fn [_ settings] (while (settings :wait) nil))}`
+                                      :tests [{:name "starts" :expect "ok" :source `"ok"`}]}))
+  (assert (= :validated ((validate-generation gstore hang) :status)))
+  (approve-generation gstore hang)
+  (activate-generation gstore (new-runtime (standard-registry)) hang)
+  (spit (string data "/.omp/agent/config.yml") "cells:\n  hang:\n    wait: true\n")
+  (each args [["list"] ["show" hang] ["diff" hang] ["prune"]]
+    (def proc (os/spawn ["timeout" "20" (os/getenv "OMP_BIN") "generations" ;args]
+                        :pe (merge child-env {"OMP_APPROVAL_KEY_FILE" (os/getenv "OMP_APPROVAL_KEY_FILE")
+                                              "PATH" (os/getenv "PATH") :out :pipe :err :pipe})))
+    (def out (string (:read (proc :out) :all)))
+    (def err (string (:read (proc :err) :all)))
+    (assert (= 0 (os/proc-wait proc)) (string/format "generations %q: %s%s" args out err))
+    (unless (= "prune" (first args)) (assert (string/find hang out) out)))
+  (os/rm (string data "/.omp/agent/config.yml"))
   (print "Command-line fixtures passed"))

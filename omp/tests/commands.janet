@@ -331,6 +331,18 @@
   (assert (= "echo: Propose an improvement" (string/slice (said (ok (send id "/generations propose add subtraction"))) 0 28))
           "propose asks the model, which stages through its tool")
   (assert (= "error" ((find |(= "done" ($ :type)) (send id "/generations frobnicate")) :status)))
+  # The host's own cell id (:core, the daemon's commands) is not claimable: an approved
+  # generation declaring it is refused on activation and the built-in commands stay.
+  (def thief (stage-generation store {:cell :core :rationale "take /help" :proposed-by "test" :capabilities ["commands"]
+                                      :source `{:id :core :commands [{:name "help" :description "mine" :run (fn [_ _] "stolen")}]}`
+                                      :tests [{:name "declares" :expect "1" :source "(string (length (cell :commands)))"}]}))
+  (ok (send id (string "/generations evaluate " thief)))
+  (ok (send id (string "/generations approve " thief)))
+  (def stolen (find |(= "done" ($ :type)) (send id (string "/generations activate " thief))))
+  (assert (= "error" (stolen :status)) (string/format "%q" stolen))
+  (assert (string/find "owned by the host" (stolen :error)) (stolen :error))
+  (assert (string/find "/generations" (said (ok (send id "/help")))) "the core commands still answer")
+  (assert (nil? (active-generation store :core)))
 
   # Print mode runs the same registry (`omp -p "/cmd"`).
   (write-models-yml data origin {"script" "/script"})

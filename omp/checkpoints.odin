@@ -24,6 +24,9 @@ package main
 // checkpoint holds is restored even if ignored now; an ignored path the checkpoint lacks
 // is never removed, and those changed since the checkpoint are named in the question.
 // Ignore files are capped (MAX_IGNORE_*) and their matching bounded (ignore.odin).
+// A capture has only these limits (files, bytes, the cell's deadline checked at every
+// entry), not the listing walks' entry cap. A restore never writes back a guarded file's
+// content (a copy a capture took before captures skipped them; store.odin guarded_digests).
 //
 // Rust's store grows without bound; this one keeps at most MAX_STORE_CHECKPOINTS
 // checkpoints and MAX_STORE_BYTES of objects and trees, dropping the oldest (never the
@@ -68,6 +71,8 @@ IGNORE_TOO_LARGE :: "the workspace's ignore files are too large to checkpoint"
 @(private = "file")
 IGNORE_TOO_SLOW :: "the workspace's ignore rules take too long to match"
 NO_CHECKPOINT_STORE :: "workspace checkpoints need a saved session; this one (unsaved or a subagent) keeps none"
+@(private = "file")
+GUARDED_COPY :: "the checkpoint holds a copy of a guarded key file (the approval key or OMP's credential store); nothing was restored"
 @(private = "file")
 RESTORE_DISABLED :: "checkpoint restore is off: the user can allow it with --restore-checkpoints yes"
 
@@ -441,6 +446,12 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		append(&changes, Change{path, nil})
 	}
 	slice.sort_by(changes[:], proc(a, b: Change) -> bool { return a.path < b.path })
+	// A store written before captures skipped the guarded files may hold a copy of one:
+	// its content is never written back (the one-time cleanup is in LEDGER.md).
+	guarded := guarded_digests()
+	for change in changes do if entry, write := change.target.?; write && slice.contains(guarded, entry.hash) {
+		return false, strings.concatenate({"cannot restore ", change.path, ": ", GUARDED_COPY}, context.temp_allocator)
+	}
 	// What is ignored now and absent from the checkpoint stays, as git would leave it; what of
 	// it changed since the checkpoint was taken is named to the human, never passed over.
 	left := make([dynamic]string, context.temp_allocator)

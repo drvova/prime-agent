@@ -14,6 +14,50 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 39 — QA fixes to the consolidation (slices 34–38). Each found failing first.
+  - Host-owned cell ids: an approved generation declaring `{:id :core}` was activated
+    through `replace-cell`, which stopped the daemon's core cell (then /help: "no command
+    /help"). `lifecycle.janet` `declare-cell` takes `:host true` (only `new-daemon` passes
+    it) and records the id in `(runtime :host)`; any other declaration of that id, and any
+    `replace-cell` of it, is refused ("cell id :core is owned by the host") before
+    anything stops, so every origin (generations, extension dirs, `-e`, /reload) gets the
+    same rule from the one lifecycle. Tests: `tests/commands.janet` (a validated, approved
+    `:core` generation is refused on activate; /help still answers), `tests/lifecycle.janet`.
+  - Checkpoint limits: the walker's entry cap is now `Tree_Walk.max_visited` (0: none).
+    The listing walks (walk, search, ast files) set MAX_VISITED (200,000, counting every
+    entry visited, ignored ones too, but nothing under a directory not entered); captures
+    set none and have only their own limits again (20,000 files, 256 MB, the deadline,
+    depth, ignore budgets). The deadline is checked before every entry for every walk
+    (was every 256), as the old capture did, so a capture no longer hashes on (up to
+    256 MB) past it. Ignored directories were and are not entered by captures. Walk
+    order: names sorted per directory, depth first. Tests (`tests/checkpoints.janet`):
+    a root with 200,001 ignored files checkpoints and restores; 200 × 1 MB files under a
+    0.1 s cell stores no checkpoint.
+  - Key copies in old checkpoint stores: before slice 34 a capture copied a link to the
+    approval key, agent.db or a literal-key models.yml into `objects/`. A restore now
+    refuses, before asking, a checkpoint whose change set would write content equal to a
+    guarded file's (sha256 of the key in memory and of each credential file read natively
+    at its path, `store.odin` `guarded_digests`; never handed to Janet): "cannot restore
+    PATH: the checkpoint holds a copy of a guarded key file ...". Objects are read only by
+    restore, after this check. One-time cleanup for stores written by earlier builds:
+    `for f in ~/.config/omp/approval.key <agent dir or $XDG_DATA_HOME/omp>/agent.db
+    <agent dir>/models.yml; do rm -f "$OMP_DATA/checkpoints/objects/$(sha256sum < "$f" | cut -d' ' -f1)"; done`
+    (a checkpoint naming a removed object then fails "object is missing"), or remove
+    `$OMP_DATA/checkpoints` whole. Test: `tests/approval-key.janet` (a captured copy of
+    the key is not written back once the file is gone; nothing else is restored).
+  - `omp generations`: cells load only for verbs that run them. `daemon.janet`
+    `generation-verbs` declares /generations' verbs (`:cells true` for activate and
+    rollback) and derives the command's `:subcommands` and argument hint; `cli.janet`
+    passes `false` cell options to `with-daemon` (no `load-cells`) for the others. So
+    list, show, diff, evaluate, approve and prune answer even when an active generation's
+    `:start` hangs. Test: `tests/cli.janet` (a generation hanging on its configured
+    setting; list/show/diff/prune exit 0 under `timeout 20`).
+  - Stale text: `ask`'s docstring (no terminal under run/chat), compaction's "JDN-logged
+    context", the daemon's "durable log" (now the OMP session file), the gaps entry about
+    the docstring.
+  - QA: full suite green (the checkpoint deadline test 4 runs in a row).
+  - Measured: Odin +56 −10 (mostly comments and `guarded_digests`), agent +52 −28, tests +88.
+
 - Slice 38 — one file API, one command runner, one terminal mode owner (audit R2, R9).
   - Files: `fs-read`/`fs-find`/`fs-grep`/`fs-edit` (agent/cell-api.janet) are Janet over the
     coding tools' capabilities (`lines`, `walk`, `search`, `write`). The native `read`,
@@ -187,10 +231,14 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
     failed before the fix. Root cause: three directory walkers, each opening files its own
     way. Now there is one walker, `walk_tree` (tools.odin), with a visitor. Walk, search,
     ast, find, grep and checkpoint captures all use it, and every entry it or a visitor opens
-    goes through `open_entry`, which refuses guarded files. Checkpoint rules are unchanged:
-    .gitignore files are always kept, ignored paths are recorded with their ctime, and a
-    strict walk fails on oversized ignore files or unreadable or too-deep directories. The
-    one change: a guarded file is skipped, the same way an unreadable file is. `store_object`
+    goes through `open_entry`, which refuses guarded files. Kept: .gitignore files are
+    always captured, ignored paths are recorded with their ctime (an ignored directory is
+    not entered), and a strict walk fails on oversized ignore files or unreadable or
+    too-deep directories; a guarded file is skipped like an unreadable one. Changed, which
+    this entry first called "unchanged" (corrected in slice 39): entries are visited in
+    name order per directory (was getdents order); captures also got the listing walks'
+    200,000-entry cap, which counts ignored entries, and their deadline check every 256
+    entries (was every entry). Slice 39 gives captures their own limits back. `store_object`
     uses `replace_file`, the first half of `write_atomic`, which is now split. The objects
     directory is still synced once per create, so there is no per-object directory fsync.
   - One capability-op table: `OPS` (capabilities.odin) gives each operation's name, arity,
@@ -809,8 +857,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   sessions' checkpoints are not attached to the new sessions; `ask --session NAME` no
   longer continues NAME across daemon restarts (use the OMP session id); the TUI's session
   list shows an open daemon session's name beside its id; `omp models --provider ID`
-  (asks the endpoint) remains beside `omp models`. `agent/cell-api.janet`'s `ask` docstring
-  still mentions run/chat (left for the agent editing that file).
+  (asks the endpoint) remains beside `omp models`.
 - Codex: SSE only (no WebSocket transport, Responses Lite, `x-codex-turn-state`/models-etag
   sticky routing — response headers are not exposed — or attestation); the client version is
   the pin or the variable (no npm/disk record); no `/models?client_version=` discovery, so

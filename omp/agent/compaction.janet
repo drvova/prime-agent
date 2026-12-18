@@ -13,11 +13,11 @@
 # advances to the next. Manual /compact walks the order with soft appended when it is
 # missing, handoff only when pinned (/compact handoff); `/compact <mode>` pins OMP's chain.
 #
-# The result is one context record (agent/context.janet compact-history): for a context
-# whose durable history is an OMP session (agent/omp-session.janet) it is a real OMP
-# `compaction` entry {summary, shortSummary?, firstKeptEntryId, tokensBefore, tokensAfter,
-# method "soft"|"handoff", details {readFiles, modifiedFiles}}, so OMP rebuilds the same
-# context (a handoff through handoff-summary-context.md); a JDN-logged context replays it.
+# The result is one context record (agent/context.janet compact-history): in the OMP
+# session (agent/omp-session.janet) it is a real OMP `compaction` entry {summary,
+# shortSummary?, firstKeptEntryId, tokensBefore, tokensAfter, method "soft"|"handoff",
+# details {readFiles, modifiedFiles}}, so OMP rebuilds the same context (a handoff
+# through handoff-summary-context.md).
 #
 # Triggers:
 #   (compact-context agent :instructions s :mode m)   manual (/compact [mode] [focus])

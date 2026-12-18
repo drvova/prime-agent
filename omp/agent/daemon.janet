@@ -34,7 +34,7 @@
 #   -> {"type":"cancel","session":s} <- {"type":"cancel","session":s,"cancelled":bool}
 #   -> {"type":"history","session":s} <- {"type":"history","session":s,"total":n,
 #      "entries":[{"kind":"user"|"text"|"tool","text":s,"name":s?,"error":bool?}]}: a bounded,
-#      sanitized summary of that session's transcript (open, or its durable log)
+#      sanitized summary of that session's transcript (open, or its OMP session file)
 #   -> {"type":"sessions"}          <- {"type":"sessions","sessions":[{name,cwd,model}]}
 #   -> {"type":"commands","session":s?,"cwd":dir?} <- {"type":"commands","commands":[{name,aliases,
 #      args,description}],"inputs":[{name,description,kind}]}: the command registry and the
@@ -229,7 +229,7 @@
   value)
 
 # The transcript summary of the session the client names (context.janet history-summary):
-# the open session's history, else its durable log read without opening it; nothing of any
+# the open session's history, else its OMP session file read without opening it; nothing of any
 # other session. Every text is sanitized for the terminal here.
 (defn- session-history [daemon name &opt cwd]
   (def ctx (if-let [agent (get-in daemon [:agents name])]
@@ -770,6 +770,16 @@
 (def- generations-usage
   "usage: /generations [list] | show ID | diff ID | evaluate ID | propose REQUEST | approve ID | activate ID | rollback CELL | prune")
 
+# /generations's verbs, in order. :cells marks those that run a generation's cell among the
+# loaded cells; the others read or write only the store, so `omp generations` loads the
+# cells for a :cells verb only (agent/cli.janet).
+(def generation-verbs
+  [{:name "list"} {:name "show"} {:name "diff"} {:name "evaluate"} {:name "propose"} {:name "approve"}
+   {:name "activate" :cells true} {:name "rollback" :cells true} {:name "prune"}])
+
+(defn generation-verb-runs-cells? [verb]
+  (truthy? (get (find |(= verb ($ :name)) generation-verbs) :cells)))
+
 (defn- evidence-text [m]
   (def results (get-in m [:evidence :results] []))
   (string (m :id) ": " (m :status) " (" (length (filter |($ :ok) results)) "/" (length results) " passed)"
@@ -851,8 +861,9 @@
       (each s (inputs :skills) (out cmd "  /skill:" (s :name) "  " (or (s :description) "") "\n"))))
   (out cmd "Other /names go to the model as typed."))
 
-# The daemon's own commands: the core cell, declared and registered like any cell's
-# commands (lifecycle contribute-command), so a cell cannot take their names, and help,
+# The daemon's own commands: the core cell, declared by the host (so no loaded cell can
+# declare or replace :core) and registered like any cell's commands (lifecycle
+# contribute-command), so a cell cannot take their names, and help,
 # completion and dispatch read one registry. Each implementation above takes the command
 # context (its daemon, session, agent and argument; it writes its report, client actions
 # and :prompt there); the core cell runs it in the registry's one signature.
@@ -887,8 +898,8 @@
           {:name "settings" :args "[key [value]]" :description "Show settings, or set one for this session" :run cmd-settings}
           {:name "theme" :args "[name]" :description "Switch the TUI theme (a picker without a name)" :run cmd-theme}
           {:name "hotkeys" :description "Show all keyboard shortcuts" :run cmd-hotkeys}
-          {:name "generations" :aliases ["gen"] :args "[list|show|diff|evaluate|propose|approve|activate|rollback|prune] ..."
-           :subcommands ["list" "show" "diff" "evaluate" "propose" "approve" "activate" "rollback" "prune"]
+          {:name "generations" :aliases ["gen"] :args (string "[" (string/join (map |($ :name) generation-verbs) "|") "] ...")
+           :subcommands (map |($ :name) generation-verbs)
            :description "Versioned behaviour cells: review, evaluate, approve, activate, roll back" :run cmd-generations}
           {:name "usage" :description "Show token usage and cost of this session" :run cmd-usage}
           {:name "todo" :description "Show the agent's todo list" :run cmd-todo}
@@ -909,7 +920,7 @@
   (def daemon @{:config config :agents @{} :turns @{} :overrides @{} :question-timeout (or (config :question-timeout) 300)})
   (def runtime (config :runtime))
   (assert (nil? (get-in runtime [:cells :core])) "this runtime already serves a daemon")
-  (declare-cell runtime (core-cell daemon))
+  (declare-cell runtime (core-cell daemon) :host true)
   (def started (start-cell runtime :core))
   (assert (nil? (started :error)) (started :error))
   daemon)
@@ -1084,7 +1095,9 @@
   (each agent (values (daemon :agents)) ((agent :close)))
   (table/clear (daemon :agents))
   (def runtime (get-in daemon [:config :runtime]))
-  (unless ((stop-cell runtime :core) :error) (put (runtime :cells) :core nil)))
+  (unless ((stop-cell runtime :core) :error)
+    (put (runtime :cells) :core nil)
+    (put (runtime :host) :core nil)))
 
 (def- max-request (* 1024 1024))
 

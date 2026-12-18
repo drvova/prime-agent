@@ -66,6 +66,26 @@
     (assert (not (or (string/find "via-link" tree) (string/find ".gitignore" tree))) tree)
     (each name (os/dir (string store "/objects"))
       (assert (not= 32 (os/stat (string store "/objects/" name) :size)) "no copy of the key")))
+  # A store an older build wrote may hold a copy of the key (captures then copied a link
+  # to it). Here a plain copy, which a capture takes like any file, stands for one: once
+  # the file is gone, restoring refuses to write the key's content back, before asking.
+  (def old-root (string dir "-old"))
+  (os/mkdir old-root)
+  (spit (string old-root "/plain") "p")
+  (assert (= 0 (os/execute ["cp" key (string old-root "/copied")] :p)))
+  (def restorer (open-eval-session :timeout 10 :limits {:root old-root :access :write :checkpoints store
+                                                        :restore-checkpoints true}))
+  (defer (do (close-eval-session restorer) (remove-tree old-root) (remove-tree store))
+    (def taken (eval-cell restorer `((checkpoint "old") :id)`))
+    (assert (taken :ok) (string/format "%q" taken))
+    (os/rm (string old-root "/copied"))
+    (spit (string old-root "/plain") "changed")
+    (def refused (eval-cell restorer (string/format `(checkpoint :restore %j)` (taken :value))))
+    (assert (not (refused :ok)) (string/format "%q" refused))
+    (assert (string/find "copied" (refused :error)) (refused :error))
+    (assert (string/find "guarded" (refused :error)) (refused :error))
+    (assert (nil? (os/stat (string old-root "/copied"))) "the key is not written back")
+    (assert (= "changed" (string (slurp (string old-root "/plain")))) "nothing is restored"))
   (assert (= "plain+" (string (slurp (string dir "/plain")))))
   (assert (= 32 (os/stat key :size)))
   (assert (native/approved? "h" token) "the key in memory and on disk is unchanged"))

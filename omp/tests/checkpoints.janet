@@ -134,4 +134,31 @@
     (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules script] :e env)) expected)
 
     (assert (= "again" (string (slurp (string root "/src/a.txt")))) (string expected " leaves the files")))
+
+  # A capture has the checkpoint's own limits only (files, bytes, its deadline), not the
+  # listing walks' entry cap: 200,001 ignored files (build outputs) are named, not counted.
+  (def many (string base "/many"))
+  (os/mkdir many)
+  (spit (string many "/.gitignore") "*.o\n")
+  (spit (string many "/kept.txt") "kept")
+  (assert (= 0 (os/execute ["/bin/sh" "-c" `cd "$0" && mkdir out && cd out && seq 1 200001 | sed 's/$/.o/' | xargs touch` many] :p)))
+  (def big (open-eval-session :timeout 60 :limits {:root many :access :write :checkpoints store :restore-checkpoints true}))
+  (def many-id (value big `((checkpoint "many ignored") :id)`))
+  (assert (= "@{:restored 0 :status \"restored\"}" (value big (string/format `(checkpoint :restore %j)` many-id))))
+  (close-eval-session big)
+  (assert (= 0 (os/execute ["rm" "-rf" many] :p)))
+
+  # The deadline is checked at every entry: a capture stops at it instead of hashing on
+  # (here 200 MB) and storing a checkpoint after the cell's time is up.
+  (def slow (string base "/slow"))
+  (os/mkdir slow)
+  (def mb (buffer/new-filled (* 1024 1024) (chr "x")))
+  (for i 0 200 (spit (string slow "/f" i) mb))
+  (def trees-before (length (os/dir (string store "/trees"))))
+  (def hurried (open-eval-session :timeout 0.1 :limits {:root slow :access :write :checkpoints store}))
+  (def late (eval-cell hurried `(checkpoint "late")`))
+  (close-eval-session hurried)
+  (assert (not (late :ok)) (string/format "%q" late))
+  (assert (= trees-before (length (os/dir (string store "/trees")))) "no checkpoint is stored after the deadline")
+  (assert (= 0 (os/execute ["rm" "-rf" slow] :p)))
   (print "Checkpoint fixtures passed"))

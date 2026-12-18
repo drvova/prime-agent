@@ -745,9 +745,8 @@
   answer (yes/no a boolean, a deck true/false/:skip per card, multi a list) and :notes the
   user's notes on options [{:question key :choice value :note text}]. :context is text
   shown above the questions; :timeout is in seconds. status is \"answered\", \"declined\",
-  \"timed_out\", \"no_user\" (nobody to ask: no daemon or TUI client and no terminal under
-  run/chat), \"interrupted\" or \"cancelled\". Waiting for the user does not use up the
-  cell's time."
+  \"timed_out\", \"no_user\" (nobody to ask: no daemon or TUI client), \"interrupted\" or
+  \"cancelled\". Waiting for the user does not use up the cell's time."
   [question &named choices multi default timeout context]
   (when (and timeout (not (and (number? timeout) (pos? timeout)))) (error "ask: :timeout is a positive number of seconds"))
   (defn send [items]

@@ -43,8 +43,8 @@
 # the generations store, one cell runtime, MCP, OMP sessions; extra adds launch's
 # options (:registry :no-session :can-ask :tools ...). Its cells (agent/user-cells.janet load-cells)
 # load after the daemon's core cell: the active generations and the user's extension
-# cells of dirs; cell-options {:extensions :no-extensions} are launch's flags. Each
-# refusal is reported, the rest run.
+# cells of dirs; cell-options {:extensions :no-extensions} are launch's flags, and false
+# loads none. Each refusal is reported, the rest run.
 (defn- with-daemon [dirs extra cell-options f]
   (def registry (or (get extra :registry) (omp-registry dirs)))
   (def base (merge {:registry registry :store (open-store) :runtime (new-runtime registry)
@@ -53,10 +53,11 @@
                    extra))
   (def daemon (new-daemon base))
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
-    (def state (load-cells (base :runtime) (merge {:dirs dirs :store (base :store)} (or cell-options {}))))
-    (each r (state :refusals)
-      (eprint "cell " (or (r :id) (r :path)) " refused: " (r :error)
-              (if (r :kept) " (the previous version keeps running)" "")))
+    (unless (= false cell-options)
+      (def state (load-cells (base :runtime) (merge {:dirs dirs :store (base :store)} (or cell-options {}))))
+      (each r (state :refusals)
+        (eprint "cell " (or (r :id) (r :path)) " refused: " (r :error)
+                (if (r :kept) " (the previous version keeps running)" ""))))
     (f daemon base)))
 
 (defn- serve-command [args]
@@ -97,9 +98,11 @@
     (do (print (format-models (list-models (omp-registry dirs) :search (first args)))) 0)))
 
 # `omp generations ...` is /generations (agent/daemon.janet), run on this terminal: its
-# approval asks here, natively, as it does for the in-process TUI.
+# approval asks here, natively, as it does for the in-process TUI. Cells load only for a
+# verb that runs them (daemon.janet generation-verbs), so a cell that hangs or fails on
+# start does not block the verbs that inspect, approve or prune the store.
 (defn- generations-command [args]
-  (with-daemon (omp-dirs) {} nil
+  (with-daemon (omp-dirs) {} (if (generation-verb-runs-cells? (get args 0 "list")) nil false)
     (fn [daemon _]
       (def result (daemon-command daemon (string/join ["/generations" ;args] " ")
                                   |(when (= "text" ($ :type)) (print ($ :delta)))))

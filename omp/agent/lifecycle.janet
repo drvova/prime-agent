@@ -62,11 +62,19 @@
 # it from `cells.<id>` in config.yml), gives every cell it starts its configured settings.
 (defn new-runtime [registry]
   @{:registry registry :tools @{} :commands @{} :hooks (tabseq [key :in hook-points] key @[])
-    :cells @{} :active @{} :serial 0})
+    :cells @{} :active @{} :host @{} :serial 0})
 
-(defn declare-cell [runtime declaration]
+# A cell the host declares itself (:host true; the daemon's :core) owns its id: no other
+# declaration (a generation, an extension directory, -e) may take that id, so no loaded
+# cell can replace or stop the host's. (runtime :host) holds the owned ids.
+(defn- host-owned [runtime id]
+  (when (get-in runtime [:host id]) (string "cell id " id " is owned by the host")))
+
+(defn declare-cell [runtime declaration &named host]
   (def cell (contract-decode cell-fields declaration))
+  (when-let [refusal (host-owned runtime (cell :id))] (error refusal))
   (put (runtime :cells) (cell :id) cell)
+  (when host (put (runtime :host) (cell :id) true))
   (cell :id))
 
 (defn- open-runtime [scope]
@@ -225,13 +233,14 @@
     (do (unwind scope) (put (runtime :active) id nil) {:id id})))
 
 # The one "replace a cell, keep the previous one if the new one fails": declaration runs
-# as its id's cell in place of the running one (stopped first; a cell others require is
-# not replaced). If it does not start, fallback (default: the declaration that was
+# as its id's cell in place of the running one (stopped first; a cell others require, or
+# one the host owns, is not replaced). If it does not start, fallback (default: the declaration that was
 # running) is declared and started again, and the refusal says whether it was kept:
 # {:id id} or {:id id :error message :kept bool}. Generations activate and roll back
 # through it, and /reload keeps a cell's previous version through it.
 (defn replace-cell [runtime declaration &opt fallback]
   (def id (get declaration :id))
+  (when-let [refusal (host-owned runtime id)] (break {:id id :error refusal :kept true}))
   (def fallback (or fallback (when (get-in runtime [:active id]) (get-in runtime [:cells id]))))
   (def stopped (stop-cell runtime id))
   (if (stopped :error)

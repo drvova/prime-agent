@@ -175,4 +175,14 @@
 (assert (empty? (rt :tools)))
 (assert (= 0 (hook-count :tool)))
 (assert (= 0 (hook-count :model-request)))
+
+# A cell the host declares owns its id: no other declaration or replacement takes it.
+(def owned (new-runtime (new-provider-registry)))
+(declare-cell owned {:id :core :tools [{:name "own" :description "d" :params [] :run (fn [_] "host")}]} :host true)
+(assert (ok? (start-cell owned :core)))
+(assert (fails? |(declare-cell owned {:id :core})) "a declaration cannot take a host id")
+(def taken (replace-cell owned {:id :core :tools [{:name "own" :description "d" :params [] :run (fn [_] "taken")}]}))
+(assert (string/find "owned by the host" (taken :error)) (string/format "%q" taken))
+(assert (get-in owned [:active :core]) "the host's cell keeps running")
+(assert (= "host" ((get-in owned [:tools "own" :run]) {})))
 (print "Cell lifecycle and around-hook tests passed")

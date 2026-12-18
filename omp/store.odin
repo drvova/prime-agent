@@ -213,6 +213,7 @@ approval_key_loaded: bool
 Key_Identity :: struct {
 	dev, ino: u64,
 	known:    bool,
+	path:     string, // a credential file's (guarded_digests reads it)
 }
 // Set once at startup, read-only afterwards (cell threads compare against it).
 @(private = "file")
@@ -256,7 +257,7 @@ load_approval_key :: proc() -> bool {
 		}
 	}
 	st: posix.stat_t
-	if posix.fstat(fd, &st) == .OK do key_identity = {u64(st.st_dev), u64(st.st_ino), true}
+	if posix.fstat(fd, &st) == .OK do key_identity = {dev = u64(st.st_dev), ino = u64(st.st_ino), known = true}
 	posix.close(fd)
 	return key_identity.known
 }
@@ -273,15 +274,17 @@ credential_identities: [4]Key_Identity
 protect_credential_file :: proc(path: string) {
 	st: posix.stat_t
 	name := strings.clone_to_cstring(path, context.temp_allocator)
-	if path != "" && posix.stat(name, &st) == .OK do credential_identities[3] = {u64(st.st_dev), u64(st.st_ino), true}
+	if path != "" && posix.stat(name, &st) == .OK do credential_identities[3] = {u64(st.st_dev), u64(st.st_ino), true, strings.clone(path)}
 }
 
 // Guards the credential store at path (and its -wal/-journal when they exist), by identity.
 protect_credential_store :: proc(path: string) {
 	for suffix, i in ([?]string{"", "-wal", "-journal"}) {
 		st: posix.stat_t
-		name := strings.clone_to_cstring(strings.concatenate({path, suffix}, context.temp_allocator), context.temp_allocator)
-		if posix.stat(name, &st) == .OK do credential_identities[i] = {u64(st.st_dev), u64(st.st_ino), true}
+		file := strings.concatenate({path, suffix})
+		if posix.stat(strings.clone_to_cstring(file, context.temp_allocator), &st) == .OK {
+			credential_identities[i] = {u64(st.st_dev), u64(st.st_ino), true, file}
+		} else do delete(file)
 	}
 }
 
@@ -292,6 +295,34 @@ guarded_identity :: proc "contextless" (st: posix.stat_t) -> bool {
 		if id.known && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino do return true
 	}
 	return false
+}
+
+// The sha256 digests (lowercase hex, temporary) of the guarded files' current contents:
+// the approval key (from memory) and each credential file still at its path. Checkpoint
+// stores written before captures skipped guarded files may hold copies of them, and a
+// restore refuses an object with one of these digests (checkpoints.odin). Only the host
+// compares them; they are never handed to Janet.
+guarded_digests :: proc() -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	digest :: proc(data: []u8) -> string {
+		return string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
+	}
+	if approval_key_loaded do append(&out, digest(approval_key[:]))
+	for id in credential_identities {
+		if !id.known do continue
+		fd, err := linux.open(strings.clone_to_cstring(id.path, context.temp_allocator), {.CLOEXEC, .NONBLOCK})
+		if err != .NONE do continue
+		st: posix.stat_t
+		if posix.fstat(posix.FD(fd), &st) == .OK && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino {
+			// A larger file was never captured whole (MAX_READ_FILE), so it has no copy.
+			if data, read_err := read_regular(fd, MAX_READ_FILE, runtime.heap_allocator()); read_err == "" {
+				append(&out, digest(data))
+				delete(data, runtime.heap_allocator())
+			}
+		}
+		linux.close(fd)
+	}
+	return out[:]
 }
 
 // Whether fd is the approval key file or OMP's credential store (any name or link to it).
