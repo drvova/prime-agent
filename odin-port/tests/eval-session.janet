@@ -67,4 +67,22 @@
   (close-eval-session busy)
   (def outcome (ev/take ended))
   (assert (and (outcome :reset) (< (- (os/clock :monotonic) closing) 3)) (string/format "%q" outcome))
+
+  # Review 4: a waiter cancelled while its cell runs never receives the cell's outcome at a
+  # later, unrelated wait; the outcome goes to cleanup and the session starts afresh.
+  (def abandoned (open-eval-session :timeout 0.5))
+  (eval-cell abandoned "(def kept 1)")
+  (def waited (ev/chan 1))
+  (def waiter (ev/go (fn []
+                       (try (eval-cell abandoned "(forever)") ([_] nil))
+                       (def from (os/clock :monotonic))
+                       (def got (ev/sleep 1.5))
+                       (ev/give waited [got (- (os/clock :monotonic) from)]))))
+  (ev/sleep 0.1)
+  (ev/cancel waiter "stop")
+  (def [got slept] (ev/take waited))
+  (assert (and (nil? got) (>= slept 1.4)) (string/format "the sleep was cut short by %q after %.2fs" got slept))
+  (assert ((eval-cell abandoned "1") :reset) "the abandoned cell's session was ended")
+  (assert (not ((eval-cell abandoned "kept") :ok)) "and the next cell starts afresh")
+  (close-eval-session abandoned)
   (print "Persistent eval session fixtures passed"))

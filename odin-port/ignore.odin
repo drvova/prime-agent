@@ -8,7 +8,37 @@ package main
 // "*", "?", "[...]" (ranges, "!"/"^", [:class:]) and "**" match as wildmatch with
 // WM_PATHNAME. A walk does not enter an ignored directory, so nothing beneath one is
 // re-included, as in git.
+//
+// Ignore files are untrusted (a cell or a cloned repository writes them), so their size and
+// pattern count are capped (checkpoints.odin) and matching is bounded: as in git, a "*"
+// whose following literal is absent gives up instead of retrying every position, and the
+// matcher stops when the capture it serves is cancelled or out of time (match_limits).
 import "core:strings"
+import "core:time"
+
+MAX_IGNORE_PATTERN :: 4096 // bytes in one pattern line
+
+// The limits of the matching done on this thread (one capture at a time per thread):
+// matching stops, with stopped set, on cancellation (interrupted()), after deadline (when
+// set) or after steps steps of the matcher.
+@(thread_local)
+match_limits: struct {
+	deadline: time.Time,
+	steps:    int,
+	stopped:  bool,
+}
+
+// Charges one step of matching; whether matching must stop.
+@(private = "file")
+tick :: proc() -> bool {
+	if match_limits.stopped do return true
+	match_limits.steps -= 1
+	if match_limits.steps <= 0 do match_limits.stopped = true
+	else if match_limits.steps & 1023 == 0 {
+		if interrupted() || match_limits.deadline != {} && time.diff(time.now(), match_limits.deadline) <= 0 do match_limits.stopped = true
+	}
+	return match_limits.stopped
+}
 
 Ignore_Pattern :: struct {
 	pattern:  string, // without "!", a leading "/" or a trailing "/"
@@ -20,14 +50,20 @@ Ignore_Pattern :: struct {
 Ignore_List :: struct {
 	base:     string, // the file's directory relative to the root, "" at the root
 	patterns: []Ignore_Pattern,
+	text:     string, // the file's text the patterns point into
 }
 
-// The patterns of one ignore file's text (git's add_patterns_from_buffer).
-parse_ignore :: proc(text: string, allocator := context.temp_allocator) -> []Ignore_Pattern {
+// The patterns of one ignore file's text (git's add_patterns_from_buffer); ok is false
+// when a pattern is longer than MAX_IGNORE_PATTERN or there are more than max_patterns.
+parse_ignore :: proc(text: string, max_patterns: int, allocator := context.temp_allocator) -> (patterns: []Ignore_Pattern, ok: bool) {
 	out := make([dynamic]Ignore_Pattern, allocator)
 	rest := strings.trim_prefix(text, "\xef\xbb\xbf")
 	for line in strings.split_lines_iterator(&rest) {
 		if line == "" || line[0] == '#' do continue
+		if len(line) > MAX_IGNORE_PATTERN || len(out) >= max_patterns {
+			delete(out)
+			return nil, false
+		}
 		// Trailing spaces go unless escaped with a backslash.
 		end, last_space := len(line), -1
 		for i := 0; i < len(line); i += 1 {
@@ -53,7 +89,7 @@ parse_ignore :: proc(text: string, allocator := context.temp_allocator) -> []Ign
 		p.pattern = strings.trim_prefix(p.pattern, "/")
 		if p.pattern != "" do append(&out, p)
 	}
-	return out[:]
+	return out[:], true
 }
 
 // Whether path (relative to the root; name is its last element) is ignored by the
@@ -61,6 +97,7 @@ parse_ignore :: proc(text: string, allocator := context.temp_allocator) -> []Ign
 ignored :: proc(lists: []Ignore_List, path, name: string, is_dir: bool) -> bool {
 	#reverse for list in lists {
 		#reverse for p in list.patterns {
+			if tick() do return false
 			if p.dir_only && !is_dir do continue
 			matched: bool
 			if p.basename do matched = wildmatch(p.pattern, name, false)
@@ -93,6 +130,7 @@ at :: proc(s: string, i: int) -> u8 {
 wild :: proc(p, t: string, pathname: bool) -> Wild {
 	pi, ti := 0, 0
 	for ; pi < len(p); pi, ti = pi + 1, ti + 1 {
+		if tick() do return .Abort_All
 		p_ch, t_ch := p[pi], at(t, ti)
 		if t_ch == 0 && p_ch != '*' do return .Abort_All
 		switch p_ch {
@@ -130,14 +168,18 @@ wild :: proc(p, t: string, pathname: bool) -> Wild {
 				continue
 			}
 			for t_ch != 0 {
+				if tick() do return .Abort_All
 				// Skip ahead to the literal that follows the star.
 				if next := p[pi]; !(next == '*' || next == '?' || next == '[' || next == '\\') {
 					for {
+						if tick() do return .Abort_All
 						t_ch = at(t, ti)
 						if t_ch == 0 || !match_slash && t_ch == '/' || t_ch == next do break
 						ti += 1
 					}
-					if t_ch != next do return .No_Match
+					// Absent here, so absent for every later start too (git's dowild):
+					// give up instead of retrying each position.
+					if t_ch != next do return .Abort_All if match_slash else .Abort_To_Starstar
 				}
 				matched := wild(p[pi:], t[ti:], pathname)
 				if matched != .No_Match {

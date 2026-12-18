@@ -19,7 +19,10 @@ package main
 // with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
 // only after a human answers yes on the terminal, or under `serve` through the asking
 // daemon client (questions_to_host, store.odin); restore writes and removes only
-// beneath the root descriptor, and never an ignored path.
+// beneath the root descriptor. .gitignore files are always captured, and a path the
+// checkpoint holds is restored even if ignored now; an ignored path the checkpoint lacks
+// is never removed, and those changed since the checkpoint are named in the question.
+// Ignore files are capped (MAX_IGNORE_*) and their matching bounded (ignore.odin).
 //
 // Rust's store grows without bound; this one keeps at most MAX_STORE_CHECKPOINTS
 // checkpoints and MAX_STORE_BYTES of objects and trees, dropping the oldest (never the
@@ -48,11 +51,21 @@ MAX_STORE_CHECKPOINTS :: 100
 MAX_STORE_BYTES :: 4 * MAX_CHECKPOINT_BYTES
 // The most changed paths the restore question names.
 QUESTION_PATHS :: 12
+// Ignore files are untrusted input: one may hold this many bytes, and one capture reads at
+// most this many bytes and patterns of them, and spends at most this many matcher steps.
+MAX_IGNORE_FILE :: 256 * 1024
+MAX_IGNORE_BYTES :: 1024 * 1024
+MAX_IGNORE_PATTERNS :: 20_000
+MAX_MATCH_STEPS :: 500_000_000
 
 @(private = "file")
 PRIVATE_DIR :: os.Permissions{.Read_User, .Write_User, .Execute_User}
 @(private = "file")
 TOO_LARGE :: "workspace is too large to checkpoint"
+@(private = "file")
+IGNORE_TOO_LARGE :: "the workspace's ignore files are too large to checkpoint"
+@(private = "file")
+IGNORE_TOO_SLOW :: "the workspace's ignore rules take too long to match"
 NO_CHECKPOINT_STORE :: "workspace checkpoints need a saved session; this one (unsaved or a subagent) keeps none"
 @(private = "file")
 RESTORE_DISABLED :: "checkpoint restore is off: the user can allow it with --restore-checkpoints yes"
@@ -83,9 +96,11 @@ Capture :: struct {
 	store:    string, // objects are stored here when set; otherwise files are only hashed
 	deadline: time.Time,
 	files:    map[string]File_Entry,
-	ignores:  [dynamic]Ignore_List, // in effect for the directory being walked
-	ignored:  map[string]bool,      // paths skipped as ignored (a directory stands for its tree)
+	ignores:  [dynamic]Ignore_List, // in effect for the directory being walked (heap)
+	ignored:  map[string]i64,       // paths skipped as ignored (a directory stands for its tree): their ctime, ms
 	bytes:    int,
+	ignore_bytes:    int,           // read from ignore files so far
+	ignore_patterns: int,
 	failed:   string,
 }
 
@@ -119,16 +134,45 @@ store_object :: proc(store, digest: string, data: []u8) -> bool {
 	return synced && os.rename(temp, path) == nil
 }
 
-// The text of a regular file beneath dir, not following a symlink; "" when absent.
+// Puts the ignore file name in dir (a regular file, not followed if a symlink) in effect
+// for base, within the capture's budget; false, with c.failed, when over it.
 @(private = "file")
-read_ignore_file :: proc(dir: linux.Fd, name: cstring) -> string {
+load_ignore :: proc(c: ^Capture, dir: linux.Fd, name: cstring, base: string) -> bool {
 	fd, err := linux.openat(dir, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if err != .NONE do return ""
-	defer linux.close(fd)
-	context.allocator = context.temp_allocator
-	data, read_err := read_regular(fd, MAX_GREP_FILE)
-	if read_err != "" do return ""
-	return string(data)
+	if err != .NONE do return true
+	data: []u8
+	read_err: string
+	{
+		context.allocator = runtime.heap_allocator()
+		data, read_err = read_regular(fd, MAX_IGNORE_FILE)
+	}
+	linux.close(fd)
+	if read_err == "file is too large" {
+		c.failed = IGNORE_TOO_LARGE
+		return false
+	}
+	if read_err != "" do return true
+	c.ignore_bytes += len(data)
+	c.bytes += len(data)
+	patterns, ok := parse_ignore(string(data), MAX_IGNORE_PATTERNS - c.ignore_patterns, runtime.heap_allocator())
+	if !ok || c.ignore_bytes > MAX_IGNORE_BYTES || c.bytes > MAX_CHECKPOINT_BYTES {
+		delete(patterns, runtime.heap_allocator())
+		delete(data, runtime.heap_allocator())
+		c.failed = IGNORE_TOO_LARGE
+		return false
+	}
+	c.ignore_patterns += len(patterns)
+	append(&c.ignores, Ignore_List{base, patterns, string(data)})
+	return true
+}
+
+@(private = "file")
+drop_ignores :: proc(c: ^Capture, keep: int) {
+	for len(c.ignores) > keep {
+		list := pop(&c.ignores)
+		delete(list.patterns, runtime.heap_allocator())
+		delete(list.text, runtime.heap_allocator())
+	}
 }
 
 @(private = "file")
@@ -137,9 +181,10 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 		c.failed = TOO_LARGE
 		return
 	}
-	patterns := parse_ignore(read_ignore_file(dir, ".gitignore"))
-	if len(patterns) > 0 do append(&c.ignores, Ignore_List{prefix, patterns})
-	defer if len(patterns) > 0 do pop(&c.ignores)
+	// This directory's rules apply beneath it only: released when the walk leaves it.
+	outer := len(c.ignores)
+	defer drop_ignores(c, outer)
+	if !load_ignore(c, dir, ".gitignore", prefix) do return
 	buffer: [32 * 1024]u8
 	for c.failed == "" {
 		n, err := linux.getdents(dir, buffer[:])
@@ -157,13 +202,23 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 			case time.diff(time.now(), c.deadline) <= 0: c.failed = TOO_LARGE
 			}
 			if c.failed != "" do return
-			shown := name if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
+			// Kept as map keys after the walk: never a view of the directory buffer.
+			shown := strings.clone(name, context.temp_allocator) if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
 			cname := strings.clone_to_cstring(name, context.temp_allocator)
 			st: linux.Stat
 			if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
-			if (linux.S_ISDIR(st.mode) || linux.S_ISREG(st.mode)) && ignored(c.ignores[:], shown, name, linux.S_ISDIR(st.mode)) {
-				c.ignored[shown] = true
-				continue
+			// .gitignore files themselves are always kept: a snapshot holds the rules it was
+			// taken under, and a restore puts them back.
+			if (linux.S_ISDIR(st.mode) || linux.S_ISREG(st.mode)) && name != ".gitignore" {
+				skip := ignored(c.ignores[:], shown, name, linux.S_ISDIR(st.mode))
+				if match_limits.stopped {
+					c.failed = "cancelled" if interrupted() else IGNORE_TOO_SLOW
+					return
+				}
+				if skip {
+					c.ignored[shown] = i64(st.ctime.time_sec) * 1000 + i64(st.ctime.time_nsec) / 1_000_000
+					continue
+				}
 			}
 			if linux.S_ISDIR(st.mode) {
 				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
@@ -201,17 +256,24 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 // Hashes (and with a store, stores) every regular file under the root that is not
 // ignored, and names what was ignored.
 @(private = "file")
-capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (files: map[string]File_Entry, skipped: map[string]bool, failed: string) {
+capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (files: map[string]File_Entry, skipped: map[string]i64, failed: string) {
 	c := Capture{store = store, deadline = deadline}
 	c.files = make(map[string]File_Entry, context.temp_allocator)
 	c.ignores = make([dynamic]Ignore_List, context.temp_allocator)
-	c.ignored = make(map[string]bool, context.temp_allocator)
+	c.ignored = make(map[string]i64, context.temp_allocator)
+	match_limits = {deadline = deadline, steps = MAX_MATCH_STEPS}
+	defer drop_ignores(&c, 0)
 	fd, err := beneath(policy, ".", {.DIRECTORY, .NONBLOCK})
 	if err != "" do return nil, nil, err
 	if git, git_err := linux.openat(fd, ".git", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); git_err == .NONE {
 		if info, info_err := linux.openat(git, "info", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); info_err == .NONE {
-			append(&c.ignores, Ignore_List{"", parse_ignore(read_ignore_file(info, "exclude"))})
+			loaded := load_ignore(&c, info, "exclude", "")
 			linux.close(info)
+			if !loaded {
+				linux.close(git)
+				linux.close(fd)
+				return c.files, c.ignored, c.failed
+			}
 		}
 		linux.close(git)
 	}
@@ -222,7 +284,7 @@ capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (files: m
 
 // Whether path or a directory above it was ignored by a capture.
 @(private = "file")
-under_ignored :: proc(skipped: map[string]bool, path: string) -> bool {
+under_ignored :: proc(skipped: map[string]i64, path: string) -> bool {
 	for i := len(path); i > 0; i = strings.last_index_byte(path[:i], '/') {
 		if path[:i] in skipped do return true
 	}
@@ -474,18 +536,33 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 	if failed != "" do return false, failed
 	changes := make([dynamic]Change, context.temp_allocator)
 	for path, entry in target {
-		if under_ignored(skipped, path) do continue // ignored now: left as it is
-		if now, present := current[path]; !present || now != entry do append(&changes, Change{path, entry})
+		now, present := current[path]
+		if !present && under_ignored(skipped, path) {
+			// Ignored now, but the checkpoint holds it: an ignore rule never hides a path
+			// from its restore, so it is compared as it is.
+			if interrupted() do return false, "cancelled"
+			if time.diff(time.now(), deadline^) <= 0 do return false, TOO_LARGE
+			now, present = entry_at(policy, path)
+		}
+		if !present || now != entry do append(&changes, Change{path, entry})
 	}
 	for path in current do if path not_in target {
 		append(&changes, Change{path, nil})
 	}
 	slice.sort_by(changes[:], proc(a, b: Change) -> bool { return a.path < b.path })
+	// What is ignored now and absent from the checkpoint stays, as git would leave it; what of
+	// it changed since the checkpoint was taken is named to the human, never passed over.
+	left := make([dynamic]string, context.temp_allocator)
+	for path, changed_ms in skipped do if path not_in target && changed_ms >= row.created_at_ms {
+		append(&left, path)
+	}
+	slice.sort(left[:])
 	Reply :: struct {
 		status:   string `json:"status"`,
 		restored: int `json:"restored"`,
+		left:     Maybe(int) `json:"left,omitempty"`, // ignored paths left in place, when any
 	}
-	if len(changes) == 0 do return true, reply_json(Reply{"restored", 0})
+	if len(changes) == 0 && len(left) == 0 do return true, reply_json(Reply{"restored", 0, nil})
 	question := strings.builder_make(context.temp_allocator)
 	strings.write_string(&question, "The agent wants to restore workspace checkpoint \"")
 	strings.write_string(&question, one_line(row.label))
@@ -501,11 +578,28 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		strings.write_int(&question, len(changes) - QUESTION_PATHS)
 		strings.write_string(&question, " more")
 	}
+	if len(left) > 0 {
+		strings.write_string(&question, "\nand leaves in place ")
+		strings.write_int(&question, len(left))
+		strings.write_string(&question, " path(s) ignored now that changed since the checkpoint:")
+		for path in left[:min(len(left), QUESTION_PATHS)] {
+			strings.write_string(&question, "\n  ")
+			strings.write_string(&question, one_line(path))
+		}
+		if len(left) > QUESTION_PATHS {
+			strings.write_string(&question, "\n  ... and ")
+			strings.write_int(&question, len(left) - QUESTION_PATHS)
+			strings.write_string(&question, " more")
+		}
+	}
 	answer: Answer
 	if questions_to_host {
 		// Asked through the host (a daemon client); performed again with the answer, which
 		// applies only to the change set the human was shown.
-		digest := hash.hash_string(.SHA256, strings.join(change_lines(changes[:]), "\n", context.temp_allocator), context.temp_allocator)
+		lines := make([dynamic]string, context.temp_allocator)
+		append(&lines, ..change_lines(changes[:]))
+		for path in left do append(&lines, strings.concatenate({path, "\x00left"}, context.temp_allocator))
+		digest := hash.hash_string(.SHA256, strings.join(lines[:], "\n", context.temp_allocator), context.temp_allocator)
 		shown := string(hex.encode(digest, context.temp_allocator))
 		given, answered := asking.answer.?
 		if !answered {
@@ -521,8 +615,8 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		deadline^ = time.time_add(deadline^, time.diff(asked, time.now()))
 	}
 	switch answer {
-	case .No_User: return true, reply_json(Reply{"no_user", 0})
-	case .No: return true, reply_json(Reply{"declined", 0})
+	case .No_User: return true, reply_json(Reply{"no_user", 0, nil})
+	case .No: return true, reply_json(Reply{"declined", 0, nil})
 	case .Yes:
 	}
 	// A concurrent create may prune and collect, but not while this restore reads.
@@ -552,7 +646,29 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 			}
 		}
 	}
-	return true, reply_json(Reply{"restored", len(changes)})
+	return true, reply_json(Reply{"restored", len(changes), len(left) if len(left) > 0 else nil})
+}
+
+// The entry of a regular file at path beneath the root, read now (not following a final
+// symlink), or false.
+@(private = "file")
+entry_at :: proc(policy: Policy, path: string) -> (File_Entry, bool) {
+	fd, err := beneath(policy, path, {.NOFOLLOW, .NONBLOCK})
+	if err != "" do return {}, false
+	defer linux.close(fd)
+	st, ok := file_stat(fd)
+	if !ok || !linux.S_ISREG(st.mode) do return {}, false
+	data, read_err := read_heap(fd)
+	if read_err != "" do return {}, false
+	defer delete(data, runtime.heap_allocator())
+	digest := string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
+	return {digest, transmute(u32)st.mode & 0o777}, true
+}
+
+@(private = "file")
+read_heap :: proc(fd: linux.Fd) -> ([]u8, string) {
+	context.allocator = runtime.heap_allocator()
+	return read_regular(fd, MAX_READ_FILE)
 }
 
 // One line per change (path, then the target's digest and mode, or "-" for a removal).

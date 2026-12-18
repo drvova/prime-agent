@@ -123,8 +123,15 @@
     (def q (find |(= "question" ($ :type)) seen))
     (assert (and (= "ask" (q :kind)) (= "Which store?" (q :text)) (deep= @["sqlite" "pg"] (q :choices))))
     (assert (string/find "saw: answered/pg" (said seen)) (said seen))
-    (def [_ seen] (turn "s" (ask-cell `"Name?" :default "x" :timeout 1`) (fn [_] nil)))
-    (assert (string/find "saw: timed_out/x" (said seen)) (said seen))
+    # Review 4: a cell cannot shorten its question below the minimum timeout (5 s here),
+    # nor ask more than MAX_CELL_QUESTIONS (16) questions in one cell.
+    (def [_ seen] (turn "s" `RUN:((json-decode (cap/call "ask" (json-encode {:text "Quick?" :timeout 0.001}))) :status)`
+                        |(when (= "question" ($ :type)) (ev/sleep 1.2) (($ :send) {:type "answer" :id ($ :id) :answer "late"}))))
+    (assert (string/find "saw: answered" (said seen)) (said seen))
+    (def [_ seen] (turn "s" `RUN:(var n 0) (def r (try (do (repeat 20 (ask "Again?") (++ n)) "no limit") ([e] e))) (string n " " r)`
+                        |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer "ok"}))))
+    (assert (string/find "saw: 16 " (said seen)) (said seen))
+    (assert (string/find "too many questions" (said seen)) (said seen))
     (def [_ seen] (turn "s" (ask-cell `"Name?"`) |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id)}))))
     (assert (string/find "saw: declined/" (said seen)) (said seen))
 
@@ -240,5 +247,11 @@
                     |(array/push seen $))
     (assert (find |(and (= "question-closed" ($ :type)) (= "timed_out" ($ :status))) seen))
     (assert (find |(and (= "text" ($ :type)) (string/find "saw: declined" ($ :delta))) seen) (string/format "%q" seen))
-    (assert (= "changed" (string (slurp (string work "/a.txt"))))))
+    (assert (= "changed" (string (slurp (string work "/a.txt")))))
+    # A cell's own timeout gives the default (here within the daemon's 1 s limit).
+    (def asked @[])
+    (daemon-request short-socket {:type "prompt" :session "s" :cwd work :provider "script" :model "m"
+                                  :text `RUN:(let [r (ask "Name?" :default "x" :timeout 1)] (string (r :status) "/" (r :answer)))`}
+                    |(array/push asked $))
+    (assert (find |(and (= "text" ($ :type)) (string/find "saw: timed_out/x" ($ :delta))) asked) (string/format "%q" asked)))
   (print "Question fixtures passed"))

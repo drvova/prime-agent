@@ -65,6 +65,12 @@
   (ev/give turn true)
   (defer (ev/take turn) (f)))
 
+# A cell chooses its question's timeout, but never below min-question-timeout (or the
+# daemon's own question timeout, when that is shorter), and one turn asks at most
+# max-turn-questions: a cell cannot flood its client with questions.
+(def min-question-timeout 5)
+(def max-turn-questions 32)
+
 (defn- valid-ask? [q]
   (and (dictionary? q) (string? (q :text)) (<= 1 (length (q :text)) 2000)
        (or (nil? (q :choices))
@@ -79,11 +85,14 @@
   (def q (when (= kind :ask) (try (json-decode text) ([_] nil))))
   (def outcome
     (cond
-      (and (= kind :ask) (not (valid-ask? q))) [:refused]
+      (and (= kind :ask) (not (valid-ask? q))) [:refused "malformed question"]
+      (>= (or (asker :asked) 0) max-turn-questions) [:refused "too many questions this turn"]
       (not (conn :open)) [:no-user]
       (let [id (string "q" (string/join (map |(string/format "%02x" $) (os/cryptorand 12))))
             answers (ev/chan 4)
-            wait (min (daemon :question-timeout) (or (and q (q :timeout)) math/inf))]
+            limit (daemon :question-timeout)
+            wait (min limit (max (min min-question-timeout limit) (or (and q (q :timeout)) math/inf)))]
+        (put asker :asked (+ 1 (or (asker :asked) 0)))
         (put (conn :questions) id answers)
         (put asker :answers answers)
         (send conn (if q
@@ -100,7 +109,7 @@
     (case how :answer answer :timed-out "timed_out" :no-user "no_user" "cancelled")
     (json-encode
       (case how
-        :refused {:status "refused" :error "malformed question"}
+        :refused {:status "refused" :error answer}
         :answer (if (string? answer) {:status "answered" :answer answer} {:status "declined"})
         {:status (case how :timed-out "timed_out" :no-user "no_user" "cancelled")}))))
 
@@ -137,6 +146,7 @@
         (def text (assert (request :text) "text is required"))
         (def asker (agent :asker))
         (put asker :running true)
+        (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
         (def result (defer (do (put asker :running false) (put asker :ask nil))
                       ((agent :run) text |(when-let [m (event-message $)] (send conn m)))))

@@ -54,7 +54,14 @@ Session :: struct {
 	question: string,    // the request waiting for the human's answer, when awaiting one (heap)
 	digest:   string,    // what its question showed (heap)
 	asked_at: time.Time,
+	questions: int,          // asked by the running cell (at most MAX_CELL_QUESTIONS)
+	credited:  time.Duration, // asking time given back to the running cell's deadline
 }
+
+// A cell may ask the human this many questions, and the time they take to answer is given
+// back to its wall clock up to this much: asking cannot keep a cell alive indefinitely.
+MAX_CELL_QUESTIONS :: 16
+MAX_QUESTION_CREDIT :: 15 * time.Minute
 
 @(private = "file")
 sessions: map[i32]^Session
@@ -230,6 +237,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if found && s.awaiting do janet_panic("native/session-eval: a hosted request is waiting for its answer")
 	if !found do return not_running()
 	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
+	s.questions, s.credited = 0, 0
 	start_cell(id, s, "", source)
 }
 
@@ -245,8 +253,10 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	set_awaiting(s, false)
 	if s.question != "" {
 		// The waiting request is performed again, on the cell's thread, with the human's
-		// answer; the time spent asking is not charged to the cell.
-		s.deadline = time.time_add(s.deadline, time.diff(s.asked_at, time.now()))
+		// answer; the time spent asking is not charged to the cell, up to its credit.
+		credit := clamp(time.diff(s.asked_at, time.now()), 0, MAX_QUESTION_CREDIT - s.credited)
+		s.credited += credit
+		s.deadline = time.time_add(s.deadline, credit)
 		start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
 	}
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
@@ -352,7 +362,10 @@ continue_cell :: proc(data: rawptr) {
 		}
 		asking: Asking
 		ok, text := perform(&s.policy, body, &s.deadline, &asking)
-		if asking.kind != "" {
+		if asking.kind != "" && s.questions >= MAX_CELL_QUESTIONS {
+			ok, text = false, "too many questions to the user in one cell"
+		} else if asking.kind != "" {
+			s.questions += 1
 			// The human answers through the host (questions_to_host): the request waits in
 			// the session and the question returns to the main thread.
 			run.kind, run.question = asking.kind, strings.clone(asking.question, runtime.heap_allocator())

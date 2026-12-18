@@ -30,6 +30,20 @@
 (assert (= "abc…" (tui-truncate "abcdefgh" 4)))
 (assert (= "abc" (tui-truncate "abc" 4)))
 
+# Review 4: an answer is only what was typed after its own question was shown. Text typed
+# for an ask that timed out does not carry over to the confirmation that follows it, and
+# keys typed between questions are held back (locked) instead of answering the next one.
+(def qs (tui-state {:session "work" :provider "openai" :model "gpt-5"}))
+(tui-message qs {:type "question" :id "q1" :kind "ask" :text "Continue? type yes"})
+(tui-key qs "yes")
+(tui-message qs {:type "question-closed" :id "q1" :status "timed_out"})
+(assert (and (= "" (qs :input)) (qs :locked) (nil? (qs :question))) "closing a question clears and locks the input")
+(tui-message qs {:type "question" :id "q2" :kind "confirm" :text "Restore?"})
+(assert (and (= "" (qs :input)) (not (qs :locked)) (= "q2" (get-in qs [:question :id]))))
+(assert (nil? (tui-key qs :enter)) "Enter alone does not carry the earlier yes")
+(tui-key qs "no")
+(assert (deep= [:submit "no"] (tui-key qs :enter)))
+
 # Layout: transcript above, status line, input below; every row fits the width.
 (def st (tui-state {:session "work" :provider "openai" :model "gpt-5"}))
 (put st :size [30 12])

@@ -158,9 +158,15 @@
     "error" (tui-add state :error (string (message :error)))
     # A question the human answers in the input line (agent/daemon.janet); its text is
     # untrusted and shown escaped like everything else.
+    # The input line is cleared when a question opens or closes, so an answer is only what
+    # was typed after its own question was shown (never text meant for an earlier one), and
+    # keys typed after a question closed are dropped until the next opens or the turn ends.
     "question"
     (do
       (put state :question @{:id (message :id) :kind (message :kind) :send (message :send)})
+      (put state :input "")
+      (put state :cursor 0)
+      (put state :locked nil)
       (tui-add state :question
                (string (message :text)
                        (if-let [choices (message :choices)] (string "\nchoices: " (string/join choices " | ")) "")
@@ -168,6 +174,9 @@
     "question-closed"
     (when (= (message :id) (get-in state [:question :id]))
       (put state :question nil)
+      (put state :input "")
+      (put state :cursor 0)
+      (put state :locked true)
       (tui-add state :info (string "[question " (message :status) "]")))
     "answer-refused" (tui-add state :error (string "answer refused: " (message :error)))
     nil)
@@ -532,7 +541,7 @@
   (defn key [k]
     (cond
       (and (= :running (state :mode)) (= k :ctrl-c)) (cancel)
-      (and (= :running (state :mode)) (not (state :question))) (array/push typeahead k)
+      (and (= :running (state :mode)) (not (state :question))) (unless (state :locked) (array/push typeahead k))
       (match (tui-key state k)
         [:exit] (set running false)
         [:submit text] (if (state :question) (answer text) (turn text))
@@ -584,6 +593,7 @@
         (do
           (put state :mode :idle)
           (put state :question nil)
+          (put state :locked nil)
           (when (and terminal (options :signals)) (native/terminal :raw))
           (draw)
           (drain)

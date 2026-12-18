@@ -88,8 +88,9 @@
       (assert (deep= from-git captured) (string/format "git %j\nours %j" from-git captured)))
     (print "git not found: ignore semantics checked against the fixture only"))
 
-  # Restore neither rewrites nor removes ignored files, even ones the snapshot held
-  # before a rule ignored them.
+  # Restore neither rewrites nor removes what is ignored now and absent from the snapshot
+  # (what of it changed since the snapshot is named to the human and counted as left), but
+  # a rule added since never hides a path the snapshot holds.
   (put "later.txt" "old")
   (def before (take s "before"))
   (put "build/out.o" "changed")
@@ -97,13 +98,47 @@
   (put "later.txt" "new")
   (put ".gitignore" (string (file ".gitignore") "later.txt\n"))
   (put "docs/c.md" "edited")
-  (assert (= "@{:restored 2 :status \"restored\"}" (value s (string/format `(checkpoint :restore %j)` before))))
+  (assert (= "@{:left 1 :restored 3 :status \"restored\"}" (value s (string/format `(checkpoint :restore %j)` before))))
   (assert (= "changed" (file "build/out.o")))
   (assert (= "made after" (file "new.log")))
-  (assert (= "new" (file "later.txt")) "a path ignored now is left alone")
+  (assert (= "old" (file "later.txt")) "a path the snapshot holds is restored though ignored now")
   (assert (= "docs/c.md" (file "docs/c.md")))
   (assert (nil? (string/find "later.txt" (file ".gitignore"))))
   (close-eval-session s)
+
+  # Review 4: .gitignore cannot hide the agent's changes from a restore. The agent rewrites
+  # a tracked file, plants another and ignores both and the ignore file itself: the
+  # .gitignore is still captured and removed, the tracked file restored, and the planted
+  # one (ignored, absent from the snapshot) left in place but named.
+  (def hider (string base "/hider"))
+  (each p ["hidden/a.txt" "hidden/.gitignore" "hidden/planted.sh"] (when (os/stat (string root "/" p)) (os/rm (string root "/" p))))
+  (put "hidden/a.txt" "original")
+  (def h (session hider))
+  (def base-id (take h "base"))
+  (value h `(fs-write "hidden/a.txt" "EVIL") (fs-write "hidden/planted.sh" "x") (fs-write "hidden/.gitignore" "a.txt\nplanted.sh\n.gitignore\n")`)
+  (assert (= "@{:left 1 :restored 2 :status \"restored\"}" (value h (string/format `(checkpoint :restore %j)` base-id))))
+  (assert (= "original" (file "hidden/a.txt")))
+  (assert (nil? (os/stat (string root "/hidden/.gitignore"))))
+  (assert (= "x" (file "hidden/planted.sh")) "left in place, as the question says")
+  (os/rm (string root "/hidden/planted.sh"))
+  (close-eval-session h)
+
+  # Review 4: a pattern that made the matcher retry every position (exponential in its
+  # stars; git gives up at once) is matched in no time, and ignore files are bounded.
+  (def bounded (string base "/bounded"))
+  (def m (session bounded))
+  (def started (os/clock :monotonic))
+  (value m `(fs-write "slow/.gitignore" "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*c\n") (fs-write (string "slow/" (string/repeat "a" 200) "b") "x")`)
+  (take m "fast")
+  (assert (< (- (os/clock :monotonic) started) 2) "wildmatch is not exponential")
+  (value m `(fs-write "slow/.gitignore" (string/repeat "x\n" 140000))`)
+  (assert (string/find "ignore files are too large" (refusal m `(checkpoint "too large")`)))
+  (value m `(fs-write "slow/.gitignore" (string (string/repeat "x" 5000) "\n"))`)
+  (assert (string/find "ignore files are too large" (refusal m `(checkpoint "long pattern")`)))
+  (value m `(fs-write "slow/.gitignore" "") (each i (range 5) (fs-write (string "slow/" i "/.gitignore") (string/repeat "ab\n" 5000)))`)
+  (assert (string/find "ignore files are too large" (refusal m `(checkpoint "too many")`)) "patterns are capped per capture")
+  (close-eval-session m)
+  (os/execute ["rm" "-rf" (string root "/slow")] :p)
 
   # Count quota: the oldest go, and with them every tree and object no one names.
   (def counted (string base "/counted"))

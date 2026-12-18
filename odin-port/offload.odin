@@ -14,6 +14,33 @@ Offload :: struct {
 	work:   proc(data: rawptr),
 	finish: proc(data: rawptr, resumed: bool) -> Janet, // resumed: the fiber still waits for the value
 	data:   rawptr,
+	sched:  u32, // the waiting fiber's schedule count when it began to wait
+}
+
+// The leading fields of Janet's JanetFiber (janet.h, built with JANET_EV) up to sched_id,
+// which Janet increments whenever the fiber is scheduled: a fiber resumed meanwhile (an
+// ev/cancel, say) is no longer waiting for this work, even if it waits for something else.
+@(private = "file")
+Fiber_Head :: struct {
+	gc_flags:   i32,
+	gc_data:    rawptr,
+	flags:      i32,
+	frame:      i32,
+	stackstart: i32,
+	stacktop:   i32,
+	capacity:   i32,
+	maxstack:   i32,
+	env:        rawptr,
+	data:       rawptr,
+	child:      rawptr,
+	last_value: Janet,
+	sched_id:   u32,
+}
+#assert(offset_of(Fiber_Head, sched_id) == 72)
+
+@(private = "file")
+sched_id :: proc(fiber: rawptr) -> u32 {
+	return sync.atomic_load(&(^Fiber_Head)(fiber).sched_id)
 }
 
 // Set by work whose owner can abandon it (a session closed while its cell runs).
@@ -38,8 +65,8 @@ natives_busy: i32
 // of the caller runs.
 await_thread :: proc(work: proc(data: rawptr), finish: proc(data: rawptr, resumed: bool) -> Janet, data: rawptr) -> ! {
 	o := new(Offload, runtime.heap_allocator())
-	o^ = {work, finish, data}
 	fiber := janet_root_fiber()
+	o^ = {work, finish, data, sched_id(fiber)}
 	janet_gcroot(janet_wrap_fiber(fiber))
 	sync.atomic_add(&natives_busy, 1)
 	janet_ev_threaded_call(offload_run, {argp = o, fiber = fiber}, offload_done)
@@ -62,8 +89,9 @@ offload_done :: proc "c" (msg: Janet_EV_Message) {
 	defer free_all(context.temp_allocator)
 	o := (^Offload)(msg.argp)
 	sync.atomic_sub(&natives_busy, 1)
-	// A fiber cancelled while it waited no longer takes the value; finish still cleans up.
-	resumed := janet_fiber_can_resume(msg.fiber) != 0
+	// A fiber cancelled while it waited no longer takes the value, even if it now waits
+	// for something else; finish still cleans up.
+	resumed := janet_fiber_can_resume(msg.fiber) != 0 && sched_id(msg.fiber) == o.sched
 	value := o.finish(o.data, resumed)
 	if resumed do janet_schedule(msg.fiber, value)
 	janet_gcunroot(janet_wrap_fiber(msg.fiber))
