@@ -64,6 +64,9 @@ load_credential_bindings :: proc() -> bool {
 	for b in DEFAULT_BINDINGS do bind(b[0], b[1])
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
+	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):
+	// the key goes there too. Read here, before any Janet runs, like every binding.
+	if gateway := os.get_env("ANTHROPIC_BASE_URL", context.temp_allocator); gateway != "" do bind("ANTHROPIC_API_KEY", gateway)
 	extra := os.get_env("OMP_CREDENTIAL_BINDINGS", context.temp_allocator)
 	for entry in strings.split_iterator(&extra, ";") {
 		if len(strings.trim_space(entry)) == 0 do continue

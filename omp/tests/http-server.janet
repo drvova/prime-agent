@@ -63,7 +63,10 @@
 (defn- scripted-turn [conn req]
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
-  (def raw-text (if (string? (last-message :content)) (last-message :content) ""))
+  # OMP's date/cwd reminder leads the first user message; the script reads what follows.
+  (def raw-text (as-> (if (string? (last-message :content)) (last-message :content) "") t
+                      (if-let [m (peg/match ~(* "<system-reminder>" (thru "</system-reminder>") (any (set "\n ")) (<- (any 1))) t)]
+                        (m 0) t)))
   (def text (if (string/has-prefix? assignment-wrapper raw-text) (string/slice raw-text (length assignment-wrapper)) raw-text))
   (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
   (def call (peg/match ~(* "CALL:" (<- (to " ")) " " (<- (any 1))) text))

@@ -146,10 +146,20 @@
         (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
         (assert (and (string? (request :provider)) (string? (request :model))) "provider and model are required")
+        # OMP sessions (config :omp): the session's durable history is its OMP file under
+        # the cwd's session directory (agent/omp-session.janet), found by its id, else new.
+        (def dirs (when (config :omp) (omp-dirs :cwd cwd)))
+        (def settings (if dirs (omp-settings dirs) @{}))
         (def agent (open-agent (merge config
                                       {:provider (keyword (request :provider)) :model (request :model)
                                        :root cwd :access access :web (not= false (request :web))
-                                       :log (string (config :sessions-dir) "/" name ".jdn")
+                                       :reasoning (when (request :thinking) (keyword (request :thinking)))
+                                       :settings settings
+                                       :edit-mode (when (= "hashline" (setting settings "edit.mode")) :hashline)
+                                       :context (when dirs
+                                                  (open-omp-context (omp-session-file dirs name) :dirs dirs
+                                                                    :model {:provider (request :provider) :model (request :model)}))
+                                       :log (when (and (nil? dirs) (config :sessions-dir)) (string (config :sessions-dir) "/" name ".jdn"))
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
@@ -170,17 +180,40 @@
 # The transcript summary of the session the client names (context.janet history-summary):
 # the open session's history, else its durable log read without opening it; nothing of any
 # other session. Every text is sanitized for the terminal here.
-(defn- session-history [daemon name]
+(defn- session-history [daemon name &opt cwd]
   (def ctx (if-let [agent (get-in daemon [:agents name])]
              (agent :context)
-             (let [dir (get-in daemon [:config :sessions-dir])
-                   log (when dir (string dir "/" name ".jdn"))]
-               (when (and log (os/stat log)) (try (open-context log) ([_] nil))))))
+             (if (get-in daemon [:config :omp])
+               (let [dirs (omp-dirs :cwd (or cwd (os/cwd)))]
+                 (when-let [path (omp-session-file dirs name)]
+                   (try (open-omp-context path :dirs dirs) ([_] nil))))
+               (let [dir (get-in daemon [:config :sessions-dir])
+                     log (when dir (string dir "/" name ".jdn"))]
+                 (when (and log (os/stat log)) (try (open-context log) ([_] nil)))))))
   (def summary (if ctx (history-summary ctx) {:rows [] :total 0}))
   {:session name :total (summary :total)
    :entries (map (fn [row] (merge row {:text (tui-sanitize (row :text))
                                        :name (when (row :name) (tui-sanitize (row :name)))}))
                  (summary :rows))})
+
+# Session commands every client shares (OMP's built-in slash commands that act on the
+# session rather than the model): a function of on-event giving the turn result, or nil.
+#   /compact [instructions]   OMP's compaction of the session's context
+(defn- session-command [agent text]
+  (when-let [[instructions] (peg/match ~(* "/compact" (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
+    (fn [on-event]
+      (def r (try ((agent :compact) instructions) ([err] {:error (string err)})))
+      (on-event {:type :text :delta (cond (nil? r) "Nothing to compact."
+                                          (r :error) (string "Compaction failed: " (r :error))
+                                          (string "Compacted: " (r :tokens-before) " → " (r :tokens-after) " tokens."))})
+      {:status (if (and r (r :error)) :error :complete) :usage (usage)})))
+
+# A prompt as the model gets it: OMP's file commands, prompt templates and /skill:<name>
+# expanded (agent/discovery.janet); an untrusted prompt is never expanded.
+(defn- expand-input [agent text untrusted]
+  (if-let [inputs (and (not untrusted) (get-in agent [:prompt :inputs]))]
+    (expand-command inputs text)
+    text))
 
 # Handles one request from conn (daemon-connection); replies go to conn.
 (defn daemon-handle [daemon request conn]
@@ -201,8 +234,11 @@
         (put asker :running true)
         (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
+        (def on-event |(when-let [m (event-message $)] (send conn m)))
         (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      ((agent :run) text |(when-let [m (event-message $)] (send conn m)) untrusted)))
+                      (if-let [command (and (not untrusted) (session-command agent text))]
+                        (command on-event)
+                        ((agent :run) (expand-input agent text untrusted) on-event untrusted))))
         (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
                     :error (get-in result [:failure :message])})))
     "answer"
@@ -225,7 +261,7 @@
         (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
       (send conn {:type "cancel" :session (request :session) :cancelled hit}))
     "history"
-    (send conn (merge {:type "history"} (session-history daemon (session-name request))))
+    (send conn (merge {:type "history"} (session-history daemon (session-name request) (request :cwd))))
     "sessions"
     (send conn {:type "sessions"
                 :sessions (seq [[name agent] :pairs (daemon :agents)]

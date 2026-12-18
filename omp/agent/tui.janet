@@ -597,6 +597,7 @@
 #             (a question message carries :send, which answers on the turn's connection)
 #           :prompt {:cwd :provider :model :access :web} the fields of prompt requests
 #           :saved-sessions (fn [] names) sessions with durable history
+#           :initial text: sent as the first turn
 #           :signals true: the daemon runs in this process, so during a turn Ctrl-C is a
 #             signal (cells block the event loop) rather than a key}
 # Keys are read while a turn runs: Ctrl-C sends a cancel request, Enter answers an open
@@ -696,6 +697,8 @@
     (var pending "")
     (var redraw false)
     (draw)
+    # A prompt given on the command line is the first turn.
+    (when-let [text (options :initial)] (turn text))
     (while running
       (match (ev/take events)
         [:input nil] (do (set eof true) (drain))

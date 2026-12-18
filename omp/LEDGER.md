@@ -14,6 +14,22 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 9 — one launch path (`agent/cli.janet`, `agent/daemon.janet`, `agent/assembly.janet`,
+  `agent/tui.janet`, `main.odin`; test `cli.janet`): `omp [flags] [@file...] [prompt...]` is
+  OMP's launch: interactive TUI on a terminal (prompt = first turn), print mode with `-p` or
+  without a terminal (`--mode json` = protocol messages as JSON lines). Every client goes through
+  the daemon contract (in-process for launch): OMP sessions by id (`-c` newest of the cwd,
+  `-r/--session` id, id prefix or path, `--no-session`), the cwd's settings (`edit.mode`,
+  `defaultThinkingLevel`, `modelRoles.default`, `compaction.*`), model selection through the
+  catalog (`--model provider/id[:level]`, fuzzy, `--provider`, default pick; an unlisted id of a
+  known provider is used as named), `--thinking`. `open-agent` now builds OMP's system prompt
+  (context files, skills, rules; eval section appended), installs TTSR, the date/cwd reminder
+  and compaction hooks, and exposes `:compact`. The daemon's prompt handler runs session
+  commands (`/compact [focus]`) and expands file commands/templates/`/skill:` for every client.
+  Flags are one declaration table (parsing + `--help`). `omp models [search]` lists the
+  catalog, `omp config list|get|path`, `omp sessions-list`. `ANTHROPIC_BASE_URL` reroutes
+  Anthropic to a gateway as OMP does (key bound natively to its origin, sent as bearer).
+  `omp` alone launches; `--version` prints the version.
 - Slice 8 — benchmark vs original OMP (`bench/omp_bench.py`, `bench/RESULTS-omp.md`): OMP
   19.8.2 (npm, bun 1.4.5) vs native, same loopback fake model, isolated network, 10 reps x 8
   scenarios, 240/240 correct (byte-identical edits). Native: `--version` 110 vs 1017 ms;
@@ -148,10 +164,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. Wire the slices into one CLI/daemon/TUI path: OMP sessions (`open-omp-context`, `-c`, `-r`),
-   OMP flags (`-p`, `--model`, `--thinking`, `--version`), `open-prompt` system prompt + hooks,
-   `compaction-hooks` + `/compact`, `expand-command`, `skill://` reads, catalog registry.
-2. Startup: precompiled agent image instead of compiling ~9k lines of Janet per start.
+1. TUI parity: model/thinking pickers, `/model`, `/tree`/branching, themes, OMP slash commands.
+2. Startup and packaging: embed a precompiled agent image in the binary (runs from anywhere,
+   no `OMP_ROOT`), instead of compiling the Janet sources per start.
 3. DAP (reuse the LSP process/frame/turn machinery); async `task` + `wait`; remaining OMP tools
    (ast_grep/ast_edit, web_search provider set, eval py/js), OAuth logins.
 4. TUI parity (themes, model picker, tree/branch view), release packaging.

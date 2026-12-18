@@ -18,28 +18,29 @@ main :: proc() {
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--image" do os.exit(image_main(os.args[2:]))
-	if len(os.args) < 2 {
-		fmt.println("usage: omp <command> [args...] | omp <file.janet>...")
-		return
-	}
-	file_mode := strings.has_suffix(os.args[1], ".janet")
+	// `omp` alone is OMP's interactive launch (agent/cli.janet).
+	command := os.args[1] if len(os.args) > 1 else ""
+	file_mode := strings.has_suffix(command, ".janet")
 	root := os.get_env("OMP_ROOT", context.allocator)
 	if root == "" {
 		dir, dir_err := os.get_executable_directory(context.allocator)
 		root = "." if file_mode || dir_err != nil else dir
 	}
-	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do prebuild_session_image(root)
+	// Everything but the listed commands opens sessions: run and chat on the terminal, the
+	// rest (serve, tui and OMP's launch, `omp [flags] [prompt]`) through the daemon.
+	session := !file_mode && !slice.contains(NON_SESSION_COMMANDS, command) && !is_client_command(command)
+	if session do prebuild_session_image(root)
 	load_approval_settings()
 	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
-	questions_to_host = !file_mode && (os.args[1] == "serve" || os.args[1] == "tui")
-	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
+	questions_to_terminal = session && (command == "run" || command == "chat")
+	questions_to_host = session && !questions_to_terminal
 	load_web_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid OMP_CREDENTIAL_BINDINGS")
 		os.exit(2)
 	}
 	// A daemon client makes no HTTP requests: it skips libcurl and its TLS libraries.
-	client := !file_mode && is_client_command(os.args[1])
+	client := !file_mode && is_client_command(command)
 	if !client && curl.global_init(curl.GLOBAL_DEFAULT) != .E_OK {
 		fmt.eprintln("libcurl initialization failed")
 		os.exit(1)
@@ -82,10 +83,10 @@ run_files :: proc(env: ^Janet_Table) -> int {
 CLIENT_COMMANDS :: [?]string{"ask", "sessions"}
 CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
 
-// Commands whose turns run cells in a session worker: its image (image.odin) is built
-// while the host loads the agent, for the files agent/isolation.janet gives session
-// workers (any other list just misses).
-SESSION_COMMANDS := []string{"run", "chat", "serve", "tui"}
+// Commands that run no session. Every other command's turns run cells in a session worker,
+// whose image (image.odin) is built while the host loads the agent, for the files
+// agent/isolation.janet gives session workers (any other list just misses).
+NON_SESSION_COMMANDS := []string{"models", "import", "generations", "config", "sessions-list", "--version", "-v", "--help", "-h"}
 
 prebuild_session_image :: proc(root: string) {
 	modules, err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}, context.temp_allocator), context.temp_allocator)
@@ -104,7 +105,7 @@ is_client_command :: proc(command: string) -> bool {
 }
 
 run_cli :: proc(env: ^Janet_Table, root: string) -> int {
-	client := is_client_command(os.args[1])
+	client := len(os.args) > 1 && is_client_command(os.args[1])
 	entry: cstring = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (cli-main omp/args))))"
 	if client {
 		for file in CLIENT_FILES do if !evaluate_file(env, strings.concatenate({root, "/", file})) do return 1

@@ -144,7 +144,9 @@
                             :request (fn [request on-message] (daemon-local daemon request on-message))
                             :saved-sessions (saved-sessions (base :sessions-dir))}))))))
 
+(var- omp-models-command nil)
 (defn- models-command [args]
+  (unless (= "--provider" (first args)) (break (omp-models-command args)))
   (def [options _] (parse-options args [:provider]))
   (def models (provider-list-models (load-registry) (keyword (assert (options :provider) "--provider required"))))
   (if (models :failure)
@@ -189,6 +191,173 @@
     "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
     (do (eprint usage-text) 2)))
 
+
+# --- omp [flags] [@file...] [prompt...]: OMP's launch command --------------------------
+#
+# One declaration per flag: [name aliases value? help]. Parsing and help derive from it.
+(def omp-version "0.1.0-native")
+
+(def- launch-flags
+  [[:model ["-m"] "SELECTOR" "provider/id[:thinking]; fuzzy ids as OMP resolves them"]
+   [:provider [] "ID" "provider of --model when the id alone is ambiguous"]
+   [:thinking [] "LEVEL" "off|minimal|low|medium|high|xhigh|max (default: settings, else high)"]
+   [:continue ["-c"] nil "continue the newest session of this directory"]
+   [:resume ["-r"] "ID" "continue the session with this id (or id prefix, or .jsonl path)"]
+   [:session [] "ID|PATH" "same as --resume"]
+   [:no-session [] nil "keep nothing: an in-memory session"]
+   [:cwd [] "DIR" "work in DIR"]
+   [:print ["-p"] nil "one-shot: answer, print and exit (implied without a terminal)"]
+   [:mode [] "text|json" "print mode output: text, or JSON lines of events"]
+   [:tools [] "LIST" "eval for the programmable runtime only, omp for OMP's tools (default)"]
+   [:system-prompt [] "TEXT" "replace the system prompt"]
+   [:append-system-prompt [] "TEXT" "append to the system prompt"]
+   [:access [] "LEVEL" "none|read|write|shell: the native policy of tools (default shell)"]
+   [:web [] "yes|no" "public web reads from tools (default yes)"]
+   [:steps [] "N" "model requests per turn (default 24)"]
+   [:version ["-v"] nil "print the version"]
+   [:help ["-h"] nil "this help"]])
+
+(defn- launch-help []
+  (def rows (seq [[name aliases value help] :in launch-flags]
+              [(string/join [;aliases (string "--" name)] ", ") (or value "") help]))
+  (string "omp " omp-version " — native coding agent (Odin + Janet)\n\n"
+          "usage: omp [flags] [@file...] [prompt...]\n"
+          "       omp models [search] | config list|get KEY|path | sessions-list\n"
+          "       omp run|chat|serve|ask|sessions|tui|import|generations ... (native daemon commands)\n\nflags:\n"
+          (string/join (map (fn [[f v h]] (string/format "  %-28s %s" (string f " " v) h)) rows) "\n")
+          "\n\nIn the interactive session: /compact [focus], /<command> from .omp/commands, /skill:<name>."))
+
+(defn- parse-launch [args]
+  (def by-name @{})
+  (each [name aliases value] launch-flags
+    (put by-name (string "--" name) [name value])
+    (each a aliases (put by-name a [name value])))
+  (def options @{})
+  (def words @[])
+  (var i 0)
+  (while (< i (length args))
+    (def arg (args i))
+    (if-let [[name value] (by-name arg)]
+      (if value
+        (do (assert (< (+ i 1) (length args)) (string "missing value for " arg))
+          (put options name (args (+ i 1))) (+= i 2))
+        (do (put options name true) (++ i)))
+      (do (assert (not (and (string/has-prefix? "-" arg) (> (length arg) 1) (empty? words)))
+                  (string "unknown flag " arg " (omp --help)"))
+        (array/push words arg) (++ i))))
+  [options words])
+
+# Words starting with @ attach files: their text leads the prompt, as OMP's file mentions.
+(defn- launch-prompt [words]
+  (def files @[])
+  (def text @[])
+  (each w words
+    (if (and (string/has-prefix? "@" w) (> (length w) 1))
+      (let [path (string/slice w 1)]
+        (assert (= :file (os/stat path :mode)) (string "no such file: " path))
+        (array/push files (string "<file path=\"" path "\">\n" (slurp path) "\n</file>")))
+      (array/push text w)))
+  (def prompt (string/join text " "))
+  (cond (empty? files) prompt
+        (empty? prompt) (string/join files "\n")
+        (string (string/join files "\n") "\n\n" prompt)))
+
+# Every model the session can use: the catalog, providers.jdn and OMP's models.yml with the
+# keys the host bound natively.
+(defn- omp-registry [dirs]
+  (def r (load-registry))
+  (omp-apply-providers r (omp-models dirs) (native/omp-credentials))
+  r)
+
+(defn- pick-model [registry settings options]
+  (def selector (or (options :model) (setting settings "modelRoles.default")))
+  (def picked (if selector
+                (let [selector (if (and (options :provider) (not (string/find "/" selector)))
+                                 (string (options :provider) "/" selector) selector)]
+                  (or (resolve-model registry selector)
+                      # A model the catalog does not list, of a provider it has (a new id,
+                      # a custom endpoint): used as named, without metadata.
+                      (when-let [[provider id] (peg/match ~(* (<- (to "/")) "/" (<- (some 1))) selector)]
+                        (when (get-in registry [:providers (keyword provider)])
+                          {:provider (keyword provider) :model id :info nil}))
+                      (errorf "no model matches %s (omp models lists them)" selector)))
+                (or (default-model registry)
+                    (error "no model available: set a provider key (e.g. ANTHROPIC_API_KEY) or --model"))))
+  (def level (or (options :thinking) (picked :thinking) (setting settings "defaultThinkingLevel")))
+  (merge picked {:thinking (thinking-for (picked :info) (when level (keyword level)))}))
+
+(defn- launch-command [args]
+  (def [options words] (parse-launch args))
+  (cond
+    (options :version) (do (print "omp " omp-version) 0)
+    (options :help) (do (print (launch-help)) 0)
+    (do
+      (when (options :cwd) (os/cd (options :cwd)))
+      (def cwd (os/cwd))
+      (def dirs (omp-dirs :cwd cwd))
+      (def settings (omp-settings dirs))
+      (def registry (omp-registry dirs))
+      (def model (pick-model registry settings options))
+      (def access (keyword (or (options :access) "shell")))
+      (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
+      (def resume (or (options :resume) (options :session)))
+      (def session-file (cond resume (or (omp-session-file dirs resume) (errorf "no session %s in %s" resume cwd))
+                              (options :continue) (omp-latest-session dirs)))
+      # The daemon names sessions; an OMP session is named by its id.
+      (def name (if session-file
+                  (get-in (omp-read-session session-file) [:header :id])
+                  (string "new-" (math/floor (os/time)))))
+      (def tty (native/terminal-size))
+      (def print-mode (or (options :print) (nil? tty)))
+      (def prompt (launch-prompt words))
+      (def base (merge (base-config)
+                       {:registry registry :omp (not (options :no-session))
+                        :can-ask (not print-mode) :tools (if (= "eval" (options :tools)) :eval :omp)}))
+      (when-let [system (options :system-prompt)] (put base :system system))
+      (def daemon (new-daemon base))
+      (when (options :no-session) (put base :sessions-dir nil))
+      (def fields {:cwd cwd :provider (string (model :provider)) :model (model :model)
+                   :thinking (when (model :thinking) (string (model :thinking)))
+                   :access (string access) :web (not= "no" (options :web))
+                   :steps (when (options :steps) (scan-number (options :steps)))})
+      (when-let [extra (options :append-system-prompt)]
+        (put base :append-system extra))
+      (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+        (if print-mode
+          (do
+            (assert (not (empty? prompt)) "prompt required in print mode (omp -p \"...\")")
+            (var status 1)
+            (daemon-local daemon (merge fields {:type "prompt" :session name :text prompt})
+                          (fn [m]
+                            (if (= "json" (options :mode))
+                              (print (json-encode (table/to-struct (tabseq [[k v] :pairs m :when (not (function? v))] k v))))
+                              (show m))
+                            (when (= "done" (m :type)) (set status (if (= "complete" (m :status)) 0 1)))))
+            status)
+          (tui-run {:session name :provider (string (model :provider)) :model (model :model)
+                    :prompt fields :signals true :initial (unless (empty? prompt) prompt)
+                    :request (fn [request on-message] (daemon-local daemon request on-message))
+                    :saved-sessions (fn [] (map |($ :id) (omp-list-sessions dirs)))}))))))
+
+(set omp-models-command (fn omp-models-command [args]
+  (def dirs (omp-dirs :cwd (os/cwd)))
+  (def rows (list-models (omp-registry dirs) :search (first args)))
+  (print (format-models rows))
+  0))
+
+(defn- config-command [[action key]]
+  (def dirs (omp-dirs :cwd (os/cwd)))
+  (case action
+    "path" (do (print (dirs :agent-dir) "/config.yml") 0)
+    "get" (do (print (json-encode (setting (omp-settings dirs) (assert key "config get KEY")))) 0)
+    "list" (do (print (json-encode (omp-settings dirs))) 0)
+    (do (eprint "usage: omp config list | get KEY | path") 2)))
+
+(defn- sessions-list-command [_]
+  (each s (omp-list-sessions (omp-dirs :cwd (os/cwd)))
+    (print (s :id) "  " (s :timestamp) "  " (or (s :title) "")))
+  0)
+
 (defn cli-main [args]
   (try
     (case (first args)
@@ -201,5 +370,9 @@
       "models" (models-command (array/slice args 1))
       "import" (import-command (array/slice args 1))
       "generations" (generations-command (array/slice args 1))
-      (do (eprint usage-text) 2))
-    ([err] (eprint "error: " err) 1)))
+      "config" (config-command (array/slice args 1))
+      "sessions-list" (sessions-list-command (array/slice args 1))
+      (launch-command args))
+    ([err fiber] (eprint "error: " err)
+      (when (os/getenv "OMP_DEBUG") (debug/stacktrace fiber err ""))
+      1)))

@@ -717,3 +717,15 @@
 
 # The most recently written session of the working directory (omp -c), or nil.
 (defn omp-latest-session [dirs] (get (first (omp-list-sessions dirs)) :path))
+
+# The session of dirs' working directory whose id is id (or starts with it, as OMP's
+# --resume matches), or a path to a session file itself; nil when there is none.
+(defn omp-session-file [dirs id]
+  (cond
+    (nil? id) nil
+    (and (string/has-suffix? ".jsonl" id) (os/stat id)) id
+    (let [rows (omp-list-sessions dirs)]
+      (get (or (find |(= id ($ :id)) rows)
+               (let [hits (filter |(and ($ :id) (string/has-prefix? id ($ :id))) rows)]
+                 (when (one? (length hits)) (first hits))))
+           :path))))

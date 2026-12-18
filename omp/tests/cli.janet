@@ -68,7 +68,41 @@
   (assert (= 1 (refused :exit)))
   (assert (string/find "error: " (refused :err)) (refused :err))
   (assert (= 1 ((prime "run" "--provider" "local" "--model" "m" "--session" "../x" "hi") :exit)))
-  (assert (= 2 ((prime "bogus") :exit)))
+  (def bogus (prime "--bogus"))
+  (assert (and (= 1 (bogus :exit)) (string/find "unknown flag --bogus" (bogus :err))) (bogus :err))
+  (assert (string/has-prefix? "omp " ((prime "--version") :out)))
+
+  # OMP's launch, `omp [flags] [prompt]`: print mode (implied without a terminal) through the
+  # in-process daemon, on an OMP session file of the working directory.
+  (def project (string data "/project"))
+  (each d [project (string project "/.omp") (string project "/.omp/commands")] (os/mkdir d))
+  (spit (string project "/.omp/commands/greet.md") "---\ndescription: greet someone\n---\nSay hello to $1")
+  (def launched (prime-in project "-p" "--model" "script/m" "first" "words"))
+  (assert (= 0 (launched :exit)) (launched :err))
+  (assert (string/find "echo: first words" (launched :out)) (launched :out))
+  (def omp-dirs-here (omp-dirs :cwd project :env {"HOME" data}))
+  (def listed (omp-list-sessions omp-dirs-here))
+  (assert (one? (length listed)) (string/format "%q" listed))
+  (defn session-texts [path]
+    (map |(text-of (get-in $ [:message :content]))
+         ((omp-session-context (omp-read-session path)) :entries)))
+  (assert (deep= @["first words" "echo: first words"] (session-texts ((first listed) :path))))
+  # -c continues it; a file command expands before the model sees it.
+  (def continued (prime-in project "-c" "--model" "script/m" "/greet Bob"))
+  (assert (= 0 (continued :exit)) (continued :err))
+  (assert (string/find "echo: Say hello to Bob" (continued :out)) (continued :out))
+  (assert (one? (length (omp-list-sessions omp-dirs-here))))
+  (assert (= 4 (length (session-texts ((first listed) :path)))))
+  # -r by id prefix; /compact is a session command every client shares.
+  (def compacted (prime-in project "-r" (string/slice ((first listed) :id) 0 8) "--model" "script/m" "/compact"))
+  (assert (= 0 (compacted :exit)) (compacted :err))
+  (assert (or (string/find "Compacted" (compacted :out)) (string/find "Nothing to compact" (compacted :out))) (compacted :out))
+  (assert (= 1 ((prime-in project "-r" "ffffffff" "--model" "script/m" "x") :exit)))
+  # JSON mode: one protocol message per line.
+  (def json-run (prime-in project "-p" "--no-session" "--mode" "json" "--model" "script/m" "hi"))
+  (assert (= 0 (json-run :exit)) (json-run :err))
+  (assert (find |(= "done" ((json-decode $) :type)) (filter |(not (empty? $)) (string/split "\n" (json-run :out)))))
+  (assert (one? (length (omp-list-sessions omp-dirs-here))) "--no-session writes no OMP session")
   (assert (= 1 ((prime "run" "--nope" "x" "hi") :exit)))
 
   (def models (prime "models" "--provider" "local"))

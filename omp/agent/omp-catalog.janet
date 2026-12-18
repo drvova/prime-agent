@@ -50,6 +50,16 @@
   # An isolated worker holds no credentials (its natives refuse).
   (and (string? name) (truthy? (try (native/credential-available? name) ([_] false)))))
 
+# ANTHROPIC_BASE_URL reroutes first-party Anthropic models to a gateway, which takes the
+# key as a bearer token (OMP anthropic-state.ts, anthropic-headers.ts); the host binds the
+# key to the gateway's origin at startup (credentials.odin).
+(defn- anthropic-gateway [id]
+  # A sandboxed worker may not read the environment; it holds no credentials anyway.
+  (def base (when (= id "anthropic") (string/trimr (or (try (os/getenv "ANTHROPIC_BASE_URL") ([_] nil)) "") "/")))
+  (if (and base (not (empty? base)) (not= base "https://api.anthropic.com"))
+    {:endpoint base :auth {:header "authorization" :prefix "Bearer "}}
+    {}))
+
 # A provider cell for each catalog provider. Its credential is the first of its key
 # variables the host holds, else the first (a request then fails as unset).
 (defn catalog-cells []
@@ -58,6 +68,7 @@
     (def env (p :env))
     (merge {:id (keyword (p :id)) :protocol (p :protocol) :endpoint (p :endpoint)
             :credential (or (find credential-available? env) (first env)) :env env}
+           (anthropic-gateway (p :id))
            (if (p :default) {:default (p :default)} {})
            (if (p :compat) {:compat ((data :compat) (p :compat))} {}))))
 
