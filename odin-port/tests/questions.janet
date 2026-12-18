@@ -61,10 +61,57 @@
   (def plain (open-eval-session :timeout 5))
   (def asked (eval-cell plain `(let [r (ask "Which store?" :choices ["sqlite" "pg"] :default "sqlite")] (string (r :status) "/" (r :answer)))`))
   (assert (= "no_user/sqlite" (asked :value)) (string/format "%q" asked))
-  (assert (string/find "choices are 2 to 20" ((eval-cell plain `(ask "q" :choices ["one"])`) :error)))
+  (assert (string/find "a choice question needs at least two choices" ((eval-cell plain `(ask "q" :choices ["one"])`) :error)))
   # Cells cannot reach host natives, nor smuggle an answer into a request.
   (assert (not ((eval-cell plain `(native/session-answer 1 true "yes")`) :ok)))
   (assert (string/find "unknown capability" ((eval-cell plain `(cap/call "checkpoint-restore" "0123456789ab" "yes")`) :error)))
+  # The full ask (Rust's `ask` with `question`/`choice`): nobody to ask gives every
+  # question's recommended answer; questions are checked natively wherever they are asked.
+  (def form-no-user (eval-cell plain `(let [r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "pg")
+                                                   (question :ok "Proceed?" :kind :yes-no :recommended false)
+                                                   (question :langs "Languages?" :kind :multi :choices ["janet" "odin"] :recommended ["odin"])
+                                                   (question :cards "Keep?" :kind :deck :cards ["a" "b"] :recommended [true :skip])
+                                                   (question :name "Name?")])]
+                                         (string/format "%s %s %j %j %j %j" (r :status) (get-in r [:answers :db]) (get-in r [:answers :ok])
+                                                        (get-in r [:answers :langs]) (get-in r [:answers :cards]) (get-in r [:answers :name])))`))
+  (assert (= `no_user pg false @["odin"] @[true :skip] nil` (form-no-user :value)) (string/format "%q" form-no-user))
+  (assert (= "no_user/@[\"a\" \"b\"]" ((eval-cell plain `(let [r (ask "Which?" :choices ["a" "b" "c"] :multi true :default ["a" "b"])] (string/format "%s/%j" (r :status) (r :answer)))`) :value)))
+  (each [code message] [[`(ask [(question :a "x") (question :a "y")])` "keys must be distinct"]
+                        [`(ask [(question :a "x" :kind :deck)])` "a deck holds 1 to 50 cards"]
+                        [`(ask [(question :a "x" :kind :deck :cards ["a" "b"] :recommended [true])])` "ask default does not fit the question"]
+                        [`(ask "x" :choices ["a" "a"])` "ask choices must be distinct"]
+                        [`(ask [{:key "a" :text "x" :kind :text} {:text "y" :kind :text :key "b"}] :choices ["a" "b"])` "takes no :choices"]
+                        [`(cap/call "ask" (json-encode {:items [{:text "x" :kind "text"} {:text "y" :kind "text"}]}))` "each question of a form has a key"]
+                        [`(cap/call "ask" (json-encode {:items (seq [i :range [0 21]] {:key (string i) :text "x" :kind "text"})}))` "at most 20 questions"]
+                        [`(native/ask-check "{}" "{}")` "unavailable"]]
+    (def r (eval-cell plain code))
+    (assert (and (not (r :ok)) (string/find message (r :error))) (string/format "%s: %q" code r)))
+  # The line syntax every client shares (native, host only): numbers, values, labels, typed
+  # answers, notes after '#', yes/no and decks.
+  (def q (json-encode {:items [{:key "db" :text "Which?" :kind "single" :choices [{:value "sqlite"} {:value "pg" :label "Postgres"}]}
+                               {:key "l" :text "Langs?" :kind "multi" :choices [{:value "janet"} {:value "odin"}]}
+                               {:key "ok" :text "Go?" :kind "yes_no"}
+                               {:key "c" :text "Keep?" :kind "deck" :cards ["a" "b" "c"]}]}))
+  (assert (deep= @{:answer @["pg"] :note "it scales"} (native/ask-parse q 0 "2 # it scales")))
+  (assert (deep= @{:answer @["pg"]} (native/ask-parse q 0 "postgres")))
+  (assert (deep= @{:answer @["mysql"]} (native/ask-parse q 0 "mysql")) "a typed answer of the user's own")
+  (assert ((native/ask-parse q 0 "mysql # why") :error) "a note goes with a choice")
+  (assert (deep= @{:answer @["janet" "odin" "zig"]} (native/ask-parse q 1 "1, odin, zig")))
+  (assert ((native/ask-parse q 1 "zig, c") :error) "at most one typed answer")
+  (assert (deep= @{:answer @["no"]} (native/ask-parse q 2 "N")))
+  (assert ((native/ask-parse q 2 "maybe") :error))
+  (assert (deep= @{:answer @["yes" "skip" "no"]} (native/ask-parse q 3 "y s n")))
+  (assert ((native/ask-parse q 3 "y n") :error) "one per card")
+  (assert ((native/ask-parse q 9 "y") :error))
+  (assert (nil? (native/ask-check q (json-encode {:answer "pg" :more [["janet"] "yes" ["no" "no" "skip"]] :notes [{:item 0 :choice "pg" :note "n"}]}))))
+  (each [reply why] [[{:answer "pg" :more [["janet"] "yes"]} "a deck answer"]
+                     [{:answer "pg" :more [["janet"] "maybe" ["no" "no" "no"]]} "yes/no"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"] "extra"]} "more questions than the form asks"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 0 :choice "mysql" :note "n"}]} "not one of the choices"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 0 :choice "pg" :note " "}]} "a note is 1 to"]
+                     [{:answer 3} "an answer is a string"]]
+    (def got (native/ask-check q (json-encode reply)))
+    (assert (and got (string/find why got)) (string/format "%q: %q" reply got)))
   (close-eval-session plain)
   (spit (string data "/providers.jdn")
         (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script")
@@ -137,7 +184,7 @@
     (assert (string/find "saw: answered/pg" (said seen)) (said seen))
     # Review 4: a cell cannot shorten its question below the minimum timeout (5 s here),
     # nor ask more than MAX_CELL_QUESTIONS (16) questions in one cell.
-    (def [_ seen] (turn "s" `RUN:((json-decode (cap/call "ask" (json-encode {:text "Quick?" :timeout 0.001}))) :status)`
+    (def [_ seen] (turn "s" `RUN:((json-decode (cap/call "ask" (json-encode {:items [{:text "Quick?" :kind "text"}] :timeout 0.001}))) :status)`
                         |(when (= "question" ($ :type)) (ev/sleep 1.2) (($ :send) {:type "answer" :id ($ :id) :answer "late"}))))
     (assert (string/find "saw: answered" (said seen)) (said seen))
     (def [_ seen] (turn "s" `RUN:(var n 0) (def r (try (do (repeat 20 (ask "Again?") (++ n)) "no limit") ([e] e))) (string n " " r)`
@@ -146,6 +193,37 @@
     (assert (string/find "too many questions" (said seen)) (said seen))
     (def [_ seen] (turn "s" (ask-cell `"Name?"`) |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id)}))))
     (assert (string/find "saw: declined/" (said seen)) (said seen))
+
+    # A form over the protocol: every question reaches the client with its kind, choices,
+    # cards and context; an answer that does not fit is refused natively and the question
+    # stays open; the fitting one (with a note) is what the cell reads.
+    (def form-cell `RUN:(def r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "sqlite")
+                                     (question :langs "Languages?" :kind :multi :choices ["janet" "odin" "rust"])
+                                     (question :go "Proceed?" :kind :yes-no)
+                                     (question :cards "Keep these?" :kind :deck :cards ["a.txt" "b.txt"])
+                                     (question :name "Name it")] :context "Setup *now*"))
+                    (string/format "%s|%s|%j|%j|%j|%s|%s" (r :status) (string (get-in r [:answers :db])) (get-in r [:answers :langs])
+                                   (get-in r [:answers :go]) (get-in r [:answers :cards]) (string (get-in r [:answers :name]))
+                                   (string/join (map |(string ($ :question) "=" ($ :choice) ":" ($ :note)) (r :notes)) ";"))`)
+    (def [_ seen] (turn "s" form-cell
+                        (fn [m]
+                          (when (= "question" (m :type))
+                            ((m :send) {:type "answer" :id (m :id) :answer "pg" :more [["janet"] "maybe" ["yes" "no"] "x"]})
+                            ((m :send) {:type "answer" :id (m :id) :answer "pg" :more [["janet" "zig"] "yes" ["yes" "skip"] "prime"]
+                                        :notes [{:item 0 :choice "pg" :note "it scales"}]})))))
+    (def fq (find |(= "question" ($ :type)) seen))
+    (assert (and (= "ask" (fq :kind)) (= 5 (length (fq :items))) (= "Setup *now*" (fq :context)) (nil? (fq :choices))) (string/format "%q" fq))
+    (assert (deep= @["yes_no" @["a.txt" "b.txt"] "Postgres" @["sqlite"]]
+                   @[(((fq :items) 2) :kind) (((fq :items) 3) :cards) (((((fq :items) 0) :choices) 1) :label) (((fq :items) 0) :default)]))
+    (def refused (find |(= "answer-refused" ($ :type)) seen))
+    (assert (and refused (string/find "yes/no" (refused :error))) (string/format "%q" seen))
+    (assert (string/find `saw: answered|pg|@["janet" "zig"]|true|@[true :skip]|prime|db=pg:it scales` (said seen)) (said seen))
+    # Declined (null) and a single multi-choice question answered with a list.
+    (def [_ seen] (turn "s" form-cell |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer nil}))))
+    (assert (string/find "saw: declined||nil|nil|nil||" (said seen)) (said seen))
+    (def [_ seen] (turn "s" `RUN:(let [r (ask "Which?" :choices ["a" "b" "c"] :multi true)] (string/format "%s/%j" (r :status) (r :answer)))`
+                        |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer ["a" "c"]}))))
+    (assert (string/find `saw: answered/@["a" "c"]` (said seen)) (said seen))
 
     # Cancel: only the named session's running turn; the open question settles cancelled.
     (def [done seen]
@@ -216,6 +294,18 @@
     (assert (= 0 (os/proc-wait line-client)) line-err)
     (assert (string/find "declined 0" line-out) line-out)
     (assert (and (string/find "Type yes to approve" line-err) (not (string/find "\e[2J" line-err))) line-err)
+    # It answers a form question by question, a line each, with the shared syntax.
+    (def form-client (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "PRIME_ODIN") "ask" "--socket" socket
+                                "--provider" "script" "--model" "m" "--session" "s" form-cell]
+                               :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+    (:write (form-client :in) "2 # it scales\n1,3\nmaybe\ny\ny s\n\x1b[2Jprime\n")
+    (def form-out (string (:read (form-client :out) :all)))
+    (def form-err (string (:read (form-client :err) :all)))
+    (assert (= 0 (os/proc-wait form-client)) form-err)
+    (assert (string/find `answered|pg|@["janet" "rust"]|true|@[true :skip]|^[[2Jprime|db=pg:it scales` form-out) form-out)
+    (assert (not (string/find "\e" (string form-out form-err))) "every text is sanitized on the client")
+    (each expected ["(1/5)" "2) Postgres - a server" "(recommended: sqlite)" "card 2: b.txt" "(answer yes or no)" "Setup *now*"]
+      (assert (string/find expected form-err) (string expected " missing: " form-err)))
 
     # `tui --socket`: attached to the daemon, streams the turn, answers the question inline,
     # and Ctrl-C cancels a running turn.
@@ -231,9 +321,45 @@
     (:write (tui :in) "yes\r")
     (assert (read-until-idle tui out "restored 1") out)
     (assert (= "original" (string (slurp (string work "/a.txt")))))
+    # A form in the TUI: each question in turn; a line that does not fit is shown as an
+    # error and asked again; Enter alone takes the recommended answer.
+    (:write (tui :in) (string form-cell "\r"))
+    (assert (read-until tui out "Esc declines") out)
+    (:write (tui :in) "\r")
+    (assert (read-until tui out "(2/5)") out)
+    (:write (tui :in) "zig # fast\r")
+    (assert (read-until tui out "a note (after #) goes with one of the choices") out)
+    (:write (tui :in) "\x15odin\r")
+    (assert (read-until tui out "(3/5)") out)
+    (:write (tui :in) "n\r")
+    (:write (tui :in) "n n\r")
+    (:write (tui :in) "ok\r")
+    (assert (read-until-idle tui out "saw: answered") out)
+    (assert (string/find `saw: answered|sqlite|@["odin"]|false|@[false false]|ok|` out) out)
     (:write (tui :in) "\x03")
     (:read (tui :out) :all out)
     (assert (= 0 (os/proc-wait tui)) (string (:read (tui :err) :all)))
+
+    # History: a bounded, sanitized summary of the named session only (open in the daemon,
+    # or its durable log); a re-attached TUI shows it before the new turn.
+    (def h (daemon-request socket {:type "history" :session "t"} (fn [_] nil)))
+    (assert (= "history" (h :type)) (string/format "%q" h))
+    (assert (find |(and (= "tool" ($ :kind)) (string/find "restored 1" ($ :text))) (h :entries)) (string/format "%q" h))
+    (assert (not (find |(string/find "\e" (string ($ :text))) (h :entries))))
+    (assert (not (find |(string/find "touch started" (string ($ :text))) (h :entries))) "nothing of another session")
+    (assert (= "error" ((daemon-request socket {:type "history" :session "../d"} (fn [_] nil)) :type)))
+    (def none (daemon-request socket {:type "history" :session "never-used"} (fn [_] nil)))
+    (assert (and (empty? (none :entries)) (= 0 (none :total))))
+    (spit (string data "/sessions/offline.jdn") (string/format "%j\n" [:entry 0 {:role :user :content [{:type :text :text "from the \e[2Jlog"}]} nil]))
+    (assert (= "from the ^[[2Jlog" (get-in (daemon-request socket {:type "history" :session "offline"} (fn [_] nil)) [:entries 0 :text])))
+    (def reattached (os/spawn [(os/getenv "PRIME_ODIN") "tui" "--socket" socket "--provider" "script" "--model" "m" "--session" "t"]
+                              :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+    (def reattached-out @"")
+    (assert (read-until reattached reattached-out "[end of earlier history]") reattached-out)
+    (assert (string/find "saw: restored 1" reattached-out) reattached-out)
+    (:write (reattached :in) "\x03")
+    (:read (reattached :out) :all reattached-out)
+    (assert (= 0 (os/proc-wait reattached)) (string (:read (reattached :err) :all)))
 
     (def gated (os/spawn [(os/getenv "PRIME_ODIN") "tui" "--socket" socket "--provider" "gate" "--model" "m" "--session" "tg"]
                          :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))

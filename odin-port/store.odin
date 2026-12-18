@@ -15,11 +15,9 @@ import "core:crypto"
 import "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:encoding/hex"
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -348,7 +346,6 @@ approval_token :: proc(content_hash: string) -> string {
 // Everything that could act on a terminal is shown escaped so the reviewer sees exactly
 // what is approved: C0/C1 controls (except the summary's own newlines), DEL, bidi
 // controls and invalid UTF-8.
-@(private = "file")
 printable :: proc(text: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for i := 0; i < len(text); {
@@ -471,60 +468,6 @@ ask_human :: proc(summary: string) -> Answer {
 		return .No_User
 	}
 	return .Yes if status == .Answered && answer == "yes" else .No
-}
-
-// Set at startup for `run` and `chat`, whose human is this process's terminal: a cell's
-// `ask` is asked there (ask_terminal) instead of answering no_user.
-questions_to_terminal: bool
-
-MIN_ASK_SECONDS :: 5
-MAX_ASK_SECONDS :: 300
-
-// A cell's `ask` (capabilities.odin) on the terminal: {"text","choices"?,"default"?,
-// "timeout"?} in, the JSON reply the cell reads out. The question is the cell's text, shown
-// escaped and indented under a header, so it cannot pass for the host's own prompts; a
-// choice may be answered by its number. An empty line declines.
-ask_terminal :: proc(question: string) -> string {
-	Question :: struct {
-		text:    string,
-		choices: []string,
-		default: Maybe(string),
-		timeout: Maybe(f64),
-	}
-	Reply :: struct {
-		status: string,
-		answer: Maybe(string),
-		error:  Maybe(string),
-	}
-	encode :: proc(r: Reply) -> string {
-		out, _ := json.marshal(r, {}, context.temp_allocator)
-		return string(out)
-	}
-	q: Question
-	valid := json.unmarshal_string(question, &q, allocator = context.temp_allocator) == nil &&
-		1 <= len(q.text) && len(q.text) <= 2000 && (q.choices == nil || 2 <= len(q.choices) && len(q.choices) <= 20)
-	for choice in q.choices do valid = valid && 1 <= len(choice) && len(choice) <= 2000
-	if t, given := q.timeout.?; given do valid = valid && t > 0
-	if !valid do return encode({status = "refused", error = "malformed question"})
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "\n[question from the agent]\n")
-	for line in strings.split_lines(printable(q.text), context.temp_allocator) {
-		fmt.sbprintf(&b, "  | %s\n", line)
-	}
-	for choice, i in q.choices do fmt.sbprintf(&b, "  %d) %s\n", i + 1, one_line(printable(choice)))
-	if d, given := q.default.?; given do fmt.sbprintf(&b, "  (default: %s)\n", one_line(printable(d)))
-	strings.write_string(&b, "Answer (empty declines): ")
-	seconds := clamp(q.timeout.? or_else MAX_ASK_SECONDS, MIN_ASK_SECONDS, MAX_ASK_SECONDS)
-	answer, status := terminal_line(strings.to_string(b), 4096, time.Duration(seconds * f64(time.Second)))
-	switch status {
-	case .No_Terminal: return encode({status = "no_user"})
-	case .Timed_Out: return encode({status = "timed_out"})
-	case .Cancelled: return encode({status = "cancelled"})
-	case .Answered:
-	}
-	if answer == "" do return encode({status = "declined"})
-	if n, ok := strconv.parse_int(answer, 10); ok && 1 <= n && n <= len(q.choices) do answer = q.choices[n - 1]
-	return encode({status = "answered", answer = answer})
 }
 
 // (native/confirm summary content-hash) -> approval token, or nil when declined.

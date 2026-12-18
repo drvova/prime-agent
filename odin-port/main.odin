@@ -30,7 +30,8 @@ main :: proc() {
 	}
 	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do prebuild_session_image(root)
 	load_approval_settings()
-	questions_to_host = !file_mode && os.args[1] == "serve"
+	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
+	questions_to_host = !file_mode && (os.args[1] == "serve" || os.args[1] == "tui")
 	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
 	load_web_settings()
 	if !load_credential_bindings() {
@@ -156,6 +157,8 @@ NATIVES :: [?]Native {
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
 	{"native/append", native_append, "(native/append path bytes)\n\nAppends to path (created 0600); fsynced in the background before the next append."},
 	{"native/sync", native_sync, "(native/sync path)\n\nWaits until everything appended to path is fsynced."},
+	{"native/ask-parse", native_ask_parse, "(native/ask-parse question index line)\n\nOne typed line as the answer to a question of an ask: {:answer [..] :note s?} or {:error s}."},
+	{"native/ask-check", native_ask_check, "(native/ask-check question reply)\n\nnil when a client's reply fits the ask's question, else why not."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},

@@ -68,6 +68,47 @@
     (+= i n))
   (string out))
 
+# An ask's question i (agent/daemon.janet "question" with :items), sanitized: its text, its
+# numbered choices or cards and its recommended answer; and the hint for answering it in
+# one line (question.odin parse_line: a choice by number or words, several separated by
+# commas, '# note' after a choice, y/n, y/n/s per card).
+(defn ask-item-text [message i]
+  (def items (message :items))
+  (def item (items i))
+  (def out @[])
+  (when (> (length items) 1) (array/push out (string "(" (+ i 1) "/" (length items) ")")))
+  (array/push out (tui-sanitize (item :text)))
+  (eachp [k c] (or (item :choices) [])
+    (array/push out (tui-sanitize (string "  " (+ k 1) ") " (or (c :label) (c :value))
+                                          (if (c :description) (string " - " (c :description)) "")))))
+  (eachp [k card] (or (item :cards) [])
+    (array/push out (tui-sanitize (string "  card " (+ k 1) ": " card))))
+  (when-let [d (item :default)]
+    (unless (empty? d) (array/push out (tui-sanitize (string "  (recommended: " (string/join d ", ") ")")))))
+  (string/join out "\n"))
+
+(defn ask-item-hint [item]
+  (def empty (if (empty? (or (item :default) [])) "empty declines" "empty takes the recommended answer"))
+  (case (item :kind)
+    "single" (string "a number or your own words; '# note' adds a note (" empty ")")
+    "multi" (string "numbers separated by commas; '# note' adds a note (" empty ")")
+    "yes_no" (string "yes or no (" empty ")")
+    "deck" (string "y, n or s for each card, in order (" empty ")")
+    (string "your answer (" empty ")")))
+
+# One typed line as the answer to question i of an ask: [:answer values note?],
+# [:default] (empty line, recommended answer), [:decline] or [:error text].
+(defn ask-item-line [message i line]
+  (def item ((message :items) i))
+  (if (empty? (string/trim line))
+    (if (empty? (or (item :default) [])) [:decline] [:answer (item :default) nil])
+    (let [parsed (native/ask-parse (json-encode {:items (message :items)}) i line)]
+      (if (parsed :error) [:error (parsed :error)] [:answer (parsed :answer) (parsed :note)]))))
+
+# The answer request for an ask from its per-question values and notes.
+(defn ask-answer-request [message answers notes]
+  {:type "answer" :id (message :id) :answer (first answers) :more (array/slice answers 1) :notes notes})
+
 # Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
 # stdout, tool activity and the summary on stderr.
 (defn- show [message]
@@ -88,13 +129,33 @@
     "error" (eprint "error: " (tui-sanitize (message :error)))
     # A daemon question (agent/daemon.janet): answered with one line on stdin; end of
     # input answers nothing (no_user for a confirmation, declined for an ask).
-    "question" (do
-                 (eprint "\n" (tui-sanitize (message :text))
-                         (if-let [choices (message :choices)] (string "\nchoices: " (tui-sanitize (string/join choices " | "))) "")
-                         (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
-                 (def line (file/read stdin :line))
-                 ((message :send) {:type "answer" :id (message :id)
-                                   :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))}))
+    "question" (if (message :items)
+                 (do
+                   (when (message :context) (eprint "\n" (tui-sanitize (message :context))))
+                   (def answers @[])
+                   (def notes @[])
+                   (var declined false)
+                   (eachp [i item] (message :items)
+                     (unless declined
+                       (eprin "\n" (ask-item-text message i) "\nAnswer, " (ask-item-hint item) ": ")
+                       (var done false)
+                       (while (not done)
+                         (def line (file/read stdin :line))
+                         (match (if line (ask-item-line message i (string/trimr line "\r\n")) [:decline])
+                           [:decline] (do (set declined true) (set done true))
+                           [:error why] (eprin "(" why ") Answer: ")
+                           [:answer values note] (do (array/push answers values)
+                                                   (when note (array/push notes {:item i :choice (first values) :note note}))
+                                                   (set done true))))))
+                   ((message :send) (if declined
+                                      {:type "answer" :id (message :id) :answer nil}
+                                      (ask-answer-request message answers notes))))
+                 (do
+                   (eprint "\n" (tui-sanitize (message :text))
+                           (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
+                   (def line (file/read stdin :line))
+                   ((message :send) {:type "answer" :id (message :id)
+                                     :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))})))
     "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
     "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
     nil))

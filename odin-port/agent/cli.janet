@@ -119,9 +119,10 @@
     (daemon-serve daemon path))
   0)
 
-# Without --socket the daemon runs in this process: cells block its event loop, so during a
-# turn Ctrl-C raises SIGINT, which cancels it natively. With --socket the TUI attaches to a
-# running `serve`: Ctrl-C sends a cancel request and questions are answered inline.
+# Without --socket the daemon runs in this process: during a turn Ctrl-C raises SIGINT,
+# which cancels it natively (except while a question is open); questions are answered
+# inline either way (main.odin routes them to the host for `tui`). With --socket the TUI
+# attaches to a running `serve`: Ctrl-C sends a cancel request.
 (defn- tui-command [args]
   (def [options _] (parse-options args [:socket ;local-option-names]))
   (def turn (turn-config options))

@@ -4,13 +4,17 @@
 #   (tui-key state key) -> action?            editing, history, picker; I/O is left to the loop
 #   (tui-message state message)               applies one daemon protocol message
 #                                             (agent/daemon.janet event-message)
+#   (tui-history state message)               the earlier transcript (daemon "history")
+#   (tui-answer state text) -> request?       the typed answer to the open question
 #   (tui-render state) -> {:lines [[style text]...] :cursor [row col]}
 #   (tui-frame render) -> bytes for the terminal
 # The terminal itself is native (native/terminal, -size, -read). Model output never
 # reaches the terminal raw: tui-sanitize escapes every control character first.
 
 (def- styles {:user "\e[1m" :thinking "\e[2;3m" :tool "\e[36m" :failed "\e[31m" :question "\e[1;33m"
-              :info "\e[2m" :error "\e[31m" :status "\e[7m" :selected "\e[7m"})
+              :info "\e[2m" :error "\e[31m" :status "\e[7m" :selected "\e[7m"
+              :heading "\e[1m" :heading1 "\e[1;4m" :bold "\e[1m" :italic "\e[3m" :code "\e[32m"
+              :tool-body "\e[2m"})
 
 # --- Text: UTF-8, sanitizing, width, wrapping ---
 
@@ -36,29 +40,36 @@
 
 (defn- join-glyphs [gs from to] (string/join (map first (array/slice gs from to))))
 
+# [from to] glyph ranges of one line's rows of at most width columns: words wrap at
+# spaces (the space at a break is dropped), longer words are cut.
+(defn- wrap-ranges [gs width]
+  (def out @[])
+  (var start 0)
+  (var more true)
+  (while more
+    (var w 0)
+    (var end start)
+    (var space nil)
+    (while (and (< end (length gs)) (<= (+ w ((gs end) 1)) width))
+      (when (= " " ((gs end) 0)) (set space end))
+      (+= w ((gs end) 1))
+      (++ end))
+    (if (= end (length gs))
+      (do (array/push out [start end]) (set more false))
+      (let [cut (cond (= " " ((gs end) 0)) end
+                      (and space (> space start)) space
+                      (= end start) (+ start 1)
+                      end)]
+        (array/push out [start cut])
+        (set start (if (and (< cut (length gs)) (= " " ((gs cut) 0))) (+ cut 1) cut)))))
+  out)
+
 # Lines of at most width columns: words wrap at spaces, longer words are cut.
 (defn tui-wrap [text width]
   (def out @[])
   (each line (string/split "\n" text)
     (def gs (glyphs line))
-    (var start 0)
-    (var more true)
-    (while more
-      (var w 0)
-      (var end start)
-      (var space nil)
-      (while (and (< end (length gs)) (<= (+ w ((gs end) 1)) width))
-        (when (= " " ((gs end) 0)) (set space end))
-        (+= w ((gs end) 1))
-        (++ end))
-      (if (= end (length gs))
-        (do (array/push out (join-glyphs gs start end)) (set more false))
-        (let [cut (cond (= " " ((gs end) 0)) end
-                        (and space (> space start)) space
-                        (= end start) (+ start 1)
-                        end)]
-          (array/push out (join-glyphs gs start cut))
-          (set start (if (and (< cut (length gs)) (= " " ((gs cut) 0))) (+ cut 1) cut))))))
+    (each [from to] (wrap-ranges gs width) (array/push out (join-glyphs gs from to))))
   out)
 
 # The text cut to width columns, marked with an ellipsis when shortened.
@@ -96,6 +107,59 @@
   (def head (string/trim (or (first lines) "")))
   (if (> (length lines) 1) (string head "  (+" (- (length lines) 1) " lines)") head))
 
+# A tool's full result as its expanded card shows it (bounded).
+(def- max-tool-text (* 64 1024))
+(defn- tool-full [text]
+  (def text (or text ""))
+  (if (<= (length text) max-tool-text) text (string (string/slice text 0 max-tool-text) "\n…")))
+
+# The earlier transcript of a reopened or attached session (agent/daemon.janet "history"),
+# placed before what this client shows of it.
+(defn tui-history [state message]
+  (def rows (or (message :entries) []))
+  (unless (empty? rows)
+    (def before @[])
+    (each row rows
+      (array/push before
+        (case (row :kind)
+          "user" @{:kind :user :text (buffer (row :text))}
+          "tool" @{:kind :tool :name (row :name) :state (if (row :error) :failed :ok)
+                   :text (buffer (tool-summary (row :text))) :full (tool-full (row :text))}
+          @{:kind :text :text (buffer (row :text))})))
+    (def total (or (message :total) (length rows)))
+    (array/insert before 0 @{:kind :info :text (buffer (if (> total (length rows))
+                                                         (string "[earlier history: the last " (length rows) " of " total " entries]")
+                                                         "[earlier history]"))})
+    (array/push before @{:kind :info :text (buffer "[end of earlier history]")})
+    (array/insert (state :entries) 0 ;before))
+  state)
+
+# The open ask's question (agent/daemon.janet "question" with :items), shown in turn.
+(defn- show-ask-item [state]
+  (def q (state :question))
+  (def m (q :message))
+  (def item ((m :items) (q :at)))
+  (tui-add state :question (string (ask-item-text m (q :at)) "\nAnswer: " (ask-item-hint item) "; Esc declines.")))
+
+# The answer typed for the open question: nil while an ask's form has more questions (or
+# the line did not fit; the error is shown), else the answer request to send.
+(defn tui-answer [state text]
+  (def q (state :question))
+  (def m (q :message))
+  (if (and (= "ask" (q :kind)) (m :items))
+    (match (ask-item-line m (q :at) text)
+      [:error why] (do (tui-add state :error why) nil)
+      [:decline] (do (tui-add state :user "answer: (declined)") {:type "answer" :id (q :id) :answer nil})
+      [:answer values note]
+      (do
+        (tui-add state :user (string "answer: " (string/join values ", ") (if note (string " # " note) "")))
+        (array/push (q :answers) values)
+        (when note (array/push (q :notes) {:item (q :at) :choice (first values) :note note}))
+        (if (< (+ 1 (q :at)) (length (m :items)))
+          (do (put q :at (+ 1 (q :at))) (show-ask-item state) nil)
+          (ask-answer-request m (q :answers) (q :notes)))))
+    (do (tui-add state :user (string "answer: " text)) {:type "answer" :id (q :id) :answer text})))
+
 (defn tui-message [state message]
   (case (message :type)
     "text" (when (message :delta) (append-delta state :text (message :delta)))
@@ -106,6 +170,7 @@
                           (reverse (state :entries)))
                     (tui-add state :tool "" {:name (message :name)}))]
       (put entry :state (if (message :error) :failed :ok))
+      (put entry :full (tool-full (message :text)))
       (put entry :text (buffer (tool-summary (message :text)))))
     "done"
     (do
@@ -126,14 +191,19 @@
     # keys typed after a question closed are dropped until the next opens or the turn ends.
     "question"
     (do
-      (put state :question @{:id (message :id) :kind (message :kind) :send (message :send)})
+      (put state :question @{:id (message :id) :kind (message :kind) :send (message :send)
+                             :message message :at 0 :answers @[] :notes @[]})
       (put state :input "")
       (put state :cursor 0)
       (put state :locked nil)
-      (tui-add state :question
-               (string (message :text)
-                       (if-let [choices (message :choices)] (string "\nchoices: " (string/join choices " | ")) "")
-                       (if (= "confirm" (message :kind)) "\nType yes to approve." "\nType your answer."))))
+      (if (and (= "ask" (message :kind)) (message :items))
+        (do
+          (when (message :context) (tui-add state :question (message :context)))
+          (show-ask-item state))
+        (tui-add state :question
+                 (string (message :text)
+                         (if-let [choices (message :choices)] (string "\nchoices: " (string/join choices " | ")) "")
+                         (if (= "confirm" (message :kind)) "\nType yes to approve." "\nType your answer.")))))
     "question-closed"
     (when (= (message :id) (get-in state [:question :id]))
       (put state :question nil)
@@ -155,7 +225,8 @@
 (def- control-keys
   {"\r" :enter "\n" :newline "\x7f" :backspace "\x08" :backspace "\x01" :home "\x05" :end
    "\x03" :ctrl-c "\x04" :ctrl-d "\x0b" :kill-end "\x15" :kill-start "\x17" :kill-word
-   "\x0c" :redraw "\x0f" :sessions "\x02" :left "\x06" :right "\x10" :up "\x0e" :down})
+   "\x0c" :redraw "\x0f" :sessions "\x02" :left "\x06" :right "\x10" :up "\x0e" :down
+   "\x14" :toggle-tools})
 
 # Pasted text is inserted as text: line breaks kept, other controls shown escaped.
 (defn- paste-text [s]
@@ -298,8 +369,12 @@
     :sessions (put state :picker nil)
     nil))
 
-# Applies one key; returns an action for the loop: [:submit text] [:exit] [:sessions]
-# [:switch name], or nil.
+# An open ask (not a confirmation) takes an empty line (its recommended answer, or a
+# decline) and Esc (declines).
+(defn- asking? [state] (and (state :question) (= "ask" (get-in state [:question :kind]))))
+
+# Applies one key; returns an action for the loop: [:submit text] [:decline] [:exit]
+# [:sessions] [:switch name], or nil.
 (defn tui-key [state key]
   (def s (state :input))
   (def i (state :cursor))
@@ -326,10 +401,13 @@
       :page-up (update state :scroll + (max 1 (- ((state :size) 1) 6)))
       :page-down (put state :scroll (max 0 (- (state :scroll) (max 1 (- ((state :size) 1) 6)))))
       :sessions [:sessions]
+      :toggle-tools (do (put state :expanded (not (state :expanded))) nil)
+      :escape (when (asking? state) [:decline])
       :ctrl-c (if (empty? s) [:exit] (do (set-input state "" 0) nil))
       :ctrl-d (cond (empty? s) [:exit] (< i (length s)) (edit state i (next-boundary s i)))
       :enter (let [text (string/trim s)]
                (cond
+                 (and (empty? text) (asking? state)) [:submit ""]
                  (empty? text) nil
                  (do
                    (when (not= text (last (state :history))) (array/push (state :history) text))
@@ -342,27 +420,93 @@
 
 # --- Rendering ---
 
-(defn- entry-lines [entry width]
+# --- Markdown (model text): headings, fenced code, lists, **bold**, *italic*, `code` ---
+
+# [plain spans]: the line without its inline markers and [from to style] byte spans.
+(defn- inline-markdown [text]
+  (def out @"")
+  (def spans @[])
+  (def n (length text))
+  (var i 0)
+  (while (< i n)
+    (def c (text i))
+    (def [marker style]
+      (cond
+        (= c (chr "`")) ["`" (styles :code)]
+        (and (= c (chr "*")) (< (+ i 1) n) (= (text (+ i 1)) (chr "*"))) ["**" (styles :bold)]
+        (= c (chr "*")) ["*" (styles :italic)]
+        [nil nil]))
+    (def inner (when marker (+ i (length marker))))
+    (def close (when marker (string/find marker text inner)))
+    (if (and close (> close inner)
+             (or (= marker "`") (and (not= 32 (text inner)) (not= 32 (text (- close 1))))))
+      (do
+        (array/push spans [(length out) (+ (length out) (- close inner)) style])
+        (buffer/push out (string/slice text inner close))
+        (set i (+ close (length marker))))
+      (do (buffer/push-byte out c) (++ i))))
+  [(string out) spans])
+
+# Rows of one markdown line: prefix on the first, rest (as wide) on the others.
+(defn- styled-rows [text width style &opt prefix rest]
+  (def prefix (or prefix ""))
+  (def rest (or rest prefix))
+  (def [plain spans] (inline-markdown text))
+  (def gs (glyphs plain))
+  (def at |(if (< $ (length gs)) ((gs $) 2) (length plain)))
+  (seq [[k [from to]] :pairs (wrap-ranges gs (max 1 (- width (tui-width prefix))))]
+    (def [b0 b1] [(at from) (at to)])
+    (def p (if (zero? k) prefix rest))
+    (def row-spans (seq [[s e st] :in spans :when (and (< s b1) (> e b0))]
+                     [(+ (length p) (- (max s b0) b0)) (+ (length p) (- (min e b1) b0)) st]))
+    (def row (string p (string/slice plain b0 b1)))
+    (if (empty? row-spans) [style row] [style row row-spans])))
+
+(def- heading-peg '(* (<- (between 1 6 "#")) (some " ") (<- (any 1))))
+(def- list-peg '(* (<- (any " ")) (<- (+ (set "-*+") (* (between 1 3 :d) (set ".)")))) " " (<- (any 1))))
+
+(defn- markdown-lines [text width]
+  (def out @[])
+  (var fenced false)
+  (each line (string/split "\n" text)
+    (cond
+      (peg/match '(* (any " ") "```") line)
+      (do (set fenced (not fenced)) (array/push out [(styles :info) (tui-truncate line width)]))
+      fenced (each row (tui-wrap line width) (array/push out [(styles :code) row]))
+      (if-let [[level heading] (peg/match heading-peg line)]
+        (array/concat out (styled-rows heading width (if (= 1 (length level)) (styles :heading1) (styles :heading))))
+        (if-let [[indent marker item] (peg/match list-peg line)]
+          (let [bullet (string indent (if (index-of marker ["-" "*" "+"]) "•" marker) " ")]
+            (array/concat out (styled-rows item width "" bullet (string/repeat " " (tui-width bullet)))))
+          (array/concat out (styled-rows line width ""))))))
+  out)
+
+(defn- entry-lines [entry width expanded]
   (def text (tui-sanitize (string (entry :text))))
   (case (entry :kind)
     :user (seq [[k line] :pairs (tui-wrap text (- width 2))]
             [(styles :user) (string (if (zero? k) "› " "  ") line)])
-    :text (map |["" $] (tui-wrap text width))
+    :text (markdown-lines text width)
     :thinking (map |[(styles :thinking) $] (tui-wrap text width))
     :tool (let [mark (case (entry :state) :running "…" :failed "✗" "✓")
                 head (string "▸ " (tui-sanitize (string (entry :name))) " " mark)]
             [[(if (= :failed (entry :state)) (styles :failed) (styles :tool))
-              (tui-truncate (if (empty? text) head (string head " " (first (string/split "\n" text)))) width)]])
+              (tui-truncate (if (empty? text) head (string head " " (first (string/split "\n" text)))) width)]
+             # Expanded (Ctrl-T): the full result under the card.
+             ;(if (and expanded (entry :full) (not (empty? (entry :full))))
+                (map |[(styles :tool-body) (string "  │ " $)] (tui-wrap (tui-sanitize (entry :full)) (max 1 (- width 4))))
+                [])])
     :error (map |[(styles :error) $] (tui-wrap (string "error: " text) width))
     :question (map |[(styles :question) $] (tui-wrap (string "? " text) width))
     (map |[(styles :info) $] (tui-wrap text width))))
 
 # Wrapped lines are cached per entry while its text and width are unchanged.
-(defn- cached-lines [entry width]
-  (def key [width (length (entry :text)) (entry :state)])
+(defn- cached-lines [entry width expanded]
+  (def expanded (and expanded (= :tool (entry :kind))))
+  (def key [width (length (entry :text)) (entry :state) expanded])
   (unless (= key (entry :cache-key))
     (put entry :cache-key key)
-    (put entry :lines (entry-lines entry width)))
+    (put entry :lines (entry-lines entry width expanded)))
   (entry :lines))
 
 (defn- transcript-lines [state width]
@@ -371,7 +515,7 @@
   (each entry (state :entries)
     (when (and previous (or (= :user (entry :kind)) (and (= :text (entry :kind)) (not= :text previous))))
       (array/push out ["" ""]))
-    (array/concat out (cached-lines entry width))
+    (array/concat out (cached-lines entry width (state :expanded)))
     (set previous (entry :kind)))
   out)
 
@@ -396,7 +540,7 @@
 
 (defn- status-line [state width]
   (def u (state :usage))
-  (def mode (cond (state :question) "question · Enter answers"
+  (def mode (cond (state :question) (if (asking? state) "question · Enter answers, Esc declines" "question · Enter answers")
                   (= :running (state :mode)) "running · Ctrl-C cancels"
                   (state :picker) "sessions"
                   "idle"))
@@ -434,8 +578,14 @@
 
 (defn tui-frame [render]
   (def out @"\e[?2026h\e[?25l")
-  (eachp [k [style text]] (render :lines)
-    (buffer/push out (string/format "\e[%d;1H\e[2K" (+ k 1)) style text (if (empty? style) "" "\e[0m")))
+  (eachp [k [style text spans]] (render :lines)
+    (buffer/push out (string/format "\e[%d;1H\e[2K" (+ k 1)) style)
+    # Inline spans (markdown emphasis) are our own styles over sanitized text.
+    (var at 0)
+    (each [from to span-style] (or spans [])
+      (buffer/push out (string/slice text at from) span-style (string/slice text from to) "\e[0m" style)
+      (set at to))
+    (buffer/push out (string/slice text at) (if (and (empty? style) (empty? (or spans []))) "" "\e[0m")))
   (def [row column] (render :cursor))
   (buffer/push out (string/format "\e[%d;%dH\e[?25h\e[?2026l" (+ row 1) (+ column 1)))
   out)
@@ -481,14 +631,26 @@
     (ev/go (fn [] (try ((options :request) {:type "cancel" :session session} (fn [_] nil)) ([_] nil)))))
   (defn answer [text]
     (def question (state :question))
+    (when-let [request (tui-answer state text)]
+      (put state :question nil)
+      ((question :send) request)))
+  (defn decline []
+    (def question (state :question))
     (put state :question nil)
-    (tui-add state :user (string "answer: " text))
-    ((question :send) {:type "answer" :id (question :id) :answer text}))
+    (tui-add state :user "answer: (declined)")
+    ((question :send) {:type "answer" :id (question :id) :answer nil}))
+  # The session's earlier transcript (durable history, or the daemon's open session).
+  (defn history [name]
+    (try ((options :request) {:type "history" :session name}
+           |(when (and (= "history" ($ :type)) (= name (state :session))) (tui-history state $)))
+      ([_] nil)))
   (defn switch [name]
     (unless (= name (state :session))
       (put (state :transcripts) (state :session) (state :entries))
       (put state :session name)
-      (put state :entries (or ((state :transcripts) name) @[]))
+      (def kept ((state :transcripts) name))
+      (put state :entries (or kept @[]))
+      (unless kept (history name))
       (put state :scroll 0)
       (tui-add state :info (string "switched to session " name))))
   (defn sessions []
@@ -503,11 +665,13 @@
   (var eof false)
   (defn key [k]
     (cond
+      (= k :toggle-tools) (tui-key state k)
       (and (= :running (state :mode)) (= k :ctrl-c)) (cancel)
       (and (= :running (state :mode)) (not (state :question))) (unless (state :locked) (array/push typeahead k))
       (match (tui-key state k)
         [:exit] (set running false)
         [:submit text] (if (state :question) (answer text) (turn text))
+        [:decline] (when (state :question) (decline))
         [:sessions] (sessions)
         [:switch name] (switch name)
         _ nil)))
@@ -526,8 +690,9 @@
                  (native/terminal-wait)
                  (do (ev/give events [:input input]) (when (nil? input) (break))))))))
   (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore))
+    (history (state :session))
     (tui-add state :info (string "Prime — session " (state :session)
-                                 ". Enter sends, Ctrl-J adds a line, Ctrl-O lists sessions, Ctrl-C cancels a turn or exits."))
+                                 ". Enter sends, Ctrl-J adds a line, Ctrl-O lists sessions, Ctrl-T expands tool results, Ctrl-C cancels a turn or exits."))
     (var pending "")
     (var redraw false)
     (draw)
@@ -543,6 +708,12 @@
         [:message message]
         (do
           (tui-message state message)
+          # In-process, Ctrl-C is a signal during a turn; while a question is open it is a
+          # key again, so it cancels through the daemon (settling the question cancelled).
+          (when (and terminal (options :signals) (= :running (state :mode)))
+            (case (message :type)
+              "question" (native/terminal :raw)
+              "question-closed" (native/terminal :signals)))
           # Streamed deltas are drawn at most every 30 ms (a skipped one soon after);
           # everything else at once.
           (cond

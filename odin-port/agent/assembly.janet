@@ -38,9 +38,13 @@ cell these functions reach the system (paths are relative to the working directo
   (todo) -> the session todo list; (todo ["step" {:text t :status "in_progress"}]) replaces it;
   (todo {:id "1" :status "done"} :merge true) changes items
   (checkpoint "label") snapshots the files; (checkpoint :list true); (checkpoint :restore id)
-  (ask question :choices ["a" "b"] :default d :timeout s) -> {:status "answered"|... :answer a}
+  (ask question :choices ["a" "b"] :multi b :default d :timeout s) -> {:status "answered"|... :answer a};
+  (ask [(question :key "text" :kind :single|:multi|:text|:yes-no|:deck :choices [..] :cards [..]
+  :recommended r) ...] :context md) asks a form -> {:status :answers {key answer} :notes [..]}
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
-  (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
+  (rlm-spawn prompt :name n :cwd dir) or (rlm-spawn [{:name n :prompt p} ...] :worktree true)
+  -> subagents' results; with :worktree each child works in its own worktree, its row
+  carries :worktree and :diff, and (worktree-merge (row :worktree)) brings it home
   (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
   (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
   server's tools are functions too: (server/tool :arg value); (mcp-reload server)
@@ -123,10 +127,36 @@ you may only read files.`)
 
 (def- spawn-parallelism 4)
 
+# Where a child works (Rust's rlm-spawn cwd:, and the worktree a task list's worktree: true
+# made): the parent's root by default; a directory inside it; or, for a session with
+# :shell access (worktrees need it), one of this session's own worktrees, a checkout under
+# <worktrees>/<repo key>/<session>/<name> with its record beside it. Never anywhere else:
+# the child gets the parent's access rooted there.
+(defn- child-root [config cwd]
+  (def root (os/realpath (config :root)))
+  (if (nil? cwd)
+    root
+    (do
+      (assert (and (string? cwd) (not (empty? cwd))) "cwd is a directory path")
+      (def path (try (os/realpath (if (string/has-prefix? "/" cwd) cwd (string root "/" cwd)))
+                  ([_] (error (string "no such directory: " cwd)))))
+      (assert (= :directory (os/stat path :mode)) (string "not a directory: " cwd))
+      (def store (when-let [w (config :worktrees)] (try (os/realpath w) ([_] nil))))
+      (def parts (when (and store (string/has-prefix? (string store "/") path))
+                   (string/split "/" (string/slice path (+ 1 (length store))))))
+      (def record (when (and parts (= 3 (length parts)) (= (parts 1) (config :worktree-session))
+                             (peg/match '(* (16 (range "09" "af")) -1) (parts 0)))
+                    (try (json-decode (slurp (string path ".json"))) ([_] nil))))
+      (cond
+        (or (= path root) (string/has-prefix? (string root "/") path)) path
+        (and record (= path (try (os/realpath (record :path)) ([_] nil))))
+        (if (= :shell (config :access)) path (error "a worktree needs :shell access"))
+        (error "cwd must be inside the session's directory or one of its worktrees")))))
+
 (defn- run-child [config seconds name task]
   # nil in a struct literal is no entry, so the parent's are removed explicitly.
   (def child-config (merge config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
-                                   :deadline (remaining config seconds)}))
+                                   :root (task :root) :deadline (remaining config seconds)}))
   (each key [:context :log :checkpoints :ask :worktrees] (put child-config key nil))
   (def child (open-agent child-config))
   (defer ((child :close))
@@ -138,7 +168,8 @@ you may only read files.`)
 
 # Children run concurrently (at most spawn-parallelism at once) within the cell's
 # remaining time, each on a fresh in-memory context with the parent's reach (never
-# more) one level deeper. Results keep the order of the tasks.
+# more) one level deeper, in the parent's root or a task's :cwd (child-root). Results
+# keep the order of the tasks.
 (defn- spawn-handler [config]
   (fn [[tasks-json] seconds]
     (def tasks (json-decode tasks-json))
@@ -150,7 +181,9 @@ you may only read files.`)
         (cond
           (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
           (names name) {:name name :status "refused" :error "an earlier task has this name"}
-          (do (put names name true) nil))))
+          (do (put names name true)
+            (try (do (put task :root (child-root config (task :cwd))) nil)
+              ([err] {:name name :status "refused" :error (string "rlm-spawn: " err)}))))))
     (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
     (def finished (ev/chan))
     (def workers (min spawn-parallelism (length queue)))

@@ -13,12 +13,21 @@
 #      creates the session; steps and context-budget apply to this turn (else 24 / 100000).
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
-#      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?}
+#      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?,
+#       "items":[{"key"?,"text","kind":"text"|"single"|"multi"|"yes_no"|"deck","choices"?:
+#       [{"value","label"?,"description"?}],"cards"?,"default"?}]?,"context":s?}
+#      (an ask: its questions; text and choices repeat the first one's)
 #      {"type":"question-closed","id":q,"status":"answered"|"timed_out"|"no_user"|"cancelled"}
 #      {"type":"done","status":s,"usage":{...},"error":s?}
 #   -> {"type":"answer","id":q,"answer":s}  (on the prompt's connection; null declines an ask)
+#      an ask's answer is the first question's value(s) (a string or a list), "more" the
+#      others' in order and "notes" [{"item","choice","note"}]; checked natively, a reply
+#      that does not fit the question is refused and the question stays open
 #                                   <- {"type":"answered","id":q} | {"type":"answer-refused",...}
 #   -> {"type":"cancel","session":s} <- {"type":"cancel","session":s,"cancelled":bool}
+#   -> {"type":"history","session":s} <- {"type":"history","session":s,"total":n,
+#      "entries":[{"kind":"user"|"text"|"tool","text":s,"name":s?,"error":bool?}]}: a bounded,
+#      sanitized summary of that session's transcript (open, or its durable log)
 #   -> {"type":"sessions"}          <- {"type":"sessions","sessions":[{name,cwd,model}]}
 #   -> {"type":"close","session":s} <- {"type":"closed"}
 # Session names, access and the working directory are validated here; the eval
@@ -76,21 +85,15 @@
 (def min-question-timeout 5)
 (def max-turn-questions 32)
 
-(defn- valid-ask? [q]
-  (and (dictionary? q) (string? (q :text)) (<= 1 (length (q :text)) 2000)
-       (or (nil? (q :choices))
-           (and (indexed? (q :choices)) (<= 2 (length (q :choices)) 20) (all string? (q :choices))))
-       (or (nil? (q :default)) (string? (q :default)))
-       (or (nil? (q :timeout)) (and (number? (q :timeout)) (pos? (q :timeout))))))
-
 # Asks the human at conn (the connection of the turn that asked) and waits; returns what
-# the native side expects: for :confirm the answer text (only "yes" approves), for :ask
-# the JSON reply the cell reads. asker is the turn's state: :answers is its open question.
+# the native side expects: for :confirm the answer text (only "yes" approves), for :ask a
+# settlement {status, answer?, more?, notes?} that the native side checks again against
+# the question the cell asked (question.odin). text is, for :ask, the question as the
+# native side normalized it. asker is the turn's state: :answers is its open question.
 (defn- ask-client [daemon asker conn kind text]
-  (def q (when (= kind :ask) (try (json-decode text) ([_] nil))))
+  (def q (when (= kind :ask) (json-decode text)))
   (def outcome
     (cond
-      (and (= kind :ask) (not (valid-ask? q))) [:refused "malformed question"]
       (>= (or (asker :asked) 0) max-turn-questions) [:refused "too many questions this turn"]
       (not (conn :open)) [:no-user]
       (let [id (string "q" (string/join (map |(string/format "%02x" $) (os/cryptorand 12))))
@@ -98,10 +101,13 @@
             limit (daemon :question-timeout)
             wait (min limit (max (min min-question-timeout limit) (or (and q (q :timeout)) math/inf)))]
         (put asker :asked (+ 1 (or (asker :asked) 0)))
-        (put (conn :questions) id answers)
+        (put (conn :questions) id {:answers answers :kind kind :question text})
         (put asker :answers answers)
         (send conn (if q
-                     {:type "question" :id id :kind "ask" :text (q :text) :choices (q :choices)}
+                     (let [items (q :items) first-item (first items)]
+                       {:type "question" :id id :kind "ask" :text (first-item :text)
+                        :choices (when (one? (length items)) (when-let [cs (first-item :choices)] (map |($ :value) cs)))
+                        :items items :context (q :context)})
                      {:type "question" :id id :kind "confirm" :text text}))
         (def got (try (ev/with-deadline wait (ev/take answers)) ([_] [:timed-out])))
         (put (conn :questions) id nil)
@@ -115,8 +121,19 @@
     (json-encode
       (case how
         :refused {:status "refused" :error answer}
-        :answer (if (string? answer) {:status "answered" :answer answer} {:status "declined"})
+        :answer (if (nil? (answer :answer)) {:status "declined"} (merge {:status "answered"} answer))
         {:status (case how :timed-out "timed_out" :no-user "no_user" "cancelled")}))))
+
+# A client's answer to an open question: for a confirmation a string (or null), for an
+# ask {answer, more?, notes?} checked natively against the question (native/ask-check), so
+# an answer that does not fit is refused and the question stays open. null declines.
+(defn- answer-fits [open request]
+  (def answer (request :answer))
+  (cond
+    (= :confirm (open :kind)) (if (or (nil? answer) (string? answer)) nil "an answer is a string")
+    (nil? answer) nil
+    (native/ask-check (open :question)
+                      (json-encode {:answer answer :more (request :more) :notes (request :notes)}))))
 
 (defn- agent-for [daemon request]
   (def name (session-name request))
@@ -150,6 +167,21 @@
   (assert (and (int? value) (pos? value)) (string key " must be a positive integer"))
   value)
 
+# The transcript summary of the session the client names (context.janet history-summary):
+# the open session's history, else its durable log read without opening it; nothing of any
+# other session. Every text is sanitized for the terminal here.
+(defn- session-history [daemon name]
+  (def ctx (if-let [agent (get-in daemon [:agents name])]
+             (agent :context)
+             (let [dir (get-in daemon [:config :sessions-dir])
+                   log (when dir (string dir "/" name ".jdn"))]
+               (when (and log (os/stat log)) (try (open-context log) ([_] nil))))))
+  (def summary (if ctx (history-summary ctx) {:rows [] :total 0}))
+  {:session name :total (summary :total)
+   :entries (map (fn [row] (merge row {:text (tui-sanitize (row :text))
+                                       :name (when (row :name) (tui-sanitize (row :name)))}))
+                 (summary :rows))})
+
 # Handles one request from conn (daemon-connection); replies go to conn.
 (defn daemon-handle [daemon request conn]
   (case (request :type)
@@ -175,13 +207,15 @@
                     :error (get-in result [:failure :message])})))
     "answer"
     (let [id (request :id)
-          answers (when (string? id) (get-in conn [:questions id]))]
-      (if (and answers (or (nil? (request :answer)) (string? (request :answer))))
+          open (when (string? id) (get-in conn [:questions id]))
+          refusal (if open (answer-fits open request) "no open question with this id on this connection")]
+      (if refusal
+        (send conn {:type "answer-refused" :id id :error refusal})
         (do (put (conn :questions) id nil)
-          (ev/give answers [:answer (request :answer)])
-          (send conn {:type "answered" :id id}))
-        (send conn {:type "answer-refused" :id id
-                    :error (if answers "an answer is a string" "no open question with this id on this connection")})))
+          (ev/give (open :answers) [:answer (if (= :confirm (open :kind))
+                                              (request :answer)
+                                              {:answer (request :answer) :more (request :more) :notes (request :notes)})])
+          (send conn {:type "answered" :id id}))))
     "cancel"
     (let [agent (get-in daemon [:agents (request :session)])
           asker (when agent (agent :asker))
@@ -190,6 +224,8 @@
         ((agent :cancel))
         (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
       (send conn {:type "cancel" :session (request :session) :cancelled hit}))
+    "history"
+    (send conn (merge {:type "history"} (session-history daemon (session-name request))))
     "sessions"
     (send conn {:type "sessions"
                 :sessions (seq [[name agent] :pairs (daemon :agents)]
@@ -226,7 +262,7 @@
   (def conn (daemon-connection
               (fn [message] (ev/with-lock lock (:write stream (string (json-encode message) "\n"))))))
   (defer (do (put conn :open false)
-           (each answers (values (conn :questions)) (ev/give answers [:no-user]))
+           (each open (values (conn :questions)) (ev/give (open :answers) [:no-user]))
            (:close stream))
     (def pending @"")
     (forever

@@ -143,6 +143,69 @@
 (assert (not (string/find "\e]52" (string (tui-frame (tui-render ed))))) "session names cannot inject escapes")
 (put ed :picker nil)
 
+# Markdown in model text: headings, lists (hanging indent), fenced code, inline emphasis
+# as styled spans over sanitized text (markers removed; nothing raw reaches the terminal).
+(def md (tui-state {:session "s" :provider "p" :model "m"}))
+(put md :size [30 20])
+(tui-message md {:type "text" :delta "# Title\nSome **bold** and *it* `x\e[2J`.\n- one\n- a long item that wraps here\n```janet\n(+ 1 2)\n```\n2 * 3 * 4 stays"})
+(def md-lines ((tui-render md) :lines))
+(def md-texts (map |($ 1) md-lines))
+(assert (deep= ["\e[1;4m" "Title"] (md-lines 0)) (string/format "%q" (md-lines 0)))
+(assert (= "Some bold and it x^[[2J." (md-texts 1)) (md-texts 1))
+(assert (deep= @[[5 9 "\e[1m"] [14 16 "\e[3m"] [17 23 "\e[32m"]] ((md-lines 1) 2)) (string/format "%q" (md-lines 1)))
+(assert (= "• one" (md-texts 2)))
+(assert (= "• a long item that wraps here" (md-texts 3)))
+(put md :size [20 20])
+(def md-narrow (texts md))
+(assert (and (= "• a long item that" (md-narrow 4)) (= "  wraps here" (md-narrow 5))) (string/format "%q" md-narrow))
+(assert (deep= ["\e[32m" "(+ 1 2)"] (((tui-render md) :lines) 7)))
+(assert (= "2 * 3 * 4 stays" (md-narrow 9)) "a lone star is not emphasis")
+(def md-frame (string (tui-frame (tui-render md))))
+(assert (string/find "Some \e[1mbold\e[0m and \e[3mit\e[0m" md-frame))
+(assert (not (string/find "\e[2J" md-frame)))
+
+# Tool cards: collapsed to their first line; Ctrl-T expands every card to its full result.
+(def cards (tui-state {:session "s" :provider "p" :model "m"}))
+(put cards :size [40 20])
+(tui-message cards {:type "tool" :name "eval"})
+(tui-message cards {:type "tool-result" :name "eval" :text "42\nsecond\n\e[31mthird" :error false})
+(assert (= "▸ eval ✓ 42  (+2 lines)" ((texts cards) 0)))
+(assert (not (string/find "second" (screen cards))))
+(assert (deep= [@[:toggle-tools] ""] (tui-keys "" "\x14")))
+(tui-key cards :toggle-tools)
+(assert (deep= @["  │ 42" "  │ second" "  │ ^[[31mthird"] (array/slice (texts cards) 1 4)) (screen cards))
+(tui-key cards :toggle-tools)
+(assert (not (string/find "second" (screen cards))) "and collapses them again")
+
+# The earlier transcript of a reopened session goes before what this client shows.
+(def reopened (tui-state {:session "s" :provider "p" :model "m"}))
+(put reopened :size [60 20])
+(tui-add reopened :info "welcome")
+(tui-history reopened {:type "history" :total 7 :entries [{:kind "user" :text "hi"} {:kind "tool" :name "eval" :text "1\n2"}
+                                                          {:kind "text" :text "**done**"}]})
+(assert (deep= @["[earlier history: the last 3 of 7 entries]" "" "› hi" "▸ eval ✓ 1  (+1 lines)" "" "done" "[end of earlier history]" "welcome"]
+               (array/slice (texts reopened) 0 8)) (screen reopened))
+
+# A form question in the TUI: one question at a time, Enter alone takes the recommendation,
+# Esc declines, an answer that does not fit is shown and asked again.
+(def form-q {:type "question" :id "q9" :kind "ask" :text "Which?" :context "Pick *one*"
+             :items [{:key "a" :text "Which?" :kind "single" :choices [{:value "x"} {:value "y" :label "Why"}] :default ["x"]}
+                     {:key "b" :text "Sure?" :kind "yes_no"}]})
+(def fs (tui-state {:session "s" :provider "p" :model "m"}))
+(tui-message fs form-q)
+(assert (and (string/find "(1/2)" (screen fs)) (string/find "2) Why" (screen fs)) (string/find "recommended: x" (screen fs))))
+(assert (deep= [:submit ""] (tui-key fs :enter)) "Enter alone takes the recommendation of an ask")
+(assert (nil? (tui-answer fs "")))
+(assert (string/find "(2/2)" (screen fs)))
+(assert (nil? (tui-answer fs "perhaps")))
+(assert (string/find "answer yes or no" (screen fs)))
+(def form-answer (tui-answer fs "y"))
+(assert (and (= "q9" (form-answer :id)) (= "x" (first (form-answer :answer))) (deep= @[@["yes"]] (form-answer :more))
+             (empty? (form-answer :notes))) (string/format "%q" form-answer))
+(def fs2 (tui-state {:session "s" :provider "p" :model "m"}))
+(tui-message fs2 form-q)
+(assert (deep= [:decline] (tui-key fs2 :escape)))
+
 # End to end: `prime-odin tui` with its in-process daemon, against the fixture server.
 (def port (or (os/getenv "PRIME_TEST_PORT") "18471"))
 (def origin (string "http://127.0.0.1:" port))
@@ -203,6 +266,22 @@
   (assert (= 8 (length ((open-context (string data "/sessions/default.jdn")) :history))))
   (assert (= 2 (length ((open-context (string data "/sessions/other.jdn")) :history))))
 
+  # Reopened in process: the durable session's earlier transcript is shown, and a cell's
+  # question is answered in the TUI (the in-process daemon asks it, not the terminal).
+  (def again (os/spawn [(os/getenv "PRIME_ODIN") "tui" "--provider" "script" "--model" "m"]
+                       :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+  (def again-out @"")
+  (assert (read-until again again-out "[end of earlier history]") again-out)
+  (each expected ["[earlier history]" "› RUN:(+ x 1)" "▸ eval ✓ 42" "saw: 42"]
+    (assert (string/find expected again-out) (string expected " missing")))
+  (:write (again :in) "RUN:(let [r (ask \"Pick?\" :choices [\"a\" (choice \"b\" \"Bee\")])] (string (r :status) \"/\" (r :answer)))\r")
+  (assert (read-until again again-out "2) Bee") again-out)
+  (:write (again :in) "2\r")
+  (assert (read-until again again-out "saw: answered/b") again-out)
+  (:write (again :in) "\x03")
+  (:read (again :out) :all again-out)
+  (assert (= 0 (os/proc-wait again)) (string (:read (again :err) :all)))
+
   # On a pseudo-terminal: raw keys, live streaming, Ctrl-C cancels the turn, then exits.
   (if-let [script (find |(os/stat (string $ "/script")) (string/split ":" (or (os/getenv "PATH") "")))]
     (let [command (string "exec '" (os/getenv "PRIME_ODIN") "' tui --provider drip --model m --session slow")
@@ -225,6 +304,31 @@
         (read-until pty screen "\e[?1049l")
         (assert (string/find "\e[?1049l" screen) "the terminal is restored on exit")
         (assert (= 0 (os/proc-wait pty)))
+    # `run` asks a cell's form on its terminal, question by question; a line that does not
+    # fit is asked again, agent text is escaped, Enter alone takes the recommendation.
+    (let [cell `RUN:(let [r (ask [(question :db "Store\e[2J?" :choices ["sqlite" (choice "pg" "Postgres")] :recommended "sqlite")
+                                  (question :keep "Keep?" :kind :deck :cards ["a" "b"])
+                                  (question :go "Go?" :kind :yes-no)] :context "Setup")]
+                      (string/format "%s|%s|%j|%j|%j" (r :status) (get-in r [:answers :db]) (get-in r [:answers :keep]) (get-in r [:answers :go])
+                                     (map |[($ :choice) ($ :note)] (r :notes))))`
+          command (string "exec '" (os/getenv "PRIME_ODIN") "' run --provider script --model m --session asked '"
+                          (string/replace-all "'" "'\\''" cell) "'")
+          pty (os/spawn [(string script "/script") "-q" "-c" command "/dev/null"]
+                        :pe (merge child-env {:in :pipe :out :pipe}))
+          screen @""]
+      (defer (unless (pty :return-code) (os/proc-kill pty) (os/proc-wait pty))
+        (assert (read-until pty screen "Answer with a number") screen)
+        (assert (and (string/find "  | Setup" screen) (string/find "2) Postgres" screen) (string/find "(recommended: sqlite)" screen)) screen)
+        (assert (and (string/find "Store\\x1b[2J?" screen) (not (string/find "\e[2J" screen))) "the agent's text is escaped")
+        (:write (pty :in) "2 # managed\n")
+        (assert (read-until pty screen "card 2: b") screen)
+        (:write (pty :in) "y\n")
+        (assert (read-until pty screen "for each of the 2 cards") screen)
+        (:write (pty :in) "y s\n")
+        (assert (read-until pty screen "Answer yes or no") screen)
+        (:write (pty :in) "no\n")
+        (assert (read-until pty screen `saw: answered|pg|@[true :skip]|false|@[("pg" "managed")]`) screen)
+        (os/proc-wait pty)))
     # A native crash (SIGSEGV, as a fault raises it) restores the terminal before the
     # process dies of it: the shell after it finds the line discipline cooked again.
     (let [command (string "'" (os/getenv "PRIME_ODIN") "' tui --provider drip --model m --session crash-restore; "

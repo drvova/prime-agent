@@ -66,7 +66,8 @@
 # ask is how a question reaches the human when the host is a daemon (`serve`):
 # (fn [kind text] answer) with kind :confirm (a native confirmation such as a checkpoint
 # restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`;
-# the answer is the JSON reply the cell reads). Without it nobody answers ("no_user").
+# the answer is a settlement {status, answer?, more?, notes?} the native side checks
+# against the question the cell asked, question.odin). Without it nobody answers ("no_user").
 (defn open-eval-session [&named limits timeout modules handlers ask]
   (def handlers (or handlers {}))
   @{:id nil :timeout (or timeout 30) :handlers handlers :ask ask

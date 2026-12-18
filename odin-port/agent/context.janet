@@ -143,3 +143,46 @@
   {:name "recall" :description "Return the exact recorded message for a history entry id."
    :params [[:entry :integer true "history entry id shown in a hidden-result stub"]]
    :run (fn [args] (json-encode ((recall-entry ctx (args :entry)) :message)))})
+
+# A bounded summary of the history for a client's transcript (the TUI reopening or
+# attaching to a durable session): the newest limit rows (default 200) of user text,
+# assistant text and tool calls with their results, each text cut to max-text bytes at a
+# character boundary and the whole to max-total bytes. Rows: {:kind "user"|"text"|"tool"
+# :text s :name s? :error bool?}; :total counts every row before the cut.
+(defn- cut-text [text limit]
+  (if (<= (length text) limit)
+    text
+    (do
+      (var end limit)
+      (while (and (> end 0) (= 0x80 (band (text end) 0xc0))) (-- end))
+      (string (string/slice text 0 end) " …"))))
+
+(defn history-summary [ctx &named limit max-text max-total]
+  (def limit (or limit 200))
+  (def max-text (or max-text 8000))
+  (def max-total (or max-total (* 256 1024)))
+  (def results @{})
+  (each entry (ctx :history)
+    (def m (entry :message))
+    (when (= :tool-result (m :role)) (put results (m :id) m)))
+  (def rows @[])
+  (each entry (ctx :history)
+    (def m (entry :message))
+    (case (m :role)
+      :user (let [text (text-of (m :content))] (unless (empty? text) (array/push rows {:kind "user" :text text})))
+      :assistant
+      (each b (m :content)
+        (case (b :type)
+          :text (unless (empty? (b :text)) (array/push rows {:kind "text" :text (b :text)}))
+          :tool-call (let [r (results (b :id))]
+                       (array/push rows {:kind "tool" :name (string (b :name))
+                                         :text (if r (text-of (r :content)) "")
+                                         :error (truthy? (and r (r :error)))}))))))
+  (def total (length rows))
+  (def out @[])
+  (var bytes 0)
+  (loop [row :in (reverse (array/slice rows (max 0 (- total limit))))
+         :let [row (merge row {:text (cut-text (row :text) max-text)})]
+         :until (> (+= bytes (+ 64 (length (row :text)))) max-total)]
+    (array/insert out 0 row))
+  {:rows out :total total})

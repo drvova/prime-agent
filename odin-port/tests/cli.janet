@@ -174,7 +174,7 @@
         (set seen (+ at (length marker))))
       (var finished false)
       (defer (unless finished (try (os/proc-kill pty true) ([_] nil)))
-        (read-until "Answer (empty declines): ")
+        (read-until "(empty declines): ")
         (assert (string/find "[question from the agent]" screen))
         (assert (string/find `Name?\x1b[31m` screen) (string/format "the question is shown escaped: %q" screen))
         (assert (string/find "2) bob" screen))

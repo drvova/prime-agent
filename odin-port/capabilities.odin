@@ -16,8 +16,8 @@ package main
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
 //   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
 //           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
-//   ask     a question to the user, allowed at any access: answered through a daemon
-//           client (questions_to_host, store.odin), on the terminal under run/chat
+//   ask     a question or form for the user (question.odin), allowed at any access: answered through a daemon
+//           client or the TUI (questions_to_host, store.odin), on the terminal under run/chat
 //           (questions_to_terminal), otherwise {"status":"no_user"}
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
@@ -326,19 +326,23 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
 	// it, or under `run`/`chat` the terminal (the time spent asking does not count against
 	// the cell); elsewhere nobody can. The answer is the cell's result.
+	// The question is checked here wherever it is asked (question.odin); an answer through
+	// the host is checked against this question, the one the cell asked.
 	if op == "ask" {
+		q, failure := parse_question(args[0])
+		if failure != "" do return false, failure
 		if !questions_to_host && questions_to_terminal {
 			if asking.asked >= MAX_CELL_QUESTIONS do return false, "too many questions to the user in one cell"
 			asked := time.now()
-			answer := ask_terminal(args[0])
+			answer := ask_terminal(q)
 			asking.on_terminal = true
 			asking.credited = clamp(time.diff(asked, time.now()), 0, asking.credit_left)
 			clock^ = time.time_add(clock^, asking.credited)
 			return true, answer
 		}
-		if !questions_to_host do return true, `{"status":"no_user"}`
-		if answer, given := asking.answer.?; given do return true, answer
-		asking.kind, asking.question = "ask", args[0]
+		if !questions_to_host do return true, no_user_reply(q)
+		if answer, given := asking.answer.?; given do return true, settle_ask(q, answer)
+		asking.kind, asking.question = "ask", question_json(q)
 		return true, ""
 	}
 	if op == "fetch" {

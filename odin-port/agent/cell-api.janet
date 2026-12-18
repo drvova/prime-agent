@@ -298,15 +298,56 @@
 (defn rlm-spawn
   "Runs subagents one level deeper, each on its own context with this session's reach,
   until they finish or this cell's time runs out. A prompt (with :name) returns one row;
-  a list of up to 6 {:name :prompt :model?} tasks returns a row per task. A row is
+  :cwd runs that child in a directory inside the session's or in one of its worktrees
+  (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path))).
+  A list of up to 6 {:name :prompt :model?} tasks returns a row per task; with :worktree
+  true each child starts in a worktree of its own named after its task (a checkout of HEAD
+  with this session's uncommitted changes; needs :shell), and its row carries :worktree
+  and :diff (its changes) to bring home with (worktree-merge (row :worktree)). A row is
   {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}."
-  [prompt-or-tasks &named name model]
+  [prompt-or-tasks &named name model cwd worktree]
   (def single (string? prompt-or-tasks))
+  (when (and single worktree) (error "rlm-spawn: :worktree goes with a task list"))
+  (when (and (not single) (or name model cwd))
+    (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :worktree"))
   (def tasks (if single
-               [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model}]
-               prompt-or-tasks))
-  (def rows (json-decode (request "rlm-spawn" (json-encode tasks))))
-  (if single (first rows) rows))
+               [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model :cwd cwd}]
+               (map |(do
+                       (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model?}"))
+                       {:name ($ :name) :prompt ($ :prompt) :model ($ :model)})
+                    prompt-or-tasks)))
+  # One worktree per task, one after another (a worktree is a write of the repository);
+  # a task named as an earlier one gets none (the host refuses it).
+  (def checkouts @{})
+  (def failures @{})
+  (when worktree
+    (def seen @{})
+    (eachp [i task] tasks
+      (def n (task :name))
+      (when (and (string? n) (not (seen n)))
+        (put seen n true)
+        (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
+          ([err] (put failures i (string "worktree: " err)))))))
+  (def sent (seq [[i task] :pairs tasks :when (not (failures i))]
+              (if-let [wt (checkouts i)] (merge task {:cwd (wt :path)}) task)))
+  (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent)))))
+  (var at 0)
+  (def by-task
+    (seq [[i task] :pairs tasks]
+      (if-let [why (failures i)]
+        {:name (task :name) :status "refused" :error why}
+        (let [row (rows at)
+              wt (checkouts i)]
+          (++ at)
+          (cond
+            (nil? wt) row
+            # Its spawn was refused: its worktree goes.
+            (= "refused" (row :status))
+            (do (try (request "worktree-remove" (wt :name) "true") ([_] nil)) row)
+            (merge row {:worktree wt
+                        :diff (try (json-decode (request "worktree-diff" (wt :name)))
+                                ([err] (string "diff failed: " err)))}))))))
+  (if single (first by-task) by-task))
 
 # MCP (Rust's kernel mcp-list / mcp-call / mcp-reload and server namespaces). Each sends
 # one JSON payload to the host's MCP client; failures start with the function's name.
@@ -457,22 +498,95 @@
     list (json-decode (request "checkpoint-list"))
     (json-decode (request "checkpoint-create" (or label "")))))
 
+(defn choice
+  "One option of a form's question (Rust's `choice`): the value its answer carries, the
+  label the user reads (the value when absent) and a line of :description under it."
+  [value &opt label &named description]
+  (unless (string? value) (error "choice: a choice's value is a string"))
+  {:value value :label label :description description})
+
+(def- question-kinds {:text "text" :single "single" :multi "multi" :yes-no "yes_no" :deck "deck"})
+
+(defn question
+  "One question of a form `ask` takes (Rust's `question`): the key its answer is named by,
+  the text, and its :kind: :text (typed), :single or :multi (one or any of :choices, strings
+  or `choice`s), :yes-no, or :deck (yes, no or :skip for each of :cards). The kind is
+  :single with choices and :text without. :recommended is preselected, and is the answer on
+  a timeout or when nobody can answer."
+  [key text &named choices kind recommended cards]
+  (def kind (or kind (if choices :single :text)))
+  (unless (question-kinds kind) (error "question: :kind is :text, :single, :multi, :yes-no or :deck"))
+  (unless (or (keyword? key) (string? key)) (error "question: a question's key is a keyword or a string"))
+  (unless (string? text) (error "question: a question's text is a string"))
+  # false is a recommendation too (a yes/no question's no).
+  {:key key :text text :kind kind :choices choices :cards cards
+   :recommended (if (and (= kind :yes-no) (= false recommended)) :no recommended)})
+
+# A question's answer as the host takes it: a list of strings.
+(defn- ask-wire [kind value]
+  (cond
+    (= kind :yes-no) (if (nil? value) nil [(if (and value (not= value :no)) "yes" "no")])
+    (or (nil? value) (and (indexed? value) (empty? value))) nil
+    (= kind :deck) (map |(cond (= $ :skip) "skip" $ "yes" "no") value)
+    (indexed? value) value
+    [value]))
+
+# A question's answer as the cell reads it, from the host's strings.
+(defn- ask-read [kind answer]
+  (case kind
+    :multi answer
+    :yes-no (= "yes" (first answer))
+    :deck (map |(case $ "yes" true "no" false :skip) answer)
+    (first answer)))
+
 (defn ask
-  "Asks the user and waits for the answer (Rust's kernel `ask`): {:status :answer}.
-  Without :choices (at least two strings) the user types free text; :default is the
-  answer on a timeout or when nobody can answer; :timeout is in seconds. status is
-  \"answered\", \"declined\", \"timed_out\", \"no_user\" (nobody to ask: no daemon client and no
-  terminal under run/chat)
-  or \"cancelled\". Waiting for the user does not use up the cell's time."
-  [question &named choices default timeout]
-  (unless (and (string? question) (<= 1 (length question) 2000)) (error "ask: the question is a string of 1 to 2000 characters"))
-  (when choices
-    (unless (and (indexed? choices) (<= 2 (length choices) 20) (all |(and (string? $) (<= 1 (length $) 2000)) choices))
-      (error "ask: choices are 2 to 20 strings")))
-  (when (and default (not (string? default))) (error "ask: default: is a string"))
-  (when (and timeout (not (and (number? timeout) (pos? timeout)))) (error "ask: timeout: is a positive number of seconds"))
-  (def reply (json-decode (request "ask" (json-encode {:text question :choices choices :default default
-                                                       :timeout (when timeout (max 1 (math/round timeout)))}))))
-  (when (= "refused" (reply :status)) (error (string "ask: " (reply :error))))
-  {:status (reply :status)
-   :answer (if (index-of (reply :status) ["timed_out" "no_user"]) default (reply :answer))})
+  "Asks the user and waits (Rust's kernel `ask`). With a question's text: {:status :answer}.
+  :choices (at least two strings or `choice`s) makes it a choice question, else the user
+  types; :multi true lets them pick any number (the answer is then a list); the user may
+  always type their own answer beside the choices. :default is the answer on a timeout or
+  when nobody can answer. With a list of `question`s it asks them as one form:
+  {:status :answers :notes}, :answers a table from each answered question's key to its
+  answer (yes/no a boolean, a deck true/false/:skip per card, multi a list) and :notes the
+  user's notes on options [{:question key :choice value :note text}]. :context is text
+  shown above the questions; :timeout is in seconds. status is \"answered\", \"declined\",
+  \"timed_out\", \"no_user\" (nobody to ask: no daemon or TUI client and no terminal under
+  run/chat), \"interrupted\" or \"cancelled\". Waiting for the user does not use up the
+  cell's time."
+  [question &named choices multi default timeout context]
+  (when (and timeout (not (and (number? timeout) (pos? timeout)))) (error "ask: :timeout is a positive number of seconds"))
+  (defn send [items]
+    (def reply (json-decode (request "ask" (json-encode {:items items :context context
+                                                         :timeout (when timeout (max 1 (math/round timeout)))}))))
+    (when (= "refused" (reply :status)) (error (string "ask: " (reply :error))))
+    reply)
+  (defn listed [v] (if (indexed? v) v []))
+  (if (string? question)
+    (do
+      (when (and multi (not choices)) (error "ask: :multi needs :choices"))
+      (def reply (send [{:text question :kind (cond (not choices) "text" multi "multi" "single")
+                         :choices choices
+                         :default (when default (if (indexed? default) default [default]))}]))
+      (def answer (listed (reply :answer)))
+      {:status (reply :status)
+       :answer (cond
+                 (empty? answer) (when (and multi (= "answered" (reply :status))) @[])
+                 multi answer
+                 (first answer))})
+    (do
+      (when (or choices multi default)
+        (error "ask: a form of questions takes no :choices, :multi or :default of its own; give each question its own"))
+      (def questions (if (and (dictionary? question) (question :key)) [question] question))
+      (unless (and (indexed? questions) (all |(and (dictionary? $) ($ :key) ($ :text) (question-kinds ($ :kind))) questions))
+        (error "ask: each question of a form is made with `question`"))
+      (def reply (send (map (fn [q] {:key (string (q :key)) :text (q :text) :kind (question-kinds (q :kind))
+                                     :choices (q :choices) :cards (q :cards)
+                                     :default (ask-wire (q :kind) (q :recommended))})
+                            questions)))
+      (def given [(listed (reply :answer)) ;(map listed (listed (reply :more)))])
+      (def answers @{})
+      (eachp [i q] questions
+        (def answer (get given i []))
+        (unless (empty? answer) (put answers (q :key) (ask-read (q :kind) answer))))
+      {:status (reply :status) :answers answers
+       :notes (seq [n :in (listed (reply :notes))]
+                {:question ((get questions (n :item) {}) :key) :choice (n :choice) :note (n :note)})})))
