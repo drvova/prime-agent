@@ -6,11 +6,15 @@
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
-#          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?}
+#          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
+#          :reasoning :low|:medium|:high? :create-root fn?}
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
-# :worktree-session; subagents get none.
+# :worktree-session; a subagent gets a part of its own (<parent's>.<child name>), as Rust
+# gives every child kernel its own.
+# :create-root is the daemon's (serve, tui): how a depth-0 session's rlm-spawn :root starts
+# a resident top-level session.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
 # nobody to ask.
 #
@@ -46,9 +50,12 @@ cell these functions reach the system (paths are relative to the working directo
   (ask [(question :key "text" :kind :single|:multi|:text|:yes-no|:deck :choices [..] :cards [..]
   :recommended r) ...] :context md) asks a form -> {:status :answers {key answer} :notes [..]}
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
-  (rlm-spawn prompt :name n :cwd dir) or (rlm-spawn [{:name n :prompt p} ...] :worktree true)
-  -> subagents' results; with :worktree each child works in its own worktree, its row
-  carries :worktree and :diff, and (worktree-merge (row :worktree)) brings it home
+  (rlm-spawn prompt :name n :cwd dir :model m :thinking "high" :better true) or
+  (rlm-spawn [{:name n :prompt p} ...] :worktree true :timeout-ms ms) -> subagents' results;
+  with :worktree each child works in its own worktree, its row carries :worktree and :diff,
+  and (worktree-merge (row :worktree)) brings it home; (rlm-spawn task :approaches ["a" "b"]
+  :check "make test") tries each approach in its own worktree -> {:rows :winner :text},
+  ranked by the check, only the winner's worktree kept
   (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
   (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
   server's tools are functions too: (server/tool :arg value); (mcp-reload server)
@@ -167,11 +174,47 @@ you may only read files.`)
         (if (= :shell (config :access)) path (error "a worktree needs :shell access"))
         (error "cwd must be inside the session's directory or one of its worktrees")))))
 
+# Rust's thinking levels (rlm_runtime.rs THINKING_LEVELS) as the request's reasoning effort,
+# which takes :low, :medium or :high: minimal is :low, xhigh and max are :high, off is none.
+(def- thinking-levels ["off" "minimal" "low" "medium" "high" "xhigh" "max"])
+(def- thinking-effort {"minimal" :low "low" :low "medium" :medium "high" :high "xhigh" :high "max" :high})
+
+# A child's reasoning effort: its thinking level when given (:off for "off"), else nil
+# (the parent's).
+(defn- thinking [level]
+  (when level
+    (def level (when (string? level) (string/ascii-lower (string/trim level))))
+    (unless (index-of level thinking-levels)
+      (error (string "thinking must be one of: " (string/join thinking-levels ", "))))
+    (get thinking-effort level :off)))
+
+# A child's own part of the worktree store (Rust gives every child kernel its own, keyed by
+# its session): the parent's part, a dot, and the child's name made one path component.
+(defn- child-worktree-session [config name]
+  (when (and (config :worktrees) (config :worktree-session))
+    (string (config :worktree-session) "."
+            (string/slice (peg/replace-all '(if-not (+ (range "az" "AZ" "09") (set "_-")) 1) "-" name) 0
+                          (min 64 (length name))))))
+
+# What a session hands down to a child or helper: everything but its own state (durable
+# log, checkpoints, questions, worktrees, proposals, roots). nil in a struct literal is no
+# entry, so these are removed explicitly.
+(defn- derived-config [config fields & clear]
+  (def derived (merge config fields))
+  (each key [:context :log :checkpoints :ask :worktrees :worktree-session :create-root ;clear]
+    (unless (has-key? fields key) (put derived key nil)))
+  derived)
+
+# task: {:name :prompt :model? :reasoning? :root :until?}; :until (an os/clock :monotonic
+# time) ends the child sooner than the cell's remaining time.
 (defn- run-child [config seconds name task]
-  # nil in a struct literal is no entry, so the parent's are removed explicitly.
-  (def child-config (merge config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
-                                   :root (task :root) :deadline (remaining config seconds)}))
-  (each key [:context :log :checkpoints :ask :worktrees] (put child-config key nil))
+  (def deadline (min (remaining config seconds) (or (task :until) math/inf)))
+  (def reasoning (task :reasoning))
+  (def child-config (derived-config config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
+                                            :root (task :root) :deadline deadline
+                                            :reasoning (if (= :off reasoning) nil (or reasoning (config :reasoning)))
+                                            :worktrees (config :worktrees)
+                                            :worktree-session (child-worktree-session config name)}))
   (def child (open-agent child-config))
   (defer ((child :close))
     (def result ((child :run) (task :prompt)))
@@ -180,14 +223,37 @@ you may only read files.`)
      :answer (when (result :message) (text-of (get-in result [:message :content])))
      :error (get-in result [:failure :message])}))
 
+# Runs tasks concurrently (at most spawn-parallelism at once): a result per task, in order;
+# a task that already has its result (a refusal) is skipped.
+(defn- run-children [config seconds tasks results]
+  (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
+  (def finished (ev/chan))
+  (def workers (min spawn-parallelism (length queue)))
+  (repeat workers
+    (ev/go (fn []
+             (while (def i (array/pop queue))
+               (def task (tasks i))
+               (put results i (try (run-child config seconds (task :name) task)
+                                ([err] {:name (task :name) :status "error" :error (string err)}))))
+             (ev/give finished true))))
+  (repeat workers (ev/take finished))
+  results)
+
+# A timeout-ms: value (Rust's, default 30 minutes) as an end time.
+(defn- until [timeout-ms]
+  (def ms (or timeout-ms 1800000))
+  (assert (and (int? ms) (pos? ms)) "timeout-ms must be a positive integer")
+  (+ (os/clock :monotonic) (/ ms 1000)))
+
 # Children run concurrently (at most spawn-parallelism at once) within the cell's
-# remaining time, each on a fresh in-memory context with the parent's reach (never
-# more) one level deeper, in the parent's root or a task's :cwd (child-root). Results
-# keep the order of the tasks.
+# remaining time and timeout-ms, each on a fresh in-memory context with the parent's reach
+# (never more) one level deeper, in the parent's root or a task's :cwd (child-root), with
+# its :model and :thinking. Results keep the order of the tasks.
 (defn- spawn-handler [config]
-  (fn [[tasks-json] seconds]
+  (fn [[tasks-json timeout-ms] seconds]
     (def tasks (json-decode tasks-json))
     (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "rlm-spawn: 1 to 6 tasks")
+    (def end (try (until (scan-number (or timeout-ms ""))) ([err] (error (string "rlm-spawn: " err)))))
     (def names @{})
     (def results
       (seq [task :in tasks]
@@ -196,20 +262,260 @@ you may only read files.`)
           (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
           (names name) {:name name :status "refused" :error "an earlier task has this name"}
           (do (put names name true)
-            (try (do (put task :root (child-root config (task :cwd))) nil)
+            (try (do (put task :root (child-root config (task :cwd)))
+                   (put task :reasoning (thinking (task :thinking)))
+                   (put task :until end)
+                   nil)
               ([err] {:name name :status "refused" :error (string "rlm-spawn: " err)}))))))
-    (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
-    (def finished (ev/chan))
-    (def workers (min spawn-parallelism (length queue)))
-    (repeat workers
-      (ev/go (fn []
-               (while (def i (array/pop queue))
-                 (def task (tasks i))
-                 (put results i (try (run-child config seconds (task :name) task)
-                                  ([err] {:name (task :name) :status "error" :error (string err)}))))
-               (ev/give finished true))))
-    (repeat workers (ev/take finished))
-    (json-encode results)))
+    (json-encode (run-children config seconds tasks results))))
+
+# Rust's `better` in brief mode (pa-core session_engine/better): before a brief goes to a
+# child, a read-only helper on the session's model checks it against the repository (every
+# path, name and command it cites must exist) and returns it fixed, or unchanged. One pass
+# of reads, scaled by how many levels the child may still delegate; no grounding or refine
+# passes, no mechanical verification, no learned budget and no acceptance checks armed.
+(def- better-wall-clock 180)
+
+(defn- last-block [text tag]
+  (def open (string "<" tag ">"))
+  (when-let [at (last (string/find-all open text))
+             from (+ at (length open))
+             to (string/find (string "</" tag ">") text from)]
+    (string/slice text from to)))
+
+(defn- better-prompt [task cwd reads levels]
+  (string `<prime_better mode="brief">
+The brief below will be handed to a subagent that works in ` "`" cwd "`" `. Check it against the repository before it goes out: every path, name, and command it mentions must exist there (or run read-only). Fix what is wrong or missing: a wrong path, a renamed symbol, a command that does not resolve, no way to tell the work is done (a brief with no <acceptance> block has none). Keep everything else as written.`
+          (if (zero? levels)
+            "\n\nThe subagent cannot delegate further: the brief must be complete enough to finish in one session, every step and check spelled out."
+            (string "\n\nThe subagent may delegate " levels " more level(s) below itself: where the task has independent parts each large enough to hand on, name them, each with its own acceptance check."))
+          "\n\nThis helper is read-only, and the host enforces it: `(fs-read \"src/main.janet\" :start 1 :end 80)` reads a file, `(fs-grep \"defn parse\" :path \"src\" :glob \"*.janet\")` searches, `(fs-find :glob \"*.toml\")` lists files; writes and commands are refused. Do not carry out the task. You have "
+          reads ` reads for this pass.
+
+When nothing needs fixing, reply with ` "`<unchanged/>`" ` alone. Otherwise answer (1)-(4) briefly in <depth> (what a top professional would add, the rawest material, the methods and tools, what would show the result is right) and return the fixed brief.
+
+End the rewrite with an <acceptance> block: one check per line that passes only once the task is done, each ` "`run: <command>`" ` (a test, build, or lint command that exits 0), ` "`exists: <path>`" `, or ` "`grep: <path> <literal text>`" `. Prefer the narrowest test that proves the change. Use only programs you located; a path may name a file the task creates.
+
+Reply with exactly these blocks:
+<depth>
+your short answers to (1)-(4)
+</depth>
+<unresolved>
+one reference per line that the prompt depends on and you have not located yet (leave it empty when none)
+</unresolved>
+<rewrite>
+the rewritten prompt, ready to send as is
+</rewrite>
+
+<prompt>
+` task "\n</prompt>\n</prime_better>"))
+
+# The brief, checked from cwd (inside the root or one of the session's worktrees).
+(defn- better-brief [config seconds task cwd]
+  (assert (and (string? task) (not (empty? (string/trim task)))) "better: there is no prompt to improve")
+  (def root (child-root config cwd))
+  (def levels (max 0 (- (config :max-depth) (+ 1 (config :depth)))))
+  (def reads (min 24 (max 4 (div (* 8 (+ levels 1)) 2))))
+  (def helper (open-agent (derived-config config
+                                          {:depth (config :max-depth) :root root
+                                           :access (if (index-of (config :access) [:read :write :shell]) :read :none)
+                                           :web false :steps (+ reads 2)
+                                           :deadline (min (remaining config seconds) (+ (os/clock :monotonic) better-wall-clock))}
+                                          :store :runtime :mcp)))
+  (def result (defer ((helper :close)) ((helper :run) (better-prompt task root reads levels))))
+  (unless (= :complete (result :status))
+    (error (string "better: the helper did not finish (" (result :status) ")"
+                   (if-let [m (get-in result [:failure :message])] (string ": " m) ""))))
+  (def reply (text-of (get-in result [:message :content])))
+  (def rewrite (when-let [r (last-block reply "rewrite")] (string/trim r)))
+  (cond
+    (and rewrite (not (empty? rewrite))) rewrite
+    (string/find "<unchanged/>" reply) (string/trim task)
+    (error "better: the helper's reply has no <rewrite> block")))
+
+(defn- better-handler [config]
+  (fn [[task cwd] seconds] (better-brief config seconds task (if (empty? cwd) nil cwd))))
+
+# Parallel hypotheses (Rust's rlm-spawn approaches:/check:, pa-core native/hypothesis.rs):
+# 2 to 6 approaches to one task, each tried by a child in a worktree of its own; once the
+# children settle (or timeout-ms passes: they are stopped, and fail unchecked), the check
+# runs from each checkout's root and the approaches are ranked: passing first, then a child
+# that finished, then the smaller diff. Every worktree but the winner's is removed. The run
+# is one hosted operation, so whatever stops it (a failure, a cancel, the cell's deadline)
+# still removes the worktrees it made before the cell hears of it: the host performs the
+# worktree and check requests under the session's own policy (native/session-perform).
+(def- approaches-max 6)
+(def- approach-chars-max 2000)
+(def- task-chars-max 20000)
+(def- check-seconds 900)
+(def- check-tail-chars 2000)
+(def- answer-preview-chars 160)
+(def- cleanup-seconds 60)
+
+# Byte offsets of a UTF-8 text's characters (a continuation byte starts none).
+(defn- char-starts [text] (filter |(not= 0x80 (band (text $) 0xC0)) (range (length text))))
+(defn- utf8-length [text] (length (char-starts text)))
+(defn- utf8-head [text n] (string/slice text 0 (get (char-starts text) n (length text))))
+(defn- utf8-tail [text n]
+  (def starts (char-starts text))
+  (string/slice text (if (> (length starts) n) (starts (- (length starts) n)) 0)))
+
+(defn- sh-quote [text] (string "'" (string/replace-all "'" `'\''` text) "'"))
+
+(defn- compact [text max]
+  (def text (string/join (filter |(not (empty? $)) (peg/match '(any (+ (* (some (set " \t\r\n")) (constant "")) '(some (if-not (set " \t\r\n") 1)))) text)) " "))
+  (if (<= (utf8-length text) max) text (string (string/trimr (utf8-head text (- max 3))) "...")))
+
+# The paths a patch touches, in its order (Rust's patch_files).
+(defn- patch-files [patch]
+  (seq [line :in (string/split "\n" patch)
+        :let [m (peg/match '(* "diff --git a/" (<- (to " b/"))) line)]
+        :when m]
+    (first m)))
+
+(defn- perform [session seconds & fields]
+  (native/session-perform (session :id) seconds false ;fields))
+
+(defn- remove-worktree [session name]
+  (try (do (native/session-perform (session :id) cleanup-seconds true "worktree-remove" name "true") nil)
+    ([err] (string err))))
+
+# The verdict of a shell check run from checkout: {:passed :check-exit :check-tail}.
+(defn- shell-check [session seconds path check]
+  (def script (string "cd " (sh-quote path) " || exit 1\nexec 2>&1\neval " (sh-quote check)))
+  (def [ok reply] (try [true (perform session seconds "bash" script (string (* 1000 check-seconds)))]
+                    ([err] [false (string err)])))
+  (cond
+    (and ok (string/find "\n" reply))
+    (let [newline (string/find "\n" reply)
+          code (scan-number (string/slice reply 0 newline))]
+      {:passed (= 0 code) :check-exit code :check-tail (utf8-tail (string/slice reply (+ 1 newline)) check-tail-chars)})
+    (string/has-prefix? "command timed out" reply)
+    {:passed false :check-exit false :check-tail (string "check timed out after " check-seconds "s")}
+    (string/has-prefix? "command cancelled" reply) (error "the check was stopped with its cell")
+    (error reply)))
+
+(defn- hypotheses-start [config session request seconds]
+  (def {:task task :approaches approaches :check check :timeout-ms timeout-ms :better better} request)
+  (assert (and (string? task) (not (empty? (string/trim task)))) "task must be a non-empty string")
+  (assert (<= (utf8-length task) task-chars-max)
+          (string "task is at most " task-chars-max " characters (got " (utf8-length task) ")"))
+  (assert (and (indexed? approaches) (all string? approaches)) "approaches must be a list of strings")
+  (assert (<= 2 (length approaches) approaches-max)
+          (string "approaches must hold 2 to " approaches-max " entries (got " (length approaches) ")"))
+  (eachp [i approach] approaches
+    (assert (not (empty? (string/trim approach))) "every approach must be a non-empty string")
+    (assert (<= (utf8-length approach) approach-chars-max)
+            (string "an approach is at most " approach-chars-max " characters (got " (utf8-length approach) ")"))
+    (assert (not (index-of approach (slice approaches 0 i))) "approaches must be distinct"))
+  (assert (or (nil? check) (and (string? check) (not (empty? (string/trim check)))))
+          "check must be a shell command string or a function taking the checkout path")
+  (def end (until timeout-ms))
+  (def run (string/join (map |(string/format "%02x" $) (os/cryptorand 2))))
+  (def lanes @[])
+  (defn stopped [] (when (get-in config [:cancel :cancelled]) (error "stopped with its cell")))
+  (try
+    (do
+      # One after another: a worktree is a write of the repository.
+      (eachp [i approach] approaches
+        (stopped)
+        (def name (string "hyp-" run "-" (+ i 1)))
+        (array/push lanes {:approach approach :name name
+                           :tree (json-decode (perform session seconds "worktree-create" name "HEAD" "true"))}))
+      (def tasks
+        (seq [lane :in lanes]
+          (stopped)
+          (def path (get-in lane [:tree :path]))
+          (def brief (string task "\n\nApproach to take: " (lane :approach)
+                             "\n\nWork only in this checkout: " path
+                             " (an isolated git worktree; the parent merges it if this approach wins). The acceptance check, run from the checkout root, is "
+                             (if check (string "`" check "`") "a check the parent runs")
+                             ". Make it pass with this approach and no other; do not commit. Answer with one line on what you changed."))
+          @{:name (lane :name) :root path :until end
+            :prompt (if better (better-brief config seconds brief path) brief)}))
+      (def results (run-children config seconds tasks (array/new-filled (length tasks))))
+      (stopped)
+      (seq [[lane result] :in (map tuple lanes results)]
+        (def status (if (index-of (result :status) ["timeout" "cancelled"]) "timeout" (result :status)))
+        (def patch (json-decode (perform session seconds "worktree-diff" (lane :name))))
+        (def files (patch-files patch))
+        (def lines (length (string/find-all "\n" patch)))
+        (merge
+          {:approach (lane :approach) :name (lane :name) :child-status status
+           :answer-preview (if (result :answer) (compact (result :answer) answer-preview-chars) false)
+           :diff {:name (lane :name) :files files :lines lines :text patch
+                  :label (if (empty? patch)
+                           (string "[diff:" (lane :name) " · empty]")
+                           (string "[diff:" (lane :name) " · " (length files) " files · " lines " lines]"))}
+           :worktree (lane :tree)}
+          (if (and check (not= status "timeout"))
+            (do (stopped) (shell-check session seconds (get-in lane [:tree :path]) check))
+            {:passed false :check-exit false :check-tail ""}))))
+    ([err fiber]
+      # Whatever stopped the run, the worktrees it made go (Rust aborts the children too;
+      # here they have ended with the hosted operation).
+      (each lane lanes (remove-worktree session (lane :name)))
+      (propagate err fiber))))
+
+# Ranks checked rows into the table and removes every worktree but the winner's.
+(defn- hypotheses-ranked [session task rows]
+  (assert (and (indexed? rows) (all |(and (dictionary? $) (string? ($ :name))) rows)) "rows must be the run's rows")
+  (def order (sort-by (fn [[i row]] [(if (= true (row :passed)) 0 1) (if (= "done" (row :child-status)) 0 1)
+                                     (or (get-in row [:diff :lines]) 0) i])
+                      (pairs rows)))
+  (def rows (map |(table ;(kvs ($ 1))) order))
+  (def passed (count |(= true ($ :passed)) rows))
+  (def won (and (not (empty? rows)) (= true ((first rows) :passed))))
+  (def failures @[])
+  (def lines @[""])
+  (eachp [i row] rows
+    (put row :rank (+ i 1))
+    (when (or (> i 0) (not won))
+      (when-let [failure (remove-worktree session (row :name))] (array/push failures failure))
+      (put row :worktree false))
+    (def verdict (if (= true (row :passed)) "pass" (string "fail(" (if (number? (row :check-exit)) (row :check-exit) "none") ")")))
+    (def approach (string (or (row :approach) "")))
+    (array/push lines (string (+ i 1) ". " (row :name) "  " verdict "  child:" (or (row :child-status) "") "  "
+                              (or (get-in row [:diff :label]) "") "  "
+                              (if (<= (utf8-length approach) 48) approach
+                                (string (utf8-head approach 47) "…")))))
+  (unless (empty? failures) (error (first failures)))
+  (def winner (if won (first rows) false))
+  (put lines 0 (string "[hypotheses] " (length rows) " approaches · " passed " passed · winner: "
+                       (if won (string "#1 " (winner :name)) "none")))
+  {:task task :rows rows :winner winner :text (string/join lines "\n")})
+
+(defn- hypotheses-handler [config self]
+  (fn [[payload] seconds]
+    (def request (json-decode payload))
+    (def session (self :session))
+    (def rows (try (hypotheses-start config session request seconds)
+                ([err] (error (string "rlm-spawn: " err)))))
+    (json-encode (if (request :check) (hypotheses-ranked session (request :task) rows) {:task (request :task) :rows rows}))))
+
+# A procedure check ran in the cell: rank its rows (rlm-spawn :approaches with :check fn).
+(defn- hypotheses-rank-handler [self]
+  (fn [[payload] seconds]
+    (def request (json-decode payload))
+    (json-encode (try (hypotheses-ranked (self :session) (request :task) (request :rows))
+                   ([err] (error (string "rlm-spawn: " err)))))))
+
+# Rust's rlm-spawn root: a resident top-level session of the daemon (serve, tui) on the
+# prompt, with this session's provider, access and reach (never more), created only from a
+# depth-0 session; config :create-root is the daemon's.
+(defn- root-handler [config]
+  (fn [[payload] seconds]
+    (def request (json-decode payload))
+    (unless (and (config :create-root) (zero? (config :depth)))
+      (error "rlm-spawn: :root needs a daemon-backed depth-0 session (serve or tui)"))
+    (def prompt (request :prompt))
+    (assert (and (string? prompt) (not (empty? (string/trim prompt)))) "rlm-spawn: the prompt must not be empty")
+    (def cwd (try (child-root config (request :cwd)) ([err] (error (string "rlm-spawn: " err)))))
+    (def reasoning (try (thinking (request :thinking)) ([err] (error (string "rlm-spawn: " err)))))
+    (json-encode ((config :create-root)
+                   {:prompt prompt :name (request :name) :model (or (request :model) (config :model))
+                    :reasoning (if (= :off reasoning) nil (or reasoning (config :reasoning)))
+                    :cwd cwd :provider (config :provider) :access (config :access) :web (config :web)}))))
 
 (set open-agent
   (fn open-agent [config]
@@ -221,7 +527,13 @@ you may only read files.`)
     (put config :cancel cancel)
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
-    (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
+    # The eval session, for hosted operations that perform requests under its policy.
+    (def self @{})
+    (when (< depth (config :max-depth))
+      (merge-into handlers {"rlm-spawn" (spawn-handler config) "rlm-root" (root-handler config)
+                            "better" (better-handler config)
+                            "rlm-hypotheses" (hypotheses-handler config self)
+                            "rlm-hypotheses-rank" (hypotheses-rank-handler self)}))
     (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp) cancel)))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
@@ -229,6 +541,7 @@ you may only read files.`)
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)
                                              :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
+    (put self :session session)
     (put (cancel :sessions) session true)
     (def runtime (config :runtime))
     # The running turn's trust, read by tools that the trust gate covers in Janet.
@@ -247,7 +560,7 @@ you may only read files.`)
                                                             :turn turn)))
     (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
                  :system (or (config :system) default-system-prompt)
-                 :budget (config :steps) :retries 3 :context-budget (config :context-budget)
+                 :reasoning (config :reasoning) :budget (config :steps) :retries 3 :context-budget (config :context-budget)
                  :deadline (config :deadline) :nested (> depth 0) :cancel cancel
                  :call (fn [request on-event] (provider-call (config :registry) (config :provider) request
                                                              :on-event on-event :cancel cancel))})

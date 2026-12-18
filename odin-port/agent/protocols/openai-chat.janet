@@ -21,24 +21,29 @@
     d))
 
 # Chat thinking dialects and replay rules, as Rust detects them (openai_completions
-# detect_compat): DeepSeek must see reasoning_content on assistant turns; model metadata
-# (:thinking-format, :reasoning-content) overrides the detection.
+# detect_compat): DeepSeek must see reasoning_content on assistant turns; xAI, Z.ai and
+# Moonshot take no reasoning effort; model metadata (:thinking-format,
+# :reasoning-content) overrides the detection.
 (defn- chat-compat [request]
   (def provider (string (or (request :provider) "")))
   (def endpoint (or (request :endpoint) ""))
   (def info (or (request :model-info) {}))
-  (def deepseek (or (= provider "deepseek") (truthy? (string/find "deepseek.com" endpoint))))
-  (def zai (or (= provider "zai") (truthy? (string/find "api.z.ai" endpoint))))
+  (defn at [id host] (or (= provider id) (truthy? (string/find host endpoint))))
+  (def deepseek (at "deepseek" "deepseek.com"))
+  (def zai (at "zai" "api.z.ai"))
   {:provider provider :reasoning (info :reasoning)
-   :thinking-format (or (info :thinking-format) (cond deepseek :deepseek zai :zai :openai))
+   :thinking-format (or (info :thinking-format)
+                        (cond deepseek :deepseek zai :zai (at "openrouter" "openrouter.ai") :openrouter :openai))
+   :reasoning-effort (not (or (at "xai" "api.x.ai") zai (at "moonshotai" "api.moonshot.")))
    :reasoning-content (get info :reasoning-content deepseek)})
 
-# Tool-call ids as Rust normalizes them for Chat: a Responses "call|item" id keeps its
-# call part, sanitized, at most 40 characters; OpenAI takes at most 40 characters.
-(defn- chat-call-id [id compat]
+# Tool-call ids from another source, as Rust normalizes them for Chat: a Responses
+# "call|item" id keeps its call part, sanitized, at most 40 characters; OpenAI takes at
+# most 40 characters.
+(defn- chat-normalize-id [id request _]
   (cond
     (string/find "|" id) (sanitize-id (first (string/split "|" id)) 40)
-    (= "openai" (compat :provider)) (take-chars id 40)
+    (= :openai (request :provider)) (take-chars id 40)
     id))
 
 # Thinking replays under the field it streamed in (its :signature, as in Rust), or
@@ -62,7 +67,7 @@
     :user {:role "user" :content (chat-user-content (message :content))}
     :assistant
     (let [calls (seq [b :in (message :content) :when (= :tool-call (b :type))]
-                  {:id (chat-call-id (b :id) compat) :type "function"
+                  {:id (b :id) :type "function"
                    :function {:name (b :name) :arguments (json-encode (b :arguments))}})
           out @{:role "assistant" :content (text-of (message :content))}]
       (when (not (empty? calls)) (put out :tool_calls calls))
@@ -70,7 +75,7 @@
       (unless (empty? details) (put out :reasoning_details details))
       (replay-reasoning out message compat)
       out)
-    :tool-result {:role "tool" :tool_call_id (chat-call-id (message :id) compat)
+    :tool-result {:role "tool" :tool_call_id (message :id)
                   :content (text-of (message :content))}))
 
 (defn- chat-request [request]
@@ -99,13 +104,22 @@
     (put body :tools @[]))
   (when (request :max-tokens) (put body :max_completion_tokens (request :max-tokens)))
   (when (request :temperature) (put body :temperature (request :temperature)))
+  # Thinking parameters per dialect (Rust build_params), for models that think. Without a
+  # requested effort nothing asks for thinking: the toggles send false, OpenAI and
+  # OpenRouter leave the model's default.
   (def thinks (get info :reasoning (truthy? (request :reasoning))))
-  (case (compat :thinking-format)
-    :zai (when thinks (put body :enable_thinking (truthy? (request :reasoning))))
-    :deepseek (when thinks
-                (put body :thinking {:type (if (request :reasoning) "enabled" "disabled")})
-                (when (request :reasoning) (put body :reasoning_effort (request :reasoning))))
-    (when (request :reasoning) (put body :reasoning_effort (request :reasoning))))
+  (def effort (request :reasoning))
+  (when thinks
+    (case (compat :thinking-format)
+      :zai (put body :enable_thinking (truthy? effort))
+      :qwen (put body :enable_thinking (truthy? effort))
+      :qwen-chat-template (put body :chat_template_kwargs {:enable_thinking (truthy? effort)
+                                                           :preserve_thinking true})
+      :deepseek (do (put body :thinking {:type (if effort "enabled" "disabled")})
+                  (when effort (put body :reasoning_effort effort)))
+      :openrouter (when effort
+                    (put body :reasoning (if (compat :reasoning-effort) {:effort effort} {:enabled true})))
+      (when (and effort (compat :reasoning-effort)) (put body :reasoning_effort effort))))
   {:path "/chat/completions" :body body})
 
 # Some compatible providers report cached_tokens as previous hits plus current writes.
@@ -117,6 +131,17 @@
   (usage :input (max 0 (- (or (raw :prompt_tokens) 0) read write))
          :output (or (raw :completion_tokens) 0) :cache-read read :cache-write write
          :reasoning (get-in raw [:completion_tokens_details :reasoning_tokens] 0)))
+
+# The spend a provider reports in usage (OpenRouter's shape, which gateways forward), as
+# Rust reads it: cost is what was charged to credits, so a BYOK request adds the upstream
+# provider's bill; a missing or zero cost keeps the catalog estimate.
+(defn- reported-cost [raw]
+  (def positive |(and (number? $) (pos? $) $))
+  (def credits (positive (raw :cost)))
+  (if (= true (raw :is_byok))
+    (when-let [upstream (positive (get-in raw [:cost_details :upstream_inference_cost]))]
+      (+ upstream (or credits 0)))
+    credits))
 
 (def- chat-stop
   {"stop" [:stop] "end" [:stop] "length" [:length] "tool_calls" [:tool-use]
@@ -149,7 +174,11 @@
       (def choice (get (chunk :choices) 0))
       (def raw-usage (or (chunk :usage) (and choice (choice :usage))))
       (when (dictionary? raw-usage)
-        (array/push out {:type :usage :usage (chat-usage raw-usage)}))
+        (array/push out {:type :usage :usage (chat-usage raw-usage)})
+        (when-let [cost (reported-cost raw-usage)]
+          (array/push out {:type :pricing :pricing {:cost cost}})))
+      (when (string? (chunk :service_tier))
+        (array/push out {:type :pricing :pricing {:service-tier (chunk :service_tier)}}))
       (when choice
         (def delta (or (choice :delta) {}))
         (when-let [text (nonempty (delta :content))]
@@ -181,6 +210,6 @@
   (map |{:id ($ :id)} (payload :data)))
 
 (def openai-chat
-  {:request chat-request :decode chat-decode
+  {:request chat-request :decode chat-decode :normalize-id chat-normalize-id
    :auth {:header "authorization" :prefix "Bearer "}
    :models-path "/models" :parse-models openai-models})

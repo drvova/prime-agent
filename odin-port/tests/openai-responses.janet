@@ -65,7 +65,7 @@
 (assert (deep= @{:city "Paris" :unit "c"} (call :arguments)))
 (assert (= :tool-use (reference :stop)))
 (assert (= "resp_0a1b2c" (reference :id)))
-(assert (= "gpt-5-mini-2025-08-07" (reference :model)))
+(assert (= "gpt-5-mini-2025-08-07" (reference :response-model)))
 (assert (deep= {:input 176 :output 310 :cache-read 1024 :cache-write 0 :reasoning 256 :total 1510}
                (reference :usage)))
 

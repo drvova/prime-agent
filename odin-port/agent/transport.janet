@@ -53,8 +53,10 @@
   (def outcome (if cancel
                  ((or transport http-stream) (provider-request registry id request) on-chunk cancel)
                  ((or transport http-stream) (provider-request registry id request) on-chunk)))
-  (def message (stream-finish stream))
-  (def cost (usage-cost (provider-model registry id (request :model)) (message :usage)))
+  # The message records its source, which later requests compare against (replay-messages).
+  (def message (merge (stream-finish stream)
+                      {:provider id :api (get-in registry [:providers id :protocol]) :model (request :model)}))
+  (def cost (usage-cost (or (provider-model registry id (request :model)) {}) message))
   (settle (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message)
           outcome error-body))
 

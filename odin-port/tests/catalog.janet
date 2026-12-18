@@ -47,15 +47,15 @@
 
 # Cost mirrors Rust's calculate_cost test.
 (def cost (usage-cost {:cost [10 50 1 12.5]}
-                      (usage :input 1000000 :output 100000 :cache-read 10000 :cache-write 20000)))
+                      {:usage (usage :input 1000000 :output 100000 :cache-read 10000 :cache-write 20000)}))
 (defn near [a b] (< (math/abs (- a b)) 1e-9))
 (assert (near 10 (cost :input)))
 (assert (near 5 (cost :output)))
 (assert (near 0.01 (cost :cache-read)))
 (assert (near 0.25 (cost :cache-write)))
 (assert (near 15.26 (cost :total)))
-(assert (nil? (usage-cost {} (usage :input 5))) "no prices, no cost")
-(assert (nil? (usage-cost nil (usage :input 5))))
+(assert (nil? (usage-cost {} {:usage (usage :input 5)})) "no prices, no cost")
+(assert (nil? (usage-cost nil {:usage (usage :input 5)})))
 
 # Calls price the usage they report; unknown models report none.
 (def fixture (read-fixture "openai-chat-reasoning.sse"))

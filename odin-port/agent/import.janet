@@ -8,7 +8,7 @@
 # pa-ai transform_messages.rs): the latest compaction's summary and the messages it kept,
 # summaries, `!` commands and custom messages as user text, and user, assistant and tool
 # messages with their replay signatures (thinking signatures, Responses text/reasoning
-# items, Gemini thought signatures) verbatim. What it cannot carry over is listed in the
+# items, Gemini thought signatures) verbatim and their source (provider, api, model). What it cannot carry over is listed in the
 # report, never dropped silently: Chez kernel state, Scheme cell sources (kept as history,
 # not re-run), settings rows, other branches, bookkeeping rows and malformed entries.
 
@@ -185,6 +185,19 @@
         (gap report (string "custom rows " (string/format "%j" (e :customType)) " (Rust extension data)")))
       (gap report (get other-entry-kinds kind (string "unknown rows " (string/format "%j" kind)))))))
 
+# Provenance: Rust's api names as the port's protocols (another api, one the port lacks,
+# keeps its name and so never matches a target).
+(def- protocol-of-api {"openai-completions" :openai-chat "openai-responses" :openai-responses
+                       "anthropic-messages" :anthropic-messages "google-generative-ai" :gemini})
+
+(def- id-peg (peg/compile ~(* (some (+ (range "az" "AZ" "09") (set "._-"))) -1)))
+
+(defn- source-of [m]
+  (def id |(when (and (string? $) (peg/match id-peg $)) $))
+  {:provider (when-let [p (id (m :provider))] (keyword p))
+   :api (when-let [a (id (m :api))] (get protocol-of-api a (keyword a)))
+   :model (when (and (string? (m :model)) (not (empty? (m :model)))) (m :model))})
+
 # Rows -> port messages, with Rust's replay repairs: errored and aborted turns, unnamed
 # tool calls and orphan results are left out; an unanswered call gets an error result.
 (defn- convert [report rows]
@@ -218,11 +231,11 @@
         (cond
           (index-of stop [:error :aborted]) (gap report "errored or aborted assistant turns (Rust does not replay them)")
           (empty? content) nil
-          (when-let [msg (valid report {:role :assistant :content content} "an assistant message")]
+          (when-let [msg (valid report (merge {:role :assistant :content content} (source-of m))
+                                "an assistant message")]
             (def calls (filter |(= :tool-call ($ :type)) content))
             (unless (empty? calls) (set pending calls))
-            (array/push out [msg {:imported "rust" :provider (m :provider) :api (m :api) :model (m :model)
-                                  :stop stop :usage (usage-of (m :usage))}]))))
+            (array/push out [msg {:imported "rust" :stop stop :usage (usage-of (m :usage))}]))))
       "toolResult"
       (if (some |(= (m :toolCallId) ($ :id)) pending)
         (let [call (find |(= (m :toolCallId) ($ :id)) pending)
@@ -266,8 +279,8 @@
   (def path (active-path report (filter |(not= "session" ($ :type)) entries)))
   (note-other-entries report path)
   (def messages (convert report (context-rows report path)))
-  (when-let [last-model (last (filter |(get-in $ [1 :model]) messages))]
-    (put report :model (string (get-in last-model [1 :provider]) "/" (get-in last-model [1 :model]))))
+  (when-let [last-model (last (filter |(get-in $ [0 :model]) messages))]
+    (put report :model (string (get-in last-model [0 :provider]) "/" (get-in last-model [0 :model]))))
   # Cell sources: the Rust eval tool ran Chez Scheme; the calls stay as history only.
   (def calls (seq [[m] :in messages :when (= :assistant (m :role)) b :in (m :content)
                    :when (= :tool-call (b :type))]

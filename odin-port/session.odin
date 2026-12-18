@@ -18,6 +18,8 @@ package main
 //   (native/session-answer id ok text)    -> as session-eval; answers a hosted request,
 //        or, after {:question text :kind k}, carries the human's answer (text; ok ignored)
 //   (native/session-close id)             -> nil
+//   (native/session-perform id secs cleanup op & args) -> reply text; performs one request
+//        (bash, worktree-create/diff/remove) for a cell waiting on a hosted operation
 //
 // While a cell runs, the worker may send capability requests (`cap/call` in the
 // worker); the host performs each under the session's policy (capabilities.odin)
@@ -277,6 +279,7 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !text_ok || !jis(argv[0], .Number) do janet_panic("native/session-answer: expected (id ok text)")
 	if !found do return not_running()
 	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
+	if s.running do janet_panic("native/session-answer: the host is still performing a request for the cell")
 	set_awaiting(s, false)
 	if s.question != "" {
 		// The waiting request is performed again, on the cell's thread, with the human's
@@ -290,6 +293,100 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
 	start_cell(id, s, "ok " if ok else "error ", text)
+}
+
+// Requests host Janet may perform for a cell that waits on a hosted operation: the
+// orchestration of `rlm-spawn :approaches` (agent/assembly.janet) makes worktrees, runs
+// each checkout's check and removes them for the cell, so a stopped cell still has its
+// worktrees removed (the worker cannot clean up after itself once it is ended).
+@(private = "file")
+HOST_PERFORMED :: [?]string{"bash", "worktree-create", "worktree-diff", "worktree-remove"}
+
+// The longest one host-performed request may take, and a cleanup's own bound.
+@(private = "file")
+MAX_HOST_PERFORM_SECONDS :: 3600
+@(private = "file")
+MAX_CLEANUP_SECONDS :: 120
+
+@(private = "file")
+Host_Perform :: struct {
+	session:  ^Session,
+	payload:  string, // heap
+	deadline: time.Time,
+	cleanup:  bool,
+	ok:       bool,
+	reply:    string, // heap
+}
+
+// (native/session-perform id seconds cleanup op & args): performs one request of
+// HOST_PERFORMED under session id's own policy (its root, access, trust and worktree
+// store), as if its cell had asked, while that cell waits for a hosted answer. It runs on
+// a thread; the calling fiber waits. Bounded by seconds and the cell's deadline; with
+// cleanup, by seconds alone (at most MAX_CLEANUP_SECONDS) and not stopped by a cancel, as
+// Rust removes a stopped run's worktrees under a fresh signal. The reply text, or raises.
+native_session_perform :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_arity(argc, 4, -1)
+	id := i32(janet_unwrap_number(argv[0]))
+	s, found := sessions[id]
+	if !jis(argv[0], .Number) || !jis(argv[1], .Number) do janet_panic("native/session-perform: expected (id seconds cleanup op & args)")
+	if !found do janet_panic("native/session-perform: session is not running")
+	if !s.awaiting || s.running || s.question != "" do janet_panic("native/session-perform: the session's cell is not waiting for a hosted answer")
+	op, op_ok := jbytes(argv[3])
+	allowed := false
+	for name in HOST_PERFORMED do if op_ok && op == name do allowed = true
+	if !allowed do janet_panic("native/session-perform: not an operation host Janet performs")
+	cleanup := janet_truthy(argv[2]) != 0
+	seconds := clamp(janet_unwrap_number(argv[1]), 0, f64(MAX_CLEANUP_SECONDS if cleanup else MAX_HOST_PERFORM_SECONDS))
+	deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
+	if !cleanup && time.diff(s.deadline, deadline) > 0 do deadline = s.deadline
+	for i in 3 ..< argc do if _, ok := jbytes(argv[i]); !ok do janet_panic("native/session-perform: arguments must be strings")
+	payload: string
+	{
+		defer free_all(context.temp_allocator)
+		fields := make([]string, argc - 3, context.temp_allocator)
+		for i in 3 ..< argc do fields[i - 3], _ = jbytes(argv[i])
+		payload = strings.clone(encode_fields(fields), runtime.heap_allocator())
+	}
+	run := new(Host_Perform, runtime.heap_allocator())
+	run^ = {session = s, payload = payload, deadline = deadline, cleanup = cleanup}
+	// The session is this thread's until it finishes: no cell starts or resumes meanwhile.
+	s.running = true
+	await_thread(host_perform, host_performed, run)
+}
+
+@(private = "file")
+host_perform :: proc(data: rawptr) {
+	run := (^Host_Perform)(data)
+	s := run.session
+	work_abort = &s.closed
+	if !run.cleanup do work_cancel = &s.cancelled
+	work_uncancellable = run.cleanup
+	defer work_abort, work_cancel, work_uncancellable = nil, nil, false
+	defer free_all(context.temp_allocator)
+	asking: Asking
+	ok, reply := perform(&s.policy, run.payload, &run.deadline, &asking)
+	run.ok, run.reply = ok, strings.clone(reply, runtime.heap_allocator())
+}
+
+@(private = "file")
+host_performed :: proc(data: rawptr, resumed: bool) -> Janet {
+	run := (^Host_Perform)(data)
+	s := run.session
+	defer {
+		delete(run.payload, runtime.heap_allocator())
+		delete(run.reply, runtime.heap_allocator())
+		free(run, runtime.heap_allocator())
+	}
+	s.running = false
+	if sync.atomic_load(&s.closed) {
+		free_session(s)
+		offload_raise = true
+		return jstring("session is not running")
+	}
+	if !resumed do return janet_wrap_nil()
+	offload_raise = !run.ok
+	return jstring(run.reply)
 }
 
 @(private = "file")

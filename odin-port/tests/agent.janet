@@ -41,6 +41,15 @@
 (assert ((run-tool tools (call "x" "add" {:a 2})) :error))
 (assert ((run-tool tools (call "x" "add" {:a 2 :b 3 :c 4})) :error))
 (assert ((run-tool tools (call "x" "missing" {})) :error))
+# A typed field's default is part of its schema and fills an absent argument.
+(def defaults @{})
+(define-tool defaults {:name "greet" :description "Greet"
+                       :params [[:name :string true] [:times :integer false "repeat count" 2]]
+                       :run (fn [{:name n :times t}] (string/repeat n t))})
+(assert (= `{"default":2,"description":"repeat count","type":"integer"}`
+           (json-encode (get-in (tool-specs defaults) [0 :parameters :properties :times]))))
+(assert (= "abab" (get-in (run-tool defaults (call "x" "greet" {:name "ab"})) [:content 0 :text])))
+(assert (= "ab" (get-in (run-tool defaults (call "x" "greet" {:name "ab" :times 1})) [:content 0 :text])))
 
 # A scripted model drives a multi-step turn: eval, add, then answer.
 (def requests @[])

@@ -151,6 +151,7 @@ NATIVES :: [?]Native {
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
 	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds &opt untrusted)\n\nEvaluates one cell in a session; an untrusted one passes the trust gate."},
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
+	{"native/session-perform", native_session_perform, "(native/session-perform id seconds cleanup op & args)\n\nPerforms a request (bash, worktree-create/diff/remove) under a session's policy for its cell, which waits on a hosted operation."},
 	{"native/session-cancel", native_session_cancel, "(native/session-cancel id on)\n\nWhile on, the session's cells stop as on Ctrl-C (one session's cancel)."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
 	{"native/process-open", native_process_open, "(native/process-open argv env cwd)\n\nStarts a helper process (e.g. an MCP server) with piped stdin and stdout."},

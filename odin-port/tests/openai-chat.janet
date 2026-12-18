@@ -52,7 +52,7 @@
 (assert (string/has-suffix? "equals 56." (text :text)))
 (assert (= :stop (reference :stop)))
 (assert (= "a3bcc3f51fab8d7e-HEL" (reference :id)))
-(assert (= "z-ai/glm-5.3-flash" (reference :model)))
+(assert (= "z-ai/glm-5.3-flash" (reference :response-model)))
 (assert (deep= {:input 43 :output 44 :cache-read 0 :cache-write 0 :reasoning 25 :total 87}
                (reference :usage)))
 

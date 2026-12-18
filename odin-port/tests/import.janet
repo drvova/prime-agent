@@ -62,14 +62,18 @@
                                    {:id "2" :text "Wire dry-run output" :status "in_progress"}
                                    {:id "3" :text "Update docs" :status "pending"}]})
              (json-encode (ctx :todos))))
-  (def meta ((get (ctx :history) 6) :meta))
-  (assert (and (= "openai" (meta :provider)) (= "gpt-5" (meta :model)) (= :tool-use (meta :stop))
-               (= 3415 (get-in meta [:usage :input]))))
+  # Provenance travels on the message (Rust's api names become the port's protocols).
+  (def entry (get (ctx :history) 6))
+  (assert (deep= @[:openai :openai-responses "gpt-5"] (map (entry :message) [:provider :api :model])))
+  (assert (and (= :tool-use (get-in entry [:meta :stop])) (= 3415 (get-in entry [:meta :usage :input]))))
+  (assert (deep= @[:anthropic :anthropic-messages "claude-x"] (map (messages 1) [:provider :api :model])))
 
-  # Replay: the Responses reasoning item, the hashed text id with its phase and the
-  # call|item id reach OpenAI as Rust sends them.
+  # Replay to the same model: the Responses reasoning item, the hashed text id with its
+  # phase and the call|item id reach OpenAI as Rust sends them.
   (def r (standard-registry))
-  (def body (json-decode ((provider-request r :openai {:model "gpt-5.5" :messages (visible-messages ctx)}) :body)))
+  (defn body-for [provider model]
+    (json-decode ((provider-request r provider {:model model :messages (visible-messages ctx)}) :body)))
+  (def body (body-for :openai "gpt-5"))
   (def items (body :input))
   (def reasoning (find |(= "reasoning" ($ :type)) items))
   (assert (= "gAAAA==" (reasoning :encrypted_content)))
@@ -78,11 +82,18 @@
   (assert (= "commentary" (commentary :phase)))
   (def call (find |(= "call_9" ($ :call_id)) items))
   (assert (and (= "call_9" (call :call_id)) (= "fc_9" (call :id))))
-  (assert (= `{"effort":"none"}` (json-encode (body :reasoning))) "gpt-5.5 without an effort is asked not to think")
-  # Anthropic replays the signed thinking block.
-  (def claude (json-decode ((provider-request r :anthropic {:model "claude-opus-5-5" :messages (visible-messages ctx)}) :body)))
-  (assert (some |(and (dictionary? $) (= "thinking" ($ :type)) (= "EqQBCkYIBxgCKkBsig==" ($ :signature)))
-                (get-in claude [:messages 1 :content])))
+  # Another OpenAI model gets the reasoning as text and the call without its fc_ item id.
+  (def other (body-for :openai "gpt-5.5"))
+  (assert (= `{"effort":"none"}` (json-encode (other :reasoning))) "gpt-5.5 without an effort is asked not to think")
+  (assert (not (find |(= "reasoning" ($ :type)) (other :input))))
+  (assert (find |(= "Check the output path." (get-in $ [:content 0 :text])) (other :input)))
+  (def other-call (find |(= "call_9" ($ :call_id)) (other :input)))
+  (assert (and other-call (nil? (other-call :id))))
+  # Anthropic replays the signed thinking block to the model that wrote it, as text to another.
+  (defn claude-first [model] (get-in (body-for :anthropic model) [:messages 1 :content 0]))
+  (assert (= {:type "thinking" :thinking "The flag goes in Args." :signature "EqQBCkYIBxgCKkBsig=="}
+             (table/to-struct (claude-first "claude-x"))))
+  (assert (= {:type "text" :text "The flag goes in Args."} (table/to-struct (claude-first "claude-opus-5-5"))))
 
   # An existing session is never overwritten.
   (assert (fails? |(import-rust-session (fixture "compacted") log)))

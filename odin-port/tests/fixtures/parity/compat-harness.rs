@@ -1,7 +1,9 @@
 //! Records the request bodies pa-ai sends for the port's compat fixtures
 //! (odin-port/tests/fixtures/parity/compat.json): Responses effort "none" and hashed
 //! message ids, Chat DeepSeek/Z.ai thinking formats and replay, and tool-call id
-//! normalization of foreign ids. Usage: compat-harness <out.json>
+//! normalization of foreign ids, cross-provider replay (foreign thinking as text, hashed
+//! foreign Responses item ids, item ids omitted for another model), the OpenRouter/Qwen
+//! thinking formats and xAI's missing reasoning effort. Usage: compat-harness <out.json>
 //! Built as the main.rs of a binary crate depending on pa-ai and pa-types (path deps on
 //! this repository's crates), serde_json (preserve_order) and tokio (full).
 
@@ -129,6 +131,7 @@ async fn serve(sse: Vec<u8>) -> (SocketAddr, Log) {
 
 const DONE_CHAT: &str = "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 const DONE_RESPONSES: &str = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+const DONE_GEMINI: &str = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1}}\n\n";
 const DONE_ANTHROPIC: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 fn usage() -> Value {
@@ -159,15 +162,29 @@ struct Case {
     sse: &'static str,
 }
 
+/// A Chat thinking format the model's compat declares, for the cases that set one.
+fn thinking_format(name: &str) -> Option<&'static str> {
+    match name {
+        "qwen-high" | "qwen-off" => Some("qwen"),
+        "qwen-template-high" => Some("qwen-chat-template"),
+        _ => None,
+    }
+}
+
 async fn capture(case: &Case) -> Value {
     let (addr, log) = serve(case.sse.as_bytes().to_vec()).await;
     let base = format!("http://{addr}{}", case.base_path);
-    let model: Model = serde_json::from_value(json!({
+    let mut model_json = json!({
         "id": "m", "name": "m", "api": case.api, "provider": case.provider,
         "baseUrl": base, "reasoning": case.reasoning, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 128000, "maxTokens": 8192
-    })).unwrap();
+    });
+    let format = thinking_format(case.name);
+    if let Some(format) = format {
+        model_json["compat"] = json!({"thinkingFormat": format});
+    }
+    let model: Model = serde_json::from_value(model_json).unwrap();
     let context: Context = serde_json::from_value(json!({"systemPrompt": "be exact", "messages": case.messages})).unwrap();
     let mut options = SimpleStreamOptions::from_base(StreamOptions {
         api_key: Some("test-key".into()), max_tokens: Some(1000), timeout_ms: Some(10_000), ..Default::default()
@@ -178,8 +195,8 @@ async fn capture(case: &Case) -> Value {
     let _ = pa_ai::stream_simple(&model, &context, Some(options)).unwrap().collect().await;
     let caps = log.lock().unwrap().clone();
     let body: Value = serde_json::from_slice(&caps.last().expect("a request").body).unwrap();
-    json!({"name": case.name, "provider": case.provider, "reasoning": case.reasoning,
-           "effort": case.effort, "messages": case.messages, "body": body})
+    json!({"name": case.name, "api": case.api, "provider": case.provider, "reasoning": case.reasoning,
+           "effort": case.effort, "thinkingFormat": format, "messages": case.messages, "body": body})
 }
 
 #[tokio::main]
@@ -236,6 +253,82 @@ async fn main() {
                    assistant("openai-responses", "openai", "other", json!([
                        {"type": "toolCall", "id": "call.ä 1|fc_item", "name": "add", "arguments": {"a": 2, "b": 3}}]), "toolUse"),
                    result("call.ä 1|fc_item"), user("thanks")]) },
+        // Cross-provider replay (transform_messages): foreign thinking becomes text, redacted
+        // thinking is dropped, foreign Responses item ids are hashed, another model of the
+        // same provider replays its calls without fc_ item ids; the same model is untouched.
+        Case { name: "responses-replay", api: "openai-responses", provider: "openai", base_path: "/v1",
+               reasoning: false, effort: None, sse: DONE_RESPONSES,
+               messages: json!([user("add"),
+                   assistant("anthropic-messages", "anthropic", "claude", json!([
+                       {"type": "thinking", "thinking": "plan it", "thinkingSignature": "sigA"},
+                       {"type": "thinking", "thinking": "", "thinkingSignature": "opaque", "redacted": true},
+                       {"type": "text", "text": "calling"},
+                       {"type": "toolCall", "id": "toolu_01.x", "name": "add", "arguments": {"a": 1}}]), "toolUse"),
+                   result("toolu_01.x"),
+                   assistant("openai-responses", "azure-openai-responses", "m", json!([
+                       {"type": "toolCall", "id": "call_2|item+2", "name": "add", "arguments": {"a": 2}}]), "toolUse"),
+                   result("call_2|item+2"),
+                   assistant("openai-responses", "openai", "other", json!([
+                       {"type": "thinking", "thinking": "think other", "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_3\",\"summary\":[]}"},
+                       {"type": "text", "text": "three", "textSignature": "msg_3"},
+                       {"type": "toolCall", "id": "call_3|fc_3", "name": "add", "arguments": {"a": 3}}]), "toolUse"),
+                   result("call_3|fc_3"),
+                   assistant("openai-responses", "openai", "m", json!([
+                       {"type": "thinking", "thinking": "think same", "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_4\",\"summary\":[]}"},
+                       {"type": "toolCall", "id": "call_4|fc_4", "name": "add", "arguments": {"a": 4}}]), "toolUse"),
+                   result("call_4|fc_4"), user("thanks")]) },
+        Case { name: "anthropic-replay", api: "anthropic-messages", provider: "anthropic", base_path: "",
+               reasoning: false, effort: None, sse: DONE_ANTHROPIC,
+               messages: json!([user("add"),
+                   assistant("openai-responses", "openai", "gpt", json!([
+                       {"type": "thinking", "thinking": "gpt plan", "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_1\"}"},
+                       {"type": "thinking", "thinking": "", "thinkingSignature": "{}", "redacted": true},
+                       {"type": "text", "text": "one"}]), "stop"),
+                   user("again"),
+                   assistant("anthropic-messages", "anthropic", "other", json!([
+                       {"type": "thinking", "thinking": "other plan", "thinkingSignature": "sigO"},
+                       {"type": "text", "text": "two"}]), "stop"),
+                   user("more"),
+                   assistant("anthropic-messages", "anthropic", "m", json!([
+                       {"type": "thinking", "thinking": "same plan", "thinkingSignature": "sigS"},
+                       {"type": "text", "text": "three"}]), "stop"),
+                   user("thanks")]) },
+        Case { name: "gemini-replay", api: "google-generative-ai", provider: "google", base_path: "/v1beta",
+               reasoning: false, effort: None, sse: DONE_GEMINI,
+               messages: json!([user("add"),
+                   assistant("anthropic-messages", "anthropic", "claude", json!([
+                       {"type": "thinking", "thinking": "claude plan", "thinkingSignature": "c2lnQQ=="},
+                       {"type": "toolCall", "id": "toolu_1", "name": "add", "arguments": {"a": 1}, "thoughtSignature": "c2lnQg=="}]), "toolUse"),
+                   result("toolu_1"),
+                   assistant("google-generative-ai", "google", "m", json!([
+                       {"type": "thinking", "thinking": "gemini plan", "thinkingSignature": "c2lnQw=="},
+                       {"type": "toolCall", "id": "call_g", "name": "add", "arguments": {"a": 2}, "thoughtSignature": "c2lnRA=="}]), "toolUse"),
+                   result("call_g"), user("thanks")]) },
+        // Chat: another provider's thinking replays as text in the content; OpenRouter asks for
+        // an effort through its reasoning object.
+        Case { name: "openrouter-replay-high", api: "openai-completions", provider: "openrouter", base_path: "/v1",
+               reasoning: true, effort: Some("high"), sse: DONE_CHAT,
+               messages: json!([user("add"),
+                   assistant("anthropic-messages", "anthropic", "claude", json!([
+                       {"type": "thinking", "thinking": "claude plan", "thinkingSignature": "sigA"},
+                       {"type": "text", "text": "calling"},
+                       {"type": "toolCall", "id": "toolu_01.x", "name": "add", "arguments": {"a": 1}}]), "toolUse"),
+                   result("toolu_01.x"),
+                   assistant("openai-completions", "openrouter", "m", json!([
+                       {"type": "thinking", "thinking": "own plan", "thinkingSignature": "reasoning"},
+                       {"type": "text", "text": "done"}]), "stop"),
+                   user("thanks")]) },
+        Case { name: "openrouter-default", api: "openai-completions", provider: "openrouter", base_path: "/v1",
+               reasoning: true, effort: None, sse: DONE_CHAT, messages: json!([user("hi")]) },
+        Case { name: "qwen-high", api: "openai-completions", provider: "together", base_path: "/v1",
+               reasoning: true, effort: Some("high"), sse: DONE_CHAT, messages: json!([user("hi")]) },
+        Case { name: "qwen-off", api: "openai-completions", provider: "together", base_path: "/v1",
+               reasoning: true, effort: None, sse: DONE_CHAT, messages: json!([user("hi")]) },
+        Case { name: "qwen-template-high", api: "openai-completions", provider: "together", base_path: "/v1",
+               reasoning: true, effort: Some("medium"), sse: DONE_CHAT, messages: json!([user("hi")]) },
+        // xAI takes no reasoning effort (and is a non-standard endpoint).
+        Case { name: "xai-high", api: "openai-completions", provider: "xai", base_path: "/v1",
+               reasoning: true, effort: Some("high"), sse: DONE_CHAT, messages: json!([user("hi")]) },
     ];
     let mut out_cases = Vec::new();
     for case in &cases {

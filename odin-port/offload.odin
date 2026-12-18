@@ -54,8 +54,13 @@ work_abort: ^bool
 @(thread_local)
 work_cancel: ^bool
 
+// Set by cleanup work that must finish even after a cancel or SIGINT (it has its own bound).
+@(thread_local)
+work_uncancellable: bool
+
 // Whether work on this thread should stop: SIGINT, its own cancel, or its owner abandoned it.
 interrupted :: proc "contextless" () -> bool {
+	if work_uncancellable do return work_abort != nil && sync.atomic_load(work_abort)
 	return sync.atomic_load(&cancel_requested) || work_abort != nil && sync.atomic_load(work_abort) ||
 		work_cancel != nil && sync.atomic_load(work_cancel)
 }

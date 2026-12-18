@@ -83,7 +83,7 @@
 # Thinking, text and two whole function calls; tool calls turn STOP into tool-use.
 (def turn (run "gemini-thinking-tool.sse" nil))
 (assert (= "tEhfabCdLqyOz7IPx7mF0Ag" (turn :id)))
-(assert (= "gemini-3-pro-preview" (turn :model)))
+(assert (= "gemini-3-pro-preview" (turn :response-model)))
 (assert (= :tool-use (turn :stop)))
 (assert (= 4 (length (turn :content))))
 (def [thought text read-call list-call] (turn :content))

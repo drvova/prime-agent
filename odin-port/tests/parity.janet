@@ -65,7 +65,7 @@
              :cache-write (u :cacheWrite)}})
 
 (defn- janet-message [m]
-  @{:content (map comparable (m :content)) :stop (m :stop) :id (m :id) :model (m :model)
+  @{:content (map comparable (m :content)) :stop (m :stop) :id (m :id) :model (m :response-model)
     :usage (tabseq [k :in [:input :output :cache-read :cache-write]] k ((m :usage) k))})
 
 (each [protocol name sse] cases

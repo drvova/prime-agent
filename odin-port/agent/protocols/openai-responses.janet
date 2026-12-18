@@ -30,34 +30,51 @@
   (when phase (put item :phase phase))
   item)
 
-# Tool-call ids as Rust normalizes them for Responses: "call|item" keeps both parts
-# (the item id prefixed fc_) only for providers that issue such ids; elsewhere the
-# whole id is one sanitized call id. Applied to calls and results alike.
+# Tool-call ids from another source, as Rust normalizes them for Responses: "call|item"
+# keeps both parts (the item id prefixed fc_) only for providers that issue such ids, and
+# an item id from another provider or protocol is replaced by a hash of it; elsewhere the
+# whole id is one sanitized call id.
 (def- item-id-providers ["openai" "openai-codex" "opencode" "azure-openai-responses"])
 
 (defn- id-part [part]
   (string/trimr (sanitize-id part 64) "_"))
 
-(defn- responses-call-id [id provider]
+(defn- responses-normalize-id [id request source]
   (def [call item] (string/split "|" id 0 2))
-  (if (and item (has-value? item-id-providers provider))
-    (let [item (id-part item)]
+  (if (and item (has-value? item-id-providers (string (request :provider))))
+    (let [foreign (or (not= (source :provider) (request :provider)) (not= (source :api) (request :api)))
+          item (if (and foreign (source :provider))
+                 (take-chars (string "fc_" (short-hash item)) 64)
+                 (id-part item))]
       (string (id-part call) "|" (if (string/has-prefix? "fc_" item) item (id-part (string "fc_" item)))))
     (id-part id)))
 
-(defn- function-call [block provider]
-  (def [call-id item-id] (string/split "|" (responses-call-id (block :id) provider) 0 2))
+# A call's item id is the part after "|". A message from another model of the same
+# provider and protocol replays its calls without fc_ item ids, which the provider would
+# pair with reasoning items it no longer has (Rust is_different_model).
+(defn- function-call [block other-model]
+  (def [call-id item-id] (string/split "|" (block :id) 0 2))
   (def item @{:type "function_call" :call_id call-id :name (block :name)
               :arguments (json-encode (block :arguments))})
-  (when (and item-id (not= "" item-id)) (put item :id item-id))
+  (when (and item-id (not= "" item-id) (not (and other-model (string/has-prefix? "fc_" item-id))))
+    (put item :id item-id))
   item)
 
-(defn- assistant-items [message index provider]
+# xAI rejects the status of a replayed reasoning item.
+(defn- reasoning-replay [signature provider]
+  (when-let [item (reasoning-item signature)]
+    (when (= provider "xai") (put item :status nil))
+    item))
+
+(defn- assistant-items [message index request]
+  (def provider (string (request :provider)))
+  (def other-model (and (message :provider) (= (message :provider) (request :provider))
+                        (= (message :api) (request :api)) (not= (message :model) (request :model))))
   (seq [b :in (message :content)
         :let [item (case (b :type)
-                     :thinking (and (b :signature) (reasoning-item (b :signature)))
+                     :thinking (and (b :signature) (reasoning-replay (b :signature) provider))
                      :text (and (not= "" (b :text)) (message-item b index))
-                     :tool-call (function-call b provider))]
+                     :tool-call (function-call b other-model))]
         :when item]
     item))
 
@@ -77,9 +94,9 @@
   (eachp [index m] (request :messages)
     (case (m :role)
       :user (array/push input {:role "user" :content (input-parts (m :content))})
-      :assistant (array/concat input (assistant-items m index provider))
+      :assistant (array/concat input (assistant-items m index request))
       :tool-result (array/push input {:type "function_call_output"
-                                      :call_id (first (string/split "|" (responses-call-id (m :id) provider)))
+                                      :call_id (first (string/split "|" (m :id)))
                                       :output (tool-output m)})))
   (def body @{:model (request :model) :input input :stream true :store false})
   (when (request :tools)
@@ -96,6 +113,8 @@
       (put body :include ["reasoning.encrypted_content"]))
     (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
     (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))
+  # xAI returns encrypted reasoning only when asked, whatever the effort.
+  (when (and reasons (= provider "xai")) (put body :include ["reasoning.encrypted_content"]))
   {:path "/responses" :body body})
 
 # OpenAI counts cached tokens inside input_tokens; normalized input excludes them.
@@ -134,6 +153,8 @@
   (def [reason message] (get responses-stop s [:error (string "Response status: " s)]))
   (when (response :usage)
     (array/push out {:type :usage :usage (responses-usage (response :usage))}))
+  (when (string? (response :service_tier))
+    (array/push out {:type :pricing :pricing {:service-tier (response :service_tier)}}))
   (array/push out {:type :stop :reason reason :message message}))
 
 # A streamed call's id carries its item id, "call|item", as Rust records it, so the
@@ -184,6 +205,6 @@
   out)
 
 (def openai-responses
-  {:request responses-request :decode responses-decode
+  {:request responses-request :decode responses-decode :normalize-id responses-normalize-id
    :auth {:header "authorization" :prefix "Bearer "}
    :models-path "/models" :parse-models openai-models})

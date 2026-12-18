@@ -102,6 +102,22 @@
 (assert (nil? seen-settings))
 (assert (ok? (start-cell rt :configured {:greeting "hi"})))
 (assert (= "hi" (seen-settings :greeting)))
+# An absent optional setting takes its declared default; a given one is still checked.
+(var defaulted nil)
+(declare-cell rt {:id :defaulted :settings [[:greeting :string false "what to say" "hello"]
+                                            [:loud :boolean false nil false]]
+                  :start (fn [_ settings] (set defaulted settings))})
+(assert (ok? (start-cell rt :defaulted)))
+(assert (deep= @{:greeting "hello" :loud false} defaulted))
+(stop-cell rt :defaulted)
+(assert (ok? (start-cell rt :defaulted {:greeting "hi"})))
+(assert (= "hi" (defaulted :greeting)))
+(stop-cell rt :defaulted)
+(assert (string/find "invalid field" ((start-cell rt :defaulted {:loud "yes"}) :error)))
+# A default must fit its field, and a required field has none.
+(assert (fails? |(contract-decode [[:n :integer false nil "x"]] {})))
+(assert (fails? |(contract-decode [[:n :integer true nil 1]] {})))
+(assert (fails? |(contract-schema [[:n :integer false nil "x"]])))
 # A dependency whose settings are required cannot be started implicitly.
 (recording :needs-configured :configured)
 (stop-cell rt :configured)

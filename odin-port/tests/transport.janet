@@ -26,7 +26,8 @@
   (def message (provider-call registry :local request :on-event |(array/push seen ($ :type))))
   (def offline (provider-stream registry :local))
   (feed-all offline (read-fixture "openai-chat-reasoning.sse"))
-  (assert (deep= (stream-finish offline) message))
+  # The call also records the message's source (provenance).
+  (assert (deep= (merge (stream-finish offline) {:provider :local :api :openai-chat :model "glm"}) message))
   (assert (= :stop (message :stop)))
   (assert (has-value? seen :thinking))
   (assert (has-value? seen :text))

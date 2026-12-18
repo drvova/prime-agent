@@ -2,28 +2,35 @@
 #   ids.json      short_hash and the tool-call id / message id rules, from the Rust
 #                 functions themselves (ids.rs)
 #   compat.json   whole request bodies pa-ai sent (compat-harness.rs): Responses effort
-#                 "none" and hashed message ids, Chat DeepSeek/Z.ai thinking formats and
-#                 reasoning replay, foreign tool-call ids for Chat and Anthropic.
+#                 "none" and hashed message ids, Chat DeepSeek/Z.ai/OpenRouter/Qwen thinking
+#                 formats and reasoning replay, xAI without an effort, foreign tool-call ids
+#                 for Chat and Anthropic, and cross-provider replay by message provenance
+#                 (foreign thinking as text, hashed foreign Responses item ids, item ids
+#                 omitted for another model, signatures kept only for the same model).
 # The Rust messages reach the port through the session import's conversion.
 
 (def host "http://127.0.0.1:1")
 (def protocol-of {"openai-responses" :openai-responses "openai-completions" :openai-chat
-                  "anthropic-messages" :anthropic-messages})
+                  "anthropic-messages" :anthropic-messages "google-generative-ai" :gemini})
 
-(defn registry-for [provider api base reasoning]
+(defn registry-for [provider api base reasoning &opt thinking-format]
   (def r (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol r id protocol))
-  # Rust treats z.ai as a non-standard endpoint (no store, no developer role): the
+  # Rust treats z.ai and xAI as non-standard endpoints (no store, no developer role): the
   # port's cells declare that as a shape.
-  (def shape (when (= provider "zai") (get-in (standard-registry) [:providers :deepseek :shape])))
+  (def standard (standard-registry))
+  (def shape (case provider
+               "zai" (get-in standard [:providers :deepseek :shape])
+               "xai" (get-in standard [:providers :xai :shape])))
   (define-provider r (merge {:id (keyword provider) :protocol (protocol-of api)
                              :endpoint (string host base) :credential "PRIME_TEST_KEY"
-                             :models {"m" {:reasoning reasoning}}}
+                             :models {"m" (merge {:reasoning reasoning}
+                                                 (if thinking-format {:thinking-format (keyword thinking-format)} {}))}}
                             (if shape {:shape shape} {})))
   r)
 
-(defn body-of [provider api base reasoning messages &opt effort]
-  (def r (registry-for provider api base reasoning))
+(defn body-of [provider api base reasoning messages &opt effort thinking-format]
+  (def r (registry-for provider api base reasoning thinking-format))
   (json-decode ((provider-request r (keyword provider)
                                   (merge {:model "m" :system "be exact" :max-tokens 1000 :messages messages}
                                          (if effort {:reasoning (keyword effort)} {})))
@@ -71,10 +78,7 @@
 (each c (json-decode (read-fixture "parity/compat.json"))
   (def [messages gaps] (rust-messages (c :messages)))
   (assert (empty? gaps) (string/format "%s: import gaps %j" (c :name) gaps))
-  (def api (cond (string/has-prefix? "anthropic" (c :name)) "anthropic-messages"
-                 (string/has-prefix? "responses" (c :name)) "openai-responses"
-                 "openai-completions"))
-  (def body (body-of (c :provider) api "/v1" (c :reasoning) messages (c :effort)))
+  (def body (body-of (c :provider) (c :api) "/v1" (c :reasoning) messages (c :effort) (c :thinkingFormat)))
   (def want (rust-body c))
   (assert (deep= want body)
           (string/format "%s request differs from Rust:\nwant %j\ngot  %j" (c :name) want body)))

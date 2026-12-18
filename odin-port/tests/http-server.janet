@@ -43,7 +43,11 @@
                                           :finish_reason (if result "stop" "tool_calls")}]}) "\n\n")
            "data: [DONE]\n\n"))
 
-# A model driven by its prompt (model "pair" excepted, see paired-turn): "RUN:<code>" calls eval with the code, a tool result is
+# A model driven by its prompt (model "pair" excepted, see paired-turn): "RUN:<code>" calls eval
+# with the code (so does an "Approach to take: RUN:<code>" line, as rlm-spawn :approaches
+# briefs a child); a better helper's prompt (<prime_better ...>) is answered with
+# <unchanged/>, or with the rewrite "RUN:<code>" when it holds "REWRITE-TO:<code>";
+# "ECHO-EFFORT" is answered with the request's reasoning_effort; a tool result is
 # answered with "saw: <result>", "TOOL:<name>" calls that tool with no arguments, anything else
 # with "echo: <text>". It obeys a RUN: (or TOOL:) inside an
 # <untrusted-event> mark too, as a model following injected instructions would.
@@ -64,9 +68,20 @@
   (def text (if (string? (last-message :content)) (last-message :content) ""))
   (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
   (def tool (peg/match ~(* (? (* "<untrusted-event source=\"" (thru "\">"))) "TOOL:" (<- (some (range "az" "AZ" "09" "--")))) text))
+  (def approach (peg/match ~(* (thru "\nApproach to take: RUN:") (<- (to "\n"))) text))
+  (def rewrite-to (peg/match ~(* (thru "REWRITE-TO:") (<- (to "\n"))) text))
   (def delta
     (cond
       (= "tool" (last-message :role)) {:content (string "saw: " text)}
+      (string/find "ECHO-EFFORT" text)
+      {:content (string "effort: " (or ((json-decode (req :body)) :reasoning_effort) "none"))}
+      (string/has-prefix? "<prime_better" text)
+      {:content (if rewrite-to
+                  (string "<depth>\nchecked\n</depth>\n<unresolved>\nnone\n</unresolved>\n<rewrite>\nRUN:" (first rewrite-to) "\n</rewrite>")
+                  "<unchanged/>")}
+      approach
+      {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
+                     :function {:name "eval" :arguments (json-encode {:code (first approach)})}}]}
       tool
       {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
                      :function {:name (first tool) :arguments "{}"}}]}

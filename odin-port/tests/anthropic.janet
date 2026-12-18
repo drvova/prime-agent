@@ -107,7 +107,7 @@
   (def message (stream-finish stream))
   (if reference (assert (deep= reference message)) (set reference message)))
 (assert (= "msg_01XFDUDYJgAACzvnptvVoYEL" (reference :id)))
-(assert (= "claude-sonnet-4-5-20250929" (reference :model)))
+(assert (= "claude-sonnet-4-5-20250929" (reference :response-model)))
 (assert (= :tool-use (reference :stop)))
 (assert (nil? (reference :error-message)))
 (assert (= 4 (length (reference :content))))

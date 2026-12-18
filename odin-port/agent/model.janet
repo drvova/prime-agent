@@ -22,9 +22,12 @@
 
 (def message-contracts
   {:user [[:role keyword? true] [:content (blocks-of :text text-block :image image-block) true]]
+   # Provenance, as Rust records it on every assistant message: the provider cell, its
+   # protocol and the requested model id. Messages recorded before it (or scripted) lack it.
    :assistant [[:role keyword? true]
                [:content (blocks-of :text text-block :thinking thinking-block
-                                    :tool-call tool-call-block) true]]
+                                    :tool-call tool-call-block) true]
+               [:provider keyword? false] [:api keyword? false] [:model string? false]]
    :tool-result [[:role keyword? true] [:id string? true] [:name string? true]
                  [:content (blocks-of :text text-block :image image-block) true]
                  [:error boolean? false]]})
@@ -52,6 +55,50 @@
    [:reasoning |(has-value? [:low :medium :high] $) false]])
 
 (defn model-request [input] (contract-decode request-fields input))
+
+# Cross-provider replay (Rust transform_messages). A request names its target (:provider,
+# :api, :model); an assistant message from another source replays without what only its
+# source understands: thinking becomes plain text (redacted thinking and empty thinking
+# are dropped), tool calls lose their signatures, and tool-call ids pass through the
+# protocol's normalizer, (normalize id request message), with each result following its
+# call. A message of the same provider, protocol and model replays untouched. A message
+# without provenance (recorded before the port kept it) keeps its thinking and signatures
+# as before, but its ids are still normalized: a no-op for the provider's own ids.
+(defn same-source? [message request]
+  (and (= (message :provider) (request :provider)) (= (message :api) (request :api))
+       (= (message :model) (request :model))))
+
+(defn- replay-thinking [block foreign]
+  (cond
+    (not foreign) block
+    (or (block :redacted) (= "" (string/trim (block :text)))) nil
+    {:type :text :text (block :text)}))
+
+(defn- replay-call [block foreign id]
+  (def call (merge-into @{} block {:id id}))
+  (when foreign (put call :signature nil))
+  (table/to-struct call))
+
+(defn replay-messages [request normalize-id]
+  (def renamed @{})
+  (defn rename [id message]
+    (def new (if normalize-id (normalize-id id request message) id))
+    (unless (= new id) (put renamed id new))
+    new)
+  (seq [m :in (request :messages)]
+    (case (m :role)
+      :assistant
+      (if (same-source? m request)
+        m
+        (let [foreign (not (nil? (m :provider)))]
+          (merge m {:content (tuple/slice
+                               (keep |(case ($ :type)
+                                        :thinking (replay-thinking $ foreign)
+                                        :tool-call (replay-call $ foreign (rename ($ :id) m))
+                                        $)
+                                     (m :content)))})))
+      :tool-result (if-let [id (renamed (m :id))] (merge m {:id id}) m)
+      m)))
 
 (defn data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
 
@@ -137,13 +184,15 @@
 #   {:type :thinking :delta s :signature s? :redacted bool? :block k?}
 #   {:type :tool-call :block k? :id s? :name s? :delta s? :signature s?}
 #   {:type :usage :usage partial-usage}      fields present overwrite earlier values
+#   {:type :pricing :pricing partial}         what the provider reports about price (the
+#       :pricing of providers.janet usage-cost); fields present overwrite earlier values
 #   {:type :stop :reason :stop|:length|:tool-use|:error :message s?}
 #   {:type :error :message s}
 # :block is the protocol's own key for a content block. Without it, text and
 # thinking deltas extend the newest block of the same type and tool calls open a new one.
 
 (defn new-accumulator []
-  @{:content @[] :blocks @{} :arguments @{} :usage (usage) :stop nil :message nil})
+  @{:content @[] :blocks @{} :arguments @{} :usage (usage) :pricing @{} :stop nil :message nil})
 
 (defn- open-block [acc kind key]
   (def known (and (not (nil? key)) (get (acc :blocks) key)))
@@ -184,6 +233,7 @@
              (put acc :usage (usage :input (u :input) :output (u :output)
                                     :cache-read (u :cache-read) :cache-write (u :cache-write)
                                     :reasoning (u :reasoning))))
+    :pricing (put acc :pricing (merge (acc :pricing) (event :pricing)))
     :stop (unless (= :error (acc :stop))
             (put acc :stop (event :reason))
             (put acc :message (event :message)))
@@ -214,7 +264,8 @@
   (when (nil? stop) (set stop :error) (set message "stream ended before a stop reason"))
   (when (and (= stop :stop) (some |(= :tool-call ($ :type)) content)) (set stop :tool-use))
   {:role :assistant :content (tuple/slice content) :usage (table/to-struct (acc :usage))
-   :stop stop :error-message message :id (acc :id) :model (acc :model)})
+   :pricing (table/to-struct (acc :pricing)) :stop stop :error-message message
+   :id (acc :id) :response-model (acc :model)})
 
 # HTTP failures share one classification; protocols only differ in body shape,
 # and every supported dialect nests its explanation under error.message.

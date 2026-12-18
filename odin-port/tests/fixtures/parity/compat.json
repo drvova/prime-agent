@@ -1,9 +1,11 @@
 [
   {
     "name": "responses-off",
+    "api": "openai-responses",
     "provider": "openai",
     "reasoning": true,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -189,9 +191,11 @@
   },
   {
     "name": "responses-effort",
+    "api": "openai-responses",
     "provider": "openai",
     "reasoning": true,
     "effort": "high",
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -230,9 +234,11 @@
   },
   {
     "name": "responses-non-reasoning",
+    "api": "openai-responses",
     "provider": "openai",
     "reasoning": false,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -264,9 +270,11 @@
   },
   {
     "name": "deepseek-off",
+    "api": "openai-completions",
     "provider": "deepseek",
     "reasoning": true,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -417,9 +425,11 @@
   },
   {
     "name": "deepseek-high",
+    "api": "openai-completions",
     "provider": "deepseek",
     "reasoning": true,
     "effort": "high",
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -571,9 +581,11 @@
   },
   {
     "name": "zai-off",
+    "api": "openai-completions",
     "provider": "zai",
     "reasoning": true,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -720,9 +732,11 @@
   },
   {
     "name": "zai-high",
+    "api": "openai-completions",
     "provider": "zai",
     "reasoning": true,
     "effort": "high",
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -869,9 +883,11 @@
   },
   {
     "name": "openrouter-replay",
+    "api": "openai-completions",
     "provider": "openrouter",
     "reasoning": false,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -1018,9 +1034,11 @@
   },
   {
     "name": "chat-foreign-ids",
+    "api": "openai-completions",
     "provider": "openai",
     "reasoning": false,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -1157,9 +1175,11 @@
   },
   {
     "name": "anthropic-foreign-ids",
+    "api": "anthropic-messages",
     "provider": "anthropic",
     "reasoning": false,
     "effort": null,
+    "thinkingFormat": null,
     "messages": [
       {
         "role": "user",
@@ -1274,6 +1294,1130 @@
           }
         }
       ]
+    }
+  },
+  {
+    "name": "responses-replay",
+    "api": "openai-responses",
+    "provider": "openai",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "plan it",
+            "thinkingSignature": "sigA"
+          },
+          {
+            "type": "thinking",
+            "thinking": "",
+            "thinkingSignature": "opaque",
+            "redacted": true
+          },
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_01.x",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "toolu_01.x",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_2|item+2",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "azure-openai-responses",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_2|item+2",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "think other",
+            "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_3\",\"summary\":[]}"
+          },
+          {
+            "type": "text",
+            "text": "three",
+            "textSignature": "msg_3"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_3|fc_3",
+            "name": "add",
+            "arguments": {
+              "a": 3
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "other",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_3|fc_3",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "think same",
+            "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_4\",\"summary\":[]}"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_4|fc_4",
+            "name": "add",
+            "arguments": {
+              "a": 4
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_4|fc_4",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "input": [
+        {
+          "role": "system",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "add"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "plan it",
+              "annotations": []
+            }
+          ],
+          "status": "completed",
+          "id": "msg_1"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "calling",
+              "annotations": []
+            }
+          ],
+          "status": "completed",
+          "id": "msg_1"
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_01_x",
+          "name": "add",
+          "arguments": "{\"a\":1}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_01_x",
+          "output": "5"
+        },
+        {
+          "type": "function_call",
+          "id": "fc_1ubc14j1nts9t8",
+          "call_id": "call_2",
+          "name": "add",
+          "arguments": "{\"a\":2}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_2",
+          "output": "5"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "think other",
+              "annotations": []
+            }
+          ],
+          "status": "completed",
+          "id": "msg_5"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "three",
+              "annotations": []
+            }
+          ],
+          "status": "completed",
+          "id": "msg_3"
+        },
+        {
+          "type": "function_call",
+          "call_id": "call_3",
+          "name": "add",
+          "arguments": "{\"a\":3}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_3",
+          "output": "5"
+        },
+        {
+          "type": "reasoning",
+          "id": "rs_4",
+          "summary": []
+        },
+        {
+          "type": "function_call",
+          "id": "fc_4",
+          "call_id": "call_4",
+          "name": "add",
+          "arguments": "{\"a\":4}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_4",
+          "output": "5"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "thanks"
+            }
+          ]
+        }
+      ],
+      "stream": true,
+      "store": false,
+      "max_output_tokens": 1000
+    }
+  },
+  {
+    "name": "anthropic-replay",
+    "api": "anthropic-messages",
+    "provider": "anthropic",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "gpt plan",
+            "thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_1\"}"
+          },
+          {
+            "type": "thinking",
+            "thinking": "",
+            "thinkingSignature": "{}",
+            "redacted": true
+          },
+          {
+            "type": "text",
+            "text": "one"
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "gpt",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "again",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "other plan",
+            "thinkingSignature": "sigO"
+          },
+          {
+            "type": "text",
+            "text": "two"
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "other",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "more",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "same plan",
+            "thinkingSignature": "sigS"
+          },
+          {
+            "type": "text",
+            "text": "three"
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "add"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "gpt plan"
+            },
+            {
+              "type": "text",
+              "text": "one"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "again"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "other plan"
+            },
+            {
+              "type": "text",
+              "text": "two"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "more"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "same plan",
+              "signature": "sigS"
+            },
+            {
+              "type": "text",
+              "text": "three"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "thanks",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ],
+      "max_tokens": 1000,
+      "stream": true,
+      "system": [
+        {
+          "type": "text",
+          "text": "be exact",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "gemini-replay",
+    "api": "google-generative-ai",
+    "provider": "google",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "claude plan",
+            "thinkingSignature": "c2lnQQ=="
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_1",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            },
+            "thoughtSignature": "c2lnQg=="
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "toolu_1",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "gemini plan",
+            "thinkingSignature": "c2lnQw=="
+          },
+          {
+            "type": "toolCall",
+            "id": "call_g",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            },
+            "thoughtSignature": "c2lnRA=="
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_g",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "add"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "text": "claude plan"
+            },
+            {
+              "functionCall": {
+                "name": "add",
+                "args": {
+                  "a": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "add",
+                "response": {
+                  "output": "5"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "thought": true,
+              "thoughtSignature": "c2lnQw==",
+              "text": "gemini plan"
+            },
+            {
+              "functionCall": {
+                "name": "add",
+                "args": {
+                  "a": 2
+                }
+              },
+              "thoughtSignature": "c2lnRA=="
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "add",
+                "response": {
+                  "output": "5"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "thanks"
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 1000
+      },
+      "systemInstruction": {
+        "parts": [
+          {
+            "text": "be exact"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "openrouter-replay-high",
+    "api": "openai-completions",
+    "provider": "openrouter",
+    "reasoning": true,
+    "effort": "high",
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "claude plan",
+            "thinkingSignature": "sigA"
+          },
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "toolu_01.x",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "toolu_01.x",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "own plan",
+            "thinkingSignature": "reasoning"
+          },
+          {
+            "type": "text",
+            "text": "done"
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openrouter",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "add"
+        },
+        {
+          "role": "assistant",
+          "content": "claude plancalling",
+          "tool_calls": [
+            {
+              "id": "toolu_01.x",
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":1}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "5",
+          "tool_call_id": "toolu_01.x"
+        },
+        {
+          "role": "assistant",
+          "content": "done",
+          "reasoning": "own plan"
+        },
+        {
+          "role": "user",
+          "content": "thanks"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000,
+      "tools": [],
+      "reasoning": {
+        "effort": "high"
+      }
+    }
+  },
+  {
+    "name": "openrouter-default",
+    "api": "openai-completions",
+    "provider": "openrouter",
+    "reasoning": true,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000
+    }
+  },
+  {
+    "name": "qwen-high",
+    "api": "openai-completions",
+    "provider": "together",
+    "reasoning": true,
+    "effort": "high",
+    "thinkingFormat": "qwen",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000,
+      "enable_thinking": true
+    }
+  },
+  {
+    "name": "qwen-off",
+    "api": "openai-completions",
+    "provider": "together",
+    "reasoning": true,
+    "effort": null,
+    "thinkingFormat": "qwen",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000,
+      "enable_thinking": false
+    }
+  },
+  {
+    "name": "qwen-template-high",
+    "api": "openai-completions",
+    "provider": "together",
+    "reasoning": true,
+    "effort": "medium",
+    "thinkingFormat": "qwen-chat-template",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000,
+      "chat_template_kwargs": {
+        "enable_thinking": true,
+        "preserve_thinking": true
+      }
+    }
+  },
+  {
+    "name": "xai-high",
+    "api": "openai-completions",
+    "provider": "xai",
+    "reasoning": true,
+    "effort": "high",
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "max_completion_tokens": 1000
     }
   }
 ]

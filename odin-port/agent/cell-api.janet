@@ -533,59 +533,111 @@
   [prompt &named context max-tokens model]
   (request "rlm-query" prompt context max-tokens model))
 
+# One row of a procedure check (Rust's %hypothesis-checked): an integer is an exit code (0
+# passes), anything else passes unless it is false or nil, and a check that raises fails
+# its approach with the error as its tail.
+(defn- hypothesis-checked [row check]
+  (def [ok outcome] (try [true (check (get-in row [:worktree :path]))] ([err] [false (string err)])))
+  (cond
+    (not ok) (merge row {:passed false :check-tail outcome})
+    (int? outcome) (merge row {:passed (= 0 outcome) :check-exit outcome})
+    (merge row {:passed (truthy? outcome) :check-exit (if outcome 0 1)})))
+
+(defn- hypotheses [task approaches check timeout-ms better]
+  (unless (or (string? check) (function? check) (cfunction? check))
+    (error "rlm-spawn: :approaches needs :check, a shell command string or a function taking the checkout path"))
+  (def payload {:task task :approaches approaches :timeout-ms (or timeout-ms 1800000) :better (truthy? better)})
+  (if (string? check)
+    (json-decode (request "rlm-hypotheses" (json-encode (merge payload {:check check}))))
+    (let [run (json-decode (request "rlm-hypotheses" (json-encode payload)))]
+      (json-decode (request "rlm-hypotheses-rank"
+                            (json-encode {:task task
+                                          :rows (map |(if (= "timeout" ($ :child-status)) $ (hypothesis-checked $ check))
+                                                     (run :rows))}))))))
+
 (defn rlm-spawn
   "Runs subagents one level deeper, each on its own context with this session's reach,
   until they finish or this cell's time runs out. A prompt (with :name) returns one row;
   :cwd runs that child in a directory inside the session's or in one of its worktrees
-  (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path))).
-  A list of up to 6 {:name :prompt :model?} tasks returns a row per task; with :worktree
-  true each child starts in a worktree of its own named after its task (a checkout of HEAD
-  with this session's uncommitted changes; needs :shell), and its row carries :worktree
-  and :diff (its changes) to bring home with (worktree-merge (row :worktree)). A row is
-  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}."
-  [prompt-or-tasks &named name model cwd worktree]
+  (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path)));
+  :model and :thinking (\"off\" \"minimal\" \"low\" \"medium\" \"high\" \"xhigh\" \"max\") choose the
+  child's model and effort; :better true first has a read-only helper check the prompt as
+  a brief against the repository and fix it. :root true starts a resident top-level daemon
+  session on the prompt instead (serve or tui; a depth-0 session only):
+  {:active-session-id :session-id :name :session-file :model}.
+  A list of up to 6 {:name :prompt :model? :thinking?} tasks returns a row per task once all
+  have finished or :timeout-ms (default 1800000) has passed; with :worktree true each child
+  starts in a worktree of its own named after its task (a checkout of HEAD with this
+  session's uncommitted changes; needs :shell), and its row carries :worktree and :diff
+  (its changes) to bring home with (worktree-merge (row :worktree)). A row is
+  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}.
+  :approaches (2 to 6 distinct strings) fans the prompt out instead, one child per approach
+  in its own worktree, and once :check (a shell command run from each checkout's root,
+  exit 0 passes, or a function taking the checkout path: an integer is an exit code,
+  anything else passes unless false/nil) has run in every checkout returns the ranked
+  table {:task :rows :winner :text}: passing first, then a child that finished, then the
+  smaller diff. A row is {:rank :approach :name :passed :child-status :check-exit
+  :check-tail :answer-preview :diff {:name :files :lines :text :label} :worktree}; every
+  worktree but the winner's is removed; bring it home with (worktree-merge (winner
+  :worktree)), then (job-cancel (winner :worktree)). Children still running after
+  :timeout-ms are stopped and fail unchecked; :better true checks each child's brief."
+  [prompt-or-tasks &named name model thinking cwd better root approaches check timeout-ms worktree]
   (def single (string? prompt-or-tasks))
-  (when (and single worktree) (error "rlm-spawn: :worktree goes with a task list"))
-  (when (and (not single) (or name model cwd))
-    (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :worktree"))
-  (def tasks (if single
-               [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model :cwd cwd}]
-               (map |(do
-                       (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model?}"))
-                       {:name ($ :name) :prompt ($ :prompt) :model ($ :model)})
-                    prompt-or-tasks)))
-  # One worktree per task, one after another (a worktree is a write of the repository);
-  # a task named as an earlier one gets none (the host refuses it).
-  (def checkouts @{})
-  (def failures @{})
-  (when worktree
-    (def seen @{})
-    (eachp [i task] tasks
-      (def n (task :name))
-      (when (and (string? n) (not (seen n)))
-        (put seen n true)
-        (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
-          ([err] (put failures i (string "worktree: " err)))))))
-  (def sent (seq [[i task] :pairs tasks :when (not (failures i))]
-              (if-let [wt (checkouts i)] (merge task {:cwd (wt :path)}) task)))
-  (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent)))))
-  (var at 0)
-  (def by-task
-    (seq [[i task] :pairs tasks]
-      (if-let [why (failures i)]
-        {:name (task :name) :status "refused" :error why}
-        (let [row (rows at)
-              wt (checkouts i)]
-          (++ at)
-          (cond
-            (nil? wt) row
-            # Its spawn was refused: its worktree goes.
-            (= "refused" (row :status))
-            (do (try (request "worktree-remove" (wt :name) "true") ([_] nil)) row)
-            (merge row {:worktree wt
-                        :diff (try (json-decode (request "worktree-diff" (wt :name)))
-                                ([err] (string "diff failed: " err)))}))))))
-  (if single (first by-task) by-task))
+  (cond
+    (not single)
+    (when (or name model thinking cwd better root approaches check)
+      (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :timeout-ms and :worktree"))
+    worktree (error "rlm-spawn: :worktree goes with a task list")
+    (and approaches (or name model thinking cwd root))
+    (error "rlm-spawn: :approaches names each child and gives it its own worktree, so it takes no :name, :model, :thinking, :cwd or :root")
+    approaches nil
+    (or check timeout-ms) (error "rlm-spawn: :check and :timeout-ms go with :approaches"))
+  (cond
+    approaches (hypotheses prompt-or-tasks approaches check timeout-ms better)
+    (and single root)
+    (json-decode (request "rlm-root" (json-encode {:prompt (if better (request "better" prompt-or-tasks cwd) prompt-or-tasks)
+                                                   :name name :model model :thinking thinking :cwd cwd})))
+    (do
+      (def tasks (if single
+                   [{:name (or name (error "rlm-spawn: :name is required"))
+                     :prompt (if better (request "better" prompt-or-tasks cwd) prompt-or-tasks)
+                     :model model :thinking thinking :cwd cwd}]
+                   (map |(do
+                           (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model? :thinking?}"))
+                           {:name ($ :name) :prompt ($ :prompt) :model ($ :model) :thinking ($ :thinking)})
+                        prompt-or-tasks)))
+      # One worktree per task, one after another (a worktree is a write of the repository);
+      # a task named as an earlier one gets none (the host refuses it).
+      (def checkouts @{})
+      (def failures @{})
+      (when worktree
+        (def seen @{})
+        (eachp [i task] tasks
+          (def n (task :name))
+          (when (and (string? n) (not (seen n)))
+            (put seen n true)
+            (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
+              ([err] (put failures i (string "worktree: " err)))))))
+      (def sent (seq [[i task] :pairs tasks :when (not (failures i))]
+                  (if-let [wt (checkouts i)] (merge task {:cwd (wt :path)}) task)))
+      (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent) timeout-ms))))
+      (var at 0)
+      (def by-task
+        (seq [[i task] :pairs tasks]
+          (if-let [why (failures i)]
+            {:name (task :name) :status "refused" :error why}
+            (let [row (rows at)
+                  wt (checkouts i)]
+              (++ at)
+              (cond
+                (nil? wt) row
+                # Its spawn was refused: its worktree goes.
+                (= "refused" (row :status))
+                (do (try (request "worktree-remove" (wt :name) "true") ([_] nil)) row)
+                (merge row {:worktree wt
+                            :diff (try (json-decode (request "worktree-diff" (wt :name)))
+                                    ([err] (string "diff failed: " err)))}))))))
+      (if single (first by-task) by-task))))
 
 # MCP (Rust's kernel mcp-list / mcp-call / mcp-reload and server namespaces). Each sends
 # one JSON payload to the host's MCP client; failures start with the function's name.

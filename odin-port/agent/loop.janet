@@ -99,8 +99,10 @@
                            (request-for agent) on-event))
     (set total (add-usage total (message :usage)))
     (unless (empty? (message :content))
-      (record-entry ctx {:role :assistant :content (message :content)}
-                    {:usage (message :usage) :stop (message :stop) :model (message :model)}))
+      # With its provenance, when the call reports one (a struct drops nil values).
+      (record-entry ctx {:role :assistant :content (message :content) :provider (message :provider)
+                         :api (message :api) :model (message :model)}
+                    {:usage (message :usage) :stop (message :stop) :response-model (message :response-model)}))
     (case (message :stop)
       :tool-use (each block (message :content)
                   (when (= :tool-call (block :type))

@@ -135,6 +135,9 @@
     (native/ask-check (open :question)
                       (json-encode {:answer answer :more (request :more) :notes (request :notes)}))))
 
+# Rust's rlm.create_session (set below, after daemon-handle): a cell's rlm-spawn :root.
+(var- create-root nil)
+
 (defn- agent-for [daemon request]
   (def name (session-name request))
   (or (get-in daemon [:agents name])
@@ -153,6 +156,7 @@
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
+                                       :create-root (fn [spec] (create-root daemon spec))
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
@@ -238,6 +242,29 @@
           (put (daemon :agents) (request :session) nil))
         (send conn {:type "closed"})))
     (error (string "unknown request type " (request :type)))))
+
+# A resident top-level session started by a depth-0 session's cell (Rust's rlm-spawn root:,
+# daemon/handlers/roots.rs): created like a client's, with the creator's provider, access
+# and web reach and a working directory the creator resolved (inside its root or one of its
+# worktrees), then prompted in the background; nobody is connected to answer its questions
+# (no_user) until a client attaches to it by name. spec: {:prompt :name? :model :reasoning?
+# :cwd :provider :access :web}.
+(set create-root
+  (fn [daemon spec]
+    (def name (or (spec :name) (string "root-" (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))))
+    (assert (and (string? name) (peg/match session-name-peg name))
+            "rlm-spawn: a root session's name uses lowercase letters, digits and dashes")
+    (assert (nil? (get-in daemon [:agents name])) (string "rlm-spawn: a session named " name " already exists"))
+    (def request {:type "prompt" :session name :text (spec :prompt) :cwd (spec :cwd)
+                  :provider (string (spec :provider)) :model (spec :model)
+                  :access (string (spec :access)) :web (truthy? (spec :web))})
+    (def agent (agent-for daemon request))
+    (put (agent :agent) :reasoning (spec :reasoning))
+    (def conn (daemon-connection (fn [_] nil)))
+    (put conn :open false)
+    (ev/go (fn [] (try (daemon-handle daemon request conn) ([_] nil))))
+    {:active-session-id name :session-id name :name name :model (spec :model)
+     :session-file (string (get-in daemon [:config :sessions-dir]) "/" name ".jdn")}))
 
 # One request handled in this process (the in-process TUI): messages go to on-message;
 # a question carries :send, which sends a request (an answer) on the same connection.

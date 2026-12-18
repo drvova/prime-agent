@@ -11,7 +11,10 @@
    [:decode function? true]        # (fn [state payload sse-event-name] [events])
    [:auth auth? true]
    [:models-path string? false]    # GET path for model discovery
-   [:parse-models function? false]]) # (fn [payload] [{:id :name?}])
+   [:parse-models function? false] # (fn [payload] [{:id :name?}])
+   # (fn [id request source-message] id): tool-call ids as this dialect accepts them,
+   # applied only to messages from another source (replay-messages, agent/model.janet).
+   [:normalize-id function? false]])
 
 # Model metadata a provider cell declares per model id. Protocols read it from the
 # request's :model-info; a model without an entry gets {} and each protocol's
@@ -29,7 +32,7 @@
    # "none" when absent; false sends none (Responses, e.g. gpt-5).
    [:thinking-off |(or (string? $) (= false $)) false]
    # Chat thinking dialect (Rust ThinkingFormat), detected from the provider when absent.
-   [:thinking-format |(has-value? [:openai :deepseek :zai] $) false]
+   [:thinking-format |(has-value? [:openai :openrouter :deepseek :zai :qwen :qwen-chat-template] $) false]
    [:reasoning-content boolean? false]]) # Chat: assistant turns must carry reasoning_content
 
 (defn- models? [x]
@@ -80,13 +83,61 @@
 # Rust's request default (REQUEST_MAX_TOKENS_CAP): the catalog max output, capped.
 (def- default-output-cap 32000)
 
-# Cost of a usage in $ from the model's per-million prices (Rust calculate_cost).
-(defn usage-cost [info u]
-  (when-let [[input output read write] (get info :cost)]
+# Cost in $ of an assistant message's usage (Rust calculate_cost) from its model's
+# per-million prices, adjusted by what the provider reported (the message's :pricing):
+#   :cache-write-5m :cache-write-1h  Anthropic cache writes by retention: a Claude model at
+#       Anthropic's standard prices (cache write = 1.25 x input) pays 2 x input for 1-hour
+#       writes (Rust get_anthropic_cache_write_cost)
+#   :cost  the provider's own price (OpenRouter's usage.cost, Chat): it replaces the
+#       estimate, apportioned like it, or by tokens for a model without prices
+#   :service-tier  OpenAI's flex (0.5 x) and priority (2 x, gpt-5.5 2.5 x) tiers, applied on
+#       Responses and on OpenAI's own Chat endpoint (gateways price tiers themselves)
+# A model without prices and no reported cost has no cost.
+(def- anthropic-write-5m 1.25)
+(def- anthropic-write-1h 2)
+
+(defn- anthropic-write-price [input write message pricing]
+  (def model (string/ascii-lower (or (message :model) "")))
+  (def five (get pricing :cache-write-5m 0))
+  (def hour (get pricing :cache-write-1h 0))
+  (def expected (* input anthropic-write-5m))
+  (if (and (= :anthropic-messages (message :api)) (pos? (+ five hour))
+           (or (= :anthropic (message :provider)) (string/has-prefix? "anthropic/" model)
+               (string/has-prefix? "claude-" model))
+           (<= (math/abs (- write expected)) (* 2.220446049250313e-16 (max 1 write expected))))
+    (/ (* input (+ (* five anthropic-write-5m) (* hour anthropic-write-1h))) (+ five hour))
+    write))
+
+(defn- tier-multiplier [message tier]
+  (cond
+    (not (or (= :openai-responses (message :api))
+             (and (= :openai-chat (message :api)) (= :openai (message :provider))))) 1
+    (= tier "flex") 0.5
+    (= tier "priority") (if (= "gpt-5.5" (message :model)) 2.5 2)
+    1))
+
+(def- cost-parts [:input :output :cache-read :cache-write])
+
+(defn usage-cost [info message]
+  (def u (message :usage))
+  (def pricing (or (message :pricing) {}))
+  (def reported (pricing :cost))
+  (when (or (get info :cost) reported)
+    (def [input output read write] (or (get info :cost) [0 0 0 0]))
     (defn part [price tokens] (* (/ price 1e6) tokens))
     (def cost @{:input (part input (u :input)) :output (part output (u :output))
-                :cache-read (part read (u :cache-read)) :cache-write (part write (u :cache-write))})
-    (put cost :total (+ (cost :input) (cost :output) (cost :cache-read) (cost :cache-write)))))
+                :cache-read (part read (u :cache-read))
+                :cache-write (part (anthropic-write-price input write message pricing) (u :cache-write))})
+    (def estimate (sum (map cost cost-parts)))
+    (when reported
+      (def tokens (sum (map u cost-parts)))
+      (each k cost-parts
+        (put cost k (cond (pos? estimate) (* (cost k) (/ reported estimate))
+                          (pos? tokens) (/ (* reported (u k)) tokens)
+                          (cost k)))))
+    (def tier (tier-multiplier message (pricing :service-tier)))
+    (each k cost-parts (put cost k (* tier (cost k))))
+    (put cost :total (if (and reported (= 1 tier)) reported (sum (map cost cost-parts))))))
 
 (defn- provider-cell [registry id]
   (def cell (get (registry :providers) id))
@@ -118,7 +169,9 @@
   (put request :model-info info)
   # Protocols adapt to the provider as Rust's compat detection does (by id or endpoint).
   (put request :provider id)
+  (put request :api (cell :protocol))
   (put request :endpoint (cell :endpoint))
+  (put request :messages (replay-messages request (protocol :normalize-id)))
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))

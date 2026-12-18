@@ -24,8 +24,11 @@
                 (block :redacted) {:type "redacted_thinking" :data signature}
                 (not (empty? (string/trim signature)))
                 {:type "thinking" :thinking (block :text) :signature signature})
-    # Ids as Rust normalizes them for Anthropic: [A-Za-z0-9_-], at most 64 characters.
-    :tool-call {:type "tool_use" :id (sanitize-id (block :id) 64) :name (block :name) :input (block :arguments)}))
+    :tool-call {:type "tool_use" :id (block :id) :name (block :name) :input (block :arguments)}))
+
+# Tool-call ids from another source, as Rust normalizes them for Anthropic:
+# [A-Za-z0-9_-], at most 64 characters.
+(defn- anthropic-normalize-id [id _ _] (sanitize-id id 64))
 
 (defn- tool-result-content [blocks]
   (if (all |(= :text ($ :type)) blocks)
@@ -44,7 +47,7 @@
         (unless results
           (set results @[])
           (array/push out {:role "user" :content results}))
-        (array/push results {:type "tool_result" :tool_use_id (sanitize-id (m :id) 64)
+        (array/push results {:type "tool_result" :tool_use_id (m :id)
                              :content (tool-result-content (m :content))
                              :is_error (truthy? (m :error))}))
       (let [user (= :user (m :role))
@@ -121,6 +124,15 @@
 (defn- partial-usage [raw]
   (tabseq [[wire field] :pairs usage-fields :when (number? (raw wire))] field (raw wire)))
 
+# Cache writes by retention, which Anthropic prices differently (usage-cost).
+(defn- usage-events [raw]
+  (def creation (raw :cache_creation))
+  [{:type :usage :usage (partial-usage raw)}
+   ;(if (dictionary? creation)
+      [{:type :pricing :pricing {:cache-write-5m (or (creation :ephemeral_5m_input_tokens) 0)
+                                 :cache-write-1h (or (creation :ephemeral_1h_input_tokens) 0)}}]
+      [])])
+
 (def- anthropic-stop
   {"end_turn" [:stop] "stop_sequence" [:stop] "pause_turn" [:stop] "max_tokens" [:length]
    "tool_use" [:tool-use] "refusal" [:error "Provider stop_reason: refusal"]
@@ -139,7 +151,7 @@
       (let [message (or (event :message) {})]
         (array/push out {:type :meta :id (message :id) :model (message :model)})
         (when (dictionary? (message :usage))
-          (array/push out {:type :usage :usage (partial-usage (message :usage))})))
+          (array/concat out (usage-events (message :usage)))))
       "content_block_start"
       (case (start :type)
         "tool_use" (array/push out {:type :tool-call :block k :id (start :id) :name (start :name)})
@@ -158,7 +170,7 @@
           (put state :stop (get anthropic-stop reason
                                 [:error (string "Unhandled stop reason: " reason)])))
         (when (dictionary? (event :usage))
-          (array/push out {:type :usage :usage (partial-usage (event :usage))})))
+          (array/concat out (usage-events (event :usage)))))
       "message_stop"
       (let [[reason message] (or (state :stop) [:stop])]
         (array/push out {:type :stop :reason reason :message message}))))
@@ -169,6 +181,6 @@
 
 # The models list pages at 20 by default; one page of 1000 covers the catalog.
 (def anthropic-messages
-  {:request anthropic-request :decode anthropic-decode
+  {:request anthropic-request :decode anthropic-decode :normalize-id anthropic-normalize-id
    :auth {:header "x-api-key" :prefix ""}
    :models-path "/v1/models?limit=1000" :parse-models anthropic-models})
