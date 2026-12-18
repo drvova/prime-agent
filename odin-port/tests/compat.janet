@@ -6,8 +6,11 @@
 #                 formats and reasoning replay, xAI without an effort, foreign tool-call ids
 #                 for Chat and Anthropic, and cross-provider replay by message provenance
 #                 (foreign thinking as text, hashed foreign Responses item ids, item ids
-#                 omitted for another model, signatures kept only for the same model).
-# The Rust messages reach the port through the session import's conversion.
+#                 omitted for another model, signatures kept only for the same model),
+#                 and interrupted turns for each protocol (errored and aborted turns and
+#                 unnamed calls left out, unanswered calls given an error result).
+# The Rust messages reach the port through the session import's conversion, which keeps
+# them as Rust stored them; replay-messages repairs them as Rust's transform does.
 
 (def host "http://127.0.0.1:1")
 (def protocol-of {"openai-responses" :openai-responses "openai-completions" :openai-chat

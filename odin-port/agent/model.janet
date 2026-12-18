@@ -24,10 +24,12 @@
   {:user [[:role keyword? true] [:content (blocks-of :text text-block :image image-block) true]]
    # Provenance, as Rust records it on every assistant message: the provider cell, its
    # protocol and the requested model id. Messages recorded before it (or scripted) lack it.
+   # :stop is how the turn ended (Rust's stopReason); replay drops :error and :aborted turns.
    :assistant [[:role keyword? true]
                [:content (blocks-of :text text-block :thinking thinking-block
                                     :tool-call tool-call-block) true]
-               [:provider keyword? false] [:api keyword? false] [:model string? false]]
+               [:provider keyword? false] [:api keyword? false] [:model string? false]
+               [:stop |(has-value? [:stop :length :tool-use :error :aborted] $) false]]
    :tool-result [[:role keyword? true] [:id string? true] [:name string? true]
                  [:content (blocks-of :text text-block :image image-block) true]
                  [:error boolean? false]]})
@@ -56,14 +58,20 @@
 
 (defn model-request [input] (contract-decode request-fields input))
 
-# Cross-provider replay (Rust transform_messages). A request names its target (:provider,
-# :api, :model); an assistant message from another source replays without what only its
-# source understands: thinking becomes plain text (redacted thinking and empty thinking
-# are dropped), tool calls lose their signatures, and tool-call ids pass through the
+# Replay (Rust transform_messages), the one place a history becomes what a provider is
+# sent; the history itself stays exact. A request names its target (:provider, :api,
+# :model); an assistant message from another source replays without what only its source
+# understands: thinking becomes plain text (redacted thinking and empty thinking are
+# dropped), tool calls lose their signatures, and tool-call ids pass through the
 # protocol's normalizer, (normalize id request message), with each result following its
 # call. A message of the same provider, protocol and model replays untouched. A message
 # without provenance (recorded before the port kept it) keeps its thinking and signatures
 # as before, but its ids are still normalized: a no-op for the provider's own ids.
+# Then the turns are repaired as Rust repairs them: tool calls without a name are dropped
+# (a turn of nothing else is left out, still ending the calls before it), errored and
+# aborted turns are left out, a result answers only a call of the assistant turn before
+# it, and a call left unanswered gets a "No result provided" error result before the
+# next turn or prompt.
 (defn same-source? [message request]
   (and (= (message :provider) (request :provider)) (= (message :api) (request :api))
        (= (message :model) (request :model))))
@@ -79,26 +87,59 @@
   (when foreign (put call :signature nil))
   (table/to-struct call))
 
+(defn- unnamed-call? [block]
+  (and (= :tool-call (block :type)) (= "" (string/trim (block :name)))))
+
+(defn- calls-of [m] (filter |(= :tool-call ($ :type)) (m :content)))
+
 (defn replay-messages [request normalize-id]
   (def renamed @{})
   (defn rename [id message]
     (def new (if normalize-id (normalize-id id request message) id))
     (unless (= new id) (put renamed id new))
     new)
-  (seq [m :in (request :messages)]
+  (defn transform [m]
     (case (m :role)
       :assistant
-      (if (same-source? m request)
-        m
-        (let [foreign (not (nil? (m :provider)))]
-          (merge m {:content (tuple/slice
-                               (keep |(case ($ :type)
-                                        :thinking (replay-thinking $ foreign)
-                                        :tool-call (replay-call $ foreign (rename ($ :id) m))
-                                        $)
-                                     (m :content)))})))
+      (let [same (same-source? m request)
+            foreign (and (not same) (not (nil? (m :provider))))
+            content (keep |(cond
+                             (unnamed-call? $) nil
+                             same $
+                             (= :thinking ($ :type)) (replay-thinking $ foreign)
+                             (= :tool-call ($ :type)) (replay-call $ foreign (rename ($ :id) m))
+                             $)
+                          (m :content))]
+        (if (and (empty? content) (some unnamed-call? (m :content)))
+          :dropped
+          (merge m {:content (tuple/slice content)})))
       :tool-result (if-let [id (renamed (m :id))] (merge m {:id id}) m)
-      m)))
+      m))
+  (def out @[])
+  (var pending [])
+  (def answered @{})
+  (defn settle []
+    (each call pending
+      (unless (answered (call :id))
+        (array/push out {:role :tool-result :id (call :id) :name (call :name) :error true
+                         :content [{:type :text :text "No result provided"}]})))
+    (set pending [])
+    (table/clear answered))
+  (each m (map transform (request :messages))
+    (cond
+      (= :dropped m) (settle)
+      (= :assistant (m :role))
+      (do (settle)
+        (unless (has-value? [:error :aborted] (m :stop))
+          (unless (empty? (calls-of m)) (set pending (calls-of m)))
+          (array/push out m)))
+      (= :tool-result (m :role))
+      (when (find |(= (m :id) ($ :id)) pending)
+        (put answered (m :id) true)
+        (array/push out m))
+      (do (settle) (array/push out m))))
+  (settle)
+  out)
 
 (defn data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
 

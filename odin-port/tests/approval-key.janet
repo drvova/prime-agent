@@ -35,6 +35,17 @@
     (assert (refused? |((module/loaders :source) path [])) path)
     (assert (refused? |((module/loaders :image) path [])) path))
   (assert (fails? |(bundle/add-file @{} key)) "bundle/* is unavailable")
+  # No table reachable from host Janet still names an unguarded opener: the image
+  # dictionaries and the root environment held the originals, and dofile's original
+  # was bound as dofile-unguarded.
+  (each name ['file/open 'os/open 'slurp 'spit 'dofile]
+    (def guarded (eval name))
+    (assert (= guarded (get load-image-dict name)) (string name " in load-image-dict"))
+    (assert (= name (get make-image-dict guarded)) (string name " in make-image-dict"))
+    (assert (= guarded (get-in root-env [name :value])) (string name " in root-env")))
+  (assert (refused? |((get load-image-dict 'file/open) key :rb)) "load-image-dict file/open")
+  (assert (refused? |((get-in root-env ['slurp :value]) key)) "root-env slurp")
+  (assert (nil? (get (curenv) 'dofile-unguarded)) "no dofile-unguarded binding")
   (spit (string dir "/mod.janet") "(def answer 42)")
   (assert (= 42 (get-in (dofile (string dir "/mod.janet")) ['answer :value])) "dofile still loads files")
   (assert (= 42 (get-in ((module/loaders :source) (string dir "/mod.janet") []) ['answer :value]))

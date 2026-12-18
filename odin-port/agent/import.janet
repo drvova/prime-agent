@@ -4,8 +4,8 @@
 # line is parsed as JSON data; nothing in the file is evaluated.
 #
 # The import keeps what the model saw on the session's active branch, as Rust rebuilds it
-# (pa-core session/mod.rs build_session_context, session_engine/messages.rs convert_to_llm,
-# pa-ai transform_messages.rs): the latest compaction's summary and the messages it kept,
+# (pa-core session/mod.rs build_session_context, session_engine/messages.rs convert_to_llm;
+# pa-ai transform_messages.rs runs at each request, as replay-messages): the latest compaction's summary and the messages it kept,
 # summaries, `!` commands and custom messages as user text, and user, assistant and tool
 # messages with their replay signatures (thinking signatures, Responses text/reasoning
 # items, Gemini thought signatures) verbatim and their source (provider, api, model). What it cannot carry over is listed in the
@@ -79,7 +79,7 @@
     "text" (merge {:type :text :text (b :text)} (or (sign (b :textSignature)) {}))
     "thinking" (merge {:type :thinking :text (or (b :thinking) "")} (or (sign (b :thinkingSignature)) {})
                       (if (b :redacted) {:redacted true} {}))
-    "toolCall" (merge {:type :tool-call :id (b :id) :name (b :name) :arguments (b :arguments)}
+    "toolCall" (merge {:type :tool-call :id (or (b :id) "") :name (or (b :name) "") :arguments (b :arguments)}
                       (or (sign (b :thoughtSignature)) {}))
     (do (gap report (string "assistant content block " (string/format "%j" (get b :type)) " (not supported)")) nil)))
 
@@ -198,22 +198,12 @@
    :api (when-let [a (id (m :api))] (get protocol-of-api a (keyword a)))
    :model (when (and (string? (m :model)) (not (empty? (m :model)))) (m :model))})
 
-# Rows -> port messages, with Rust's replay repairs: errored and aborted turns, unnamed
-# tool calls and orphan results are left out; an unanswered call gets an error result.
+# Rows -> port messages, exactly as Rust stored them: errored and aborted turns (with
+# their stop), unnamed tool calls, unanswered calls and orphan results are kept, and
+# replay-messages (agent/model.janet) repairs them for each request as Rust's transform does.
 (defn- convert [report rows]
   (def out @[])
-  (var pending @[])
-  (var answered @{})
-  (defn settle []
-    (each call pending
-      (unless (answered (call :id))
-        (gap report "unanswered tool calls (given a \"No result provided\" error result, as Rust replays them)")
-        (array/push out [{:role :tool-result :id (call :id) :name (call :name) :error true
-                          :content [(text-block "No result provided")]} nil])))
-    (set pending @[])
-    (set answered @{}))
   (defn user [blocks]
-    (settle)
     (when-let [m (valid report {:role :user :content blocks} "a user message")]
       (array/push out [m nil])))
   (each m rows
@@ -221,31 +211,18 @@
       "user" (user (user-blocks report (m :content)))
       "assistant"
       (do
-        (settle)
         (when (m :toolCalls) (gap report "message-level toolCalls lists (a foreign shape Rust does not replay)"))
         (def stop (get stops (m :stopReason) :stop))
-        (def blocks (filter truthy? (map |(assistant-block report $) (or (m :content) []))))
-        (def unnamed (count |(and (= :tool-call ($ :type)) (empty? (string/trim (or ($ :name) "")))) blocks))
-        (when (pos? unnamed) (gap report "tool calls without a name (Rust drops them)" unnamed))
-        (def content (filter |(not (and (= :tool-call ($ :type)) (empty? (string/trim (or ($ :name) ""))))) blocks))
-        (cond
-          (index-of stop [:error :aborted]) (gap report "errored or aborted assistant turns (Rust does not replay them)")
-          (empty? content) nil
-          (when-let [msg (valid report (merge {:role :assistant :content content} (source-of m))
+        (def content (filter truthy? (map |(assistant-block report $) (or (m :content) []))))
+        (unless (empty? content)
+          (when-let [msg (valid report (merge {:role :assistant :content content :stop stop} (source-of m))
                                 "an assistant message")]
-            (def calls (filter |(= :tool-call ($ :type)) content))
-            (unless (empty? calls) (set pending calls))
-            (array/push out [msg {:imported "rust" :stop stop :usage (usage-of (m :usage))}]))))
+            (array/push out [msg {:imported "rust" :usage (usage-of (m :usage))}]))))
       "toolResult"
-      (if (some |(= (m :toolCallId) ($ :id)) pending)
-        (let [call (find |(= (m :toolCallId) ($ :id)) pending)
-              msg (valid report {:role :tool-result :id (m :toolCallId) :name (or (m :toolName) (call :name))
-                                 :content (user-blocks report (m :content)) :error (truthy? (m :isError))}
-                         "a tool result")]
-          (when msg
-            (put answered (m :toolCallId) true)
-            (array/push out [msg nil])))
-        (gap report "tool results without a matching call (Rust does not replay them)"))
+      (when-let [msg (valid report {:role :tool-result :id (or (m :toolCallId) "") :name (or (m :toolName) "")
+                                    :content (user-blocks report (m :content)) :error (truthy? (m :isError))}
+                            "a tool result")]
+        (array/push out [msg nil]))
       "bashExecution"
       (if (m :excludeFromContext)
         (gap report "`!!` commands kept out of the model's context")
@@ -263,7 +240,6 @@
         (def digest (if (m :harnessDigest) (string digest-prefix (m :harnessDigest) digest-suffix "\n\n") ""))
         (user [(text-block (string digest compaction-prefix (m :summary) summary-suffix))]))
       (gap report (string "messages with role " (string/format "%j" (m :role))))))
-  (settle)
   out)
 
 # Reads a Rust session file and writes its import to the context log at `log`, which must
@@ -283,7 +259,7 @@
     (put report :model (string (get-in last-model [0 :provider]) "/" (get-in last-model [0 :model]))))
   # Cell sources: the Rust eval tool ran Chez Scheme; the calls stay as history only.
   (def calls (seq [[m] :in messages :when (= :assistant (m :role)) b :in (m :content)
-                   :when (= :tool-call (b :type))]
+                   :when (and (= :tool-call (b :type)) (not= "" (string/trim (b :name))))]
                (b :name)))
   (put report :scheme-cells (count |(= "eval" $) calls))
   (each name (distinct (filter |(not= "eval" $) calls))

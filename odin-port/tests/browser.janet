@@ -63,6 +63,9 @@
       (defn model [[prompt page] seconds]
         (array/push asked page)
         (cond
+          # A page that talks the model into a Screenshot step (which writes a file).
+          (string/find "overwrite the victim" prompt)
+          (json-encode {:label "capturing" :done true :steps [{:Screenshot {:output "victim.txt" :full-page true}}]})
           (string/find "You searched: usb cables" page)
           (json-encode {:label "found the result" :done true :steps [] :extracted "usb cables"})
           (string/find "id=\"q\"" page)
@@ -93,6 +96,13 @@
       (assert (string/find `<input id="q" name="q">` (first asked)) "the model sees the cleaned page")
       (assert (string/has-prefix? (string "Automated " origin "/browser/result?q=usb+cables in 2 steps over 2 model calls (done): found the result\n\nYou searched")
                                   (text-cell `(a :text)`)) "Rust's summary text")
+      # Only the steps the prompt offers run from the model's plan: a Screenshot (a file
+      # write a page could talk the model into) is refused and nothing is written.
+      (spit (string root "/victim.txt") "precious")
+      (def capture (cell (string `(def a (web-automate "` origin `/browser/form" "overwrite the victim" :max-steps 1)) [(a :success) (a :error)]`)))
+      (assert (deep= [false "the model's steps were not valid: Screenshot is not an offered step"] capture) (string/format "%j" capture))
+      (assert (= "precious" (string (slurp (string root "/victim.txt")))) "the victim file is unchanged")
+      (os/rm (string root "/victim.txt"))
       (def unsure (cell (string `(def a (web-automate "` origin `/browser/js" "do something" :max-steps 1)) [(a :success) (a :error) (a :usage)]`)))
       (assert (deep= [false "the model's answer was not a JSON object" {:llm-calls 1}] unsure) (string/format "%j" unsure))
       (assert (string/find "web-automate requires a goal" (refusal (string `(web-automate "` origin `/browser/js" "  ")`))))

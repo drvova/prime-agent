@@ -280,6 +280,19 @@
   (unless (indexed? steps) (error "automation steps are a list"))
   (map automation-step steps))
 
+# The steps web-automate's prompt offers. The automating model reads the page, so its
+# plan is untrusted: nothing else (Screenshot writes a file) is run from it.
+(def- planned-step-names
+  {"Click" true "Fill" true "Type" true "Evaluate" true "Wait" true "WaitFor" true
+   "WaitForAndClick" true "ScrollY" true "WaitForNavigation" true})
+
+(defn- planned-steps [steps]
+  (def planned (automation-steps steps))
+  (each step planned
+    (def name (if (string? step) step (first (keys step))))
+    (unless (planned-step-names name) (errorf "%s is not an offered step" name)))
+  planned)
+
 # :actions {url-or-path [steps...]} (or a list of [url-or-path steps] pairs).
 (defn- crawl-actions [actions]
   (def pairs-of (if (dictionary? actions) (pairs actions) actions))
@@ -509,7 +522,7 @@
         (do
           (set label (string (or (reply :label) label)))
           (when (reply :extracted) (set extracted (reply :extracted)))
-          (def planned (try (automation-steps (or (reply :steps) []))
+          (def planned (try (planned-steps (or (reply :steps) []))
                          ([err] (set failure (string "the model's steps were not valid: " err)) nil)))
           (when (and planned (not (empty? planned)))
             (def ran (run {:cmd "steps" :steps (take 20 planned)}))

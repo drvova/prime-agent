@@ -2419,5 +2419,1369 @@
       },
       "max_completion_tokens": 1000
     }
+  },
+  {
+    "name": "chat-interrupted",
+    "api": "openai-completions",
+    "provider": "openai",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add 2 and 3",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_a",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            }
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "try again",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1",
+            "name": "add",
+            "arguments": {
+              "a": 2,
+              "b": 3
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call_2",
+            "name": "add",
+            "arguments": {
+              "a": 4,
+              "b": 5
+            }
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_1",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "go on",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "half an answer"
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "once more",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_3",
+            "name": "",
+            "arguments": {}
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_3",
+        "toolName": "",
+        "content": [
+          {
+            "type": "text",
+            "text": "Tool  not found"
+          }
+        ],
+        "isError": true,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_4",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "system",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": "add 2 and 3"
+        },
+        {
+          "role": "user",
+          "content": "try again"
+        },
+        {
+          "role": "assistant",
+          "content": "calling",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":2,\"b\":3}"
+              }
+            },
+            {
+              "id": "call_2",
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":4,\"b\":5}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "5",
+          "tool_call_id": "call_1"
+        },
+        {
+          "role": "tool",
+          "content": "No result provided",
+          "tool_call_id": "call_2"
+        },
+        {
+          "role": "user",
+          "content": "go on"
+        },
+        {
+          "role": "user",
+          "content": "once more"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_4",
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":1}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "No result provided",
+          "tool_call_id": "call_4"
+        },
+        {
+          "role": "user",
+          "content": "thanks"
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "store": false,
+      "max_completion_tokens": 1000,
+      "tools": []
+    }
+  },
+  {
+    "name": "responses-interrupted",
+    "api": "openai-responses",
+    "provider": "openai",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add 2 and 3",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_a|fc_a",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "try again",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1|fc_1",
+            "name": "add",
+            "arguments": {
+              "a": 2,
+              "b": 3
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call_2|fc_2",
+            "name": "add",
+            "arguments": {
+              "a": 4,
+              "b": 5
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_1|fc_1",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "go on",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "half an answer"
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "once more",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_3|fc_3",
+            "name": "",
+            "arguments": {}
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_3|fc_3",
+        "toolName": "",
+        "content": [
+          {
+            "type": "text",
+            "text": "Tool  not found"
+          }
+        ],
+        "isError": true,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_4|fc_4",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "openai-responses",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "input": [
+        {
+          "role": "system",
+          "content": "be exact"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "add 2 and 3"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "try again"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "calling",
+              "annotations": []
+            }
+          ],
+          "status": "completed",
+          "id": "msg_2"
+        },
+        {
+          "type": "function_call",
+          "id": "fc_1",
+          "call_id": "call_1",
+          "name": "add",
+          "arguments": "{\"a\":2,\"b\":3}"
+        },
+        {
+          "type": "function_call",
+          "id": "fc_2",
+          "call_id": "call_2",
+          "name": "add",
+          "arguments": "{\"a\":4,\"b\":5}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_1",
+          "output": "5"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_2",
+          "output": "No result provided"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "go on"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "once more"
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "id": "fc_4",
+          "call_id": "call_4",
+          "name": "add",
+          "arguments": "{\"a\":1}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_4",
+          "output": "No result provided"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "thanks"
+            }
+          ]
+        }
+      ],
+      "stream": true,
+      "store": false,
+      "max_output_tokens": 1000
+    }
+  },
+  {
+    "name": "anthropic-interrupted",
+    "api": "anthropic-messages",
+    "provider": "anthropic",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add 2 and 3",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_a",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            }
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "try again",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1",
+            "name": "add",
+            "arguments": {
+              "a": 2,
+              "b": 3
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call_2",
+            "name": "add",
+            "arguments": {
+              "a": 4,
+              "b": 5
+            }
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_1",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "go on",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "half an answer"
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "once more",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_3",
+            "name": "",
+            "arguments": {}
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_3",
+        "toolName": "",
+        "content": [
+          {
+            "type": "text",
+            "text": "Tool  not found"
+          }
+        ],
+        "isError": true,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_4",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "model": "m",
+      "messages": [
+        {
+          "role": "user",
+          "content": "add 2 and 3"
+        },
+        {
+          "role": "user",
+          "content": "try again"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "calling"
+            },
+            {
+              "type": "tool_use",
+              "id": "call_1",
+              "name": "add",
+              "input": {
+                "a": 2,
+                "b": 3
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "call_2",
+              "name": "add",
+              "input": {
+                "a": 4,
+                "b": 5
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "call_1",
+              "content": "5",
+              "is_error": false
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "call_2",
+              "content": "No result provided",
+              "is_error": true
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "go on"
+        },
+        {
+          "role": "user",
+          "content": "once more"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "call_4",
+              "name": "add",
+              "input": {
+                "a": 1
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "call_4",
+              "content": "No result provided",
+              "is_error": true
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "thanks",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ],
+      "max_tokens": 1000,
+      "stream": true,
+      "system": [
+        {
+          "type": "text",
+          "text": "be exact",
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "gemini-interrupted",
+    "api": "google-generative-ai",
+    "provider": "google",
+    "reasoning": false,
+    "effort": null,
+    "thinkingFormat": null,
+    "messages": [
+      {
+        "role": "user",
+        "content": "add 2 and 3",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_a",
+            "name": "add",
+            "arguments": {
+              "a": 2
+            }
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "try again",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "calling"
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1",
+            "name": "add",
+            "arguments": {
+              "a": 2,
+              "b": 3
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call_2",
+            "name": "add",
+            "arguments": {
+              "a": 4,
+              "b": 5
+            }
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_1",
+        "toolName": "add",
+        "content": [
+          {
+            "type": "text",
+            "text": "5"
+          }
+        ],
+        "isError": false,
+        "timestamp": 3
+      },
+      {
+        "role": "user",
+        "content": "go on",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "half an answer"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "once more",
+        "timestamp": 1
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_3",
+            "name": "",
+            "arguments": {}
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "toolResult",
+        "toolCallId": "call_3",
+        "toolName": "",
+        "content": [
+          {
+            "type": "text",
+            "text": "Tool  not found"
+          }
+        ],
+        "isError": true,
+        "timestamp": 3
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_4",
+            "name": "add",
+            "arguments": {
+              "a": 1
+            }
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 2
+      },
+      {
+        "role": "user",
+        "content": "thanks",
+        "timestamp": 1
+      }
+    ],
+    "body": {
+      "contents": [
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "add 2 and 3"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "try again"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "text": "calling"
+            },
+            {
+              "functionCall": {
+                "name": "add",
+                "args": {
+                  "a": 2,
+                  "b": 3
+                }
+              }
+            },
+            {
+              "functionCall": {
+                "name": "add",
+                "args": {
+                  "a": 4,
+                  "b": 5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "add",
+                "response": {
+                  "output": "5"
+                }
+              }
+            },
+            {
+              "functionResponse": {
+                "name": "add",
+                "response": {
+                  "error": "No result provided"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "go on"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "once more"
+            }
+          ]
+        },
+        {
+          "role": "model",
+          "parts": [
+            {
+              "functionCall": {
+                "name": "add",
+                "args": {
+                  "a": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "add",
+                "response": {
+                  "error": "No result provided"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "text": "thanks"
+            }
+          ]
+        }
+      ],
+      "generationConfig": {
+        "maxOutputTokens": 1000
+      },
+      "systemInstruction": {
+        "parts": [
+          {
+            "text": "be exact"
+          }
+        ]
+      }
+    }
   }
 ]

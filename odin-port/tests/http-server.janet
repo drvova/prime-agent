@@ -108,6 +108,39 @@
                 (string "data: " (json-encode {:id "g" :choices [{:index 0 :delta {} :finish_reason "stop"}]}) "\n\n")
                 "data: [DONE]\n\n"))
 
+# A session interrupted every way (tests/replay.janet), by its newest user prompt:
+# "add 2 and 3" streams text and a call, then holds the response until the client
+# cancels; "try again" calls add twice; "go on" streams text, then a provider error;
+# "once more" first calls a tool without a name, then add; "thanks" answers with the
+# request body it was sent, so the client sees exactly what the model saw.
+(def- interrupt @{})
+(defn- interrupted-turn [conn req]
+  (def messages ((json-decode (req :body)) :messages))
+  (def prompt ((last (filter |(= "user" ($ :role)) messages)) :content))
+  (put interrupt prompt (+ 1 (get interrupt prompt 0)))
+  (defn data [delta &opt finish]
+    (string "data: " (json-encode {:id "i" :model "m" :choices [{:index 0 :delta delta :finish_reason finish}]}) "\n\n"))
+  (defn call [id name arguments]
+    {:tool_calls [{:index 0 :id id :type "function" :function {:name name :arguments (json-encode arguments)}}]})
+  (case prompt
+    "add 2 and 3"
+    (do (respond conn "200 OK" "text/event-stream" (data {:content "partial"}) (data (call "call_a" "add" {:a 2})))
+      # Held open until the client closes it (bounded, should it never).
+      (ev/with-deadline 5 (:read conn 1)))
+    "try again"
+    (respond conn "200 OK" "text/event-stream" (data {:content "calling"})
+             (data {:tool_calls [{:index 0 :id "call_1" :type "function" :function {:name "add" :arguments `{"a":2,"b":3}`}}
+                                 {:index 1 :id "call_2" :type "function" :function {:name "add" :arguments `{"a":4,"b":5}`}}]})
+             (data {} "tool_calls") "data: [DONE]\n\n")
+    "go on"
+    (respond conn "200 OK" "text/event-stream" (data {:content "half an answer"})
+             `data: {"error":{"message":"overloaded"}}` "\n\n")
+    "once more"
+    (respond conn "200 OK" "text/event-stream"
+             (data (if (= 1 (interrupt prompt)) (call "call_3" "" {}) (call "call_4" "add" {:a 1})))
+             (data {} "tool_calls") "data: [DONE]\n\n")
+    (respond conn "200 OK" "text/event-stream" (data {:content (req :body)} "stop") "data: [DONE]\n\n")))
+
 # Keep-alive: every request a connection serves under /keep/ is answered with the
 # connection's ordinal, so a client can count the connections it opened. /keep/echo
 # reports the request's authorization; /keep/v1/chat/completions is a one-delta model turn
@@ -211,6 +244,7 @@
              "text/plain" "")
     "/cut/chat/completions"
     (respond conn "200 OK" "text/event-stream" (string/slice fixture 0 2000))
+    "/interrupt/v1/chat/completions" (interrupted-turn conn req)
     "/agent/chat/completions" (tool-turn conn req "add" {:a 40 :b 2} "The sum is ")
     "/cell/chat/completions" (tool-turn conn req "eval" {:code `(fs-write "made.txt" "made")`} "Cell said: ")
     "/script/chat/completions" (if (= "pair" ((json-decode (req :body)) :model))

@@ -3,7 +3,9 @@
 //! message ids, Chat DeepSeek/Z.ai thinking formats and replay, and tool-call id
 //! normalization of foreign ids, cross-provider replay (foreign thinking as text, hashed
 //! foreign Responses item ids, item ids omitted for another model), the OpenRouter/Qwen
-//! thinking formats and xAI's missing reasoning effort. Usage: compat-harness <out.json>
+//! thinking formats and xAI's missing reasoning effort, and the replay of interrupted turns
+//! (errored and aborted turns dropped, unanswered calls given an error result, orphan results
+//! and unnamed calls dropped) for each protocol. Usage: compat-harness <out.json>
 //! Built as the main.rs of a binary crate depending on pa-ai and pa-types (path deps on
 //! this repository's crates), serde_json (preserve_order) and tokio (full).
 
@@ -143,6 +145,41 @@ fn assistant(api: &str, provider: &str, model: &str, content: Value, stop: &str)
     json!({"role": "assistant", "content": content, "api": api, "provider": provider, "model": model,
            "usage": usage(), "stopReason": stop, "timestamp": 2})
 }
+
+fn result_text(id: &str, name: &str, text: &str) -> Value {
+    json!({"role": "toolResult", "toolCallId": id, "toolName": name,
+           "content": [{"type": "text", "text": text}], "isError": true, "timestamp": 3})
+}
+
+/// A session interrupted in every way the live loop records (transform_messages): a turn
+/// cancelled while streaming (partial text and a call), a call left unanswered by a cancel,
+/// a provider error mid-turn, an unnamed call with its error result, and an unanswered call
+/// just before the next prompt. All from the target's own provider, protocol and model.
+fn interrupted(api: &str, provider: &str, id: fn(&str) -> String) -> Value {
+    json!([
+        user("add 2 and 3"),
+        assistant(api, provider, "m", json!([
+            {"type": "text", "text": "partial"},
+            {"type": "toolCall", "id": id("a"), "name": "add", "arguments": {"a": 2}}]), "aborted"),
+        user("try again"),
+        assistant(api, provider, "m", json!([
+            {"type": "text", "text": "calling"},
+            {"type": "toolCall", "id": id("1"), "name": "add", "arguments": {"a": 2, "b": 3}},
+            {"type": "toolCall", "id": id("2"), "name": "add", "arguments": {"a": 4, "b": 5}}]), "toolUse"),
+        result(&id("1")),
+        user("go on"),
+        assistant(api, provider, "m", json!([{"type": "text", "text": "half an answer"}]), "error"),
+        user("once more"),
+        assistant(api, provider, "m", json!([
+            {"type": "toolCall", "id": id("3"), "name": "", "arguments": {}}]), "toolUse"),
+        result_text(&id("3"), "", "Tool  not found"),
+        assistant(api, provider, "m", json!([
+            {"type": "toolCall", "id": id("4"), "name": "add", "arguments": {"a": 1}}]), "toolUse"),
+        user("thanks")])
+}
+
+fn plain_id(n: &str) -> String { format!("call_{n}") }
+fn item_id(n: &str) -> String { format!("call_{n}|fc_{n}") }
 
 fn user(text: &str) -> Value { json!({"role": "user", "content": text, "timestamp": 1}) }
 
@@ -329,6 +366,19 @@ async fn main() {
         // xAI takes no reasoning effort (and is a non-standard endpoint).
         Case { name: "xai-high", api: "openai-completions", provider: "xai", base_path: "/v1",
                reasoning: true, effort: Some("high"), sse: DONE_CHAT, messages: json!([user("hi")]) },
+        // Interrupted turns, as each protocol replays them.
+        Case { name: "chat-interrupted", api: "openai-completions", provider: "openai", base_path: "/v1",
+               reasoning: false, effort: None, sse: DONE_CHAT,
+               messages: interrupted("openai-completions", "openai", plain_id) },
+        Case { name: "responses-interrupted", api: "openai-responses", provider: "openai", base_path: "/v1",
+               reasoning: false, effort: None, sse: DONE_RESPONSES,
+               messages: interrupted("openai-responses", "openai", item_id) },
+        Case { name: "anthropic-interrupted", api: "anthropic-messages", provider: "anthropic", base_path: "",
+               reasoning: false, effort: None, sse: DONE_ANTHROPIC,
+               messages: interrupted("anthropic-messages", "anthropic", plain_id) },
+        Case { name: "gemini-interrupted", api: "google-generative-ai", provider: "google", base_path: "/v1beta",
+               reasoning: false, effort: None, sse: DONE_GEMINI,
+               messages: interrupted("google-generative-ai", "google", plain_id) },
     ];
     let mut out_cases = Vec::new();
     for case in &cases {

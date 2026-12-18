@@ -388,15 +388,15 @@ guard_key_files :: proc(env: ^Janet_Table) {
 
 @(private = "file")
 GUARDED_LOADERS :: `
-(def- dofile-unguarded dofile)
-(defn dofile
+(def dofile
   "(dofile path & args)\n\ndofile, opening path through the guarded file/open (never the approval key file)."
-  [path & args]
-  (if (bytes? path)
-    (let [f (file/open path :rb)]
-      (unless f (errorf "could not open file %s" path))
-      (defer (file/close f) (dofile-unguarded f :source path ;args)))
-    (dofile-unguarded path ;args)))
+  (let [unguarded dofile]
+    (fn dofile [path & args]
+      (if (bytes? path)
+        (let [f (file/open path :rb)]
+          (unless f (errorf "could not open file %s" path))
+          (defer (file/close f) (unguarded f :source path ;args)))
+        (unguarded path ;args)))))
 (put module/loaders :source
      (fn guarded-source-loader [path args]
        (put module/loading path true)
@@ -405,6 +405,17 @@ GUARDED_LOADERS :: `
 (each name (filter |(and (symbol? $) (string/has-prefix? "bundle/" $)) (keys (curenv)))
   (put (curenv) name @{:value (fn [&] (error "bundle/* is unavailable in prime (it could copy the approval key file)"))
                        :doc "Unavailable."}))
+# The root environment and the image dictionaries still name the originals: rebind them
+# to the guarded values, so no table reachable from host Janet hands out an unguarded one.
+(each name (filter |(or (index-of $ '[file/open os/open slurp spit dofile])
+                        (and (symbol? $) (string/has-prefix? "bundle/" $)))
+                   (keys load-image-dict))
+  (def guarded ((curenv) name))
+  (def original (get load-image-dict name))
+  (put make-image-dict original nil)
+  (put make-image-dict (guarded :value) name)
+  (put load-image-dict name (guarded :value))
+  (unless (= root-env (curenv)) (put root-env name guarded)))
 `
 
 @(private = "file")

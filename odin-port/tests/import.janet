@@ -27,20 +27,17 @@
                    "model changes (choose --provider/--model when resuming)" 1
                    "Chez kernel state notices (the definitions they list do not exist in the port)" 1
                    "superseded harness_digest messages (Rust replays only the newest)" 1
-                   "errored or aborted assistant turns (Rust does not replay them)" 1
-                   "unanswered tool calls (given a \"No result provided\" error result, as Rust replays them)" 1
-                   "bookkeeping messages session_slash_command" 1
-                   "tool results without a matching call (Rust does not replay them)" 1}
+                   "bookkeeping messages session_slash_command" 1}
                  (report :gaps))
           (string/format "%j" (report :gaps)))
   (def text (import-report-text report))
   (assert (string/find "Chez Scheme kernel state" text))
   (assert (string/find "2 eval cells kept as history only" text))
 
-  # The log reopens as the context the model saw in Rust.
+  # The log reopens as the context Rust kept: replay (below) repairs it as Rust's does.
   (def ctx (open-context log))
   (def messages (map |($ :message) (ctx :history)))
-  (assert (= 10 (length messages)))
+  (assert (= 11 (length messages)))
   (assert (= (string "[compaction-summary]\n\nThe conversation history before this point was compacted into the following summary.\n"
                      "The retained messages below are authoritative; this summary may lag behind them.\n"
                      "Background work may have progressed during compaction; treat resource statuses as last-observed and refresh them before relying on them.\n\n"
@@ -52,20 +49,21 @@
   (assert (= "Ran `cargo test -p cli`\n```\ntest result: FAILED. 1 failed\n```\n\nCommand exited with code 101"
              (get-in messages [3 :content 0 :text])))
   (assert (= "[harness-digest]\nprefer small diffs; run cargo test -p cli" (get-in messages [4 :content 0 :text])))
-  (assert (= "continue" (get-in messages [5 :content 0 :text])))
-  (assert (= (json-encode {:role :tool-result :id "call_9|fc_9" :name "eval" :error true
-                           :content [{:type :text :text "No result provided"}]})
-             (json-encode (messages 7))))
+  (assert (deep= @[:error "partial answer"] (map |(get-in (messages 5) $) [[:stop] [:content 0 :text]]))
+          "the errored turn is kept with its stop")
+  (assert (= "continue" (get-in messages [6 :content 0 :text])))
+  (assert (= :user (get-in messages [8 :role])) "the call of entry 7 has no result in the history")
   (assert (= (json-encode {:type :image :mime "image/png" :data "QQ=="}) (json-encode (get-in messages [8 :content 1]))))
-  (assert (= "msg_final" (get-in messages [9 :content 0 :signature])))
+  (assert (deep= @[:tool-result "call_missing"] (map (messages 9) [:role :id])) "the orphan result is kept")
+  (assert (= "msg_final" (get-in messages [10 :content 0 :signature])))
   (assert (= (json-encode {:items [{:id "1" :text "Add the flag" :status "done"}
                                    {:id "2" :text "Wire dry-run output" :status "in_progress"}
                                    {:id "3" :text "Update docs" :status "pending"}]})
              (json-encode (ctx :todos))))
   # Provenance travels on the message (Rust's api names become the port's protocols).
-  (def entry (get (ctx :history) 6))
+  (def entry (get (ctx :history) 7))
   (assert (deep= @[:openai :openai-responses "gpt-5"] (map (entry :message) [:provider :api :model])))
-  (assert (and (= :tool-use (get-in entry [:meta :stop])) (= 3415 (get-in entry [:meta :usage :input]))))
+  (assert (and (= :tool-use (get-in entry [:message :stop])) (= 3415 (get-in entry [:meta :usage :input]))))
   (assert (deep= @[:anthropic :anthropic-messages "claude-x"] (map (messages 1) [:provider :api :model])))
 
   # Replay to the same model: the Responses reasoning item, the hashed text id with its
@@ -82,6 +80,14 @@
   (assert (= "commentary" (commentary :phase)))
   (def call (find |(= "call_9" ($ :call_id)) items))
   (assert (and (= "call_9" (call :call_id)) (= "fc_9" (call :id))))
+  # Replayed as Rust replays it: the errored turn and the orphan result left out, the
+  # unanswered call answered with an error before the next prompt.
+  (def outputs (filter |(= "function_call_output" ($ :type)) items))
+  (assert (deep= @["call_0002" "call_9"] (map |($ :call_id) outputs)))
+  (assert (= "No result provided" ((last outputs) :output)))
+  (assert (= "and the docs?" (get-in items [(+ 1 (index-of (last outputs) items)) :content 0 :text])))
+  (assert (not (string/find "partial answer" (json-encode items))))
+  (assert (not (string/find "stray" (json-encode items))))
   # Another OpenAI model gets the reasoning as text and the call without its fc_ item id.
   (def other (body-for :openai "gpt-5.5"))
   (assert (= `{"effort":"none"}` (json-encode (other :reasoning))) "gpt-5.5 without an effort is asked not to think")
@@ -107,9 +113,8 @@
               "compaction whose first kept entry is missing (nothing before it kept)"]
     (assert (get-in chain [:gaps kind]) kind))
   (def foreign (import-rust-session (fixture "foreign-message-shapes") (string dir "/foreign.jdn")))
-  (assert (= 2 (foreign :messages)))
+  (assert (= 3 (foreign :messages)) "the result without a call is kept; replay leaves it out")
   (assert (= 1 (get-in foreign [:gaps "message-level toolCalls lists (a foreign shape Rust does not replay)"])))
-  (assert (= 1 (get-in foreign [:gaps "tool results without a matching call (Rust does not replay them)"])))
 
   # Untrusted content is data: code in a message stays text, keys the log cannot hold
   # are reported, a file without a header is refused.
@@ -143,7 +148,7 @@
   (assert (= 0 (run :exit)) (run :err))
   (assert (string/find "Imported Rust session 0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (run :out)))
   (assert (string/find "--session rust-0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (run :out)))
-  (assert (= 10 (length ((open-context (string dir "/data/sessions/rust-0197a3c2-5d1e-7a10-8b2c-3d4e5f607182.jdn")) :history))))
+  (assert (= 11 (length ((open-context (string dir "/data/sessions/rust-0197a3c2-5d1e-7a10-8b2c-3d4e5f607182.jdn")) :history))))
   (def again (prime "import" "0197a3c2"))
   (assert (and (= 1 (again :exit)) (string/find "already exists" (again :err))))
   (def named (prime "import" "--session" "demo" (fixture "compacted")))

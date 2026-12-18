@@ -16,7 +16,8 @@
                                           {:type :thinking :text "foreign" :signature "opaque"}
                                           {:type :text :text "calling"}
                                           {:type :tool-call :id "call_1" :name "lookup"
-                                           :arguments {:q "x"}}]}
+                                           :arguments {:q "x"}}
+                                          {:type :tool-call :id "call_2" :name "shot" :arguments {}}]}
               {:role :tool-result :id "call_1" :name "lookup"
                :content [{:type :text :text "found"}]}
               {:role :tool-result :id "call_2" :name "shot"
@@ -34,6 +35,7 @@
   reasoning-signature ","
   `{"content":[{"annotations":[],"text":"calling","type":"output_text"}],"id":"msg_2","role":"assistant","status":"completed","type":"message"},`
   `{"arguments":"{\"q\":\"x\"}","call_id":"call_1","name":"lookup","type":"function_call"},`
+  `{"arguments":"{}","call_id":"call_2","name":"shot","type":"function_call"},`
   `{"call_id":"call_1","output":"found","type":"function_call_output"},`
   `{"call_id":"call_2","output":[{"detail":"auto","image_url":"data:image/png;base64,BBBB","type":"input_image"}],"type":"function_call_output"}],`
   `"max_output_tokens":64,"model":"gpt-test",`

@@ -99,10 +99,11 @@
                            (request-for agent) on-event))
     (set total (add-usage total (message :usage)))
     (unless (empty? (message :content))
-      # With its provenance, when the call reports one (a struct drops nil values).
+      # With its provenance, when the call reports one (a struct drops nil values), and how
+      # it ended: an errored or cancelled turn stays in the history but is not replayed.
       (record-entry ctx {:role :assistant :content (message :content) :provider (message :provider)
-                         :api (message :api) :model (message :model)}
-                    {:usage (message :usage) :stop (message :stop) :response-model (message :response-model)}))
+                         :api (message :api) :model (message :model) :stop (message :stop)}
+                    {:usage (message :usage) :response-model (message :response-model)}))
     (case (message :stop)
       :tool-use (each block (message :content)
                   (when (= :tool-call (block :type))
