@@ -162,16 +162,16 @@
 
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
 (def- local-option-names [;turn-option-names :restore-checkpoints :thinking])
-# The fields of a daemon prompt request from these options. The step and context budgets
-# are sent only when given, so the daemon's defaults apply otherwise.
+# The fields of a daemon prompt request from these options. The provider, model and budgets
+# are sent only when given, so the daemon's settings and defaults apply otherwise.
 (defn- prompt-fields [turn options]
-  {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
+  {:cwd (os/cwd) :provider (when (turn :provider) (string (turn :provider))) :model (turn :model)
    :access (string (turn :access)) :web (turn :web)
    :steps (when (options :steps) (turn :steps))
-   :context-budget (when (options :context-budget) (turn :context-budget))
+   :context-budget (turn :context-budget)
    :restore-checkpoints (= "yes" (options :restore-checkpoints))
    # --thinking: the session's level from this turn on ("off" for none).
-   :reasoning (when (options :thinking) (string (or (turn :reasoning) :off)))})
+   :reasoning (when (turn :reasoning) (string (turn :reasoning)))})
 
 (defn- turn-config [options]
   (def access (keyword (or (options :access) "shell")))
@@ -179,18 +179,20 @@
   (def session-name (or (options :session) "default"))
   (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
           "session names use lowercase letters, digits and dashes")
-  {:provider (keyword (assert (options :provider) "--provider required"))
-   :model (assert (options :model) "--model required")
+  # --provider, --model and --thinking win over the settings (agent/settings.janet
+  # session-choice resolves them where the session opens); --context-budget over them too.
+  {:provider (when-let [p (options :provider)] (keyword p))
+   :model (options :model)
    :session session-name :access access :web (not= "no" (options :web))
    :steps (integer-option options :steps 24)
-   :context-budget (integer-option options :context-budget 100000)
-   # --thinking LEVEL (run/chat/tui): the root session's reasoning level, as Rust's --thinking;
-   # unset or off sends none, so the provider's default applies.
+   :context-budget (when (options :context-budget) (integer-option options :context-budget nil))
+   # --thinking LEVEL (run/chat/tui/ask): the root session's reasoning level, as Rust's
+   # --thinking; off sends none, so the provider's default applies.
    :reasoning (when-let [level (options :thinking)]
                 (def level (keyword (string/ascii-lower level)))
                 (assert (index-of level [:off :minimal :low :medium :high :xhigh :max])
                         "--thinking must be off, minimal, low, medium, high, xhigh or max")
-                (unless (= :off level) level))})
+                level)})
 
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 

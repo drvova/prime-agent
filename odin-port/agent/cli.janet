@@ -1,5 +1,5 @@
 # Command-line projection: `prime-odin <command> ...` calls (cli-main args).
-#   run --provider id --model m [--session name] [--steps n] [--context-budget tokens] [--thinking level]
+#   run [--provider id] [--model m] [--session name] [--steps n] [--context-budget tokens] [--thinking level]
 #       [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] prompt...
 #     Cells reach the working directory with the given access (default shell, as the
 #     owner of the Rust release has); the policy is enforced natively. Checkpoints a cell
@@ -28,8 +28,15 @@
 #     redirect (or the pasted address) completes it; logout forgets the stored login
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
 #     (prune removes rejected and declined generations no activation history names)
+# Settings: Rust's settings.json, global (<agent dir>/settings.json, the agent dir being
+# $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent) and the project's
+# (<cwd>/.prime/agent/settings.json): defaultProvider, defaultModel and defaultThinkingLevel
+# stand in for --provider/--model/--thinking, compaction sets the context budget, and the
+# global allowedModels, mcpServers and webSearchProvider apply (agent/settings.janet; the
+# rest is ignored with a warning).
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
-# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
+# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings; merged over
+# the global settings' mcpServers), generations/ (versioned behaviour) and an optional providers.jdn:
 # extra provider cells, e.g. a local endpoint, as a JDN list of provider declarations (each
 # started as a lifecycle cell, like the built-in ones). Their
 # credentials are still only sent to origins bound in native policy. A declaration of
@@ -66,18 +73,23 @@
   (def runtime (load-runtime))
   (def store (open-store))
   (restore-active store runtime)
-  {:registry (runtime :registry) :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
+  {:registry (runtime :registry) :store store :runtime runtime :mcp (load-mcp)
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
+# The options over the settings of this directory (agent/settings.janet session-choice).
 (defn- with-local-agent [options f]
   (def turn (turn-config options))
   (def base (base-config))
-  (def agent (open-agent (merge base turn {:root (os/cwd)
-                                           :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
-                                           :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
-                                           :worktree-session (turn :session)
-                                           :restore-checkpoints (= "yes" (options :restore-checkpoints))})))
+  (def choice (session-choice (os/cwd) (base :registry) turn))
+  (def agent (open-agent (merge base choice
+                                {:access (turn :access) :web (turn :web) :steps (turn :steps)
+                                 :context-budget (or (turn :context-budget) (choice :context-budget))
+                                 :root (os/cwd)
+                                 :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
+                                 :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
+                                 :worktree-session (turn :session)
+                                 :restore-checkpoints (= "yes" (options :restore-checkpoints))})))
   (defer (do ((agent :close)) (mcp-close (base :mcp)))
     (f agent)))
 
@@ -131,19 +143,22 @@
 (defn- tui-command [args]
   (def [options _] (parse-options args [:socket ;local-option-names]))
   (def turn (turn-config options))
+  # The model shown and sent: the options over this directory's settings (the daemon applies
+  # the settings' thinking level and context budget to the session it opens).
+  (def base (unless (options :socket) (base-config)))
+  (def choice (session-choice (os/cwd) (if base (base :registry) ((load-runtime) :registry)) turn))
   (defn saved-sessions [dir]
     (fn [] (seq [file :in (or (os/dir dir) [])
                  :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
                  :when (and (string/has-suffix? ".jdn" file)
                             (peg/match '(* (some (+ (range "az" "09") "-")) -1) name))]
              name)))
-  (def ui {:session (turn :session) :provider (string (turn :provider)) :model (turn :model)
-           :prompt (prompt-fields turn options)})
+  (def ui {:session (turn :session) :provider (string (choice :provider)) :model (choice :model)
+           :prompt (merge (prompt-fields turn options) {:provider (string (choice :provider)) :model (choice :model)})})
   (if (options :socket)
     (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))
                         :saved-sessions (saved-sessions (data-dir "sessions"))}))
-    (let [base (base-config)
-          daemon (new-daemon base)]
+    (let [daemon (new-daemon base)]
       (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
         (tui-run (merge ui {:signals true
                             :request (fn [request on-message] (daemon-local daemon request on-message))
@@ -209,7 +224,7 @@
     (eprint usage-text)
     (break 2))
   (if (= action "login")
-    (let [r (native/oauth-login-terminal (mcp-login-begin (load-mcp (string (data-dir) "/mcp.json")) server))]
+    (let [r (native/oauth-login-terminal (mcp-login-begin (load-mcp) server))]
       (print (r :message))
       (if (= "logged_in" (r :status)) 0 1))
     (do (print (if (native/oauth-logout (string "mcp:" server))
@@ -223,18 +238,18 @@
 (def- continued "\n                 ")
 (def- commands
   [["run" run-command
-    (string "run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]" continued
+    (string "run [--provider ID] [--model M] [--session NAME] [--steps N] [--context-budget TOKENS]" continued
             "[--thinking off|minimal|low|medium|high|xhigh|max]" continued
             "[--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]" continued
             "[--untrusted SOURCE] PROMPT...")]
-   ["chat" chat-command "chat --provider ID --model M [run's options]"]
+   ["chat" chat-command "chat [--provider ID] [--model M] [run's options]"]
    ["serve" serve-command "serve [--socket PATH] [--question-timeout SECONDS]"]
    ["ask" |(client-main ["ask" ;$])
-    (string "ask [--socket PATH] --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]" continued
+    (string "ask [--socket PATH] [--provider ID] [--model M] [--session NAME] [--steps N] [--context-budget TOKENS]" continued
             "[--thinking LEVEL] [--access A] [--web yes|no] [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...")]
    ["sessions" |(client-main ["sessions" ;$]) "sessions [--socket PATH]"]
    ["tui" tui-command
-    (string "tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]" continued
+    (string "tui [--socket PATH] [--provider ID] [--model M] [--session NAME] [--access A] [--web yes|no]" continued
             "[--thinking LEVEL] [--restore-checkpoints yes|no]")]
    ["models" models-command "models --provider ID"]
    ["import" import-command "import [--session NAME] RUST-SESSION-FILE|SESSION-ID"]

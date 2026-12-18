@@ -156,10 +156,12 @@
         (def error (refusal (string `(web-read "` url `" :render true)`)))
         (assert (string/find "refused: the address is not on the public internet" error) (string url ": " error))
         (assert (< (- (os/clock) started) 10) (string url " is refused promptly")))
-      (def probe (cell (string `(web-crawl "` origin `/browser/probe" :render true :max-pages 1
-                                  :actions {"/browser/probe" [[:Evaluate "new Promise(r => { const t = setInterval(() => { if (!document.body.innerText.includes('pending')) { clearInterval(t); r(true); } }, 50); })"]]})
-                                (def p (web-read "` origin `/browser/probe" :render true :wait 1))
-                                [(p :text) (sort (p :refused))]`)))
+      # The text is the crawl's, read once every probe has settled (no fixed wait); the
+      # refusals are recorded as each connection is tried, at load.
+      (def probe (cell (string `(def c (web-crawl "` origin `/browser/probe" :render true :max-pages 1
+                                  :actions {"/browser/probe" [[:Evaluate "new Promise(r => { const t = setInterval(() => { if (!document.body.innerText.includes('pending')) { clearInterval(t); r(true); } }, 50); })"]]}))
+                                (def p (web-read "` origin `/browser/probe" :render true))
+                                [((first (c :pages)) :text) (sort (p :refused))]`)))
       (assert (= "fetch blocked\n\nws blocked\n\nimg blocked\n\nxhr blocked\n\nlocal ok" (probe 0)) (probe 0))
       (assert (deep= @["10.255.255.1:80" "169.254.169.254:80" "192.168.1.1:80" "[fd00::1]:80"] (probe 1)) (string/format "%j" probe))
       (assert (string/find "only http and https" (refusal `(web-read "file:///etc/passwd" :render true)`)))

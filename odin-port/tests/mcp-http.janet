@@ -18,7 +18,7 @@
 
 (defn- child []
   (def data (os/getenv "PRIME_DATA"))
-  (def mcp (load-mcp (string data "/mcp.json")))
+  (def mcp (load-mcp))
   # Secrets left the environment at startup; Janet holds only the credential's name.
   (each name ["MCP_FIXTURE_TOKEN" "MCP_FIXTURE_KEY" "OPENAI_API_KEY"] (assert (nil? (os/getenv name)) name))
   (assert (not (string/find "mcp-secret" (string/format "%q" mcp))))

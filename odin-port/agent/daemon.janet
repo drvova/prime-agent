@@ -10,10 +10,14 @@
 #      "untrusted" names the outside source of the text (e.g. a relayed webhook): the turn runs
 #      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
 #      cwd, provider, model, access, web and restore-checkpoints apply when the prompt
-#      creates the session; steps and context-budget apply to this turn (else 24 / 100000).
+#      creates the session; steps and context-budget apply to this turn (else 24 and the
+#      session's: from the settings, else 100000).
 #      reasoning (Rust's --thinking: off, minimal, low, medium, high, xhigh or max) sets the
 #      session's thinking level from this turn on ("off": none, the provider's default);
 #      without it the session keeps its level.
+#      A session is created over the settings of its cwd (agent/settings.janet
+#      session-choice): without provider and model, defaultProvider/defaultModel choose
+#      them; without reasoning, defaultThinkingLevel; compaction gives its context budget.
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?,
@@ -171,6 +175,9 @@
             (string "reasoning must be one of: " (string/join (map string thinking-ladder) ", ")))
     level))
 
+(def- default-steps 24)
+(def- default-context-budget 100000)
+
 (defn- agent-for [daemon request]
   (def name (session-name request))
   (or (get-in daemon [:agents name])
@@ -181,25 +188,26 @@
             asker @{}]
         (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
-        (assert (and (string? (request :provider)) (string? (request :model))) "provider and model are required")
-        (def agent (open-agent (merge config
-                                      {:provider (keyword (request :provider)) :model (request :model)
-                                       :root cwd :access access :web (not= false (request :web))
+        (each key [:provider :model]
+          (assert (or (nil? (request key)) (string? (request key))) (string key " must be a string")))
+        (def choice (session-choice cwd (config :registry)
+                                    {:provider (request :provider) :model (request :model)
+                                     :reasoning (prompt-reasoning request)}))
+        (def agent (open-agent (merge config choice
+                                      {:root cwd :access access :web (not= false (request :web))
                                        :log (string (config :sessions-dir) "/" name ".jdn")
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
-                                       :reasoning (let [r (prompt-reasoning request)] (unless (= :off r) r))
                                        :create-root (fn [spec] (create-root daemon spec))
                                        :on-notice (fn [] (wake-session daemon name))
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
+        # The session's context budget when a turn names none (false: no eviction).
+        (put agent :context-budget (if (nil? (choice :context-budget)) default-context-budget (choice :context-budget)))
         (put (daemon :agents) name agent)
         agent)))
-
-(def- default-steps 24)
-(def- default-context-budget 100000)
 
 (defn- turn-limit [request key default]
   (def value (get request key default))
@@ -228,9 +236,10 @@
     (one-at-a-time daemon (session-name request)
       (fn []
         (def steps (turn-limit request :steps default-steps))
-        (def context-budget (turn-limit request :context-budget default-context-budget))
+        (def turn-budget (unless (nil? (request :context-budget)) (turn-limit request :context-budget nil)))
         (def reasoning (prompt-reasoning request))
         (def agent (agent-for daemon request))
+        (def context-budget (if (nil? turn-budget) (agent :context-budget) turn-budget))
         (when reasoning (put (agent :agent) :reasoning (unless (= :off reasoning) reasoning)))
         (def text (assert (request :text) "text is required"))
         (def untrusted (request :untrusted))

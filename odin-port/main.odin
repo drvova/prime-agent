@@ -36,6 +36,7 @@ main :: proc() {
 	questions_to_host = !file_mode && (os.args[1] == "serve" || os.args[1] == "tui")
 	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
 	load_web_settings()
+	load_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
 		os.exit(2)
@@ -146,6 +147,8 @@ NATIVES :: [?]Native {
 	{"native/http-wait", native_http_wait, "(native/http-wait id)\n\nSuspends the fiber until the transfer's sockets have activity (at most a short slice)."},
 	{"native/turn-start", native_turn_start, "(native/turn-start)\n\nStarts a turn: an interrupt aimed at earlier work no longer applies."},
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
+	{"native/settings", native_settings, "(native/settings)\n\nRust's global settings.json as read at startup: {:dir agent-dir :text json? :error s?} (settings.odin)."},
+	{"native/mcp-servers", native_mcp_servers, "(native/mcp-servers)\n\nThe MCP servers bound at startup: {:servers json :error s?}, settings.json's merged with mcp.json's."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/oauth-redirect-uris", native_oauth_redirect_uris, "(native/oauth-redirect-uris &opt port)\n\nThe redirect URIs an MCP OAuth client registration offers."},
 	{"native/oauth-begin", native_oauth_begin, "(native/oauth-begin request)\n\nStarts an MCP OAuth login (PKCE, state, loopback listener); returns its handle."},

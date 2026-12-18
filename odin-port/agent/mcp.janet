@@ -1,5 +1,5 @@
 # MCP client (Rust release: pa-core kernel/scheme/mcp). Servers come from the mcpServers
-# settings, as in Rust:
+# settings (load-mcp: the global settings.json's and mcp.json's), as in Rust:
 #   stdio: {"command": c, "args": [...], "env": {...}, "cwd": dir?}  (type "stdio")
 #   http:  {"type": "http", "url": u, "headers": {...}, "bearerTokenEnvVar": NAME}
 #   both:  "enabled", "enabledTools", "disabledTools", "startupTimeoutMs", "callTimeoutMs"
@@ -127,9 +127,15 @@
     (put configs name (try (server-config name server) ([err] {:name name :invalid (string err)}))))
   @{:servers configs :connections @{} :next-id 0 :inventory @{} :versions @{}})
 
-# {"mcpServers": {...}} from a settings file, or an empty client when it is absent.
-(defn load-mcp [path]
-  (new-mcp (when (os/stat path) (get (json-decode (slurp path)) :mcpServers))))
+# The one MCP configuration, as read and bound at startup (settings.odin): the mcpServers
+# of Rust's global settings.json merged with those of $PRIME_DATA/mcp.json (an entry there
+# replaces the settings' entry of the same name). An mcp.json that is not valid JSON fails
+# the command, as before; a malformed settings.json contributes no servers (it is warned
+# about with the other settings, agent/settings.janet).
+(defn load-mcp []
+  (def configured (native/mcp-servers))
+  (when (configured :error) (error (configured :error)))
+  (new-mcp (json-decode (configured :servers))))
 
 (defn mcp-server-names [mcp] (sort (keys (mcp :servers))))
 
@@ -220,10 +226,10 @@
     (string/has-prefix? "URL not allowed" err)
     (string "MCP server '" name "' URL is not allowed: HTTPS, or plain HTTP to this machine only")
     (string/has-prefix? "credential is not bound" err)
-    (string "MCP server '" name "' credential is not bound to its URL's origin (bound at startup from mcp.json)")
+    (string "MCP server '" name "' credential is not bound to its URL's origin (bound at startup from mcp.json or settings.json)")
     (and oauth (string/has-prefix? "credential is not set" err)) (login-needed name)
     (string/has-prefix? "credential is not set" err)
-    (string "MCP credentials for '" name "' are not available: set the variable mcp.json names before starting")
+    (string "MCP credentials for '" name "' are not available: set the variable its configuration names before starting")
     (string "MCP server '" name "': " (first (string/split ":" err)))))
 
 # --- OAuth discovery and registration (public metadata only) -----------------------------

@@ -150,7 +150,8 @@
 # messages and the recent tail) well under the budget, and the prompt prefix stays
 # byte-stable, and cached, until the next crossing. keep-recent is Rust's default
 # keepRecentTokens (20,000), at most an eighth of the budget: about Rust's ratio both at its
-# default threshold for a 200k window (151,616) and in the benchmark's 60,000 / 8,000.
+# default threshold for a 200k window (151,616) and in the benchmark's 60,000 / 8,000. A
+# settings compaction.keepRecentTokens (agent/settings.janet) is taken as given.
 (def- keep-recent-default 20000)
 
 (defn- keep-recent [budget] (min keep-recent-default (div budget 8)))
@@ -221,10 +222,11 @@
 
 # Evicts when the context estimate crosses budget (see the policy above). Results after the
 # latest assistant message (the step in progress) are kept, and nothing else is hidden: the
-# history itself is never shortened. Returns the ids hidden.
-(defn fit-context [ctx budget &opt overhead]
+# history itself is never shortened. keep (default: keep-recent) is the tail kept whole.
+# Returns the ids hidden.
+(defn fit-context [ctx budget &opt overhead keep]
   (def tokens (estimate-context ctx overhead))
-  (def cut (when (and tokens (> tokens budget)) (cut-point ctx (keep-recent budget))))
+  (def cut (when (and tokens (> tokens budget)) (cut-point ctx (or keep (keep-recent budget)))))
   (if (nil? cut)
     @[]
     (let [history (ctx :history)

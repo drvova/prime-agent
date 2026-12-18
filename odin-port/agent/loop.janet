@@ -3,9 +3,10 @@
 # Tools are declared with define-tool (agent/lifecycle.janet).
 # An agent is {:context ctx :call (fn [request on-event] assistant-message) :model s
 #              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
-#              :runtime rt? :context-budget tokens?}.
+#              :runtime rt? :context-budget tokens? :keep-recent tokens?}.
 # With a :context-budget, old tool results are hidden (fit-context) before each request
-# that would cross it (agent/context.janet has the policy).
+# that would cross it, keeping the newest :keep-recent tokens of messages (settings
+# compaction.keepRecentTokens; agent/context.janet has the policy and the default).
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
 # With a :runtime, model calls and tool runs pass through its :model-request and
 # :tool hooks, and its tools are used when :tools is absent.
@@ -69,7 +70,7 @@
 (defn- request-for [agent]
   (def tools (unless (empty? (tools-of agent)) (tool-specs (tools-of agent))))
   (when-let [limit (agent :context-budget)]
-    (fit-context (agent :context) limit (request-overhead (agent :system) tools)))
+    (fit-context (agent :context) limit (request-overhead (agent :system) tools) (agent :keep-recent)))
   (def request @{:model (agent :model) :messages (visible-messages (agent :context))})
   (each key [:system :max-tokens :temperature :reasoning]
     (when (agent key) (put request key (agent key))))

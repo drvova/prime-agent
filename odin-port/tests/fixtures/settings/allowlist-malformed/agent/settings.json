@@ -1,0 +1,1 @@
+{ "allowedModels": "anthropic/*", "defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5" }

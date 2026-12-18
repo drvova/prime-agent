@@ -41,7 +41,7 @@
   (assert (string/find "not bound" (try (native/http-open {:url (string other "/oauth-mcp") :credential "mcp:secure"
                                                            :auth {:header "authorization" :prefix "Bearer "}})
                                      ([e] e))))
-  (def mcp (load-mcp (string data "/mcp.json")))
+  (def mcp (load-mcp))
   (assert (not (string/find "client-secret-value" (string/format "%q" mcp))) "Janet holds no client secret")
   # Seventh review: discovery's requests (transport :public) connect to public addresses
   # only, loopback only when allowed (the configured server is local).

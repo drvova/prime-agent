@@ -5,12 +5,13 @@ package main
 // these defaults and PRIME_CREDENTIAL_BINDINGS ("NAME=origin,origin;NAME=origin"),
 // read once at startup so evaluated code cannot widen them.
 // MCP servers add bindings from the same startup read: in $PRIME_DATA/mcp.json (default
-// ~/.local/share/prime/mcp.json) an HTTP server ({"url": u}) naming
+// ~/.local/share/prime/mcp.json) or the mcpServers of Rust's global settings.json, merged
+// once (settings.odin), an HTTP server ({"url": u}) naming
 // "bearerTokenEnvVar": NAME (sent as "Authorization: Bearer <secret>", as in the Rust
 // release) or one header {"env": NAME, "prefix"?: p} binds the credential "mcp:<server>"
 // to the origin of u, and to that header only. A variable another binding already owns
 // (a provider key) is never rebound, and plain-HTTP origins other than loopback are not
-// bound. Janet reads mcp.json too, but only learns the credential's name. An entry with
+// bound. Janet reads the same merged servers, but only learns the credential's name. An entry with
 // "oauth": true and neither binds "mcp:<server>" the same way to a token a login stores
 // (oauth.odin).
 // At startup each bound secret is copied from the environment variable of the same
@@ -90,7 +91,6 @@ load_credential_bindings :: proc() -> bool {
 PR_SET_DUMPABLE :: 4
 
 // $PRIME_DATA, default ~/.local/share/prime ("" without either).
-@(private = "file")
 data_dir :: proc() -> string {
 	data := os.get_env("PRIME_DATA", context.temp_allocator)
 	if data == "" {
@@ -112,7 +112,7 @@ bindable_header :: proc(name: string) -> bool {
 	return !strings.has_prefix(name, "proxy-") && name != "cookie"
 }
 
-// Bindings for the HTTP MCP servers of mcp.json (see the top of this file). A malformed
+// Bindings for the HTTP MCP servers of the merged configuration (see the top of this file). A malformed
 // file or entry binds nothing; Janet then reports the credential as unbound.
 @(private = "file")
 load_mcp_credentials :: proc() {
@@ -121,14 +121,11 @@ load_mcp_credentials :: proc() {
 	// The login store is guarded whenever it exists, whatever mcp.json says (it may hold
 	// logins of servers no longer configured, or this file may not parse).
 	defer oauth_open_store(dir)
-	path := strings.concatenate({dir, "/mcp.json"}, context.temp_allocator)
-	text, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
-	parsed, parse_err := json.parse(text, allocator = context.temp_allocator)
+	// The one MCP configuration: Rust's global settings mcpServers merged with mcp.json
+	// (settings.odin), already parsed as strict JSON.
+	parsed, parse_err := json.parse(transmute([]u8)mcp_servers_json(), .JSON, true, context.temp_allocator)
 	if parse_err != nil do return
-	root, root_ok := parsed.(json.Object)
-	if !root_ok do return
-	servers, servers_ok := root["mcpServers"].(json.Object)
+	servers, servers_ok := parsed.(json.Object)
 	if !servers_ok do return
 	scrub := make([dynamic]string, context.temp_allocator)
 	for server, entry in servers {
