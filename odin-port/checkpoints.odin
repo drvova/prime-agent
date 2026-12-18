@@ -13,11 +13,19 @@ package main
 // checkpoints.jsonl one row per snapshot. Rows name the root they were taken of, so a
 // session sees only its own root's checkpoints. Without a store every request is refused
 // (Rust: unsaved sessions and subagents). A snapshot holds every regular file under the
-// root except in .git, read through the root descriptor without following symlinks
-// (Rust uses a shadow git store, which also skips .gitignored paths). Restoring is off
-// unless the session was opened with {:restore-checkpoints true} (Rust's
-// replCanRestoreCheckpoints), and then happens only after a human answers yes on the
-// terminal; restore writes and removes only beneath the root descriptor.
+// root except in .git and what .gitignore files and .git/info/exclude ignore
+// (ignore.odin; Rust's shadow git store skips the same), read through the root
+// descriptor without following symlinks. Restoring is off unless the session was opened
+// with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
+// only after a human answers yes on the terminal; restore writes and removes only
+// beneath the root descriptor, and never an ignored path.
+//
+// Rust's store grows without bound; this one keeps at most MAX_STORE_CHECKPOINTS
+// checkpoints and MAX_STORE_BYTES of objects and trees, dropping the oldest (never the
+// one just taken) and then deleting every tree and object no remaining row names. A
+// create holds the store's lock exclusively and a restore shared. Each object and tree
+// is synced before the log names it, and the log is replaced whole, so a crash at any
+// point leaves only unreferenced files, which the next create collects.
 import "base:runtime"
 import "core:crypto"
 import "core:crypto/hash"
@@ -36,6 +44,8 @@ import "core:time"
 MAX_CHECKPOINT_FILES :: 20_000
 MAX_CHECKPOINT_BYTES :: 256 * 1024 * 1024
 MAX_CHECKPOINT_LABEL :: 500
+MAX_STORE_CHECKPOINTS :: 100
+MAX_STORE_BYTES :: 4 * MAX_CHECKPOINT_BYTES
 // The most changed paths the restore question names.
 QUESTION_PATHS :: 12
 
@@ -73,6 +83,8 @@ Capture :: struct {
 	store:    string, // objects are stored here when set; otherwise files are only hashed
 	deadline: time.Time,
 	files:    map[string]File_Entry,
+	ignores:  [dynamic]Ignore_List, // in effect for the directory being walked
+	ignored:  map[string]bool,      // paths skipped as ignored (a directory stands for its tree)
 	bytes:    int,
 	failed:   string,
 }
@@ -93,13 +105,30 @@ check_store :: proc(policy: Policy, store: string) -> (string, string) {
 	return path, ""
 }
 
+// Writes an object durably unless it is there whole (a crash may have left it short).
 @(private = "file")
 store_object :: proc(store, digest: string, data: []u8) -> bool {
 	path := strings.concatenate({store, "/objects/", digest}, context.temp_allocator)
-	if os.exists(path) do return true
+	if info, err := os.lstat(path, context.temp_allocator); err == nil && info.size == i64(len(data)) do return true
 	temp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
-	if os.write_entire_file(temp, data) != nil do return false
-	return os.rename(temp, path) == nil
+	f, err := os.open(temp, {.Write, .Create, .Trunc}, {.Read_User, .Write_User})
+	if err != nil do return false
+	written, write_err := os.write(f, data)
+	synced := write_err == nil && written == len(data) && os.sync(f) == nil
+	os.close(f)
+	return synced && os.rename(temp, path) == nil
+}
+
+// The text of a regular file beneath dir, not following a symlink; "" when absent.
+@(private = "file")
+read_ignore_file :: proc(dir: linux.Fd, name: cstring) -> string {
+	fd, err := linux.openat(dir, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if err != .NONE do return ""
+	defer linux.close(fd)
+	context.allocator = context.temp_allocator
+	data, read_err := read_regular(fd, MAX_GREP_FILE)
+	if read_err != "" do return ""
+	return string(data)
 }
 
 @(private = "file")
@@ -108,6 +137,9 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 		c.failed = TOO_LARGE
 		return
 	}
+	patterns := parse_ignore(read_ignore_file(dir, ".gitignore"))
+	if len(patterns) > 0 do append(&c.ignores, Ignore_List{prefix, patterns})
+	defer if len(patterns) > 0 do pop(&c.ignores)
 	buffer: [32 * 1024]u8
 	for c.failed == "" {
 		n, err := linux.getdents(dir, buffer[:])
@@ -129,6 +161,10 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 			cname := strings.clone_to_cstring(name, context.temp_allocator)
 			st: linux.Stat
 			if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
+			if (linux.S_ISDIR(st.mode) || linux.S_ISREG(st.mode)) && ignored(c.ignores[:], shown, name, linux.S_ISDIR(st.mode)) {
+				c.ignored[shown] = true
+				continue
+			}
 			if linux.S_ISDIR(st.mode) {
 				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
 				if open_err != .NONE do continue
@@ -162,31 +198,160 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 	}
 }
 
-// Hashes (and with a store, stores) every regular file under the root.
+// Hashes (and with a store, stores) every regular file under the root that is not
+// ignored, and names what was ignored.
 @(private = "file")
-capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (map[string]File_Entry, string) {
-	c := Capture{store = store, deadline = deadline, files = make(map[string]File_Entry, context.temp_allocator)}
+capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (files: map[string]File_Entry, skipped: map[string]bool, failed: string) {
+	c := Capture{store = store, deadline = deadline}
+	c.files = make(map[string]File_Entry, context.temp_allocator)
+	c.ignores = make([dynamic]Ignore_List, context.temp_allocator)
+	c.ignored = make(map[string]bool, context.temp_allocator)
 	fd, err := beneath(policy, ".", {.DIRECTORY, .NONBLOCK})
-	if err != "" do return nil, err
+	if err != "" do return nil, nil, err
+	if git, git_err := linux.openat(fd, ".git", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); git_err == .NONE {
+		if info, info_err := linux.openat(git, "info", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); info_err == .NONE {
+			append(&c.ignores, Ignore_List{"", parse_ignore(read_ignore_file(info, "exclude"))})
+			linux.close(info)
+		}
+		linux.close(git)
+	}
 	capture_dir(&c, fd, "", 0)
 	linux.close(fd)
-	return c.files, c.failed
+	return c.files, c.ignored, c.failed
 }
 
+// Whether path or a directory above it was ignored by a capture.
 @(private = "file")
-rows :: proc(policy: Policy) -> []Row {
+under_ignored :: proc(skipped: map[string]bool, path: string) -> bool {
+	for i := len(path); i > 0; i = strings.last_index_byte(path[:i], '/') {
+		if path[:i] in skipped do return true
+	}
+	return false
+}
+
+// Every row of the store's log, oldest first; a torn line is skipped.
+@(private = "file")
+all_rows :: proc(store: string) -> [dynamic]Row {
 	out := make([dynamic]Row, context.temp_allocator)
-	data, err := os.read_entire_file(strings.concatenate({policy.checkpoints, "/checkpoints.jsonl"}, context.temp_allocator), context.temp_allocator)
-	if err != nil do return out[:]
+	data, err := os.read_entire_file(strings.concatenate({store, "/checkpoints.jsonl"}, context.temp_allocator), context.temp_allocator)
+	if err != nil do return out
 	text := string(data)
 	for line in strings.split_lines_iterator(&text) {
 		row: Row
-		// A torn last line is skipped, as are other roots' rows.
-		if json.unmarshal_string(line, &row, allocator = context.temp_allocator) == nil && row.root == policy.root {
-			append(&out, row)
-		}
+		if json.unmarshal_string(line, &row, allocator = context.temp_allocator) == nil && checkpoint_id(row.id) do append(&out, row)
+	}
+	return out
+}
+
+// This root's rows.
+@(private = "file")
+rows :: proc(policy: Policy) -> []Row {
+	out := make([dynamic]Row, context.temp_allocator)
+	for row in all_rows(policy.checkpoints) do if row.root == policy.root {
+		append(&out, row)
 	}
 	return out[:]
+}
+
+// One snapshot's files by path.
+@(private = "file")
+read_tree :: proc(policy: Policy, id: string) -> (map[string]File_Entry, os.Error) {
+	data, err := os.read_entire_file(tree_path(policy, id), context.temp_allocator)
+	if err != nil do return nil, err
+	tree := make(map[string]File_Entry, context.temp_allocator)
+	for record in strings.split(string(data), "\x00", context.temp_allocator) {
+		parts := strings.split_n(record, " ", 3, context.temp_allocator)
+		if len(parts) != 3 do continue
+		mode, _ := strconv.parse_u64(parts[1], 8)
+		tree[parts[2]] = {parts[0], u32(mode) & 0o777}
+	}
+	return tree, nil
+}
+
+@(private = "file")
+LOCK_SH :: 1
+@(private = "file")
+LOCK_EX :: 2
+
+// The store's lock, held until the descriptor is closed, or -1.
+@(private = "file")
+lock_store :: proc(store: string, exclusive: bool) -> linux.Fd {
+	path := strings.clone_to_cstring(strings.concatenate({store, "/lock"}, context.temp_allocator), context.temp_allocator)
+	fd, err := linux.open(path, {.RDWR, .CREAT, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if err != .NONE do return -1
+	for {
+		ret := linux.syscall(linux.SYS_flock, fd, LOCK_EX if exclusive else LOCK_SH)
+		if ret == 0 do return fd
+		if linux.Errno(-ret) != .EINTR do break
+	}
+	linux.close(fd)
+	return -1
+}
+
+@(private = "file")
+sync_dir :: proc(path: string) -> bool {
+	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), {.DIRECTORY, .CLOEXEC})
+	if err != .NONE do return false
+	defer linux.close(fd)
+	return linux.fsync(fd) == .NONE
+}
+
+// Replaces the log with rows less the oldest the quota drops, then deletes every tree
+// and object (and leftover temporary file) that no kept row names. Under the lock.
+@(private = "file")
+commit_log :: proc(policy: Policy, rows: []Row) -> bool {
+	store := policy.checkpoints
+	sizes := make(map[string]i64, context.temp_allocator)
+	if infos, err := os.read_all_directory_by_path(strings.concatenate({store, "/objects"}, context.temp_allocator), context.temp_allocator); err == nil {
+		for info in infos do sizes[info.name] = info.size
+	}
+	trees := make([]map[string]File_Entry, len(rows), context.temp_allocator)
+	tree_bytes := make([]i64, len(rows), context.temp_allocator)
+	uses := make(map[string]int, context.temp_allocator)
+	total: i64
+	readable := true // false: some tree's objects are unknown, so none are collected
+	for row, i in rows {
+		tree, err := read_tree(policy, row.id)
+		if err != nil && err != .Not_Exist do readable = false
+		trees[i] = tree
+		if info, info_err := os.lstat(tree_path(policy, row.id), context.temp_allocator); info_err == nil do tree_bytes[i] = info.size
+		total += tree_bytes[i]
+		for _, entry in tree {
+			if uses[entry.hash] == 0 do total += sizes[entry.hash]
+			uses[entry.hash] += 1
+		}
+	}
+	first := 0
+	for first < len(rows) - 1 && (len(rows) - first > policy.checkpoint_count || total > policy.checkpoint_bytes) {
+		for _, entry in trees[first] {
+			uses[entry.hash] -= 1
+			if uses[entry.hash] == 0 do total -= sizes[entry.hash]
+		}
+		total -= tree_bytes[first]
+		first += 1
+	}
+	log := strings.builder_make(context.temp_allocator)
+	for row in rows[first:] {
+		strings.write_string(&log, reply_json(row))
+		strings.write_byte(&log, '\n')
+	}
+	if !write_atomic(strings.concatenate({store, "/checkpoints.jsonl"}, context.temp_allocator), strings.to_string(log)) do return false
+	kept := make(map[string]bool, context.temp_allocator)
+	for row in rows[first:] do kept[row.id] = true
+	for dir in ([]string{"", "/trees", "/objects"}) {
+		if dir == "/objects" && !readable do break
+		infos, err := os.read_all_directory_by_path(strings.concatenate({store, dir}, context.temp_allocator), context.temp_allocator)
+		if err != nil do continue
+		for info in infos {
+			switch {
+			case dir == "": if !strings.has_prefix(info.name, ".prime-write-") do continue
+			case dir == "/trees": if info.name in kept do continue
+			case: if uses[info.name] > 0 do continue
+			}
+			os.remove(strings.concatenate({store, dir, "/", info.name}, context.temp_allocator))
+		}
+	}
+	return true
 }
 
 @(private = "file")
@@ -213,14 +378,14 @@ checkpoint_create :: proc(policy: Policy, label_text: string, deadline: time.Tim
 	if policy.checkpoints == "" do return false, policy.no_checkpoints
 	label := strings.trim_space(label_text)
 	if len(label) > MAX_CHECKPOINT_LABEL do return false, "checkpoint label is too long"
+	lock := lock_store(policy.checkpoints, true)
+	if lock < 0 do return false, "cannot lock the checkpoint store"
+	defer linux.close(lock)
 	if label == "" do label = strings.concatenate({"checkpoint ", strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(rows(policy)) + 1), 10)}, context.temp_allocator)
-	files, failed := capture(policy, policy.checkpoints, deadline)
+	files, _, failed := capture(policy, policy.checkpoints, deadline)
 	if failed != "" do return false, failed
-	// Objects land before the tree that names them, and the tree before its row.
-	if fd, err := linux.open(strings.clone_to_cstring(policy.checkpoints, context.temp_allocator), {.DIRECTORY, .CLOEXEC}); err == .NONE {
-		linux.syscall(linux.SYS_syncfs, fd)
-		linux.close(fd)
-	}
+	// Objects are durable before the tree that names them, and the tree before its row.
+	if !sync_dir(strings.concatenate({policy.checkpoints, "/objects"}, context.temp_allocator)) do return false, "cannot write the checkpoint store"
 	paths := make([dynamic]string, context.temp_allocator)
 	for path in files do append(&paths, path)
 	slice.sort(paths[:])
@@ -237,8 +402,9 @@ checkpoint_create :: proc(policy: Policy, label_text: string, deadline: time.Tim
 	id_bytes: [6]u8
 	crypto.rand_bytes(id_bytes[:])
 	row := Row{string(hex.encode(id_bytes[:], context.temp_allocator)), label, policy.root, time.time_to_unix_nano(time.now()) / 1_000_000}
-	if !write_atomic(tree_path(policy, row.id), strings.to_string(tree)) ||
-	   !append_durable(strings.concatenate({policy.checkpoints, "/checkpoints.jsonl"}, context.temp_allocator), strings.concatenate({reply_json(row), "\n"}, context.temp_allocator)) {
+	log := all_rows(policy.checkpoints)
+	append(&log, row)
+	if !write_atomic(tree_path(policy, row.id), strings.to_string(tree)) || !commit_log(policy, log[:]) {
 		return false, "cannot write the checkpoint store"
 	}
 	return true, reply_json(shown(row))
@@ -302,19 +468,13 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 	}
 	unknown := strings.concatenate({"this session has no checkpoint \"", id, "\""}, context.temp_allocator)
 	if !found || !checkpoint_id(id) do return false, unknown
-	data, err := os.read_entire_file(tree_path(policy, id), context.temp_allocator)
+	target, err := read_tree(policy, id)
 	if err != nil do return false, unknown
-	target := make(map[string]File_Entry, context.temp_allocator)
-	for record in strings.split(string(data), "\x00", context.temp_allocator) {
-		parts := strings.split_n(record, " ", 3, context.temp_allocator)
-		if len(parts) != 3 do continue
-		mode, _ := strconv.parse_u64(parts[1], 8)
-		target[parts[2]] = {parts[0], u32(mode) & 0o777}
-	}
-	current, failed := capture(policy, "", deadline^)
+	current, skipped, failed := capture(policy, "", deadline^)
 	if failed != "" do return false, failed
 	changes := make([dynamic]Change, context.temp_allocator)
 	for path, entry in target {
+		if under_ignored(skipped, path) do continue // ignored now: left as it is
 		if now, present := current[path]; !present || now != entry do append(&changes, Change{path, entry})
 	}
 	for path in current do if path not_in target {
@@ -350,6 +510,10 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 	case .No: return true, reply_json(Reply{"declined", 0})
 	case .Yes:
 	}
+	// A concurrent create may prune and collect, but not while this restore reads.
+	lock := lock_store(policy.checkpoints, false)
+	if lock < 0 do return false, "cannot lock the checkpoint store"
+	defer linux.close(lock)
 	// Validate every object needed for this restore before touching the workspace.
 	for change in changes {
 		if entry, write := change.target.?; write {

@@ -15,5 +15,13 @@ tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(tests/*.janet)
 for test in "${tests[@]}"; do
   case "$test" in tests/support.janet|tests/http-server.janet|tests/mcp-server.janet) continue ;; esac
-  "$HOST" "${MODULES[@]}" tests/support.janet "$test"
+  # An error in a fiber that yielded is reported without changing the exit status,
+  # so any uncaught error on stderr fails the test too.
+  status=0
+  "$HOST" "${MODULES[@]}" tests/support.janet "$test" 2>"$KEYS/stderr" || status=$?
+  cat "$KEYS/stderr" >&2
+  if [ $status -ne 0 ] || grep -qE '^error[: ]' "$KEYS/stderr"; then
+    echo "FAILED: $test" >&2
+    exit 1
+  fi
 done

@@ -12,7 +12,8 @@ package main
 //                   and is not confined to root (as in the Rust release)
 //   web     {:web true} also allows public web reads (web.odin), independent of access
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
-//           dir (checkpoints.odin); taking and restoring need :write, listing :read
+//           dir (checkpoints.odin); taking and restoring need :write, listing :read.
+//           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.
@@ -47,6 +48,8 @@ Policy :: struct {
 	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
 	no_checkpoints:      string, // why checkpoint requests are refused, when there is no store
 	restore_checkpoints: bool,   // {:restore-checkpoints true}: restore after the human confirms
+	checkpoint_count:    int,    // the store keeps at most this many checkpoints
+	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
 }
 
 NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore"}
@@ -104,6 +107,9 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 		if unusable == "" do policy.checkpoints = strings.clone(resolved_store)
 		else do policy.no_checkpoints = unusable
 		policy.restore_checkpoints = janet_truthy(jfield(limits, "restore-checkpoints")) != 0
+		policy.checkpoint_count, policy.checkpoint_bytes = MAX_STORE_CHECKPOINTS, MAX_STORE_BYTES
+		if n := jfield(limits, "checkpoint-count"); jis(n, .Number) do policy.checkpoint_count = int(clamp(janet_unwrap_number(n), 1, MAX_STORE_CHECKPOINTS))
+		if n := jfield(limits, "checkpoint-bytes"); jis(n, .Number) do policy.checkpoint_bytes = i64(clamp(janet_unwrap_number(n), 1, MAX_STORE_BYTES))
 	}
 	return policy, nil
 }
