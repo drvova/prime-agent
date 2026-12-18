@@ -14,6 +14,42 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 8 — benchmark vs original OMP (`bench/omp_bench.py`, `bench/RESULTS-omp.md`): OMP
+  19.8.2 (npm, bun 1.4.5) vs native, same loopback fake model, isolated network, 10 reps x 8
+  scenarios, 240/240 correct (byte-identical edits). Native: `--version` 110 vs 1017 ms;
+  one-shot 131 vs 1877 ms; 8-turn tool task 250 vs 3915 ms; peak RSS 21 vs 350–400 MB (+290 MB
+  OMP daemon); first request 10.5 vs 35.3 KB. Tool results byte-identical for read/grep/glob/
+  edit/write. Caveat at measurement time: native still used the eval-only system prompt.
+- Slice 7 — LSP (`agent/lsp.janet`, `agent/lsp-defaults.json` = OMP's 55 servers verbatim,
+  `process.odin` `native/process-frame`; tests `lsp.janet` + fixture server, clangd smoke test
+  when on PATH): user/project `lsp.*` overrides, root markers, project-local bins; one lazy
+  client per (server, root) shared by subagents; Content-Length JSON-RPC over the native helper
+  process; server requests answered; diagnostics (push and pull); UTF-16 columns; every request
+  bounded by deadline and turn cancel (`$/cancelRequest`). Actions: diagnostics, definition,
+  type_definition, implementation, references, hover, symbols, rename, code_actions, status,
+  capabilities, reload, request; OMP's output texts. Only `:shell` sessions get it; edits are
+  applied by the cell through the native write path.
+- Slice 6 — `todo`, `ask`, `task` (`agent/todo.janet`, `omp-ask.janet`, `omp-task.janet`,
+  `agent/agents/*.md` = OMP's bundled agents; test `omp-task.janet`): one contract per tool over
+  the existing native machinery. todo: OMP's ops, auto-start, all-or-nothing batches, exact
+  summary text; context holds `{phases [...]}` persisted as OMP's `user_todo_edit`. ask: OMP's
+  `{html}` form parsed in Janet onto the native question machinery, OMP's result texts and
+  refusals. task: batch contract onto the subagent machinery with agent definitions (bundled,
+  `~/.omp/agent/agents`, `.omp/agents`), `tools:` restriction, `yield`, `isolated` worktrees
+  merged home, `<task-result>` blocks, depth 1.
+- Slice 5 — compaction (`agent/compaction.janet`; test `compaction.janet`): OMP's "soft"
+  method: threshold (`resolveThresholdTokens`), context tokens (last usage + estimate),
+  `findCutPoint` incl. split-turn prefix, OMP's summary prompts with `<previous-summary>` and
+  `<files>`; a real OMP `compaction` entry that reopens to the identical projection; triggers:
+  `compact-context` (manual) and `compaction-hooks` (before a request over threshold; on
+  overflow compact and retry once). Overflow evidence = OMP's `flags.ts` patterns.
+- Slice 4 — model catalog (`tools/gen-catalog.py` → generated `agent/cells/omp-catalog.janet`
+  + `catalog_bindings.odin`, `agent/omp-catalog.janet`, four protocols): 65 OMP providers /
+  ~5400 models on the four wire protocols as declarative data (interned compat/thinking sets);
+  each provider's key variables bound natively to its origins (`native/credential-available?`
+  is boolean only). Thinking `:off`..`:max` clamped per model and encoded per protocol as OMP
+  does; Chat/Responses/Anthropic/Gemini compat flags; Anthropic cache breakpoints as OMP;
+  `resolve-model`, `default-model` (pickDefaultAvailableModel), `list-models`.
 - Slice 3 — prompt and stream rules (`agent/frontmatter.janet`, `discovery.janet`, `ttsr.janet`,
   `system-prompt.janet`, `regex.odin`; tests `omp-prompt.janet`, `ttsr.janet`): OMP's context
   files (native `.omp/AGENTS.md` nearest-dir, `.claude/CLAUDE.md`, `.agent(s)/AGENTS.md`,
@@ -112,13 +148,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. Wire the slices into the CLI/daemon/TUI: OMP sessions via `open-omp-context` (`-c` =
-   `omp-latest-session`, `-r` = `omp-list-sessions`), registry via `omp-apply-providers`,
-   settings via `omp-settings`/`setting`; daemon history reads the OMP file.
-2. Wire `open-prompt` into `open-agent` (`:system`, `:hooks`, `ttsr-restore`), `expand-command`
-   into CLI/TUI input, `skill://`/`rule://` reads into `read`.
-3. CLI parity (`-p`, `-c`, `-r`, `--model`, `--thinking`), slash commands from files.
-4. Compaction, subagent `task` tool, LSP/DAP, remaining tools, benchmarks vs OMP.
+1. Wire the slices into one CLI/daemon/TUI path: OMP sessions (`open-omp-context`, `-c`, `-r`),
+   OMP flags (`-p`, `--model`, `--thinking`, `--version`), `open-prompt` system prompt + hooks,
+   `compaction-hooks` + `/compact`, `expand-command`, `skill://` reads, catalog registry.
+2. Startup: precompiled agent image instead of compiling ~9k lines of Janet per start.
+3. DAP (reuse the LSP process/frame/turn machinery); async `task` + `wait`; remaining OMP tools
+   (ast_grep/ast_edit, web_search provider set, eval py/js), OAuth logins.
+4. TUI parity (themes, model picker, tree/branch view), release packaging.
 
 ## Compatibility gaps (known)
 
@@ -148,3 +184,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 - TTSR: non-interrupting matches are not delivered afterwards, no contextMode keep, no AST or
   judged (`question`) rules, no `agents` filter, inline `(?m)`/`(?s)` ignored, regex dialect
   is core:text/regex (no lookarounds/backreferences; such conditions are rejected).
+- Catalog: bespoke apis not ported (bedrock, cursor, devin, codex OAuth, vertex, copilot,
+  gitlab-duo, xai-oauth); account-configured endpoints (azure, cloudflare, snowflake) only via
+  models.yml; no whenThinking, strict tools, storeResponses, stream healing flags, cache TTL,
+  model discovery merge, role/glob resolution.
+- Compaction: only "soft" (no remote/snapcompact/handoff/shake/idle); bytes/4 token estimates;
+  threshold checked before the next request rather than at turn end.
+- todo/ask/task: tasks complete synchronously (no background spawn + `wait`, `wake` ignored),
+  max 6 per call, no per-call model/effort/schema, no model roles; ask has no images.
+- LSP: no `rename_file`, workspace-wide diagnostics, lspmux, idle shutdown, file watching or
+  server-specific heuristics.

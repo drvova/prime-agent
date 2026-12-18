@@ -115,6 +115,15 @@
 (defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
 (defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
 (defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
+(defn tool/lsp
+  "OMP's lsp: (tool/lsp \"definition\" :file f :line n :symbol s), actions diagnostics
+  definition references hover symbols rename type_definition implementation code_actions
+  status capabilities reload request; :query :new_name :apply :timeout :payload. The
+  language servers are the host's (sessions with shell access); edits are written here."
+  [& args]
+  (def pairs (if (odd? (length args)) [:action ;args] args))
+  (omp-lsp (contract-decode lsp-params (struct ;pairs))
+           (merge tool-io {:lsp (fn [payload] (json-decode (request "lsp" (json-encode payload))))})))
 
 (defn- job-id [handle] (if (dictionary? handle) (handle :job) handle))
 
@@ -381,9 +390,10 @@
   until they finish or this cell's time runs out. A prompt (with :name) returns one row;
   :cwd runs that child in a directory inside the session's or in one of its worktrees
   (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path))).
-  A list of up to 6 {:name :prompt :model?} tasks returns a row per task; with :worktree
-  true each child starts in a worktree of its own named after its task (a checkout of HEAD
-  with this session's uncommitted changes; needs :shell), and its row carries :worktree
+  A list of up to 6 {:name :prompt :model? :worktree?} tasks returns a row per task; with
+  :worktree true (for the list, or a task's own) each child starts in a worktree of its own
+  named after its task (a checkout of HEAD with this session's uncommitted changes; needs
+  :shell), and its row carries :worktree
   and :diff (its changes) to bring home with (worktree-merge (row :worktree)). A row is
   {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}."
   [prompt-or-tasks &named name model cwd worktree]
@@ -391,21 +401,24 @@
   (when (and single worktree) (error "rlm-spawn: :worktree goes with a task list"))
   (when (and (not single) (or name model cwd))
     (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :worktree"))
+  # A task's :agent (an OMP agent definition, agent/omp-task.janet) with its :context,
+  # :isolated and :solution-space reach the host as they are.
   (def tasks (if single
                [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model :cwd cwd}]
                (map |(do
                        (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model?}"))
-                       {:name ($ :name) :prompt ($ :prompt) :model ($ :model)})
+                       {:name ($ :name) :prompt ($ :prompt) :model ($ :model) :agent ($ :agent)
+                        :context ($ :context) :isolated ($ :isolated) :solution-space ($ :solution-space)
+                        :worktree (or worktree ($ :worktree))})
                     prompt-or-tasks)))
   # One worktree per task, one after another (a worktree is a write of the repository);
   # a task named as an earlier one gets none (the host refuses it).
   (def checkouts @{})
   (def failures @{})
-  (when worktree
-    (def seen @{})
+  (let [seen @{}]
     (eachp [i task] tasks
       (def n (task :name))
-      (when (and (string? n) (not (seen n)))
+      (when (and (task :worktree) (string? n) (not (seen n)))
         (put seen n true)
         (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
           ([err] (put failures i (string "worktree: " err)))))))
@@ -539,30 +552,22 @@
   (when (and binding (get binding :mcp-tool))
     ~(def ,sym :mcp-tool (fn ,sym [& _] (error ,(string sym ": the MCP tool is no longer offered; see (mcp-list server)"))))))
 
-(defn todo
-  "The session todo list, {:items [{:id :text :status :note :phase}]}. Without items:
-  the current list. With items (each a string or {:text :id :status :note :phase}, or a
-  phase {:phase name :items [...]}): replaces the list (empty clears it). Statuses are
-  \"pending\" \"in_progress\" \"done\" \"dropped\"; one item is in progress at a time.
-  With :merge true, each change ({:id or :task, then :status :text :note}; note \"\"
-  clears it) patches the item it names; a batch with one bad change changes nothing."
-  [&opt items &named merge]
-  (cond
-    (and merge (nil? items)) (error "todo: merge: needs at least one item to change")
-    (nil? items) (json-decode (request "todo" "get" ""))
-    merge
-    (let [changes (if (dictionary? items) [items] items)]
-      (when (empty? changes) (error "todo: merge: needs at least one item to change"))
-      (each change changes
-        (unless (and (dictionary? change) (or (change :id) (change :task)))
-          (error "todo: with merge: each change is a struct with the :id or :task of the item it changes"))
-        (def fields (filter |(not (index-of $ [:id :task])) (keys change)))
-        (when (empty? fields) (error "todo: a merge: change sets at least one of :status, :text, :note"))
-        (each key fields
-          (unless (index-of key [:status :text :note])
-            (errorf "todo: a merge: change takes :id or :task, then :status, :text and :note, not %j" key))))
-      (json-decode (request "todo" "update" (json-encode {:changes changes}))))
-    (json-decode (request "todo" "set" (json-encode {:items (map |(if (string? $) {:text $} $) items)})))))
+(defn tool/todo
+  "OMP's todo (agent/todo.janet): (tool/todo \"init\" :list [{:phase p :items [..]}]),
+  (tool/todo \"done\" :task \"exact text\"), start, drop, rm, append :items [..] :phase p,
+  view; with no arguments, view. Returns OMP's summary of the list; a failed call raises
+  it and changes nothing."
+  [& args]
+  (def fields (struct ;(if (or (empty? args) (keyword? (first args))) args [:op ;args])))
+  (request "todo" "apply" (json-encode (if (empty? fields) {:op "view"} fields))))
+
+(def todo "The session todo list: the same function as tool/todo." tool/todo)
+
+(defn todo-phases
+  "The session todo list as data: [{:name :tasks [{:content :status}]}], status one of
+  \"pending\" \"in_progress\" \"completed\" \"abandoned\"."
+  []
+  (get (json-decode (request "todo" "get")) :phases))
 
 (defn checkpoint
   "Snapshots the session root now: {:id :label :created_at}. With :list true (no label),
@@ -671,3 +676,25 @@
       {:status (reply :status) :answers answers
        :notes (seq [n :in (listed (reply :notes))]
                 {:question ((get questions (n :item) {}) :key) :choice (n :choice) :note (n :note)})})))
+
+# OMP's ask and task tools (agent/omp-ask.janet, agent/omp-task.janet) on the native forms
+# above: the same functions back the model's ask and task tools.
+(defn tool/ask
+  "OMP's ask: (tool/ask :html \"<form>...</form>\") asks the user the form (radio groups,
+  checkboxes, selects, text inputs, <booldeck> cards) and returns OMP's result text, `User
+  answers:` and the form data as JSON. The pre-HTML (tool/ask :questions [{:id :question
+  :options [{:label}] :multi :recommended}]) is asked as the form OMP rebuilds from it."
+  [& args]
+  (omp-ask-form (if (= 1 (length args)) (first args) (struct ;args))
+                (fn [questions context] (ask questions :context context))
+                question choice))
+
+(defn tool/task
+  "OMP's task: (tool/task :context c :tasks [{:name n :agent \"scout\" :task t
+  :solutionSpace s :isolated b}]) runs the agents (definitions in agent/agents, the user's
+  and the project's) as subagents and returns their <task-result> blocks."
+  [& args]
+  (omp-task-run (struct ;args)
+                {:spawn (fn [rows] (rlm-spawn rows))
+                 :merge (fn [wt] (worktree-merge wt))
+                 :remove (fn [wt] (job-cancel wt))}))

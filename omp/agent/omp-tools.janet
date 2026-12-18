@@ -1015,6 +1015,11 @@
     (walk-tree at (+ depth 1) out))
   out)
 
+(defn omp-tree-events
+  "[kind depth name path] events of paths as folded directory/file headers (formatGroupedFiles)."
+  [paths]
+  (walk-tree (path-tree (map |[$ $] paths))))
+
 (defn omp-grouped-paths
   "OMP's formatGroupedPaths: `# dir/` headers (one # per level) with bare names below."
   [paths]
@@ -1382,3 +1387,13 @@ For background work use the eval tool's (bash cmd :background true) and job-stat
      :run (fn [args]
             (evaluate (cell-call name args mode)
                       (if (= name "bash") (+ 5 (min 3600 (max 1 (or (args :timeout) 300)))) 120)))}))
+
+(defn omp-cell-tool
+  "A model tool that evaluates (fn-name :field value ...) with the call's arguments in the
+  session through evaluate, within timeout seconds: OMP's todo, ask and task tools run
+  their cell functions this way, as the tools above do."
+  [evaluate name fn-name description params timeout]
+  {:name name :description description :params params
+   :run (fn [args]
+          (evaluate (string "(" fn-name (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) ")")
+                    timeout))})

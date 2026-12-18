@@ -2,7 +2,8 @@
 # prices give each usage a cost (Rust calculate_cost) and turns sum it.
 (def registry (standard-registry))
 
-# Every catalog provider is a standard cell and every entry satisfies the contract.
+# Every local catalog provider is a standard cell and every entry satisfies the contract
+# (OMP's catalog: tests/omp-catalog.janet).
 (eachp [id models] model-catalog
   (assert (get-in registry [:providers id]) (string "catalog names unknown provider " id))
   (eachp [model info] models (contract-decode model-fields info)))
@@ -28,17 +29,16 @@
 (def unknown-reasoning (body-for :openai {:model "gpt-new" :system "s" :reasoning :low :messages hello}))
 (assert (= "developer" (get-in unknown-reasoning [:input 0 :role])))
 
-# Chat: developer role for reasoning models on standard endpoints only.
-(assert (= "developer" (get-in (body-for :openrouter {:model "openai/gpt-5.5" :system "s" :messages hello})
-                               [:messages 0 :role])))
+# Chat: the developer role only where OMP's compat says the endpoint takes it (OpenRouter,
+# DeepSeek and Together do not); a model outside the catalog gets its provider's flags.
+(assert (= "system" (get-in (body-for :openrouter {:model "openai/gpt-5.5" :system "s" :messages hello})
+                            [:messages 0 :role])))
 (assert (= "system" (get-in (body-for :openrouter {:model "x/unknown" :system "s" :messages hello})
                             [:messages 0 :role])))
-(assert (= "system" (get-in (body-for :together {:model "zai-org/GLM-5.3" :system "s" :messages hello})
-                            [:messages 0 :role])) "the model refuses the developer role")
 (def deepseek (body-for :deepseek {:model "deepseek-v4-flash" :system "s" :messages hello}))
 (assert (= "system" (get-in deepseek [:messages 0 :role])) "a non-standard endpoint")
 (assert (nil? (deepseek :store)))
-(assert (= 32000 (deepseek :max_completion_tokens)))
+(assert (= 32000 (deepseek :max_tokens)))
 (assert (= 32000 ((body-for :prime-inference {:model "openai/gpt-5.5" :messages hello}) :max_tokens)))
 
 # Gemini: the catalog limit becomes maxOutputTokens.

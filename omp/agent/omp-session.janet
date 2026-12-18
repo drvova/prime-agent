@@ -14,13 +14,15 @@
 #
 # The runtime's durable history IS the OMP session (open-omp-context): context.janet's
 # records become OMP entries: messages as "message" entries, evictions, restores and the
-# todo list as "custom" entries (customType omp-native/context and omp-native/todos), which
-# OMP keeps in the tree but never sends to a model.
+# todo list as "custom" entries (customType omp-native/context, and OMP's own user_todo_edit
+# with {phases}, from which OMP restores its todo list too), which OMP keeps in the tree but
+# never sends to a model.
 
 (def omp-session-version 3)
 (def- title-slot-bytes 256)
 (def omp-context-custom-type "omp-native/context")
-(def omp-todos-custom-type "omp-native/todos")
+(def omp-todos-custom-type "user_todo_edit")
+(def- legacy-todos-custom-type "omp-native/todos")
 
 # --- time, ids, JSON lines -----------------------------------------------------------
 
@@ -266,6 +268,7 @@
       "custom" (when (= "experimental_context_notes" (e :customType))
                  (gap report "context notes (the notebook) are not projected"))))
   (def compaction-at (when compaction (find-index |(= (compaction :id) ($ :id)) path)))
+  (def kept-tail @{})
   (cond
     (and (>= reset-at 0) (> reset-at (or compaction-at -1)))
     (for i (+ reset-at 1) (length path) (append (path i)))
@@ -275,8 +278,12 @@
         (gap report "provider-native compaction replay (OpenAI/Anthropic remote payloads, snapcompact frames) is not used; its text summary is"))
       (def first-kept (find-index |(= (compaction :firstKeptEntryId) ($ :id)) (array/slice path 0 compaction-at)))
       (array/push items [(compaction :id) @{:role "compactionSummary" :summary (or (compaction :summary) "")
-                                            :method (compaction :method) :timestamp (compaction :timestamp)}])
+                                            :method (compaction :method) :timestamp (compaction :timestamp)
+                                            :details (compaction :details)}])
+      (def tail-from (length items))
       (for i (or first-kept compaction-at) compaction-at (append (path i)))
+      # The kept tail predates the compaction: its usage is no anchor for the next one.
+      (for k tail-from (length items) (put kept-tail ((items k) 0) true))
       (for i (+ compaction-at 1) (length path) (append (path i))))
     (each e path (append e)))
   # Tool calls without a result on this branch are dropped from their turn; a rewritten
@@ -317,7 +324,7 @@
         (when (and (= "toolResult" (r :role)) (has-value? calls (r :toolCallId))) (array/remove items j))
         (-- j)))
     (-- i))
-  @{:items items :models models :thinking-level thinking :mode mode :report report})
+  @{:items items :models models :thinking-level thinking :mode mode :report report :kept-tail kept-tail})
 
 # --- OMP messages -> this runtime's messages (agent/model.janet) ---------------------
 
@@ -332,6 +339,12 @@
            "- The handoff already exists and is complete: NEVER write another handoff document unless the user explicitly asks.\n"
            "MUST build on prior work; NEVER duplicate prior work.\n\n<handoff>\n")
    "\n</handoff>"])
+
+# The user message a compaction summary becomes (compaction-summary-context.md, or
+# handoff-summary-context.md for method "handoff").
+(defn omp-compaction-summary-message [summary &opt method]
+  {:role :user :content [{:type :text :text (string ;(interpose summary (if (= "handoff" method) handoff-summary-template
+                                                                          compaction-summary-template)))}]})
 
 (def- b64-chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 
@@ -425,8 +438,8 @@
     "hookMessage" (user (content-blocks (m :content) opts report "custom message"))
     "branchSummary" (user [(text-block (string ;(interpose (m :summary) branch-summary-template)))])
     "compactionSummary"
-    (user [(text-block (string ;(interpose (m :summary) (if (= "handoff" (m :method)) handoff-summary-template
-                                                          compaction-summary-template))))])
+    [[(omp-compaction-summary-message (m :summary) (m :method))
+      {:compaction-summary {:summary (m :summary) :details (m :details) :method (m :method)}}]]
     "bashExecution"
     (if (m :excludeFromContext) []
       (do
@@ -462,6 +475,7 @@
   (def entries @[])
   (each [id m] (branch :items)
     (each [message meta] (convert-message m {:blobs-dir blobs-dir} report)
+      (def meta (if (get-in branch [:kept-tail id]) (merge (or meta {}) {:compacted-tail true}) meta))
       (if (try (do (contract-decode (get message-contracts (message :role)) message) true) ([_] false))
         (array/push entries {:entry id :message message :meta (merge (or meta {}) {:entry id})})
         (gap report "messages that do not fit this runtime's message shape"))))
@@ -533,11 +547,17 @@
           "\n"))
 
 (def- entry-head-keys [:type :id :parentId :timestamp])
+# Fields in the order OMP's constructors write them (JSON.stringify keeps insertion
+# order); other fields follow sorted.
+(def- entry-field-order
+  {"compaction" [:summary :shortSummary :firstKeptEntryId :tokensBefore :tokensAfter :method :details]})
 
 # One entry as OMP writes it: type, id, parentId (null at the root), timestamp, then the
 # entry's own fields.
 (defn omp-entry-line [entry]
-  (def rest (sort (filter |(and (not (has-value? entry-head-keys $)) (not= :omp/cleared-leaf $)) (keys entry))))
+  (def ordered (filter |(has-key? entry $) (get entry-field-order (entry :type) [])))
+  (def rest [;ordered ;(sort (filter |(not (or (has-value? entry-head-keys $) (has-value? ordered $) (= :omp/cleared-leaf $)))
+                                     (keys entry)))])
   (string (ordered-json "type" (entry :type) "id" (entry :id) "parentId" (if (nil? (entry :parentId)) :null (entry :parentId))
                         "timestamp" (entry :timestamp)
                         ;(mapcat |[(string $) (entry $)] rest))
@@ -613,7 +633,9 @@
              (put ctx-ids id (entry :id)))
            [:hide id] (append "custom" {:customType omp-context-custom-type :data {:hide (ctx-ids id)}})
            [:show id] (append "custom" {:customType omp-context-custom-type :data {:show (ctx-ids id)}})
-           [:todos list] (append "custom" {:customType omp-todos-custom-type :data list}))))
+           [:todos list] (append "custom" {:customType omp-todos-custom-type :data {:phases (get list :phases [])}})
+           [:compaction first-kept _ fields]
+           (append "compaction" (merge fields {:firstKeptEntryId (ctx-ids first-kept)})))))
   (put state :sync (fn [] (when (os/stat (writer :path)) (native/sync (writer :path)))))
   state)
 
@@ -644,14 +666,20 @@
       # Evictions, restores and the todo list, as recorded on this branch.
       (def position (tabseq [[i id] :pairs ctx-ids] id i))
       (each e (omp-branch session)
-        (when (= "custom" (e :type))
-          (cond
-            (= omp-context-custom-type (e :customType))
-            (let [d (or (e :data) {})]
-              (when-let [i (position (d :hide))] (put (ctx :hidden) i true))
-              (when-let [i (position (d :show))] (put (ctx :hidden) i nil)))
-            (= omp-todos-custom-type (e :customType))
-            (when (indexed? (get-in e [:data :items])) (put ctx :todos (e :data))))))
+        (def m (if (= "message" (e :type)) (or (e :message) {}) {}))
+        (cond
+          (and (= "custom" (e :type)) (= omp-context-custom-type (e :customType)))
+          (let [d (or (e :data) {})]
+            (when-let [i (position (d :hide))] (put (ctx :hidden) i true))
+            (when-let [i (position (d :show))] (put (ctx :hidden) i nil)))
+          # OMP's own list snapshots (tools/todo.ts canonicalTodoPhases: user_todo_edit
+          # entries and its todo tool's results) and this port's earlier record;
+          # agent/todo.janet reads either shape.
+          (and (= "custom" (e :type)) (index-of (e :customType) [omp-todos-custom-type legacy-todos-custom-type]))
+          (when (dictionary? (e :data)) (put ctx :todos (e :data)))
+          (and (= "toolResult" (m :role)) (= "todo" (m :toolName)) (not (m :isError))
+               (not= "view" (get-in m [:details :op])) (indexed? (get-in m [:details :phases])))
+          (put ctx :todos {:phases (get-in m [:details :phases])})))
       (if (session :migrated)
         (do
           (set writer (omp-new-writer (string/slice path 0 (last (string/find-all "/" path)))

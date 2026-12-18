@@ -46,12 +46,52 @@
   (each tool tools (contract-decode tool-fields tool))
   true)
 
+(def thinking-levels [:off :minimal :low :medium :high :xhigh :max])
+
 (def request-fields
   [[:model string? true] [:system string? false] [:messages message-list? true]
    [:tools tool-list? false] [:max-tokens |(and (int? $) (pos? $)) false] [:temperature number? false]
-   [:reasoning |(has-value? [:low :medium :high] $) false]])
+   [:reasoning |(has-value? thinking-levels $) false]])
 
 (defn model-request [input] (contract-decode request-fields input))
+
+# Thinking levels as OMP names them (agent-core ThinkingLevel). A request's :reasoning is
+# one of them: absent asks nothing of the model; :off turns thinking off explicitly (OMP's
+# disableReasoning) where the provider needs that said.
+(def effort-levels [:minimal :low :medium :high :xhigh :max])
+
+# A model's catalog thinking ladder (OMP ThinkingConfig, generated into model metadata):
+#   {:mode :effort|:budget|:google-level|:anthropic-adaptive|:anthropic-budget-effort
+#    :efforts [levels] :effort-map {level wire} :budgets {level tokens} :requires-effort
+#    :default-level :supports-display :suppress-when-off :routing {level|:off wire-id}}
+(defn model-efforts [info]
+  (if (get info :reasoning) (get-in info [:thinking :efforts] []) []))
+
+(defn minimum-effort [info] (first (model-efforts info)))
+
+# The level a model serves for a requested one (OMP clampThinkingLevelForModel, with
+# normalizeMandatoryReasoningOptions for :off): a model without a catalog ladder keeps the
+# request; a non-reasoning one thinks not at all (nil); an unserved level follows the
+# ladder's effort map to a served tier, else climbs down to the nearest lower tier, else
+# the lowest. :off stays :off unless the endpoint makes thinking mandatory.
+(defn clamp-thinking [info level]
+  (def thinking (get info :thinking))
+  (cond
+    (nil? level) nil
+    (nil? thinking) level
+    (not (get info :reasoning)) nil
+    (= level :off) (if (and (thinking :requires-effort) (not (thinking :suppress-when-off)))
+                     (or (minimum-effort info) :off)
+                     :off)
+    (let [levels (model-efforts info)
+          aliased (get-in thinking [:effort-map level])]
+      (cond
+        (has-value? levels level) level
+        (and aliased (has-value? levels aliased)
+             (= aliased (get-in thinking [:effort-map aliased] aliased))) aliased
+        (let [wanted (index-of level effort-levels)
+              lower (filter |(<= (index-of $ effort-levels) wanted) levels)]
+          (or (last lower) (first levels)))))))
 
 (defn data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
 
@@ -218,17 +258,49 @@
 
 # HTTP failures share one classification; protocols only differ in body shape,
 # and every supported dialect nests its explanation under error.message.
+#
+# Context overflow is OMP's evidence set (packages/ai/src/error/flags.ts
+# CONTEXT_OVERFLOW_EVIDENCE_PATTERNS, the generic "exceeds the limit of N" and the
+# "4xx (no body)" patterns) over the lower-cased message; `.*` is "anywhere later",
+# `\b` a non-word neighbour.
 (def- overflow-peg
   (peg/compile
-    ~(+ "prompt is too long" "request_too_large" "exceeds the context window"
-        (* "input token count" (thru "exceeds the maximum"))
-        (* "maximum prompt length is " :d) "reduce the length of the messages"
-        (* "maximum context length is " :d) "exceeds the model's maximum context length"
-        "exceeds the available context size" "greater than the context length"
-        "context window exceeds limit" "model_context_window_exceeded"
-        (* "context" (set "_ ") "length" (set "_ ") "exceeded")
-        "too many tokens" "token limit exceeded" "payload too large"
-        (* "request" (set "_ ") (+ "body" "entity") (set "_ ") (? "is ") "too" (set "_ ") "large"))))
+    ~{:s (set " \t\r\n")
+      :w (range "az" "09" "__")
+      :end-word (! :w)
+      :tokens (* "token" (? "s") :end-word)
+      :num (some :d)
+      :main
+      (+ "prompt is too long" "input is too long for requested model" "exceeds the context window"
+         (* "input token count" (thru "exceeds the maximum"))
+         (* "maximum prompt length is " :d) "reduce the length of the messages"
+         (* "maximum context length is " :num " tokens") "exceeds the available context size"
+         (* "prompt" (any :s) "(" (any :s) :num (some :s) "tokens" (any :s) ")" (any :s) "+" (any :s) "max" (some :s)
+            "tokens" (any :s) "(" (any :s) :num (any :s) ")" (some :s) "exceeds" (some :s) "the" (some :s) "context"
+            (any :s) "(" (any :s) :num (any :s) ")")
+         (* "prompt" (any :s) "(" (any :s) :num (some :s) "tokens" (any :s) ")" (some :s) "leaves" (some :s) "no"
+            (some :s) "room" (some :s) "to" (some :s) "answer" (some :s) "in" (some :s) "the" (some :s) "context"
+            (any :s) "(" (any :s) :num (any :s) ")")
+         (* "requested token" (thru (* "exceed" (thru (* "context " (+ "window" "length" "size"))))))
+         (* "context " (+ "window" "length" "size") (thru (+ "exceeded" "overflow" "too small")))
+         (* (+ "prompt" "input") (thru (* (+ "too long" "too large") (thru (+ "context" "n_ctx")))))
+         (* "requested token" (thru (* (+ "exceed" "greater than") (thru (+ "n_ctx" "context")))))
+         "greater than the context length" "context window exceeds limit" "exceeded model token limit"
+         (* "context" (set "_ ") "length" (set "_ ") "exceeded") "too many tokens" "token limit exceeded"
+         (* "request_too_large" (any (if-not (+ "\n" "token") 1)) :tokens)
+         (* "token" (? "s") :end-word (any (if-not (+ "\n" "request_too_large") 1)) "request_too_large")
+         "model_context_window_exceeded" "prompt filled the context window"
+         (* "exceeds the limit of " :num) (* "chat history exceeds the " :num "-message limit")
+         (* "4" (+ "00" "13") (any :s) (? "status code") (any :s) "(no body)"))}))
+
+# OMP isOverflowText: a 400 whose body could not be read is the gateway's size cap; a
+# 429/402 is a throughput or quota decision even when worded like an overflow.
+(defn overflow-text? [text &opt status]
+  (def lower (string/ascii-lower (or text "")))
+  (cond
+    (and (= status 400) (string/find "read body failed" lower)) true
+    (has-value? [429 402] status) false
+    (truthy? (peg/find overflow-peg lower))))
 
 (defn error-message-of [body]
   (def parsed (try (json-decode body) ([_] nil)))
@@ -245,8 +317,10 @@
   (def lower (string/ascii-lower message))
   (def kind
     (cond
-      (peg/find overflow-peg lower) :context-overflow
-      (= status 413) :context-overflow
+      (overflow-text? message status) :context-overflow
+      # A bare 413 is dual-flagged in OMP (overflow and payload rejection).
+      (and (= status 413) (empty? (string/trim message))) :context-overflow
+      (= status 413) :payload-too-large
       (or (= status 401) (= status 403)) :auth
       (and (= status 429) (or (string/find "quota" lower) (string/find "billing" lower))) :quota
       (= status 429) :rate-limit

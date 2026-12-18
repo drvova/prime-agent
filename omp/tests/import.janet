@@ -58,10 +58,10 @@
              (json-encode (messages 7))))
   (assert (= (json-encode {:type :image :mime "image/png" :data "QQ=="}) (json-encode (get-in messages [8 :content 1]))))
   (assert (= "msg_final" (get-in messages [9 :content 0 :signature])))
-  (assert (= (json-encode {:items [{:id "1" :text "Add the flag" :status "done"}
-                                   {:id "2" :text "Wire dry-run output" :status "in_progress"}
-                                   {:id "3" :text "Update docs" :status "pending"}]})
-             (json-encode (ctx :todos))))
+  (assert (= (json-encode {:phases [{:name "Tasks" :tasks [{:content "Add the flag" :status "completed"}
+                                                         {:content "Wire dry-run output" :status "in_progress"}
+                                                         {:content "Update docs" :status "pending"}]}]})
+             (json-encode (ctx :todos))) "Rust's todo list is read as OMP's phases")
   (def meta ((get (ctx :history) 6) :meta))
   (assert (and (= "openai" (meta :provider)) (= "gpt-5" (meta :model)) (= :tool-use (meta :stop))
                (= 3415 (get-in meta [:usage :input]))))
@@ -78,7 +78,11 @@
   (assert (= "commentary" (commentary :phase)))
   (def call (find |(= "call_9" ($ :call_id)) items))
   (assert (and (= "call_9" (call :call_id)) (= "fc_9" (call :id))))
-  (assert (= `{"effort":"none"}` (json-encode (body :reasoning))) "gpt-5.5 without an effort is asked not to think")
+  # OMP's catalog: nothing asked sends no effort; thinking off sends the lowest effort
+  # (reasoningDisableMode lowest-effort; gpt-5.5's ladder starts at low).
+  (assert (nil? (body :reasoning)) "gpt-5.5 without an effort")
+  (def off (json-decode ((provider-request r :openai {:model "gpt-5.5" :reasoning :off :messages (visible-messages ctx)}) :body)))
+  (assert (= `{"effort":"low"}` (json-encode (off :reasoning))) "gpt-5.5 with thinking off")
   # Anthropic replays the signed thinking block.
   (def claude (json-decode ((provider-request r :anthropic {:model "claude-opus-5-5" :messages (visible-messages ctx)}) :body)))
   (assert (some |(and (dictionary? $) (= "thinking" ($ :type)) (= "EqQBCkYIBxgCKkBsig==" ($ :signature)))

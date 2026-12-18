@@ -33,6 +33,17 @@
 # - Rust wraps a Responses message id as {"v":1,"id":...}; Janet keeps the bare id.
 # - Rust's Gemini totalTokens is the provider's totalTokenCount (absent here, so 0);
 #   Janet always reports the sum, so totals are not compared.
+# - Anthropic cache breakpoints follow OMP (the last tool, the system block, the newest
+#   and second-newest message; at most 4), not Rust's; messages and tools compare without
+#   them and OMP's placement is asserted separately.
+(defn- without-cache [body]
+  (defn strip [x]
+    (cond
+      (dictionary? x) (tabseq [[k v] :pairs x :when (not= k :cache_control)] k (strip v))
+      (indexed? x) (map strip x)
+      x))
+  (merge body {:messages (strip (body :messages)) :tools (strip (body :tools))}))
+
 # JSON signatures (reasoning envelopes) compare by value, not key order.
 (defn- comparable [block]
   (def out (merge-into @{} block))
@@ -75,7 +86,15 @@
   (def http (provider-request registry id request))
   (def body (json-decode (http :body)))
   (def rust-body (json-decode (read-fixture (string "parity/" name ".request.json"))))
-  (assert (deep= rust-body body) (string name " request body differs from Rust"))
+  (if (= protocol :anthropic-messages)
+    (do
+      (assert (deep= (without-cache rust-body) (without-cache body)) (string name " request body differs from Rust"))
+      (assert (get-in body [:tools (dec (length (body :tools))) :cache_control]) "OMP: the last tool is cached")
+      (assert (get-in body [:system 0 :cache_control]) "OMP: the system block is cached")
+      (def ms (body :messages))
+      (each m [(last ms) (ms (- (length ms) 2))]
+        (assert (some |(get $ :cache_control) (m :content)) "OMP: the newest two messages are cached")))
+    (assert (deep= rust-body body) (string name " request body differs from Rust")))
   (assert (= (string host (expected :path)) (first (string/split "?" (http :url))))
           (string name " path"))
   (assert (deep= (struct ;(kvs (expected :auth))) (struct ;(kvs (http :auth)))) (string name " auth"))

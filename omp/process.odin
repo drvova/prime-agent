@@ -1,6 +1,6 @@
 package main
 
-// Long-lived helper processes for host Janet (MCP stdio servers): started in their own
+// Long-lived helper processes for host Janet (MCP and LSP stdio servers): started in their own
 // process group with the host environment (provider secrets were removed at startup)
 // plus the given variables, stdin and stdout piped, stderr discarded. Sends and reads
 // wait on their own thread (offload.odin), so the calling fiber is suspended and the
@@ -9,10 +9,14 @@ package main
 //   (native/process-open argv env cwd)   -> id        env: {"NAME" "value"}, cwd: string or nil
 //   (native/process-send id bytes)       -> true | :timeout (not reading) | :closed | :cancelled
 //   (native/process-line id seconds)     -> line | :timeout | :closed | :cancelled
+//   (native/process-frame id seconds)    -> body | :timeout | :closed | :cancelled
+//     one message framed by a "Content-Length: N" header block (LSP, DAP); a stream
+//     whose header block has no length, or a body beyond MAX_PROCESS_LINE, is :closed.
 //   (native/process-close id)            -> nil
 import "base:runtime"
 import c "core:c"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
@@ -165,6 +169,39 @@ native_process_line :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	await_thread(helper_io, helper_result, io)
 }
 
+native_process_frame :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 2)
+	h := helper_of(argv[0])
+	if h == nil || !jis(argv[1], .Number) do janet_panic("native/process-frame: expected (id seconds) of an open process")
+	if h.busy do janet_panic("native/process-frame: the process is in use")
+	io := new(Helper_IO, runtime.heap_allocator())
+	io^ = {helper = h, framed = true, deadline = time.time_add(time.now(), time.Duration(clamp(janet_unwrap_number(argv[1]), 0, 3600) * f64(time.Second)))}
+	h.busy = true
+	await_thread(helper_io, helper_result, io)
+}
+
+// The body of the first complete Content-Length frame in pending: (body start, body
+// length, true), or ok false while incomplete; malformed when the header block has no
+// usable length.
+@(private = "file")
+pending_frame :: proc(pending: []u8) -> (start, size: int, ok, malformed: bool) {
+	text := string(pending)
+	end := strings.index(text, "\r\n\r\n")
+	if end < 0 do return
+	size = -1
+	headers := text[:end]
+	for line in strings.split_lines_iterator(&headers) {
+		colon := strings.index_byte(line, ':')
+		if colon < 0 || !strings.equal_fold(strings.trim_space(line[:colon]), "content-length") do continue
+		value, parsed := strconv.parse_int(strings.trim_space(line[colon + 1:]), 10)
+		if parsed && value >= 0 do size = value
+	}
+	if size < 0 || size > MAX_PROCESS_LINE do return 0, 0, false, true
+	start = end + 4
+	return start, size, len(pending) >= start + size, false
+}
+
 // One send or line read, done on its own thread; data is what to send, then the line.
 @(private = "file")
 Helper_IO :: struct {
@@ -172,6 +209,7 @@ Helper_IO :: struct {
 	send:     bool,
 	deadline: time.Time,
 	data:     []u8,
+	framed:   bool, // read one Content-Length frame instead of a line
 	outcome:  string, // "" (sent, or a line in data) or timeout, closed, cancelled
 }
 
@@ -201,14 +239,26 @@ helper_io :: proc(raw: rawptr) {
 	}
 	chunk: [64 * 1024]u8
 	for {
-		if newline := strings.index_byte(string(h.pending[:]), '\n'); newline >= 0 {
+		if io.framed {
+			start, size, complete, malformed := pending_frame(h.pending[:])
+			if malformed {
+				io.outcome = "closed"
+				return
+			}
+			if complete {
+				io.data = make([]u8, size, runtime.heap_allocator())
+				copy(io.data, h.pending[start:start + size])
+				remove_range(&h.pending, 0, start + size)
+				return
+			}
+		} else if newline := strings.index_byte(string(h.pending[:]), '\n'); newline >= 0 {
 			io.data = make([]u8, newline, runtime.heap_allocator())
 			copy(io.data, h.pending[:newline])
 			remove_range(&h.pending, 0, newline + 1)
 			return
 		}
 		switch {
-		case len(h.pending) > MAX_PROCESS_LINE: io.outcome = "closed"
+		case len(h.pending) > MAX_PROCESS_LINE + 4096: io.outcome = "closed"
 		case interrupted(): io.outcome = "cancelled"
 		case time.diff(time.now(), io.deadline) <= 0: io.outcome = "timeout"
 		}

@@ -55,12 +55,15 @@ bind :: proc(name, url: string) -> bool {
 	origin, ok := url_origin(url, context.allocator)
 	if !ok || len(name) == 0 do return false
 	if name not_in bindings do bindings[strings.clone(name)] = {}
+	for known in bindings[name] do if known == origin do return true
 	append(&bindings[name], origin)
 	return true
 }
 
 load_credential_bindings :: proc() -> bool {
 	for b in DEFAULT_BINDINGS do bind(b[0], b[1])
+	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
+	for b in CATALOG_BINDINGS do bind(b[0], b[1])
 	extra := os.get_env("OMP_CREDENTIAL_BINDINGS", context.temp_allocator)
 	for entry in strings.split_iterator(&extra, ";") {
 		if len(strings.trim_space(entry)) == 0 do continue

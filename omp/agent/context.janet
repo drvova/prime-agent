@@ -13,9 +13,15 @@
 # A context may instead persist through a backend, (ctx :backend) = {:append (fn [record])
 # :sync (fn [])}, given the same records: agent/omp-session.janet open-omp-context makes the
 # OMP session file itself the durable history this way. The interface is the same.
+#
+# Compaction (agent/compaction.janet) is one more record, [:compaction first-kept message
+# fields]: the projection then starts with message (the rendered summary) followed by the
+# visible entries from history id first-kept on. The history itself keeps every entry
+# (exact recall is unchanged); fields are the OMP compaction entry's own fields, which the
+# OMP backend writes as a `compaction` entry naming first-kept's OMP id.
 
 (defn new-context [&opt log]
-  @{:history @[] :hidden @{} :log log :todos {:items []}})
+  @{:history @[] :hidden @{} :log log :todos {:phases []}})
 
 (defn- persist [ctx record]
   (cond
@@ -56,7 +62,7 @@
   (put (ctx :hidden) id nil)
   id)
 
-# The session todo list (agent/todo.janet): persisted before it takes effect.
+# The session todo list (agent/todo.janet, {:phases [...]}): persisted before it takes effect.
 (def- max-todo-record (* 64 1024))
 
 (defn set-todos [ctx list]
@@ -72,7 +78,11 @@
     [:entry id message meta] (push-entry ctx id message meta)
     [:hide id] (do (recall-entry ctx id) (put (ctx :hidden) id true))
     [:show id] (do (recall-entry ctx id) (put (ctx :hidden) id nil))
-    [:todos list] (do (assert (indexed? (get list :items)) "malformed history record") (put ctx :todos list))
+    # agent/todo.janet reads either recorded shape ({:phases ...}, or the older {:items ...}).
+    [:todos list] (do (assert (dictionary? list) "malformed history record") (put ctx :todos list))
+    [:compaction first-kept message fields] (do (recall-entry ctx first-kept)
+                                              (put ctx :compaction {:first-kept first-kept :message message
+                                                                    :fields fields :at (length (ctx :history))}))
     _ (error "malformed history record")))
 
 (defn open-context [log]
@@ -86,8 +96,18 @@
       (replay ctx (values 0))))
   (put ctx :log log))
 
+# Replaces the projection of the entries before first-kept by message (a compaction
+# summary), persisted before it takes effect. :at is the history length at that moment:
+# usage recorded before it predates the compaction.
+(defn compact-history [ctx first-kept message fields]
+  (recall-entry ctx first-kept)
+  (contract-decode (get message-contracts (message :role)) message)
+  (persist ctx [:compaction first-kept message fields])
+  (put ctx :compaction {:first-kept first-kept :message message :fields fields :at (length (ctx :history))}))
+
 (defn visible-entries [ctx]
-  (filter |(not (get (ctx :hidden) ($ :id))) (ctx :history)))
+  (def from (get-in ctx [:compaction :first-kept] 0))
+  (filter |(not (or (get (ctx :hidden) ($ :id)) (< ($ :id) from))) (ctx :history)))
 
 (defn- call-ids [entry]
   (seq [b :in (get-in entry [:message :content]) :when (= :tool-call (b :type))] (b :id)))
@@ -104,6 +124,7 @@
     (when (= :tool-result (get-in entry [:message :role]))
       (put result-entries (get-in entry [:message :id]) entry)))
   (def out @[])
+  (when-let [summary (get-in ctx [:compaction :message])] (array/push out summary))
   (each entry (visible-entries ctx)
     (def message (entry :message))
     (if (= :tool-result (message :role))

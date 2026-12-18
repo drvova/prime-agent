@@ -3,7 +3,8 @@
 
 # Output budget for models outside the catalog (provider-request sets the catalog's).
 (def- default-max-tokens 32000)
-(def- thinking-budget {:low 2048 :medium 8192 :high 16384})
+# Rust's budgets for models outside the catalog; :minimal, :xhigh and :max as OMP's.
+(def- thinking-budget {:minimal 1024 :low 2048 :medium 8192 :high 16384 :xhigh 32768 :max 32768})
 (def- min-thinking 1024)
 (def- ephemeral {:type "ephemeral"})
 
@@ -61,22 +62,105 @@
 
 (defn- with-cache [x] (merge x {:cache_control ephemeral}))
 
-# Default short cache retention: one breakpoint on the system prompt (or the last
-# tool without one) and one on the last user message.
+# Prompt caching as OMP places it (anthropic.ts applyHeadCaching, applyPromptCaching):
+# the stable head (the last tool and the system block), then the newest message, a
+# checkpoint every 15 conversational user turns before it, then the second newest; at
+# most 4 breakpoints. A message's breakpoint goes on its last block that is not thinking.
+(def- max-breakpoints 4)
+(def- decimation 15)
+
+(defn- cache-message [messages i]
+  (def m (messages i))
+  (def content (m :content))
+  (if (string? content)
+    (do (put messages i (merge m {:content [(with-cache {:type "text" :text content})]})) true)
+    (when-let [j (find-index |(not (index-of ($ :type) ["thinking" "redacted_thinking"])) (reverse content))]
+      (def k (- (length content) 1 j))
+      (unless ((content k) :cache_control)
+        (put messages i (merge m {:content [;(slice content 0 k) (with-cache (content k)) ;(slice content (inc k))]}))
+        true))))
+
+(defn- conversational-user? [m]
+  (and (= "user" (m :role))
+       (or (string? (m :content)) (some |(not= "tool_result" ($ :type)) (m :content)))))
+
+(defn- cache-messages [messages budget]
+  (var applied 0)
+  (defn decorate [i]
+    (when (and (< applied budget) (cache-message messages i)) (++ applied)))
+  (def n (length messages))
+  (def turns (count conversational-user? messages))
+  (unless (zero? n) (decorate (dec n)))
+  (when (>= turns decimation)
+    (var since (% turns decimation))
+    (loop [i :down-to [(dec n) 0] :while (< applied budget)
+           :when (conversational-user? (messages i))]
+      (if (pos? since) (-- since)
+        (do (set since (dec decimation)) (decorate i)))))
+  (when (> n 1) (decorate (- n 2))))
+
+# OMP's Anthropic thinking (stream.ts ANTHROPIC_THINKING, anthropic.ts
+# planAnthropicThinking) for a catalog model's ladder; :reasoning is already clamped.
+(def- omp-budgets {:minimal 1024 :low 4096 :medium 8192 :high 16384 :xhigh 32768 :max 32768})
+(def- output-buffer 4000)
+
+(defn- catalog-thinking [body request info flags]
+  (def thinking (info :thinking))
+  (def level (request :reasoning))
+  (def adaptive (and (= :anthropic-adaptive (thinking :mode)) (not (flags :disable-adaptive-thinking))))
+  (def tag-only (and adaptive (thinking :effort-map) (not (empty? (thinking :efforts)))
+                     (all |(= :adaptive (get-in thinking [:effort-map $])) (thinking :efforts))))
+  (def on (and level (not= level :off)))
+  (def display (if adaptive
+                 (if (thinking :supports-display) {:display "summarized"} {})
+                 (if (= false (thinking :supports-display)) {} {:display "summarized"})))
+  (defn effort []
+    (when on
+      (def mapped (get-in thinking [:effort-map level] level))
+      (cond (= mapped :minimal) "low" (= mapped :adaptive) nil (string mapped))))
+  (def model-max (info :max-output))
+  (cond
+    (and (not on) (flags :disabled-thinking))
+    (case (flags :disabled-thinking)
+      :between-tools (put body :thinking {:type "between_tools"})
+      :omit nil
+      :adaptive (put body :thinking (merge {:type "adaptive"} (if (thinking :supports-display) {:display "summarized"} {})))
+      (put body :thinking {:type "disabled"}))
+    (and (not on) (not (flags :requires-thinking-enabled)))
+    (cond
+      (flags :supports-between-tools-thinking) (put body :thinking {:type "between_tools"})
+      (and adaptive (not tag-only)) (put body :output_config {:effort "low"})
+      (put body :thinking {:type "disabled"}))
+    adaptive
+    (let [budget (get omp-budgets level 0)]
+      (when on
+        (put body :max_tokens (min (+ (body :max_tokens) budget) (or model-max math/inf))))
+      (put body :thinking (merge {:type "adaptive"} display))
+      (when-let [e (and (not tag-only) (effort))] (put body :output_config {:effort e})))
+    (let [wanted (get omp-budgets level 1024)
+          budget (if (and model-max (< model-max (+ wanted output-buffer))) (- model-max output-buffer) wanted)
+          total (min (+ (body :max_tokens) budget) (or model-max math/inf))]
+      (if (< budget (omp-budgets :minimal))
+        (put body :thinking {:type "disabled"})
+        (do
+          (put body :max_tokens total)
+          (put body :thinking (merge {:type "enabled" :budget_tokens budget} display))
+          (when (= :anthropic-budget-effort (thinking :mode))
+            (when-let [e (effort)] (put body :output_config {:effort e}))))))))
+
 # Model metadata (:model-info): adaptive models take an effort instead of a thinking
 # budget; always-thinking models also reject sampling params and a disabled thinking.
+# A catalog model (:thinking, :compat) follows OMP's rules instead (catalog-thinking).
 (defn- anthropic-request [request]
   (def model (request :model))
   (def info (or (request :model-info) {}))
-  (def adaptive (info :adaptive-thinking))
+  (def flags (or (request :compat) {}))
+  (def catalog (and (info :thinking) true))
+  (def adaptive (if catalog
+                  (and (= :anthropic-adaptive (get-in info [:thinking :mode]))
+                       (not (flags :disable-adaptive-thinking)))
+                  (info :adaptive-thinking)))
   (def messages (anthropic-messages-of (request :messages)))
-  (def tail (last messages))
-  (when (= "user" (get tail :role))
-    (def content (tail :content))
-    (if (string? content)
-      (put messages (dec (length messages))
-           {:role "user" :content [(with-cache {:type "text" :text content})]})
-      (put content (dec (length content)) (with-cache (last content)))))
   (def body @{:model model :messages messages :stream true
               :max_tokens (or (request :max-tokens) default-max-tokens)})
   (def headers @{"anthropic-version" "2023-06-01" "accept" "application/json"
@@ -87,21 +171,24 @@
   (when (request :system)
     (put body :system [(with-cache {:type "text" :text (request :system)})]))
   (when (request :tools)
-    (def tools (map |@{:name ($ :name) :description ($ :description) :eager_input_streaming true
-                       :input_schema {:type "object"
-                                      :properties (get-in $ [:parameters :properties] {})
-                                      :required (get-in $ [:parameters :required] [])}}
+    (def tools (map |(merge @{:name ($ :name) :description ($ :description)
+                              :input_schema {:type "object"
+                                             :properties (get-in $ [:parameters :properties] {})
+                                             :required (get-in $ [:parameters :required] [])}}
+                            (if (= false (flags :supports-eager-tool-input-streaming)) {} {:eager_input_streaming true}))
                     (request :tools)))
-    (unless (request :system) (put tools (dec (length tools)) (with-cache (last tools))))
+    (put tools (dec (length tools)) (with-cache (last tools)))
     (put body :tools tools))
-  (def reasoning (request :reasoning))
+  (cache-messages messages (- max-breakpoints (if (request :system) 1 0) (if (request :tools) 1 0)))
+  (def reasoning (if (= :off (request :reasoning)) nil (request :reasoning)))
   # The budget folds into max_tokens, capped by the model's max output (Rust
   # adjust_max_tokens_for_thinking); a known non-reasoning model never thinks.
   (cond
     (= false (info :reasoning)) nil
+    catalog (catalog-thinking body request info flags)
     (and reasoning adaptive)
     (do (put body :thinking {:type "adaptive" :display "summarized"})
-      (put body :output_config {:effort (string reasoning)}))
+      (put body :output_config {:effort (if (= reasoning :minimal) "low" (string reasoning))}))
     reasoning
     (let [wanted (thinking-budget reasoning)
           total (min (+ (body :max_tokens) wanted) (or (info :max-output) math/inf))
@@ -110,7 +197,12 @@
       (put body :max_tokens total))
     (and (info :reasoning) (not (info :always-thinking)))
     (put body :thinking {:type "disabled"}))
-  (when (and (request :temperature) (not reasoning) (not (info :always-thinking)))
+  (def thinking-type (get-in body [:thinking :type]))
+  (when (and (request :temperature)
+             (if catalog
+               (and (not= false (flags :supports-sampling-params))
+                    (or (nil? thinking-type) (= "disabled" thinking-type)))
+               (and (not reasoning) (not (info :always-thinking)))))
     (put body :temperature (request :temperature)))
   {:path "/v1/messages" :body body :headers headers})
 

@@ -13,9 +13,16 @@
 (defn registry-for [provider api base reasoning]
   (def r (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol r id protocol))
-  # Rust treats z.ai as a non-standard endpoint (no store, no developer role): the
-  # port's cells declare that as a shape.
-  (def shape (when (= provider "zai") (get-in (standard-registry) [:providers :deepseek :shape])))
+  # Rust treats z.ai as a non-standard endpoint (no store, no developer role), which a
+  # cell outside OMP's catalog declares as a shape (OMP's own cells say it by compat flags).
+  (def shape (when (= provider "zai")
+               (fn [http _]
+                 (def body (http :body))
+                 (put body :store nil)
+                 (def system (first (body :messages)))
+                 (when (= "developer" (get system :role))
+                   (put (body :messages) 0 (merge system {:role "system"})))
+                 http)))
   (define-provider r (merge {:id (keyword provider) :protocol (protocol-of api)
                              :endpoint (string host base) :credential "OMP_TEST_KEY"
                              :models {"m" {:reasoning reasoning}}}
@@ -76,6 +83,15 @@
                  "openai-completions"))
   (def body (body-of (c :provider) api "/v1" (c :reasoning) messages (c :effort)))
   (def want (rust-body c))
+  # Documented deviation: Anthropic message breakpoints follow OMP's placement
+  # (tests/anthropic.janet), not Rust's; messages compare without them.
+  (when (= api "anthropic-messages")
+    (defn strip [ms] (map (fn [m] (if (indexed? (m :content))
+                                    (merge m {:content (map |(tabseq [[k v] :pairs $ :when (not= k :cache_control)] k v)
+                                                            (m :content))})
+                                    m)) ms))
+    (put want :messages (strip (want :messages)))
+    (put body :messages (strip (body :messages))))
   (assert (deep= want body)
           (string/format "%s request differs from Rust:\nwant %j\ngot  %j" (c :name) want body)))
 

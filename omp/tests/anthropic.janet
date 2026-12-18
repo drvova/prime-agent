@@ -2,7 +2,7 @@
 (define-protocol registry :anthropic-messages anthropic-messages)
 (define-provider registry {:id :anthropic :protocol :anthropic-messages
   :endpoint "https://api.anthropic.com" :credential "ANTHROPIC_API_KEY"
-  :models (model-catalog :anthropic)})
+  :models (catalog-models :anthropic)})
 
 (def request
   {:model "claude-sonnet-4-5" :system "be brief" :temperature 0.5
@@ -31,17 +31,19 @@
 (assert (= "interleaved-thinking-2025-05-14" (get-in http [:headers "anthropic-beta"])))
 (assert (= "true" (get-in http [:headers "anthropic-dangerous-direct-browser-access"])))
 # Blank text and unsigned thinking are dropped; consecutive tool results share one user
-# message, the last of which carries the conversation cache breakpoint.
+# message. Cache breakpoints as OMP places them: the last tool, the system block, the
+# newest message and the one before it (its last block that is not thinking). A
+# budget-thinking model asked for nothing has thinking disabled and keeps its temperature.
 (assert (= (string `{"max_tokens":32000,"messages":[{"content":"hi","role":"user"},`
   `{"content":[{"signature":"sig","thinking":"hmm","type":"thinking"},{"data":"opaque","type":"redacted_thinking"},`
   `{"text":"calling","type":"text"},{"id":"toolu_1","input":{"q":"x"},"name":"lookup","type":"tool_use"},`
-  `{"id":"toolu_2","input":{},"name":"lookup","type":"tool_use"}],"role":"assistant"},`
+  `{"cache_control":{"type":"ephemeral"},"id":"toolu_2","input":{},"name":"lookup","type":"tool_use"}],"role":"assistant"},`
   `{"content":[{"content":"a\nb","is_error":false,"tool_use_id":"toolu_1","type":"tool_result"},`
   `{"cache_control":{"type":"ephemeral"},"content":[{"text":"(see attached image)","type":"text"},`
   `{"source":{"data":"AAAA","media_type":"image/png","type":"base64"},"type":"image"}],"is_error":true,`
   `"tool_use_id":"toolu_2","type":"tool_result"}],"role":"user"}],"model":"claude-sonnet-4-5","stream":true,`
   `"system":[{"cache_control":{"type":"ephemeral"},"text":"be brief","type":"text"}],"temperature":0.5,`
-  `"thinking":{"type":"disabled"},"tools":[{"description":"Find","eager_input_streaming":true,"input_schema":{"properties":{"q":{"type":"string"}},`
+  `"thinking":{"type":"disabled"},"tools":[{"cache_control":{"type":"ephemeral"},"description":"Find","eager_input_streaming":true,"input_schema":{"properties":{"q":{"type":"string"}},`
   `"required":["q"],"type":"object"},"name":"lookup"}]}`)
   (http :body)) (http :body))
 
@@ -62,13 +64,17 @@
                (budget :messages)))
 (def [adaptive adaptive-headers]
   (body-for {:model "claude-opus-4-6" :reasoning :medium :messages hello}))
-(assert (deep= @{:type "adaptive" :display "summarized"} (adaptive :thinking)))
+# OMP: display only where the ladder says the model accepts it; the effort's budget is
+# added to the output cap as headroom.
+(assert (deep= @{:type "adaptive"} (adaptive :thinking)))
 (assert (deep= @{:effort "medium"} (adaptive :output_config)))
-(assert (= 32000 (adaptive :max_tokens)))
+(assert (= (+ 32000 8192) (adaptive :max_tokens)))
 (assert (nil? (adaptive-headers "anthropic-beta")))
 (def [always-on] (body-for {:model "claude-opus-5-5" :temperature 0.2 :messages hello}))
 (assert (nil? (always-on :temperature)))
+# An adaptive-only model asked not to think: no thinking block, the lowest effort.
 (assert (nil? (always-on :thinking)))
+(assert (deep= @{:effort "low"} (always-on :output_config)))
 # The catalog's max output caps the default and the folded thinking budget (Rust
 # adjust_max_tokens_for_thinking); a budget that would fill it leaves room to answer.
 (define-models registry :anthropic {"claude-small" {:reasoning true :max-output 10000}})
@@ -93,10 +99,22 @@
 (assert (nil? (get-in bare [:tools 0 :cache_control])))
 (assert (deep= @{:type "ephemeral"} (get-in bare [:tools 1 :cache_control])))
 (assert (deep= @{:type "object" :properties @{} :required @[]} (get-in bare [:tools 0 :input_schema])))
-# An assistant-final history carries no conversation breakpoint.
+# An assistant-final history: the newest message (the assistant's) and the one before it.
 (def [prefill] (body-for {:model "claude-haiku-4-5"
                           :messages [;hello {:role :assistant :content [{:type :text :text "ok"}]}]}))
-(assert (nil? (get-in prefill [:messages 1 :content 0 :cache_control])))
+(assert (deep= @{:type "ephemeral"} (get-in prefill [:messages 1 :content 0 :cache_control])))
+(assert (deep= @{:type "ephemeral"} (get-in prefill [:messages 0 :content 0 :cache_control])))
+# At most 4 breakpoints: tool, system and two messages; a checkpoint every 15 user turns
+# takes a message slot only when the head leaves one.
+(def long-history (seq [i :range [0 32]]
+                    (if (even? i) {:role :user :content [{:type :text :text (string "u" i)}]}
+                      {:role :assistant :content [{:type :text :text (string "a" i)}]})))
+(def [long] (body-for {:model "claude-haiku-4-5" :messages long-history}))
+(def marked (seq [[i m] :pairs (long :messages) :when (get-in m [:content 0 :cache_control])] i))
+(assert (deep= @[28 30 31] (sort marked)) (string/format "%j" marked))
+(def [long-head] (body-for {:model "claude-haiku-4-5" :system "s" :messages long-history
+                            :tools [{:name "a" :description "A" :parameters {:type "object"}}]}))
+(assert (= 2 (count |(get-in $ [:content 0 :cache_control]) (long-head :messages))))
 
 # Thinking, redacted thinking, text and a split tool call, at several chunk sizes.
 (def fixture (read-fixture "anthropic-thinking-tool.sse"))
@@ -133,7 +151,8 @@
                    :data "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP"}
                  @{:type "text" :text "Let me check the weather."}
                  @{:type "tool_use" :id "toolu_01T1x1fJ34qAmk2tNTrN7Up6" :name "get_weather"
-                   :input @{:location "San Francisco, CA" :unit "fahrenheit"}}]
+                   :input @{:location "San Francisco, CA" :unit "fahrenheit"}
+                   :cache_control @{:type "ephemeral"}}]
                (get-in replay [:messages 1 :content])))
 
 # max_tokens is a successful :length stop.

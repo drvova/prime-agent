@@ -1,5 +1,7 @@
 # Provider cells: identity, endpoint, credential reference, protocol and the
-# narrowest override each needs. Model metadata comes from agent/catalog.janet. Providers sharing a dialect share its protocol.
+# narrowest override each needs. OMP's catalog (agent/omp-catalog.janet, generated) is the
+# source of the providers it covers and their model metadata; agent/catalog.janet holds
+# metadata for the local cells. Providers sharing a dialect share its protocol.
 
 (def protocols
   {:openai-chat openai-chat :openai-responses openai-responses
@@ -31,40 +33,28 @@
 
 (defn- shapes [& fs] (fn [http request] (reduce |($1 $0 request) http fs)))
 
-(def provider-cells
-  [{:id :openai :protocol :openai-responses :endpoint "https://api.openai.com/v1"
-    :credential "OPENAI_API_KEY"}
-   {:id :anthropic :protocol :anthropic-messages :endpoint "https://api.anthropic.com"
-    :credential "ANTHROPIC_API_KEY"}
-   {:id :google :protocol :gemini :endpoint "https://generativelanguage.googleapis.com/v1beta"
-    :credential "GEMINI_API_KEY"}
-   {:id :openrouter :protocol :openai-chat :endpoint "https://openrouter.ai/api/v1"
-    :credential "OPENROUTER_API_KEY" :headers {"x-title" "omp"}}
-   {:id :prime-inference :protocol :openai-chat :endpoint "https://api.pinference.ai/api/v1"
+# Providers OMP's catalog does not carry (agent/omp-catalog.janet has the rest); their
+# shapes stand in for the catalog's compat flags.
+(def local-provider-cells
+  [{:id :prime-inference :protocol :openai-chat :endpoint "https://api.pinference.ai/api/v1"
     :credential "PRIME_API_KEY"
     :shape (shapes max-tokens-field non-standard without-strict)}
-   {:id :deepseek :protocol :openai-chat :endpoint "https://api.deepseek.com"
-    :credential "DEEPSEEK_API_KEY" :shape non-standard}
-   {:id :groq :protocol :openai-chat :endpoint "https://api.groq.com/openai/v1"
-    :credential "GROQ_API_KEY"}
-   {:id :cerebras :protocol :openai-chat :endpoint "https://api.cerebras.ai/v1"
-    :credential "CEREBRAS_API_KEY" :shape non-standard}
-   {:id :xai :protocol :openai-chat :endpoint "https://api.x.ai/v1" :credential "XAI_API_KEY"
-    :shape non-standard}
-   {:id :together :protocol :openai-chat :endpoint "https://api.together.ai/v1"
-    :credential "TOGETHER_API_KEY"}
-   {:id :moonshotai :protocol :openai-chat :endpoint "https://api.moonshot.ai/v1"
-    :credential "MOONSHOT_API_KEY"
-    :shape (shapes max-tokens-field non-standard without-strict)}
-   {:id :minimax :protocol :anthropic-messages :endpoint "https://api.minimax.io/anthropic"
-    :credential "MINIMAX_API_KEY"}
-   {:id :zai :protocol :anthropic-messages :endpoint "https://api.z.ai/api/anthropic"
-    :credential "ZAI_API_KEY"}
    {:id :ollama :protocol :openai-chat :endpoint "http://localhost:11434/v1"}])
+
+# Narrow additions to catalog cells.
+(def- catalog-overrides
+  {:openrouter {:headers {"x-title" "omp"}}})
+
+(defn provider-cells
+  "Every standard provider cell: OMP's catalog, then the local ones."
+  []
+  [;(map |(merge $ (get catalog-overrides ($ :id) {})) (catalog-cells)) ;local-provider-cells])
 
 (defn standard-registry []
   (def registry (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol registry id protocol))
-  (each cell provider-cells
-    (define-provider registry (merge {:models (get model-catalog (cell :id) {})} cell)))
+  (each cell (provider-cells)
+    (define-provider registry (merge {:models (get model-catalog (cell :id) {})} cell))
+    # Generated catalog metadata is validated by tests/omp-catalog.janet, not per start.
+    (merge-into (get-in registry [:models (cell :id)]) (or (catalog-models (cell :id)) {})))
   registry)

@@ -125,7 +125,7 @@
                 {:usage (usage :input 10 :output 5) :stop :tool-use :model "gpt-5"})
   (record-entry ctx {:role :tool-result :id "call_1" :name "eval" :content [{:type :text :text "3"}]})
   (evict-entry ctx 2)
-  (set-todos ctx {:items [{:id "1" :text "write tests" :status "in_progress"}]})
+  (set-todos ctx {:phases [{:name "Tasks" :tasks [{:content "write tests" :status "in_progress"}]}]})
   (sync-context ctx)
   (assert (string/has-prefix? before (slurp path)) "appends only")
   (def new-lines (array/slice (lines-of path) (length (lines-of (fixture "basic")))))
@@ -152,6 +152,9 @@
                  ((new-entries 3) :message)))
   (assert (= "next" (get-in new-entries [0 :message :content])) "a lone text prompt is written as a string")
   (assert (= "a0000005" (get-in new-entries [4 :data :hide])) "evictions name the OMP entry")
+  (assert (and (= "user_todo_edit" (get-in new-entries [5 :customType]))
+               (= "write tests" (get-in new-entries [5 :data :phases 0 :tasks 0 :content])))
+          "the todo list is written as OMP's own user_todo_edit snapshot, which OMP restores")
 
   # Read back: OMP's rebuild sees the appended turn; the runtime reopens the same context,
   # with the eviction and the todo list.
@@ -164,7 +167,7 @@
   (assert (= (json-encode (map |($ :message) (ctx :history))) (json-encode (map |($ :message) (again :history))))
           "the reopened history is the one recorded")
   (assert (get-in again [:hidden 2]))
-  (assert (= "write tests" (get-in again [:todos :items 0 :text])))
+  (assert (= "write tests" (get-in again [:todos :phases 0 :tasks 0 :content])))
   (assert (= "[result hidden; recall history entry 2]"
              (get-in (visible-messages again) [2 :content 0 :text])) "selective eviction survives the reopen")
   (assert (= "export const x = 1;" (get-in (recall-entry again 2) [:message :content 0 :text])) "exact recall")

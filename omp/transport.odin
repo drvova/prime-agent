@@ -454,6 +454,16 @@ native_credential_bound :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_boolean(bound ? 1 : 0)
 }
 
+// (native/credential-available? name): whether the host holds a secret for the credential
+// (its variable was set, or OMP's data supplied it). Says nothing about the secret itself.
+native_credential_available :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	name, name_ok := jbytes(argv[0])
+	_, found := credential_secret(name)
+	return janet_wrap_boolean((name_ok && found) ? 1 : 0)
+}
+
 // An interrupt cancels the turn it lands in; only a new turn forgets it, so a Ctrl-C that
 // lands between two transfers or cells of a turn is not lost.
 native_turn_start :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {

@@ -65,13 +65,42 @@
   (def blocks (message :content))
   (if (some |(= :image ($ :type)) blocks) (input-parts blocks) (text-of blocks)))
 
+# OMP's reasoning policy for Responses (openai-shared.ts applyResponsesCompatPolicy) over
+# a catalog model's compat flags; :reasoning is clamped to the ladder, :off disables.
+(defn- catalog-reasoning [body info flags level]
+  (def supported (truthy? (info :reasoning)))
+  (def requested (and level (not= level :off) level))
+  (def mode (flags :reasoning-disable-mode))
+  (def omit (or (flags :omit-reasoning-effort) (not (flags :supports-reasoning-effort))))
+  (defn wire [l] (string (or (get-in flags [:reasoning-effort-map l]) (get-in info [:thinking :effort-map l]) l)))
+  (when supported
+    (when (flags :include-encrypted-reasoning) (put body :include ["reasoning.encrypted_content"]))
+    (cond
+      (= level :off)
+      (cond
+        (= mode :openrouter-enabled-false) (put body :reasoning {:enabled false})
+        omit nil
+        (= mode :none-effort) (put body :reasoning {:effort "none"})
+        (and (= mode :lowest-effort) (minimum-effort info))
+        (put body :reasoning {:effort (wire (minimum-effort info))}))
+      (or (nil? requested) omit)
+      (when (and requested (flags :supports-reasoning-summary) (flags :reasoning-summary-default))
+        (put body :reasoning {:summary (string (flags :reasoning-summary-default))}))
+      (put body :reasoning
+           (merge {:effort (wire requested)}
+                  (if (flags :supports-reasoning-summary)
+                    {:summary (string (or (flags :reasoning-summary-default) "auto"))} {}))))))
+
 (defn- responses-request [request]
   (def input @[])
   # Reasoning models take the system prompt in the developer role; a model missing
   # from the catalog counts as reasoning when the request asks for reasoning.
-  (def reasons (get (or (request :model-info) {}) :reasoning (truthy? (request :reasoning))))
+  (def info (or (request :model-info) {}))
+  (def flags (request :compat))
+  (def reasons (get info :reasoning (truthy? (request :reasoning))))
   (when (request :system)
-    (array/push input {:role (if reasons "developer" "system")
+    (array/push input {:role (if (and reasons (if flags (flags :supports-developer-role) true))
+                               "developer" "system")
                        :content (request :system)}))
   (def provider (string (or (request :provider) "")))
   (eachp [index m] (request :messages)
@@ -87,12 +116,15 @@
                             :parameters ($ :parameters) :strict false}
                           (request :tools))))
   (when (request :max-tokens) (put body :max_output_tokens (request :max-tokens)))
-  (when (request :temperature) (put body :temperature (request :temperature)))
-  # Without a requested effort a reasoning model is asked not to think, as Rust does
-  # (thinking off): its :thinking-off value, "none" by default; false sends nothing.
+  (when (and (request :temperature) (not (and flags (= false (flags :supports-sampling-params)))))
+    (put body :temperature (request :temperature)))
+  (def level (request :reasoning))
   (cond
-    (request :reasoning)
-    (do (put body :reasoning {:effort (request :reasoning) :summary "auto"})
+    flags (catalog-reasoning body info flags level)
+    # Without a requested effort a reasoning model is asked not to think, as Rust does
+    # (thinking off): its :thinking-off value, "none" by default; false sends nothing.
+    (and level (not= level :off))
+    (do (put body :reasoning {:effort level :summary "auto"})
       (put body :include ["reasoning.encrypted_content"]))
     (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
     (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))

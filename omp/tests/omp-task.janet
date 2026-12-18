@@ -1,0 +1,323 @@
+# OMP's todo, ask and task tools (agent/todo.janet, agent/omp-ask.janet, agent/omp-task.janet)
+# on the native machinery: todo's ops, auto-start rules and summary text, persisted in the
+# session and restored on reopen; ask's restricted HTML forms mapped onto native questions
+# and answered by a scripted answerer, with OMP's result texts; task's agent definitions,
+# subagents with roles, yield, read-only agents, isolated worktrees and the depth limit,
+# driven by the prompt-scripted fixture model (tests/http-server.janet).
+(def port (or (os/getenv "OMP_TEST_PORT") "18471"))
+(def origin (string "http://127.0.0.1:" port))
+(def base (string (or (os/getenv "TMPDIR") "/tmp") "/omp-task-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
+(defn remove-tree [p]
+  (when (= :directory (os/lstat p :mode))
+    (each name (os/dir p) (remove-tree (string p "/" name)))
+    (os/rmdir p))
+  (when (os/lstat p) (os/rm p)))
+(defn has? [text part] (truthy? (string/find part text)))
+
+# ---------------------------------------------------------------------------- todo
+
+(defn todo-call [ctx args] (try [true (omp-todo-run ctx args)] ([err] [false (string err)])))
+(defn ok [ctx args]
+  (def [success text] (todo-call ctx args))
+  (assert success (string/format "%q => %s" args text))
+  text)
+(defn fails [ctx args]
+  (def [success text] (todo-call ctx args))
+  (assert (not success) (string/format "%q should fail: %s" args text))
+  text)
+
+(def ctx (new-context))
+(assert (= "Todo list is empty." (ok ctx {:op "view"})))
+# init: phases in order; the earliest pending task starts.
+(assert (= ``Remaining items (3):
+  - Read config [in_progress] (Investigate)
+  - Reproduce bug [pending] (Investigate)
+  - Patch parser [pending] (Fix)
+Overall: 0/3 done, 3 open.
+Active phase 1/2 "Investigate" (0/2).
+  Investigate:
+    - [ ] Read config (in progress)
+    - [ ] Reproduce bug
+  Fix:
+    - [ ] Patch parser``
+           (ok ctx {:op "init" :list [{:phase "Investigate" :items ["Read config" "Reproduce bug"]}
+                                      {:phase "Fix" :items ["Patch parser"]}]})))
+# done advances the pointer to the next pending task.
+(assert (has? (ok ctx {:op "done" :task "Read config"}) "  - Reproduce bug [in_progress] (Investigate)"))
+# Done out of order: the pointer stays behind and says why; nothing is reopened.
+(def ahead (ok ctx {:op "done" :task "Patch parser"}))
+(assert (has? ahead "Overall: 2/3 done, 1 open.\nActive phase 1/2 \"Investigate\" (1/2) — the in-progress pointer auto-advances") ahead)
+(assert (has? ahead "    - [X] Patch parser") ahead)
+# A missing task (by index or ID) fails the whole call, quoting the open tasks; nothing changes.
+(def missing (fails ctx {:op "done" :task ["Reproduce bug" "task-1"]}))
+(assert (string/has-prefix? `Errors: Task "task-1" not found; Tasks are referenced by their exact text, not by index or ID (task-1). Open tasks: "Reproduce bug"
+Remaining items (1):` missing) missing)
+(assert (has? (ok ctx {:op "view"}) "Reproduce bug [in_progress]") "the failed batch left the list as it was")
+# append without a phase goes to the active task's phase; duplicates are refused.
+(assert (has? (ok ctx {:op "append" :items ["Write repro test"]}) "  - Write repro test [pending] (Investigate)"))
+(assert (has? (fails ctx {:op "append" :items ["Write repro test"]}) `Task "Write repro test" already exists`))
+(assert (has? (ok ctx {:op "append" :phase "Ship" :items ["Tag release"]}) "  Ship:\n    - [ ] Tag release"))
+# start moves the single in-progress mark; two at once are refused.
+(assert (has? (ok ctx {:op "start" :task "Tag release"}) "Active phase 3/3 \"Ship\" (0/1)."))
+(assert (has? (fails ctx {:op "start" :task ["Tag release" "Reproduce bug"]}) "start takes a single task"))
+# A flattened list of task texts splits on its separators; drop closes without completing.
+(def dropped (ok ctx {:op "drop" :task "Reproduce bug; Write repro test"}))
+(assert (has? dropped "    - [ ] Reproduce bug (dropped)") dropped)
+(assert (has? dropped "Overall: 4/5 done, 1 open.") dropped)
+# rm by phase empties it; all closed reads "none".
+(assert (has? (ok ctx {:op "rm" :phase "Ship"}) "Remaining items: none."))
+(assert (has? (fails ctx {:op "rm" :phase "Nope"}) `Phase "Nope" not found`))
+(assert (has? (fails ctx {:op "init" :list [{:phase "A" :items ["x" "x"]}]}) `Duplicate task "x" in init list`))
+(assert (has? (fails ctx {:op "init" :items [`{"phase":"A"}`]}) "Task entries must be plain strings"))
+# A missing op is inferred from an unambiguous payload; flat items land in "Tasks".
+(def fresh (new-context))
+(assert (has? (ok fresh {:items ["a" "b"]}) "  - a [in_progress] (Tasks)"))
+(assert (has? (fails fresh {:task "a"}) "Invalid todo arguments"))
+(assert (= "Todo list cleared." (ok fresh {:op "rm" :task ["a" "b"]})))
+
+# Persistence: a JDN log and an OMP session both reopen with the list; an OMP session
+# written by OMP itself restores from its todo tool results; older records read as phases.
+(os/mkdir base)
+(def log (string base "/todo.jdn"))
+(def logged (open-context log))
+(ok logged {:op "init" :list [{:phase "P" :items ["one" "two"]}]})
+(ok logged {:op "done" :task "one"})
+(assert (deep= (omp-todo-phases ((open-context log) :todos)) (omp-todo-phases (logged :todos))))
+(assert (= "completed" (get-in (omp-todo-phases ((open-context log) :todos)) [0 :tasks 0 :status])))
+(spit (string base "/legacy.jdn") (string/format "%j\n" [:todos {:items [{:id "1" :text "old" :status "done" :phase "Q"}
+                                                                          {:id "2" :text "new" :status "pending"}]}]))
+(assert (string/has-prefix? "Remaining items (1):\n  - new [pending] (Tasks)\nOverall: 1/2 done"
+                           (ok (open-context (string base "/legacy.jdn")) {:op "view"})))
+(def dirs (merge (omp-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
+(def session-ctx (open-omp-context nil :dirs dirs))
+(ok session-ctx {:op "init" :items ["kept"]})
+(record-entry session-ctx {:role :user :content [{:type :text :text "hi"}]})
+(sync-context session-ctx)
+(def path (omp-context-path session-ctx))
+(assert (has? (ok (open-omp-context path :dirs dirs) {:op "view"}) "kept [in_progress]"))
+(native/append path (string (json-encode {:type "message" :id "feedf00d" :parentId (omp-leaf-id (omp-read-session path))
+                                          :timestamp "2026-12-01T00:00:00.000Z"
+                                          :message {:role "toolResult" :toolCallId "c" :toolName "todo" :isError false
+                                                    :content [{:type "text" :text "..."}] :timestamp 1
+                                                    :details {:op "done" :storage "session"
+                                                              :phases [{:name "Tasks" :tasks [{:content "kept" :status "completed"}]}]}}})
+                            "\n"))
+(assert (has? (ok (open-omp-context path :dirs dirs) {:op "view"}) "    - [X] kept") "OMP's own todo results restore the list")
+
+# ---------------------------------------------------------------------------- ask (pure)
+
+(defn question [key text &named kind choices recommended cards]
+  {:key key :text text :kind kind :choices choices :recommended recommended :cards cards})
+(defn choice [value &opt label] {:value value :label label})
+(def form-html
+  ``<form>
+  <p>Sessions live in memory &amp; are lost on restart.</p>
+  <fieldset>
+    <legend>Session store</legend>
+    <label><input type="radio" name="store" value="sqlite" checked> SQLite: one file</label>
+    <label><input type="radio" name="store" value="redis"> Redis</label>
+  </fieldset>
+  <p>Which languages?</p>
+  <label><input type="checkbox" name="langs" value="janet" checked> Janet</label>
+  <label><input type="checkbox" name="langs" value="odin"> Odin</label>
+  <label><input type="checkbox" name="agree"> I agree</label>
+  <label>Session lifetime (days) <input type="number" name="ttl_days" value="30" min="1"></label>
+  <label>Region <select name="region"><option value="eu" selected>Europe</option><option value="us">US</option></select></label>
+  <label>Notes <textarea name="notes" required></textarea></label>
+  <input type="hidden" name="v" value="2">
+</form>``)
+(var asked nil)
+(defn answering [reply] (fn [questions context] (set asked [questions context]) reply))
+(defn ask-text [html reply] (omp-ask-form {:html html} (answering reply) question choice))
+
+(def answered (ask-text form-html {:status "answered"
+                                   :answers @{"store" "redis" "langs" @["odin" "zig"] "agree" true "ttl_days" "45"
+                                              "region" "us" "notes" "ship it"}
+                                   :notes [{:question "store" :choice "sqlite" :note "simpler\n  to run"}]}))
+(def [qs context] asked)
+(assert (= "Sessions live in memory & are lost on restart." context) context)
+(assert (deep= (map |[($ :key) ($ :text) ($ :kind) ($ :recommended)] qs)
+               @[["store" "Session store" :single "sqlite"] ["langs" "Which languages?" :multi @["janet"]]
+                 ["agree" "I agree" :yes-no false] ["ttl_days" "Session lifetime (days)" :text "30"]
+                 ["region" "Region" :single "eu"] ["notes" "Notes" :text nil]])
+        (string/format "%q" qs))
+(assert (deep= @[{:value "sqlite" :label "SQLite: one file"} {:value "redis" :label "Redis"}] ((qs 0) :choices)))
+(assert (= ``User answers:
+{
+  "v": "2",
+  "store": "redis",
+  "langs": [
+    "odin",
+    "zig"
+  ],
+  "agree": "on",
+  "ttl_days": 45,
+  "region": "us",
+  "notes": "ship it"
+}
+Option notes:
+- Session store: SQLite: one file [store] (not chosen) — simpler
+  to run`` answered) answered)
+# A timeout submits the recommended answers, unless a required field is still empty.
+(assert (= "No answer before the timeout; submitted the form's current values:\n{\n  \"n\": \"x\"\n}"
+           (ask-text `<form><label><input type="text" name="n" value="x"></label></form>`
+                     {:status "timed_out" :answers @{"n" "x"}})))
+(assert (= "The ask timed out before the user answered its required fields; no answer was given."
+           (ask-text form-html {:status "timed_out" :answers @{"store" "sqlite"}})))
+(each [status message] [["no_user" "No user can answer here"] ["declined" "Ask tool was cancelled by the user"]
+                        ["interrupted" "Ask interrupted by message"]]
+  (def got (try (ask-text form-html {:status status}) ([err] (string "raised: " err))))
+  (assert (string/has-prefix? (string "raised: " message) got) got))
+# Decks: one native deck question; skipped cards are left out; relabeled sides are named.
+(def deck-reply (ask-text ``<form><p>Which findings should I fix?</p><booldeck yes="Fix" no="Ignore">
+  <card name="n_plus_one"><p>N+1 queries in /orders</p></card>
+  <card name="badge"><img src="x.png" alt="Badge lags"></card><card name="third"><p>Third</p></card></booldeck></form>``
+                          {:status "answered" :answers @{"__omp_deck" @[true :skip false]}}))
+(assert (deep= [:deck "Which findings should I fix? (yes = Fix, no = Ignore)" @["N+1 queries in /orders" "Badge lags" "Third"]]
+               [((first (asked 0)) :kind) ((first (asked 0)) :text) ((first (asked 0)) :cards)]))
+(assert (= "User answers:\n{\n  \"n_plus_one\": true,\n  \"third\": false\n}" deck-reply) deck-reply)
+# Forms OMP refuses to ask, with its explanations.
+(assert (string/has-prefix? "Error: the <booldeck> deck cannot be asked:\n- The form also has other controls (x)."
+                            (ask-text `<form><booldeck><card><p>a</p></card></booldeck><input name="x"></form>` {})))
+(assert (string/has-prefix? "Error: a <fieldset> holds radios that each carry a different `name`, so each is a group of its own:\n- <fieldset> \"Pick\": a, b"
+                            (ask-text `<form><fieldset><legend>Pick</legend><input type="radio" name="a" value="1"><input type="radio" name="b" value="2"></fieldset></form>` {})))
+(assert (string/has-prefix? "Error: the form has no named controls." (ask-text `<form><p>hi</p></form>` {})))
+# The pre-HTML questions list is asked as the form OMP rebuilds from it.
+(omp-ask-form {:questions [{:id "db" :question "Which DB?" :options [{:label "pg" :description "server"} {:label "lite"}] :recommended 1}
+                           {:question "Why?"}]}
+              (answering {:status "answered" :answers @{}}) question choice)
+(assert (deep= (map |[($ :key) ($ :text) ($ :kind) ($ :recommended)] (asked 0))
+               @[["db" "Which DB?" :single "lite"] ["q2" "Why?" :text nil]]))
+(assert (= "pg — server" (get-in asked [0 0 :choices 0 :label])))
+
+# ---------------------------------------------------------------------------- end to end
+
+(def server (os/spawn [(os/getenv "OMP_BIN") "agent/json.janet" "tests/http-server.janet"] :p))
+(def repo (string base "/repo"))
+(def store (string base "/store"))
+(defn git [& args]
+  (def proc (os/spawn ["git" "-C" repo ;args] :p {:out :pipe :err :pipe}))
+  (def out (:read (proc :out) :all))
+  (def err (:read (proc :err) :all))
+  (assert (zero? (os/proc-wait proc)) (string/join [;args (string (or err ""))] " "))
+  (string/trim (string (or out ""))))
+(defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree base))
+  (var ready false)
+  (for attempt 0 200
+    (unless ready
+      (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+      (unless ready (os/sleep 0.025))))
+  (assert ready "fixture server did not start")
+  (os/mkdir repo)
+  (git "init" "-q" "-b" "main")
+  (each [k v] [["GIT_AUTHOR_NAME" "Omp Test"] ["GIT_COMMITTER_NAME" "Omp Test"]
+               ["GIT_AUTHOR_EMAIL" "omp@example.invalid"] ["GIT_COMMITTER_EMAIL" "omp@example.invalid"]]
+    (os/setenv k v))
+  (spit (string repo "/a.txt") "one\n")
+  (git "add" "-A")
+  (git "update-ref" "refs/heads/main" (git "commit-tree" (git "write-tree") "-m" "initial"))
+  # A user agent and a project agent shadowing a bundled one.
+  (os/setenv "PI_CODING_AGENT_DIR" (string base "/agent-dir"))
+  (os/mkdir (string base "/agent-dir"))
+  (os/mkdir (string base "/agent-dir/agents"))
+  (spit (string base "/agent-dir/agents/helper.md") "---\nname: helper\ndescription: Helps\ntools: read, grep\n---\nYou help.")
+  (os/mkdir (string repo "/.omp"))
+  (os/mkdir (string repo "/.omp/agents"))
+  (spit (string repo "/.omp/agents/sonic.md") "---\nname: sonic\ndescription: Project sonic\n---\nFast.")
+  (def agents (omp-discover-agents repo))
+  (assert (deep= @["helper" "reviewer" "scout" "security-reviewer" "sonic" "task"] (map |($ :name) agents)))
+  (def by-name (tabseq [a :in agents] (a :name) a))
+  (assert (= "project" (get-in by-name ["sonic" :source])))
+  (assert (= "user" (get-in by-name ["helper" :source])))
+  (assert (deep= @["read" "find" "grep" "glob" "ast_grep" "web_search"] (get-in by-name ["scout" :tools])))
+  (assert (get-in by-name ["scout" :output :properties :summary]) "scout's output schema")
+  (assert (has? (get-in by-name ["task" :system-prompt]) "Worker agent: delegated tasks."))
+
+  (def registry (standard-registry))
+  (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
+                             :credential "OMP_TEST_KEY"})
+  (defn agent [&opt config]
+    (open-agent (merge {:registry registry :provider :script :model "m" :root repo :access :shell :steps 6
+                        :worktrees store :worktree-session "t1"} (or config {}))))
+  (defn run [config prompt]
+    (def a (agent config))
+    (defer ((a :close))
+      (def result ((a :run) prompt))
+      [a (result :status) (text-of (get-in result [:message :content]))]))
+  (defn call [tool args] (string "CALL:" tool " " (json-encode args)))
+
+  # todo as a model tool and as the cell function, on the same session list.
+  (def [todo-agent _ todo-said] (run nil (call "todo" {:op "init" :list [{:phase "Do" :items ["first" "second"]}]})))
+  (assert (has? todo-said "saw: Remaining items (2):\n  - first [in_progress] (Do)") todo-said)
+  (assert (= "first" (get-in (omp-todo-phases ((todo-agent :context) :todos)) [0 :tasks 0 :content])))
+  (def [_ _ cell-said] (run nil `RUN:(do (todo "init" :items ["x"]) (todo "done" :task "x") (todo-phases))`))
+  (assert (has? cell-said `:status "completed"`) cell-said)
+  (def [_ _ bad-todo] (run nil (call "todo" {:op "done" :task "nope"})))
+  (assert (has? bad-todo "saw: Errors: Task \"nope\" not found; The todo list is empty") bad-todo)
+
+  # ask: offered only when someone can answer; through a daemon (`serve`, where questions
+  # reach the client, as tests/questions.janet does) the form is asked natively and the
+  # client's answer comes back as OMP's result text.
+  (assert (nil? (get-in (agent) [:agent :tools "ask"])) "no ask tool without anyone to ask")
+  (assert (get-in (agent {:can-ask true}) [:agent :tools "ask"]) "run/chat ask on the terminal")
+  (def data (string base "/data"))
+  (os/mkdir data)
+  (spit (string data "/providers.jdn")
+        (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script") :credential "OMP_TEST_KEY"}]))
+  (def socket (string data "/d.sock"))
+  (def daemon (os/spawn [(os/getenv "OMP_BIN") "serve" "--socket" socket] :pe
+                        {"OMP_ROOT" (os/cwd) "OMP_DATA" data "OMP_TEST_KEY" "test-secret" "HOME" data
+                         "OMP_CREDENTIAL_BINDINGS" (string "OMP_TEST_KEY=" origin) "PATH" (os/getenv "PATH")
+                         :err :pipe}))
+  (defer (do (os/proc-kill daemon) (os/proc-wait daemon))
+    (var up false)
+    (for attempt 0 400 (unless up (set up (truthy? (os/stat socket))) (unless up (os/sleep 0.025))))
+    (assert up "daemon did not start")
+    (def seen @[])
+    (daemon-request socket {:type "prompt" :session "a" :cwd repo :provider "script" :model "m" :access "write"
+                            :text (call "ask" {:html `<form><p>Pick a store.</p><fieldset><legend>Store</legend><label><input type="radio" name="store" value="sqlite" checked> SQLite</label><label><input type="radio" name="store" value="redis"> Redis</label></fieldset><label><input type="checkbox" name="cache" value="yes"> Cache</label></form>`})}
+                    (fn [m]
+                      (array/push seen m)
+                      (when (= "question" (m :type))
+                        ((m :send) {:type "answer" :id (m :id) :answer "redis" :more [["no"]]
+                                    :notes [{:item 0 :choice "sqlite" :note "maybe later"}]}))))
+    (def q (find |(= "question" ($ :type)) seen))
+    (assert (and q (= "Pick a store." (q :context)) (deep= @["single" "yes_no"] (map |($ :kind) (q :items)))
+                 (deep= @["sqlite"] (get-in q [:items 0 :default])))
+            (string/format "%q" seen))
+    (def ask-said (string/join (keep |(when (= "text" ($ :type)) ($ :delta)) seen)))
+    (assert (= "saw: User answers:\n{\n  \"store\": \"redis\"\n}\nOption notes:\n- Store: SQLite [store] (not chosen) — maybe later" ask-said) ask-said))
+
+  # task: subagents with roles, in order; a structured agent yields its data; a read-only
+  # agent cannot write; an unknown agent is refused; the result blocks are OMP's.
+  (def [_ _ said] (run nil (call "task" {:context "# Goal\nTest."
+                                          :tasks [{:name "Adder" :task "RUN:(+ 1 2)" :solutionSpace "one fix"}
+                                                  {:agent "scout" :task (call "yield" {:data {:summary "found"}}) :solutionSpace "open"}
+                                                  {:agent "scout" :task `RUN:(fs-write "made.txt" "x")` :solutionSpace "none"}
+                                                  {:agent "nobody" :task "x" :solutionSpace "none"}]})))
+  (def blocks (string/split "\n\n<task-result" said))
+  (assert (= 4 (length blocks)) said)
+  (assert (peg/match ~(* "saw: <task-result id=\"Adder\" agent=\"task\" status=\"completed\" model=\"m\" duration=\"" (thru "\">\n<output>\nsaw: 3\n</output>\n</task-result>") -1) (blocks 0)) (blocks 0))
+  (assert (has? (blocks 1) ` id="Scout1" agent="scout" status="completed"`) (blocks 1))
+  (assert (has? (blocks 1) "<output>\n{\"summary\":\"found\"}\n</output>") (blocks 1))
+  (assert (has? (blocks 2) "may not write") (blocks 2))
+  (assert (nil? (os/stat (string repo "/made.txt"))) "a read-only agent wrote nothing")
+  (assert (has? (blocks 3) `status="failed (exit 1)"`) (blocks 3))
+  (assert (has? (blocks 3) `Unknown agent "nobody"`) (blocks 3))
+
+  # Depth: a child has no task tool, and its cells cannot spawn task agents either.
+  (def [_ _ deep] (run nil (call "task" {:context "" :tasks [{:name "Kid" :task (call "task" {:context "" :tasks []}) :solutionSpace "x"}]})))
+  (assert (has? deep "<output>\nsaw: unknown tool task\n</output>") deep)
+  (def [_ _ deep-cell] (run nil (call "task" {:context "" :tasks [{:name "Kid" :task `RUN:(tool/task :context "" :tasks [{:task "x" :solutionSpace "y"}])` :solutionSpace "x"}]})))
+  (assert (has? deep-cell "may not spawn further subagents") deep-cell)
+  (assert (nil? (get-in (agent {:task-depth 0}) [:agent :tools "task"])) "task-depth 0 disables task")
+
+  # isolated: the child works in its own worktree; its completed change is applied home.
+  (def [_ _ iso] (run nil (call "task" {:context "" :tasks [{:name "Iso" :isolated true :solutionSpace "x"
+                                                             :task `RUN:(do (fs-write "a.txt" "one\nfrom iso\n") (os/cwd))`}]})))
+  (assert (has? iso `status="completed"`) iso)
+  (assert (has? iso "<merge-summary>\nIsolation: applied the agent's changes to your checkout (a.txt).\n</merge-summary>") iso)
+  (assert (= "one\nfrom iso\n" (string (slurp (string repo "/a.txt")))) "the change came home")
+  (assert (empty? (json-decode (or ((eval-cell ((agent) :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
+          "an applied worktree is removed")
+  (print "OMP todo, ask and task fixtures passed"))

@@ -286,7 +286,7 @@
     (do
       (each [m meta] messages (record-entry ctx m meta))
       (when todos
-        (try (do ((todo-handler ctx) ["set" (json-encode (todos :data))] nil) (put report :todos true))
+        (try (do (set-todos ctx (todo-from-items (todos :data))) (put report :todos true))
           ([_] (gap report "a todo list the port refuses (not imported)")))))
     ([err] (os/rm partial) (error err)))
   (put report :messages (length (ctx :history)))

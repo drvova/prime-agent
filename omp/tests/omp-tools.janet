@@ -306,7 +306,7 @@
   (defn agent-tools [config]
     (def a (open-agent (merge {:registry (standard-registry) :provider :openai :model "m" :root root :access :read} config)))
     (defer ((a :close)) (get-in a [:agent :tools])))
-  (assert (deep= @["bash" "edit" "eval" "glob" "grep" "read" "recall" "write"] (sort (keys (agent-tools {})))))
+  (assert (deep= @["bash" "edit" "eval" "glob" "grep" "read" "recall" "task" "todo" "write"] (sort (keys (agent-tools {})))))
   (assert (deep= @["eval" "recall"] (sort (keys (agent-tools {:tools :eval})))))
   (assert (deep= @[[:input :string true]] (map |(slice $ 0 3) (get-in (agent-tools {:edit-mode :hashline}) ["edit" :params]))))
   (print "OMP tool fixtures passed"))

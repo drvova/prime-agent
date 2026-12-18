@@ -57,14 +57,22 @@
                                                                           :finish_reason "stop"}]}) "\n\n")
            "data: [DONE]\n\n"))
 
+# "CALL:<tool> <json arguments>" calls that tool. A subagent's assignment (OMP's "Complete
+# assignment thoroughly:" wrapper) is obeyed as its prompt.
+(def- assignment-wrapper "Complete assignment thoroughly:\n\n")
 (defn- scripted-turn [conn req]
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
-  (def text (if (string? (last-message :content)) (last-message :content) ""))
+  (def raw-text (if (string? (last-message :content)) (last-message :content) ""))
+  (def text (if (string/has-prefix? assignment-wrapper raw-text) (string/slice raw-text (length assignment-wrapper)) raw-text))
   (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
+  (def call (peg/match ~(* "CALL:" (<- (to " ")) " " (<- (any 1))) text))
   (def delta
     (cond
       (= "tool" (last-message :role)) {:content (string "saw: " text)}
+      (and call (not= "tool" (last-message :role)))
+      {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
+                     :function {:name (call 0) :arguments (call 1)}}]}
       (or injected (string/has-prefix? "RUN:" text))
       {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
                      :function {:name "eval" :arguments (json-encode {:code (if injected (first injected) (string/slice text 4))})}}]}

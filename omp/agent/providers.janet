@@ -13,6 +13,35 @@
    [:models-path string? false]    # GET path for model discovery
    [:parse-models function? false]]) # (fn [payload] [{:id :name?}])
 
+# Model ids reach URL paths (Gemini) and bodies: catalog-style ids only, so a
+# model-chosen name cannot steer an authenticated request to another path.
+(def- model-id-peg
+  (peg/compile ~(* (range "az" "AZ" "09") (any (+ (range "az" "AZ" "09") (set "._:/@+-"))) -1)))
+
+(defn model-id? [x]
+  (and (string? x) (<= (length x) 200) (not (string/find ".." x)) (truthy? (peg/match model-id-peg x))))
+
+# OMP's compat flags the protocols implement (a closed vocabulary; OMP's names in kebab
+# case, catalog/src/types.ts OpenAICompat, AnthropicCompat, GoogleCompat):
+#   Chat: :max-tokens-field :supports-developer-role :supports-store
+#     :supports-usage-in-streaming :supports-strict-mode :thinking-format
+#     :reasoning-disable-mode :reasoning-effort-map :supports-reasoning-effort
+#     :omit-reasoning-effort :supports-reasoning-params :reasoning-content-field
+#     :requires-reasoning-content-for-tool-calls :requires-reasoning-content-for-all-assistant-turns
+#     :requires-tool-result-name :requires-mistral-tool-ids :uses-openai-tool-call-id-limit
+#     :supports-sampling-params :zai-preserved-thinking :thinking-keep
+#     :qwen-template-reasoning-effort :qwen-preserve-thinking :cache-control-format
+#     :requires-assistant-after-tool-result
+#   Responses: :supports-developer-role :reasoning-effort-map :reasoning-disable-mode
+#     :supports-reasoning-effort :omit-reasoning-effort :include-encrypted-reasoning
+#     :supports-reasoning-summary :store-responses :supports-sampling-params :reasoning-summary-default
+#   Anthropic: :disable-adaptive-thinking :requires-thinking-enabled
+#     :supports-eager-tool-input-streaming :supports-sampling-params
+#     :supports-between-tools-thinking :disabled-thinking
+#   Gemini: :supports-function-part-id :multimodal-function-response
+#     :requires-skip-thought-signature :requires-skip-thought-signature-on-first-function-call
+# A model's :compat, else its provider's, reaches the protocol as the request's :compat.
+
 # Model metadata a provider cell declares per model id. Protocols read it from the
 # request's :model-info; a model without an entry gets {} and each protocol's
 # conservative default.
@@ -30,7 +59,15 @@
    [:thinking-off |(or (string? $) (= false $)) false]
    # Chat thinking dialect (Rust ThinkingFormat), detected from the provider when absent.
    [:thinking-format |(has-value? [:openai :deepseek :zai] $) false]
-   [:reasoning-content boolean? false]]) # Chat: assistant turns must carry reasoning_content
+   [:reasoning-content boolean? false]  # Chat: assistant turns must carry reasoning_content
+   # From OMP's catalog (agent/omp-catalog.janet):
+   [:name string? false]
+   [:input |(and (indexed? $) (all keyword? $)) false]   # [:text :image]
+   [:thinking dictionary? false]        # thinking ladder (agent/model.janet model-efforts)
+   [:compat dictionary? false]          # compat flags (the vocabulary above)
+   [:protocol keyword? false]           # a model served on another lane of its provider
+   [:endpoint string? false]
+   [:wire-id model-id? false]])         # the id sent when it differs from the catalog id
 
 (defn- models? [x]
   (assert (dictionary? x) "models must map model ids to metadata")
@@ -44,6 +81,9 @@
    [:credential string? false]     # credential reference resolved natively
    [:auth auth? false] [:headers dictionary? false]
    [:models models? false]         # model id -> metadata (model-fields)
+   [:compat dictionary? false]     # compat flags of models without their own
+   [:env |(and (indexed? $) (all string? $)) false] # catalog: its key variables, in order
+   [:default string? false]        # catalog: the provider's default model
    [:shape function? false]])      # (fn [http-request model-request] http-request)
 
 (defn new-provider-registry [] @{:protocols @{} :providers @{} :models @{}})
@@ -93,36 +133,42 @@
   (assert cell (string "unknown provider " id))
   [cell (get (registry :protocols) (cell :protocol))])
 
-(defn- http-request [cell protocol method path body]
+(defn- http-request [cell protocol method path body &opt endpoint]
   (def headers @{"accept" (if body "text/event-stream" "application/json")})
   (when body (put headers "content-type" "application/json"))
   (merge-into headers (or (cell :headers) {}))
-  @{:method method :url (string (cell :endpoint) path) :headers headers
+  @{:method method :url (string (or endpoint (cell :endpoint)) path) :headers headers
     :credential (cell :credential) :auth (or (cell :auth) (protocol :auth))
     :body body})
 
+# The id sent for a model at a thinking level (OMP resolveWireModelId): a catalog
+# effort route (off = no thinking), else the model's wire id, else the id itself.
+(defn- wire-model-id [info model level]
+  (def routing (get-in info [:thinking :routing]))
+  (or (and routing (get routing (if (and level (not= level :off)) level :off)))
+      (info :wire-id) model))
+
 # Transport-ready streaming request for a validated model request.
-# Model ids reach URL paths (Gemini) and bodies: catalog-style ids only, so a
-# model-chosen name cannot steer an authenticated request to another path.
-(def- model-id-peg
-  (peg/compile ~(* (range "az" "AZ" "09") (any (+ (range "az" "AZ" "09") (set "._:/@+-"))) -1)))
-
-(defn model-id? [x]
-  (and (string? x) (<= (length x) 200) (not (string/find ".." x)) (truthy? (peg/match model-id-peg x))))
-
 (defn provider-request [registry id input]
   (assert (model-id? (get input :model)) "invalid model id")
-  (def [cell protocol] (provider-cell registry id))
+  (def [cell base-protocol] (provider-cell registry id))
   (def request (model-request input))
   (def info (or (provider-model registry id (request :model)) {}))
+  # A model on another lane of its provider (OMP rows of one provider on several apis).
+  (def protocol (if (info :protocol) (get-in registry [:protocols (info :protocol)]) base-protocol))
+  (assert protocol (string "unknown protocol " (info :protocol)))
+  (def endpoint (or (info :endpoint) (cell :endpoint)))
   (put request :model-info info)
+  (put request :compat (or (info :compat) (cell :compat)))
+  (put request :reasoning (clamp-thinking info (request :reasoning)))
+  (put request :model (wire-model-id info (request :model) (request :reasoning)))
   # Protocols adapt to the provider as Rust's compat detection does (by id or endpoint).
   (put request :provider id)
-  (put request :endpoint (cell :endpoint))
+  (put request :endpoint endpoint)
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))
-  (def http (http-request cell protocol "POST" (wire :path) (wire :body)))
+  (def http (http-request cell protocol "POST" (wire :path) (wire :body) endpoint))
   (merge-into (http :headers) (or (wire :headers) {}))
   (def shaped (if (cell :shape) ((cell :shape) http request) http))
   (put shaped :body (json-encode (shaped :body))))
