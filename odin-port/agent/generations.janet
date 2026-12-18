@@ -205,7 +205,7 @@
               :parent (active-generation store (p :cell)) :staged-at (os/time)})
   id)
 
-# Runs in a sandboxed worker, one per test: the candidate must evaluate to a cell
+# Runs in a sandboxed session worker, one per test: the candidate must evaluate to a cell
 # declaration that starts in a fresh runtime; the test source then runs with `cell` and
 # `runtime` bound and its value is reported. Judging happens in the host. A test runs
 # alone in its worker, so it cannot change what another test (a regression) observes.
@@ -232,11 +232,18 @@
       {:name (test :name) :ok false :error (string "expected " expected ", observed " (observed :value))})))
 
 # One test in its own worker: {:name :value} or {:name :error}; a load failure is
-# reported under the test's name.
+# reported under the test's name. The worker is a session without a root (no capability)
+# whose cell runs as an untrusted turn (the native trust gate refuses all but reads, which
+# need a root, so it cannot ask the user either), bounded by limits {:cpu s :memory-mb n
+# :wall s}: by default 5 s of CPU, 512 MiB and 10 s.
 (defn- observe [source capabilities test limits providers]
   (def probe {:name (test :name) :source (test :source)})
   (def program (string/format "(observe-candidate %j %j %j '%j)" source capabilities probe providers))
-  (def run (isolated-eval program :limits limits))
+  (def limits (or limits {}))
+  (def session (open-eval-session :timeout (get limits :wall 10)
+                                  :limits {:cpu (get limits :cpu 5) :memory-mb (get limits :memory-mb 512)}))
+  (put session :untrusted true)
+  (def run (defer (close-eval-session session) (eval-cell session program)))
   (def o (and (run :ok) (try (json-decode (run :value)) ([_] nil))))
   (cond
     (not (dictionary? o)) {:name (test :name) :error (or (run :error) "malformed observation")}

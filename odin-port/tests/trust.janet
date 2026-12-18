@@ -140,8 +140,9 @@
     (assert (string/find "reasoning must be one of" (effort 3)))
     (assert (= "effort: none" (effort "off")))
     # The client sends what --thinking names.
-    (def fields (prompt-fields (turn-config {:provider "script" :model "m" :thinking "XHigh"}) {:thinking "XHigh"}))
+    (defn sent [& args] (prompt-fields (turn-config (first (parse-options args turn-options)))))
+    (def fields (sent "--provider" "script" "--model" "m" "--thinking" "XHigh"))
     (assert (= "xhigh" (fields :reasoning)) (string/format "%j" fields))
-    (assert (= "off" ((prompt-fields (turn-config {:provider "p" :model "m" :thinking "off"}) {:thinking "off"}) :reasoning)))
-    (assert (nil? ((prompt-fields (turn-config {:provider "p" :model "m"}) {}) :reasoning))))
+    (assert (= "off" ((sent "--provider" "p" "--model" "m" "--thinking" "off") :reasoning)))
+    (assert (nil? ((sent "--provider" "p" "--model" "m") :reasoning))))
   (print "Trust gate fixtures passed"))

@@ -8,6 +8,13 @@
 (assert (= "http://h.com/a/c" (resolve-url "http://h.com/a/b?q" "c")))
 (assert (= "http://h.com/c" (resolve-url "http://h.com/a/b" "/c")))
 (assert (= "https://o.org/x" (resolve-url "http://h.com/a" "https://o.org/x")))
+# One URL split (http-url-parts) for resolving and crawling: the scheme is lowercased, the
+# fragment dropped, an empty path is "/".
+(assert (= "http://h.com/c" (resolve-url "HTTP://h.com/a" "/c")))
+(assert (deep= ["https" "h.com:8" "?q"] (http-url-parts "HTTPS://h.com:8?q#f")))
+(assert (nil? (http-url-parts "ftp://h.com/x")))
+# Entities decode with the JSON codec's UTF-8 encoder; past U+10FFFF is U+FFFD.
+(assert (= "\u00e9\U01f600\ufffd" (decode-entities "&#xe9;&#128512;&#x110000;")))
 (assert (= "a%20b%26c" (url-encode "a b&c")))
 (assert (deep= @[{:title "Janet language" :url "https://janet-lang.org/" :snippet "A functional language"}]
                (duckduckgo-results

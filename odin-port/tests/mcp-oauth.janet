@@ -43,18 +43,21 @@
                                      ([e] e))))
   (def mcp (load-mcp))
   (assert (not (string/find "client-secret-value" (string/format "%q" mcp))) "Janet holds no client secret")
-  # Seventh review: discovery's requests (transport :public) connect to public addresses
-  # only, loopback only when allowed (the configured server is local).
+  # Seventh review: discovery's requests (native/http-open :oauth-server) connect under the
+  # server's OAuth address policy, decided natively from its configuration: anywhere at its
+  # configured origin, elsewhere public addresses only, loopback too when that server is local.
   (defn status-of [request]
     (def id (native/http-open (merge {:method "GET" :url (string mcp-origin "/state")} request)))
     (defer (native/http-close id)
       (var r (native/http-read id))
       (while (not (r :done)) (native/http-wait id) (set r (native/http-read id)))
       (or (r :error) (r :status))))
-  (assert (string/has-prefix? "address not allowed" (status-of {:public true})))
-  (assert (= 200 (status-of {:public true :loopback true})))
+  (assert (string/has-prefix? "address not allowed" (status-of {:oauth-server "plain"})) "not an OAuth server: public only")
+  (assert (string/has-prefix? "address not allowed" (status-of {:oauth-server "unknown"})))
+  (assert (= 200 (status-of {:oauth-server "secure"})) "the configured origin")
+  (assert (= 200 (status-of {:url (string other "/state") :oauth-server "secure"})) "loopback: the configured server is local")
   (assert (= 200 (status-of {})))
-  (def moved (new-mcp {:secure {:type "http" :url (string other "/oauth-mcp") :oauth true}}))
+  (def moved (new-mcp {:secure {:type "http" :url (string other "/oauth-mcp") :oauth true}} ((native/mcp-servers) :credentials)))
   (assert (string/find "not bound" (try (mcp-tools moved "secure") ([e] e))) "a server pointed elsewhere gets no token")
   (defer (mcp-close mcp)
     # A refused token (revoked at the server) is refreshed once and the request sent again.
@@ -224,6 +227,20 @@
     (assert (string/find "2" (turn `RUN:((mcp-call "pinned" "add" {:a 1 :b 1}) :sum)`)))
     # Cells cannot read the store.
     (assert (string/find "not reachable from cells" (turn `RUN:(fs-read ".prime/mcp-oauth.json")`)))
+
+    # Under `run` a login is asked on the terminal (here none: setsid leaves the process
+    # without one, so nobody answers); like a cell's ask it counts against the cell's 16
+    # questions to the user (MAX_CELL_QUESTIONS), whichever way it is asked.
+    (defn run-cell [code]
+      (def out (string base "/run.out"))
+      (with [f (file/open out :w)]
+        (os/execute ["setsid" (os/getenv "PRIME_ODIN") "run" "--provider" "script" "--model" "m" "--session" "terminal" code]
+                    :pe (merge env {:out f :err f})))
+      (slurp out))
+    (def unanswered (run-cell `RUN:(mcp-reload "secure" :login true)`))
+    (assert (string/find "interactive login is not available" unanswered) unanswered)
+    (def capped (run-cell `RUN:(repeat 16 (ask "Again?")) (mcp-reload "secure" :login true)`))
+    (assert (string/find "too many questions to the user in one cell" capped) capped)
 
     # A second process: guarded store, origin binding, a 401's refresh, logout.
     (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))

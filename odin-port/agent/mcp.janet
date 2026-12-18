@@ -13,7 +13,9 @@
 # Credentials: Janet never holds an HTTP server's secret. "bearerTokenEnvVar" (sent as
 # "Authorization: Bearer ...") or one header written {"env": NAME, "prefix"?: p} is bound
 # natively at startup to the credential "mcp:<server>", the origin of the configured URL
-# and that header (credentials.odin); requests here only name the credential. A literal
+# and that header; the native side alone reads that part of the schema (credentials.odin
+# mcp_credential) and hands each server's binding, or why it is refused, to load-mcp
+# (native/mcp-servers :credentials); requests here only name the credential. A literal
 # value for a credential-carrying header is refused, since Janet would hold it.
 #
 # OAuth (Rust: pa-core mcp/oauth*.rs): "oauth": true (with no other credential) binds the
@@ -53,7 +55,7 @@
     value))
 
 # One server's settings, checked; a malformed one raises when it is used.
-(defn- server-config [name server]
+(defn- server-config [name server credentials]
   (unless (dictionary? server) (errorf "MCP server '%s' must be an object" name))
   (def kind (or (server :type) (if (server :url) "http" "stdio")))
   (def base @{:name name :enabled (not= false (server :enabled))
@@ -85,46 +87,38 @@
       (def url (server :url))
       (unless (and (string? url) (not (empty? url))) (errorf "MCP server '%s' requires a URL" name))
       (def headers @{})
-      (def credentials @[])
-      (when (server :bearerTokenEnvVar)
-        (unless (string? (server :bearerTokenEnvVar))
-          (errorf "MCP server '%s' bearerTokenEnvVar must name an environment variable" name))
-        (array/push credentials {:header "authorization" :prefix "Bearer "}))
       (when-let [configured (server :headers)]
         (unless (dictionary? configured) (errorf "MCP server '%s' headers must be an object" name))
         (eachp [header value] configured
           (def header (string header))
           (cond
-            (and (dictionary? value) (string? (value :env)))
-            (array/push credentials {:header (string/ascii-lower header) :prefix (or (value :prefix) "")})
+            (and (dictionary? value) (string? (value :env))) nil # the credential, bound natively
             (not (string? value)) (errorf "MCP server '%s' has a malformed HTTP header '%s'" name header)
             (index-of (string/ascii-lower header) secret-headers)
             (errorf "MCP server '%s' header '%s' carries a secret: name its variable with bearerTokenEnvVar or {\"env\": NAME}" name header)
             (put headers header value))))
-      (when (> (length credentials) 1)
-        (errorf "MCP server '%s' takes one credential: bearerTokenEnvVar or one {\"env\": NAME} header" name))
-      (def secret (server :clientSecret))
-      (unless (or (nil? secret) (and (dictionary? secret) (string? (secret :env))))
-        (errorf "MCP server '%s' clientSecret carries a secret: name its variable as {\"env\": NAME}" name))
+      # The credential as the native side read it: {:credential :header :prefix :oauth}.
+      (def credential (get credentials name))
+      (when-let [why (and credential (credential :error))] (error why))
       (each key [:clientId :scopes]
         (unless (or (nil? (server key)) (string? (server key))) (errorf "MCP server '%s' %s must be a string" name key)))
       (def port (server :callbackPort))
       (unless (or (nil? port) (and (int? port) (<= 1 port 65535)))
         (errorf "MCP server '%s' callbackPort must be between 1 and 65535" name))
-      # A configured token wins over a login, as in Rust.
-      (def oauth (and (= true (server :oauth)) (empty? credentials)))
-      (when oauth (array/push credentials {:header "authorization" :prefix "Bearer "}))
       (merge-into base {:kind :http :url url :headers (table/to-struct headers)
-                        :auth (first credentials)
-                        :credential (when (first credentials) (string "mcp:" name))
-                        :oauth oauth :client-id (server :clientId) :scopes (server :scopes) :callback-port port}))
+                        :auth (when credential {:header (credential :header) :prefix (credential :prefix)})
+                        :credential (when credential (credential :credential))
+                        :oauth (truthy? (and credential (credential :oauth)))
+                        :client-id (server :clientId) :scopes (server :scopes) :callback-port port}))
     (errorf "MCP server '%s' has an unsupported transport %j" name kind)))
 
-(defn new-mcp [servers]
+# servers as configured; credentials, the native side's reading of their credentials
+# (native/mcp-servers): a server it does not list sends none.
+(defn new-mcp [servers &opt credentials]
   (def configs @{})
   (eachp [name server] (or servers {})
     (def name (string name))
-    (put configs name (try (server-config name server) ([err] {:name name :invalid (string err)}))))
+    (put configs name (try (server-config name server (or credentials {})) ([err] {:name name :invalid (string err)}))))
   @{:servers configs :connections @{} :next-id 0 :inventory @{} :versions @{}})
 
 # The one MCP configuration, as read and bound at startup (settings.odin): the mcpServers
@@ -135,7 +129,7 @@
 (defn load-mcp []
   (def configured (native/mcp-servers))
   (when (configured :error) (error (configured :error)))
-  (new-mcp (json-decode (configured :servers))))
+  (new-mcp (json-decode (configured :servers)) (configured :credentials)))
 
 (defn mcp-server-names [mcp] (sort (keys (mcp :servers))))
 
@@ -235,7 +229,6 @@
 # --- OAuth discovery and registration (public metadata only) -----------------------------
 
 (def- oauth-fetch-seconds 30)
-(def- loopback-hosts ["localhost" "127.0.0.1" "[::1]"])
 
 # An absolute http(s) URL's parts (origin without a default port), or nil.
 (defn- url-parts [url]
@@ -259,12 +252,13 @@
      :fragment (truthy? hash) :userinfo (truthy? (string/find "@" authority))
      :origin (string scheme "://" host-port)}))
 
-# An absolute HTTPS URL (or plain HTTP to this machine, as the transport allows) without
-# credentials or a fragment; Rust's validated_https_url.
+# An absolute http(s) URL without credentials or a fragment (Rust's validated_https_url);
+# which origins may be reached (HTTPS, or plain HTTP to this machine) the native side
+# decides wherever the URL is used (transport.odin, oauth.odin).
 (defn- oauth-url [value what]
   (def u (url-parts value))
   (unless (and u (not (empty? (u :host))) (not (u :userinfo)) (not (u :fragment))
-               (or (= "https" (u :scheme)) (and (= "http" (u :scheme)) (index-of (u :host) loopback-hosts))))
+               (index-of (u :scheme) ["https" "http"]))
     (errorf "%s must be an absolute HTTPS URL without credentials or a fragment" what))
   u)
 
@@ -273,45 +267,22 @@
     (u :origin)
     (string (u :origin) (u :path) (if (u :query) (string "?" (u :query)) ""))))
 
-# Where a login's or refresh's requests may connect (with-oauth-policy): the configured
-# MCP URL's origin as the user chose it; every other origin (named by the server's
-# metadata) under the web's address policy (transport.odin :public): public addresses
-# only, loopback too when the configured server is itself on this machine.
-(defn- with-oauth-policy [url f]
-  (def u (url-parts url))
-  (with-dyns [:prime-oauth-origin (when u (u :origin))
-              :prime-oauth-loopback (truthy? (and u (index-of (u :host) loopback-hosts)))]
-    (f)))
-
-(defn- oauth-policy [url]
-  (def u (url-parts url))
-  (if (and u (= (u :origin) (dyn :prime-oauth-origin)))
-    {}
-    {:public true :loopback (dyn :prime-oauth-loopback)}))
-
-# One request without credentials: {:status :headers :body}. A probe (seconds given)
-# ends at the first body bytes: an endpoint may answer a GET with an endless stream.
-(defn- oauth-fetch [method url &opt body content-type probe-seconds]
-  (def id (native/http-open (merge {:method method :url url
-                                    :headers (merge {"Accept" "application/json"} (if body {"Content-Type" content-type} {}))}
-                                   (if body {:body body} {})
-                                   (oauth-policy url))))
-  (defer (native/http-close id)
-    (def until (+ (os/clock :monotonic) (or probe-seconds oauth-fetch-seconds)))
-    (def buf @"")
-    (var headers {})
-    (var r (native/http-read id))
-    (forever
-      (buffer/push buf (r :data))
-      (when (r :headers) (set headers (r :headers)))
-      (when (or (r :done) (and probe-seconds (not (empty? (r :data))))) (break))
-      (when (zero? (remaining until)) (errorf "%s did not answer in time" url))
-      (when (empty? (r :data)) (native/http-wait id))
-      (set r (native/http-read id)))
-    (when (r :error)
-      (errorf "%s could not be reached%s" url
-              (if (string/has-prefix? "address not allowed" (r :error)) (string " (" (r :error) ")") "")))
-    {:status (r :status) :headers headers :body (string buf)}))
+# One request without credentials for server's login or refresh: {:status :headers :body}.
+# Where it may connect the native side decides from the server's configuration
+# (native/http-open :oauth-server, oauth.odin oauth_policy). A probe (seconds given) ends at
+# the first body bytes: an endpoint may answer a GET with an endless stream.
+(defn- oauth-fetch [server method url &opt body content-type probe-seconds]
+  (def buf @"")
+  (def r (http-stream (merge {:method method :url url :oauth-server server
+                              :headers (merge {"Accept" "application/json"} (if body {"Content-Type" content-type} {}))}
+                             (if body {:body body} {}))
+                      (fn [_ data] (buffer/push buf data) (when probe-seconds :stop))
+                      nil :until (+ (os/clock :monotonic) (or probe-seconds oauth-fetch-seconds))))
+  (when (r :timeout) (errorf "%s did not answer in time" url))
+  (when (r :error)
+    (errorf "%s could not be reached%s" url
+            (if (string/has-prefix? "address not allowed" (r :error)) (string " (" (r :error) ")") "")))
+  {:status (r :status) :headers (r :headers) :body (string buf)})
 
 # A JSON metadata document: 200 with an application/json body.
 (defn- json-metadata [response url]
@@ -348,7 +319,7 @@
    :registration-endpoint registration :scopes (strings-of (value :scopes_supported))})
 
 # RFC 8414, then pathful OIDC metadata, for one issuer (a 404 tries the next).
-(defn- discover-as [issuer exact]
+(defn- discover-as [server issuer exact]
   (def u (oauth-url issuer "Authorization server issuer"))
   (when (u :query) (error "Authorization server issuer must not contain a query string"))
   (def path (if (= "/" (u :path)) "" (string/trimr (u :path) "/")))
@@ -359,7 +330,7 @@
   (each candidate candidates
     (unless found
       (try
-        (let [r (oauth-fetch "GET" candidate)]
+        (let [r (oauth-fetch server "GET" candidate)]
           (unless (= 404 (r :status)) (set found (as-metadata (json-metadata r candidate) issuer exact))))
         ([err] (set last-error (string err))))))
   (or found (errorf "Could not discover OAuth metadata for %s. Tried %s. Last error: %s"
@@ -408,29 +379,29 @@
 
 # What a login or refresh starts from (Rust discover): protected-resource metadata, else
 # the endpoint origin's authorization server.
-(defn- oauth-discover [url]
+(defn- oauth-discover [server url]
   (def endpoint (oauth-url url "MCP endpoint"))
   # The probe carries no credential.
-  (def probe (try (oauth-fetch "GET" url nil nil 5) ([_] nil)))
+  (def probe (try (oauth-fetch server "GET" url nil nil 5) ([_] nil)))
   (def pointer (when probe (header-resource-metadata (get-in probe [:headers "www-authenticate"]))))
   (when pointer (oauth-url pointer "resource_metadata"))
   (def candidate (or pointer (resource-metadata-url endpoint)))
-  (def response (oauth-fetch "GET" candidate))
+  (def response (oauth-fetch server "GET" candidate))
   (if (and (= 404 (response :status)) (nil? pointer))
-    {:metadata (discover-as (endpoint :origin) false)}
+    {:metadata (discover-as server (endpoint :origin) false)}
     (let [protected (resource-metadata (json-metadata response candidate) endpoint)
           issuer (first (protected :servers))]
-      {:metadata (discover-as issuer true) :protected protected :resource (protected :resource)
+      {:metadata (discover-as server issuer true) :protected protected :resource (protected :resource)
        :issuer issuer :audience-mode (audience-mode endpoint (protected :resource))})))
 
 # RFC 7591 registration of a public client; its id.
-(defn- oauth-register [endpoint label scope callback-port]
+(defn- oauth-register [server endpoint label scope callback-port]
   (def body (merge {:client_name (string "Prime Agent (" label ")")
                     :redirect_uris (native/oauth-redirect-uris callback-port)
                     :grant_types ["authorization_code" "refresh_token"] :response_types ["code"]
                     :token_endpoint_auth_method "none"}
                    (if (empty? scope) {} {:scope scope})))
-  (def r (oauth-fetch "POST" endpoint (json-encode body) "application/json"))
+  (def r (oauth-fetch server "POST" endpoint (json-encode body) "application/json"))
   (unless (<= 200 (r :status) 299) (errorf "POST %s failed: %d" endpoint (r :status)))
   (def value (try (json-decode (r :body)) ([_] (errorf "POST %s returned invalid JSON" endpoint))))
   (def id (when (dictionary? value) (value :client_id)))
@@ -443,14 +414,14 @@
 # side's PKCE, state and listener. The handle finishes it where the user is asked (a cell's
 # "mcp-login" capability, or the terminal, native/oauth-login-terminal).
 (defn- login-begin [config name]
-  (def d (oauth-discover (config :url)))
+  (def d (oauth-discover name (config :url)))
   (def metadata (d :metadata))
   # SEP-835: the configured scopes, else the protected resource's.
   (def scope (or (config :scopes) (when-let [s (get-in d [:protected :scopes])] (string/join s " ")) ""))
   (def client-id
     (or (config :client-id)
         (if-let [registration (metadata :registration-endpoint)]
-          (oauth-register registration name scope (config :callback-port))
+          (oauth-register name registration name scope (config :callback-port))
           (errorf "%s does not support dynamic client registration and no clientId was configured. Set a pre-registered client id for this server." name))))
   (native/oauth-begin {:server name :authorization-endpoint (metadata :authorization-endpoint)
                        :token-endpoint (metadata :token-endpoint) :client-id client-id :scope scope
@@ -463,11 +434,11 @@
   (def config (config-of mcp name))
   (unless (config :oauth)
     (errorf "MCP server '%s' does not log in with OAuth (\"oauth\": true in mcp.json, without another credential)" name))
-  (with-oauth-policy (config :url) |(login-begin config name)))
+  (login-begin config name))
 
 # Refreshes the server's login natively once the current discovery is known to match it.
 (defn- oauth-refresh [config force]
-  (def d (with-oauth-policy (config :url) |(oauth-discover (config :url))))
+  (def d (oauth-discover (config :name) (config :url)))
   (native/oauth-refresh (config :credential)
                         {:token-endpoint (get-in d [:metadata :token-endpoint]) :resource (d :resource)
                          :issuer (d :issuer) :audience-mode (d :audience-mode)}
@@ -510,14 +481,10 @@
 # A message whose answer nobody waits for (a notification, an answer to the server, the
 # session's release), given at most seconds; the status, or nil when it failed.
 (defn- http-courtesy [conn method message seconds]
-  (when-let [id (try (http-open conn method (when message (json-encode message))) ([_] nil))]
-    (defer (native/http-close id)
-      (def until (+ (os/clock :monotonic) seconds))
-      (var r (native/http-read id))
-      (while (and (not (r :done)) (pos? (remaining until)))
-        (native/http-wait id)
-        (set r (native/http-read id)))
-      (when (and (r :done) (not (r :error))) (r :status)))))
+  (def r (try (http-stream (http-open conn method (when message (json-encode message))) (fn [&] nil)
+                           nil :until (+ (os/clock :monotonic) seconds))
+           ([_] nil)))
+  (when (and r (not (r :error))) (r :status)))
 
 (defn- http-check-status [conn status]
   (def name (conn :name))
@@ -534,58 +501,47 @@
 # notifications are heard. :cancelled or :timeout when the caller stopped waiting.
 (defn- http-exchange [mcp conn method params seconds cancel]
   (def id (++ (mcp :next-id)))
-  (def transfer (http-open conn "POST" (json-encode {:jsonrpc "2.0" :id id :method method :params params})))
-  (def until (+ (os/clock :monotonic) seconds))
   (def body @"")
   (def sse (new-sse max-sse))
-  (var streamed nil)
+  (var streamed false)
   (var reply nil)
-  (var outcome nil)
   (defn settle [message]
     (cond
       (not (dictionary? message)) nil # a keep-alive or other non-JSON event
       (server-request? message) (http-courtesy conn "POST" (server-request-answer message) courtesy-seconds)
       (nil? (message :id)) (notice conn message)
       (= id (message :id)) (set reply message)))
-  (defer (native/http-close transfer)
-    (while (and (nil? reply) (nil? outcome))
-      (def r (native/http-read transfer))
-      (def data (r :data))
-      (cond
-        (cancelled? cancel) (set outcome :cancelled)
-        (r :cancelled) (set outcome :cancelled)
-        (zero? (remaining until)) (set outcome :timeout)
-        (do
-          (when (and (nil? streamed) (or (r :done) (not (empty? data))))
-            (unless (r :error) (http-check-status conn (r :status)))
-            (when-let [session (get-in r [:headers "mcp-session-id"])] (put conn :session session))
-            (set streamed (truthy? (string/find "text/event-stream" (get-in r [:headers "content-type"] "")))))
-          (if streamed
-            (each event (sse-feed sse data) (settle (try (json-decode (event :data)) ([_] nil))))
-            (buffer/push body data))
-          (when (and (nil? reply) (r :done))
-            (when (r :error)
-              (errorf "MCP server '%s' could not be reached: %s" (conn :name) (r :error)))
-            (unless streamed
-              (def decoded (try (json-decode body) ([_] nil)))
-              (each message (if (indexed? decoded) decoded [decoded]) (settle message)))
-            (when (nil? reply)
-              (errorf "MCP server '%s' %s before replying to %s" (conn :name)
-                      (if streamed "ended its stream" "sent no reply") method)))
-          # An idle transfer sleeps until its sockets have activity (at most a wait
-          # slice, so a cancel or the deadline is still seen).
-          (when (and (nil? reply) (empty? data) (not (r :done))) (native/http-wait transfer))))))
-  (when outcome
+  (def outcome
+    (http-stream (http-open conn "POST" (json-encode {:jsonrpc "2.0" :id id :method method :params params}))
+                 (fn [_ data]
+                   (if streamed
+                     (each event (sse-feed sse data) (settle (try (json-decode (event :data)) ([_] nil))))
+                     (buffer/push body data))
+                   (when reply :stop))
+                 cancel
+                 :until (+ (os/clock :monotonic) seconds)
+                 :on-head (fn [status headers]
+                            (http-check-status conn status)
+                            (when-let [session (headers "mcp-session-id")] (put conn :session session))
+                            (set streamed (truthy? (string/find "text/event-stream" (get headers "content-type" "")))))))
+  (when (or (outcome :cancelled) (outcome :timeout))
     # The protocol forbids cancelling initialize; anything else is told it was abandoned.
     (unless (= method "initialize")
       (ev/go (fn [] (try (http-courtesy conn "POST" {:jsonrpc "2.0" :method "notifications/cancelled"
                                                      :params {:requestId id :reason "the caller stopped waiting"}}
                                         courtesy-seconds)
                       ([_] nil)))))
-    (if (= outcome :cancelled)
+    (if (outcome :cancelled)
       (error "cancelled")
       (errorf "MCP server '%s' did not answer %s within %d ms" (conn :name) method (math/round (* 1000 seconds)))))
-  reply)
+  (when (outcome :error)
+    (errorf "MCP server '%s' could not be reached: %s" (conn :name) (outcome :error)))
+  (unless (or reply streamed)
+    (def decoded (try (json-decode body) ([_] nil)))
+    (each message (if (indexed? decoded) decoded [decoded]) (settle message)))
+  (or reply
+      (errorf "MCP server '%s' %s before replying to %s" (conn :name)
+              (if streamed "ended its stream" "sent no reply") method)))
 
 # --- connections ------------------------------------------------------------------------
 

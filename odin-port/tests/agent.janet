@@ -126,4 +126,25 @@
   (assert (= (projected 3) ((visible-messages ctx) 3)) "the projection is stable (size cache)")
   (restore-entry ctx r1)
   (assert (deep= @[0 1 0 1 0 1] (map |(if (= :assistant ($ :role)) (thoughts $) 0) (visible-messages ctx)))))
+# code-points decodes with client.janet's strict utf8-at: each byte of an overlong or
+# truncated sequence is U+FFFD.
+(assert (deep= @[0x41 0xe9 0x1f600 0xfffd 0xfffd 0xfffd] (code-points "A\u00e9\U01f600\xc0\x80\xe2")))
+
+# The system prompt's function block lists exactly cell-api.janet's public functions (but
+# those it deliberately leaves out), and README.md names each one it lists.
+(def cell-api-public
+  (seq [form :in (parse-all (slurp "agent/cell-api.janet"))
+        :when (and (tuple? form) (index-of (first form) ['def 'defn 'defmacro 'var]))]
+    (string (form 1))))
+(def listed (mapcat first cell-function-lines))
+(assert (= (length listed) (length (distinct listed))) "each function is introduced once")
+(assert (deep= (sort (array ;listed ;unlisted-cell-functions)) (sort (array ;cell-api-public)))
+        (string/format "prompt %q vs cell-api %q" (sort (array ;listed ;unlisted-cell-functions)) (sort (array ;cell-api-public))))
+(each [names line] cell-function-lines
+  (each name names (assert (peg/find ~(* "(" ,name (set " )")) line) name))
+  (assert (string/find line default-system-prompt) line))
+(def readme (slurp "README.md"))
+(each name listed
+  (assert (peg/find ~(* "`" ,name (+ "`" " ")) readme) (string "README.md names " name)))
+
 (print "Agent loop and exact recall tests passed")

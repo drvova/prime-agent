@@ -17,7 +17,6 @@ main :: proc() {
 	// The browser's jail (browser.odin) keeps the descriptors it was given.
 	if len(os.args) > 1 && os.args[1] == "--browser-jail" do os.exit(browser_jail_main(os.args[2:]))
 	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
-	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--image" do os.exit(image_main(os.args[2:]))
 	if len(os.args) < 2 {
@@ -30,7 +29,7 @@ main :: proc() {
 		dir, dir_err := os.get_executable_directory(context.allocator)
 		root = "." if file_mode || dir_err != nil else dir
 	}
-	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do prebuild_session_image(root)
+	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do worker_image("session", session_files(root))
 	load_approval_settings()
 	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
 	questions_to_host = !file_mode && (os.args[1] == "serve" || os.args[1] == "tui")
@@ -64,6 +63,9 @@ main :: proc() {
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
 	guard_key_files(env)
 	janet_def(env, "prime/root", jstring(root), "Directory holding agent/.")
+	files := janet_array(0)
+	for f in session_files(root) do janet_array_push(files, jstring(f))
+	janet_def(env, "prime/session-files", janet_wrap_array(files), "The files a session worker loads (main.odin session_files).")
 
 	status := run_files(env) if file_mode else run_cli(env, root)
 	settle_all_logs()
@@ -86,19 +88,30 @@ CLIENT_COMMANDS :: [?]string{"ask", "sessions"}
 CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
 
 // Commands whose turns run cells in a session worker: its image (image.odin) is built
-// while the host loads the agent, for the files agent/isolation.janet gives session
-// workers (any other list just misses).
+// while the host loads the agent.
 SESSION_COMMANDS := []string{"run", "chat", "serve", "tui"}
 
-prebuild_session_image :: proc(root: string) {
+// The trusted modules under root in load order (agent/MODULES, the one declaration of it),
+// or false when it cannot be read.
+agent_files :: proc(root: string) -> ([]string, bool) {
 	modules, err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}, context.temp_allocator), context.temp_allocator)
-	if err != nil do return
-	files := make([dynamic]string, context.temp_allocator)
+	if err != nil do return nil, false
+	files := make([dynamic]string)
 	for line in strings.split_lines(strings.trim_space(string(modules)), context.temp_allocator) {
-		append(&files, strings.concatenate({root, "/", line}, context.temp_allocator))
+		append(&files, strings.concatenate({root, "/", line}))
 	}
-	append(&files, strings.concatenate({root, "/agent/cell-api.janet"}, context.temp_allocator))
-	worker_image("session", files[:])
+	return files[:], true
+}
+
+// What a session worker loads: the trusted modules and the cells' API. Defined once here
+// (Janet reads it as prime/session-files, agent/isolation.janet), so the image prebuilt for
+// SESSION_COMMANDS is the one their sessions ask for.
+session_files :: proc(root: string) -> []string {
+	modules, _ := agent_files(root)
+	files := make([dynamic]string)
+	append(&files, ..modules)
+	append(&files, strings.concatenate({root, "/agent/cell-api.janet"}))
+	return files[:]
 }
 
 is_client_command :: proc(command: string) -> bool {
@@ -113,14 +126,12 @@ run_cli :: proc(env: ^Janet_Table, root: string) -> int {
 		for file in CLIENT_FILES do if !evaluate_file(env, strings.concatenate({root, "/", file})) do return 1
 		entry = "(def prime/status @[1]) (ev/call (fn [] (put prime/status 0 (client-main prime/args))))"
 	} else {
-		modules, modules_err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}), context.allocator)
-		if modules_err != nil {
+		modules, modules_ok := agent_files(root)
+		if !modules_ok {
 			fmt.eprintln("cannot read agent/MODULES under", root, "(set PRIME_ROOT)")
 			return 2
 		}
-		for line in strings.split_lines(strings.trim_space(string(modules)), context.allocator) {
-			if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
-		}
+		for file in modules do if !evaluate_file(env, file) do return 1
 		if !evaluate_file(env, strings.concatenate({root, "/agent/cli.janet"})) do return 1
 	}
 	args := janet_array(i32(len(os.args) - 1))
@@ -148,7 +159,7 @@ NATIVES :: [?]Native {
 	{"native/turn-start", native_turn_start, "(native/turn-start)\n\nStarts a turn: an interrupt aimed at earlier work no longer applies."},
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/settings", native_settings, "(native/settings)\n\nRust's global settings.json as read at startup: {:dir agent-dir :text json? :error s?} (settings.odin)."},
-	{"native/mcp-servers", native_mcp_servers, "(native/mcp-servers)\n\nThe MCP servers bound at startup: {:servers json :error s?}, settings.json's merged with mcp.json's."},
+	{"native/mcp-servers", native_mcp_servers, "(native/mcp-servers)\n\nThe MCP servers bound at startup: {:servers json :credentials {server binding} :error s?}, settings.json's merged with mcp.json's."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/oauth-redirect-uris", native_oauth_redirect_uris, "(native/oauth-redirect-uris &opt port)\n\nThe redirect URIs an MCP OAuth client registration offers."},
 	{"native/oauth-begin", native_oauth_begin, "(native/oauth-begin request)\n\nStarts an MCP OAuth login (PKCE, state, loopback listener); returns its handle."},
@@ -156,7 +167,6 @@ NATIVES :: [?]Native {
 	{"native/oauth-status", native_oauth_status, "(native/oauth-status credential)\n\n:none, :valid or :expiring."},
 	{"native/oauth-refresh", native_oauth_refresh, "(native/oauth-refresh credential facts force)\n\nRefreshes a stored MCP login (facts: the current discovery); raises why not."},
 	{"native/oauth-logout", native_oauth_logout, "(native/oauth-logout credential)\n\nForgets a stored MCP login."},
-	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
 	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds &opt untrusted)\n\nEvaluates one cell in a session; an untrusted one passes the trust gate."},
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},

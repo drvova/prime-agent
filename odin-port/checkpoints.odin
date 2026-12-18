@@ -403,7 +403,7 @@ commit_log :: proc(policy: Policy, rows: []Row) -> bool {
 	}
 	log := strings.builder_make(context.temp_allocator)
 	for row in rows[first:] {
-		strings.write_string(&log, reply_json(row))
+		strings.write_string(&log, json_text(row))
 		strings.write_byte(&log, '\n')
 	}
 	if !write_atomic(strings.concatenate({store, "/checkpoints.jsonl"}, context.temp_allocator), strings.to_string(log)) do return false
@@ -432,12 +432,6 @@ shown :: proc(row: Row) -> Shown {
 	millis := strconv.write_int(make([]u8, 8, context.temp_allocator), 1000 + row.created_at_ms % 1000, 10)
 	// RFC 3339 with milliseconds, as Rust's format_iso (2026-12-17T16:30:11.123Z).
 	return {row.id, row.label, strings.concatenate({strings.trim_suffix(iso, "Z"), ".", millis[1:], "Z"}, context.temp_allocator)}
-}
-
-@(private = "file")
-reply_json :: proc(value: any) -> string {
-	data, _ := json.marshal(value, allocator = context.temp_allocator)
-	return string(data)
 }
 
 @(private = "file")
@@ -478,14 +472,14 @@ checkpoint_create :: proc(policy: Policy, label_text: string, deadline: time.Tim
 	if !write_atomic(tree_path(policy, row.id), strings.to_string(tree)) || !commit_log(policy, log[:]) {
 		return false, "cannot write the checkpoint store"
 	}
-	return true, reply_json(shown(row))
+	return true, json_text(shown(row))
 }
 
 checkpoint_list :: proc(policy: Policy) -> (bool, string) {
 	if policy.checkpoints == "" do return false, policy.no_checkpoints
 	listed := make([dynamic]Shown, context.temp_allocator)
 	for row in rows(policy) do append(&listed, shown(row))
-	return true, reply_json(listed[:])
+	return true, json_text(listed[:])
 }
 
 @(private = "file")
@@ -571,7 +565,7 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		restored: int `json:"restored"`,
 		left:     Maybe(int) `json:"left,omitempty"`, // ignored paths left in place, when any
 	}
-	if len(changes) == 0 && len(left) == 0 do return true, reply_json(Reply{"restored", 0, nil})
+	if len(changes) == 0 && len(left) == 0 do return true, json_text(Reply{"restored", 0, nil})
 	question := strings.builder_make(context.temp_allocator)
 	strings.write_string(&question, "The agent wants to restore workspace checkpoint \"")
 	strings.write_string(&question, one_line(row.label))
@@ -601,31 +595,33 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 			strings.write_string(&question, " more")
 		}
 	}
-	answer: Answer
-	if questions_to_host {
-		// Asked through the host (a daemon client); performed again with the answer, which
-		// applies only to the change set the human was shown.
-		lines := make([dynamic]string, context.temp_allocator)
-		append(&lines, ..change_lines(changes[:]))
-		for path in left do append(&lines, strings.concatenate({path, "\x00left"}, context.temp_allocator))
-		digest := hash.hash_string(.SHA256, strings.join(lines[:], "\n", context.temp_allocator), context.temp_allocator)
-		shown := string(hex.encode(digest, context.temp_allocator))
-		given, answered := asking.answer.?
-		if !answered {
-			asking.kind, asking.question, asking.digest = "confirm", strings.to_string(question), shown
-			return true, ""
+	// The user confirms (question.odin ask_user); a confirmation through the host applies
+	// only to the change set the user was shown.
+	lines := make([dynamic]string, context.temp_allocator)
+	append(&lines, ..change_lines(changes[:]))
+	for path in left do append(&lines, strings.concatenate({path, "\x00left"}, context.temp_allocator))
+	digest := hash.hash_string(.SHA256, strings.join(lines[:], "\n", context.temp_allocator), context.temp_allocator)
+	summary := strings.to_string(question)
+	terminal :: proc(data: rawptr) -> string {
+		switch ask_human((^string)(data)^) {
+		case .Yes: return "yes"
+		case .No_User: return "no_user"
+		case .No:
 		}
-		if asking.digest != shown do return false, "the workspace changed while the user was asked; nothing was restored"
-		answer = host_answer(given)
-	} else {
-		// The human's time to answer does not count against the cell.
-		asked := time.now()
-		answer = ask_human(strings.to_string(question))
-		deadline^ = time.time_add(deadline^, time.diff(asked, time.now()))
+		return "no"
 	}
+	given, asked, refusal := ask_user(asking, deadline, {kind = "confirm", shown = summary, digest = string(hex.encode(digest, context.temp_allocator)),
+		changed = "the workspace changed while the user was asked; nothing was restored", anywhere = true, terminal = terminal, data = &summary})
+	switch asked {
+	case .Refused: return false, refusal
+	case .Waiting: return true, ""
+	case .Nobody: given = "no_user"
+	case .Answered:
+	}
+	answer := host_answer(given)
 	switch answer {
-	case .No_User: return true, reply_json(Reply{"no_user", 0, nil})
-	case .No: return true, reply_json(Reply{"declined", 0, nil})
+	case .No_User: return true, json_text(Reply{"no_user", 0, nil})
+	case .No: return true, json_text(Reply{"declined", 0, nil})
 	case .Yes:
 	}
 	// A concurrent create may prune and collect, but not while this restore reads.
@@ -655,7 +651,7 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 			}
 		}
 	}
-	return true, reply_json(Reply{"restored", len(changes), len(left) if len(left) > 0 else nil})
+	return true, json_text(Reply{"restored", len(changes), len(left) if len(left) > 0 else nil})
 }
 
 // The entry of a regular file at path beneath the root, read now (not following a final

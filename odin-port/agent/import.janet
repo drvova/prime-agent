@@ -242,20 +242,20 @@
       (gap report (string "messages with role " (string/format "%j" (m :role))))))
   out)
 
-# Where Rust keeps sessions (pa-core session/store): the agent dir is
-# $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent (pa-cli config.rs). The transcript store
+# Where Rust keeps sessions (pa-core session/store): the agent dir, resolved once natively
+# as Rust's get_agent_dir does (settings.odin: $PRIME_AGENT_CODING_AGENT_DIR with a leading
+# ~/ expanded, else ~/.prime/agent), the directory the global settings come from; a caller
+# may name another. The transcript store
 # is its SQLite database, <agent dir>/agent.db (under $PRIME_AGENT_TRANSCRIPT_DB_DIR, Rust's
 # test seam, <sha256 of the agent dir>.db), each transcript byte for byte under its locator,
 # the canonical <sessions dir>/<file>.jsonl path. JSONL files it does not hold (sessions
 # from before the database, or `"transcriptStore": "file"`) are read as files.
 (defn- rust-agent-dir []
-  (or (os/getenv "PRIME_AGENT_CODING_AGENT_DIR")
-      (string (assert (os/getenv "HOME") "HOME required") "/.prime/agent")))
+  (assert ((native/settings) :dir) "HOME or PRIME_AGENT_CODING_AGENT_DIR required"))
 
 (defn- realpath [p] (try (os/realpath p) ([_] nil)))
 
-(defn- rust-database []
-  (def dir (rust-agent-dir))
+(defn- rust-database [dir]
   (def isolated (os/getenv "PRIME_AGENT_TRANSCRIPT_DB_DIR"))
   (def db (if (and isolated (not (empty? isolated)))
             (string isolated "/" (native/sha256 (or (realpath dir) dir)) ".db")
@@ -310,12 +310,12 @@
   (def dir (or (realpath (if (empty? dir) "/" dir)) dir))
   (string (if (string/has-prefix? "/" dir) dir (string (os/cwd) "/" dir)) (if (= "/" dir) "" "/") name))
 
-(defn- rust-sessions []
-  (def db (rust-database))
+(defn- rust-sessions [agent-dir]
+  (def db (rust-database agent-dir))
   (def stored (if db (db-sessions db) @[]))
   (def held (tabseq [s :in stored] (s :locator) true))
   (array/concat stored
-                (seq [f :in (session-files (string (rust-agent-dir) "/sessions"))
+                (seq [f :in (session-files (string agent-dir "/sessions"))
                       :unless (held (locator-of f))
                       :let [s (file-session f)] :when s]
                   s)))
@@ -347,19 +347,21 @@
           (string/split "/" (if (string/has-prefix? "/" p) p (string (os/cwd) "/" p)))))
 
 (defn rust-session-source
-  "The Rust session a selector names: {:id :cwd :label} with :db and :locator, or :path."
-  [selector &opt cwd]
+  "The Rust session a selector names: {:id :cwd :label} with :db and :locator, or :path.
+  It is looked up from cwd (default this directory) under agent-dir (default Rust's)."
+  [selector &opt cwd agent-dir]
   (default cwd (os/cwd))
+  (default agent-dir (rust-agent-dir))
   (if (or (string/find "/" selector) (string/find "\\" selector)
           (string/has-suffix? ".jsonl" (string/ascii-lower selector)))
-    (let [db (rust-database)
+    (let [db (rust-database agent-dir)
           locator (locator-of selector)
           stored (when db (find |(= locator ($ :locator)) (db-sessions db)))]
       (cond
         stored stored
         (not (os/stat selector)) (errorf "no such file: %s" selector)
         (or (file-session selector) (errorf "%s is not a Rust session file (no session header line)" selector))))
-    (let [sessions (filter |(not (empty? ($ :cwd))) (rust-sessions))
+    (let [sessions (filter |(not (empty? ($ :cwd))) (rust-sessions agent-dir))
           here (path-parts cwd)
           local (filter |(deep= here (path-parts ($ :cwd))) sessions)
           wanted (normalized-id selector)
@@ -372,7 +374,7 @@
       (or (pick (filter exact? local)) (pick (filter exact? sessions))
           (pick (filter partial? local)) (pick (filter partial? sessions))
           (errorf "no Rust session matches %s in %s or under %s/sessions" selector
-                  (or (rust-database) "agent.db (none)") (rust-agent-dir))))))
+                  (or (rust-database agent-dir) "agent.db (none)") agent-dir)))))
 
 # Reads a Rust session (a file path, or a source from rust-session-source) and writes its
 # import to the context log at `log`, which must not exist yet. Returns the report:

@@ -153,6 +153,13 @@
   (assert (and (= 1 (again :exit)) (string/find "already exists" (again :err))))
   (def named (prime "import" "--session" "demo" (fixture "compacted")))
   (assert (= 0 (named :exit)) (named :err))
+  # The agent dir is the one the settings come from (settings.odin): a leading ~/ is the
+  # home directory, as in Rust's get_agent_dir.
+  (def tilde (let [proc (os/spawn [(os/getenv "PRIME_ODIN") "import" "--session" "tilde" "0197a3c2"]
+                                  :pe (merge env {"PRIME_AGENT_CODING_AGENT_DIR" "~/agent" :out :pipe :err :pipe}))]
+               [(:read (proc :out) :all) (:read (proc :err) :all) (os/proc-wait proc)]))
+  (assert (= 0 (tilde 2)) (string (tilde 1)))
+  (assert (string/find "Imported Rust session 0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (tilde 0)) (string (tilde 0)))
   (def missing (prime "import" "ffffffff"))
   (assert (and (= 1 (missing :exit)) (string/find "no Rust session matches ffffffff" (missing :err))))
 
@@ -162,7 +169,6 @@
   (def agent (string dir "/db-agent"))
   (os/mkdir agent)
   (spit (string agent "/agent.db") (slurp "tests/fixtures/rust-db/agent.db"))
-  (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" agent)
   (os/setenv "PRIME_AGENT_TRANSCRIPT_DB_DIR" nil)
   (defn same-import [source jsonl what]
     (def [a b] [(string dir "/" what "-db.jdn") (string dir "/" what "-file.jdn")])
@@ -174,28 +180,28 @@
     from-db)
   (each [selector jsonl] [["0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" "compacted"] ["captured-chain" "captured-chain"]
                           ["foreign-shapes" "foreign-message-shapes"] ["01a28a53" "rust-native"]]
-    (def source (rust-session-source selector "/nowhere"))
+    (def source (rust-session-source selector "/nowhere" agent))
     (assert (= agent (string/slice (source :db) 0 (length agent))) selector)
     (same-import source jsonl jsonl))
   (def native (map |($ :message) ((open-context (string dir "/rust-native-db.jdn")) :history)))
   (assert (deep= @["[bench:hello:fx1] say hello" "Hello from the bench."]
                  (map |(get-in $ [:content 0 :text]) (slice native -3))))
   # --resume's order: exact, then prefix (hex ids also suffix), each in this cwd first.
-  (defn id-for [selector cwd] ((rust-session-source selector cwd) :id))
+  (defn id-for [selector cwd] ((rust-session-source selector cwd agent) :id))
   (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c2" "/work/demo")))
   (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c2" "/work/./demo/")))
   (assert (= "0197a3c2-0000-7000-8000-000000000001" (id-for "0197A3C2" "/work/other")))
   (assert (= "0197a3c2-0000-7000-8000-000000000001" (id-for "000000000001" "/work/demo")) "a global suffix match")
   (assert (= "0197a3c2-5d1e-7a10-8b2c-3d4e5f607182" (id-for "0197a3c25d1e7a108b2c3d4e5f607182" "/work/other")) "a global exact match beats a local prefix")
-  (def ambiguous (protect (rust-session-source "0197a3c2" "/elsewhere")))
+  (def ambiguous (protect (rust-session-source "0197a3c2" "/elsewhere" agent)))
   (assert (and (not (ambiguous 0)) (string/find "ambiguous session 0197a3c2" (ambiguous 1))) (ambiguous 1))
-  (assert (not ((protect (rust-session-source "chain" "/nowhere")) 0)) "a plain id matches by prefix only")
+  (assert (not ((protect (rust-session-source "chain" "/nowhere" agent)) 0)) "a plain id matches by prefix only")
   # A path is read from the database when it holds that locator; a file it does not hold
   # is read as a file, and found by id beside the database's sessions.
-  (assert ((rust-session-source "/tmp/prime-rust-db-fixture/agent/sessions/other-project.jsonl") :db))
+  (assert ((rust-session-source "/tmp/prime-rust-db-fixture/agent/sessions/other-project.jsonl" nil agent) :db))
   (os/mkdir (string agent "/sessions"))
   (spit (string agent "/sessions/loose.jsonl") (string `{"type":"session","id":"loose-1","timestamp":"t","cwd":"/w"}` "\n"))
-  (assert (= (string agent "/sessions/loose.jsonl") ((rust-session-source "loose" "/nowhere") :path)))
+  (assert (= (string agent "/sessions/loose.jsonl") ((rust-session-source "loose" "/nowhere" agent) :path)))
   # The CLI finds the native session by id.
   (def db-env (merge env {"PRIME_AGENT_CODING_AGENT_DIR" agent}))
   (def by-id (let [proc (os/spawn [(os/getenv "PRIME_ODIN") "import" "01a28a53-3540"] :pe (merge db-env {:out :pipe :err :pipe}))]
@@ -215,7 +221,6 @@
       (def live (string dir "/live"))
       (os/mkdir live)
       (spit (string live "/agent.db") (slurp "tests/fixtures/rust-db/agent.db"))
-      (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" live)
       (defn writer [script]
         (def proc (os/spawn ["python3" "-I" "-c" script (string live "/agent.db")] :p {:in :pipe :out :pipe}))
         (assert (= "ready\n" (string (:read (proc :out) 6))) "the writer is ready")
@@ -234,8 +239,8 @@ c.execute("rollback")
 ```))
       (def before (map |(slurp (string live "/agent.db" $)) ["" "-wal"]))
       (assert (> (length (before 1)) 0) "the commit is in the WAL")
-      (same-import (rust-session-source "0197a3c2-5d1e" "/nowhere") "compacted" "live")
-      (assert (not ((protect (rust-session-source "foreign-shapes" "/nowhere")) 0)) "the WAL's commit is read")
+      (same-import (rust-session-source "0197a3c2-5d1e" "/nowhere" live) "compacted" "live")
+      (assert (not ((protect (rust-session-source "foreign-shapes" "/nowhere" live)) 0)) "the WAL's commit is read")
       (assert (deep= before (map |(slurp (string live "/agent.db" $)) ["" "-wal"])) "nothing written")
       (:close (holder :in))
       (assert (= 0 (os/proc-wait holder)))
@@ -248,7 +253,7 @@ print("ready", flush=True)
 sys.stdin.read()
 c.execute("rollback")
 ```))
-      (def locked (protect (rust-session-source "0197a3c2-5d1e" "/nowhere")))
+      (def locked (protect (rust-session-source "0197a3c2-5d1e" "/nowhere" live)))
       (assert (and (not (locked 0)) (string/find "database is locked" (locked 1))) (string (locked 1)))
       (:close (locker :in))
       (assert (= 0 (os/proc-wait locker)))
@@ -265,8 +270,7 @@ CREATE VIEW transcripts AS WITH RECURSIVE r(id, locator) AS (SELECT 1, 'x' UNION
 c.commit()
 ``` (string hostile "/agent.db")] :p))
       (assert (= 0 (os/proc-wait made)))
-      (os/setenv "PRIME_AGENT_CODING_AGENT_DIR" hostile)
-      (def refused (protect (rust-session-source "abc" "/nowhere")))
+      (def refused (protect (rust-session-source "abc" "/nowhere" hostile)))
       (assert (and (not (refused 0)) (string/find "not both tables" (refused 1))) (string (refused 1))))))
 
 # Seventh review: whatever a database file holds, one statement stops at a deadline and

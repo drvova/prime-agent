@@ -77,6 +77,19 @@
   (assert (= 1 ((prime "run" "--provider" "local" "--model" "m" "--session" "../x" "hi") :exit)))
   (assert (= 2 ((prime "bogus") :exit)))
   (assert (= 1 ((prime "run" "--nope" "x" "hi") :exit)))
+  # Options are checked as agent/client.janet option-table declares them, and the usage text
+  # comes from the same declarations and the command table.
+  (each [args why] [[["run" "--web" "maybe" "hi"] "--web must be yes or no"]
+                    [["run" "--thinking" "huge" "hi"] "--thinking must be one of: off, minimal"]
+                    [["run" "--access" "root" "hi"] "--access must be none, read, write or shell"]
+                    [["ask" "--steps" "0" "hi"] "--steps must be a positive integer"]
+                    [["models"] "--provider required"]]
+    (def refused (prime ;args))
+    (assert (and (= 1 (refused :exit)) (string/find why (refused :err))) (string/format "%q: %q" args refused)))
+  (def usage ((prime "help") :err))
+  (each line ["prime-odin models --provider ID" "prime-odin serve [--socket PATH] [--question-timeout SECONDS]"
+              "prime-odin sessions [--socket PATH]" "--restore-checkpoints yes|no" "prime-odin mcp login SERVER | logout SERVER"]
+    (assert (string/find line usage) usage))
 
   (def models (prime "models" "--provider" "local"))
   (assert (= "glm-5.3-flash\nglm-5.3\n" (models :out)) (models :err))
@@ -125,6 +138,11 @@
     (def refused (daemon-request socket {:type "prompt" :session "d" :text "hi" :cwd work :provider "script" :model "m"
                                          :steps 0} (fn [_] nil)))
     (assert (and (= "error" (refused :type)) (string/find "positive integer" (refused :error))) (string/format "%q" refused))
+    # A prompt is decoded with its declared contract (agent/daemon.janet prompt-request).
+    (def unknown (daemon-request socket {:type "prompt" :session "d" :text "hi" :colour "red"} (fn [_] nil)))
+    (assert (and (= "error" (unknown :type)) (string/find "unknown or null field colour" (unknown :error))) (string/format "%q" unknown))
+    (def untyped (daemon-request socket {:type "prompt" :session "d" :text "hi" :web "no"} (fn [_] nil)))
+    (assert (and (= "error" (untyped :type)) (string/find "invalid field web" (untyped :error))) (string/format "%q" untyped))
     (def listed-sessions (prime "sessions" "--socket" socket))
     (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
     (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit)))

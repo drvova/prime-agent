@@ -27,12 +27,14 @@ load_web_settings :: proc() {
 	load_browser_settings()
 }
 
-public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
-	return public_ipv4_with(a, allow_loopback)
+// The web's address policy (web fetches and the browser's proxy, browser.odin): public
+// addresses only, loopback too only under PRIME_WEB_ALLOW_LOOPBACK.
+web_address_policy :: proc "contextless" () -> Address_Policy {
+	return {loopback = allow_loopback}
 }
 
-// The same test with loopback (127.0.0.0/8, ::1) admitted only when loopback is set.
-public_ipv4_with :: proc "contextless" (a: [4]u8, loopback: bool) -> bool {
+// Whether an address is public; loopback (127.0.0.0/8, ::1) only when loopback is set.
+public_ipv4 :: proc "contextless" (a: [4]u8, loopback: bool) -> bool {
 	switch {
 	case a[0] == 127: return loopback
 	case a[0] == 0, a[0] == 10, a[0] >= 224: return false
@@ -46,21 +48,17 @@ public_ipv4_with :: proc "contextless" (a: [4]u8, loopback: bool) -> bool {
 	return true
 }
 
-public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
-	return public_ipv6_with(a, allow_loopback)
-}
-
-public_ipv6_with :: proc "contextless" (a: [16]u8, loopback: bool) -> bool {
+public_ipv6 :: proc "contextless" (a: [16]u8, loopback: bool) -> bool {
 	zero_prefix := true
 	for i in 0 ..< 10 do if a[i] != 0 do zero_prefix = false
-	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4_with({a[12], a[13], a[14], a[15]}, loopback)
+	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4({a[12], a[13], a[14], a[15]}, loopback)
 	if zero_prefix && a[10] == 0 && a[11] == 0 {
 		// ::/96 holds :: and the IPv4-compatible forms, all refused; ::1 is loopback.
 		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && loopback
 	}
 	switch {
 	case a == {0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, a[12], a[13], a[14], a[15]}: return false // IPv4-translated
-	case a[0] == 0x20 && a[1] == 0x02: return public_ipv4_with({a[2], a[3], a[4], a[5]}, loopback) // 6to4 embeds IPv4
+	case a[0] == 0x20 && a[1] == 0x02: return public_ipv4({a[2], a[3], a[4], a[5]}, loopback) // 6to4 embeds IPv4
 	case a[0] == 0x20 && a[1] == 0x01 && a[2] == 0 && a[3] == 0: return false // Teredo
 	case a[0] == 0xFE && a[1] & 0xC0 == 0xC0: return false // site-local (deprecated)
 	case a[0] & 0xFE == 0xFC: return false // unique local
@@ -72,55 +70,32 @@ public_ipv6_with :: proc "contextless" (a: [16]u8, loopback: bool) -> bool {
 	return true
 }
 
-// Whether a socket address (struct sockaddr bytes) is public; the browser's proxy
-// (browser.odin) applies the same test to every connection it makes.
-public_sockaddr :: proc "contextless" (raw: [^]u8) -> bool {
-	family := (^u16)(raw)^
-	switch c.int(family) {
-	case c.int(posix.AF.INET): return public_ipv4({raw[4], raw[5], raw[6], raw[7]})
-	case c.int(posix.AF.INET6):
-		a: [16]u8
-		for i in 0 ..< 16 do a[i] = raw[8 + i]
-		return public_ipv6(a)
-	}
-	return false
-}
-
-// The address policy of a transfer outside the web capability (MCP OAuth discovery,
-// registration and token requests: transport.odin's :public, oauth.odin): public
-// addresses only, loopback only when loopback is set (the configured MCP server is itself
-// on this machine), whatever PRIME_WEB_ALLOW_LOOPBACK says. blocked records a refusal.
+// The address policy of a transfer: public addresses only, loopback too when loopback is set
+// (the web's under PRIME_WEB_ALLOW_LOOPBACK; an MCP OAuth request's when the configured
+// server is itself on this machine, oauth.odin oauth_policy). blocked records a refusal.
 Address_Policy :: struct {
 	loopback, blocked: bool,
 }
 
-public_sockaddr_with :: proc "contextless" (raw: [^]u8, loopback: bool) -> bool {
+// Whether a socket address (struct sockaddr bytes) is public under the policy's loopback.
+public_sockaddr :: proc "contextless" (raw: [^]u8, loopback: bool) -> bool {
 	family := (^u16)(raw)^
 	switch c.int(family) {
-	case c.int(posix.AF.INET): return public_ipv4_with({raw[4], raw[5], raw[6], raw[7]}, loopback)
+	case c.int(posix.AF.INET): return public_ipv4({raw[4], raw[5], raw[6], raw[7]}, loopback)
 	case c.int(posix.AF.INET6):
 		a: [16]u8
 		for i in 0 ..< 16 do a[i] = raw[8 + i]
-		return public_ipv6_with(a, loopback)
+		return public_ipv6(a, loopback)
 	}
 	return false
 }
 
-// curl's OPENSOCKETFUNCTION for an Address_Policy (its OPENSOCKETDATA).
+// curl's OPENSOCKETFUNCTION for an Address_Policy (its OPENSOCKETDATA): every connection,
+// every hop, is checked before it is made.
 policy_open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.sockaddr) -> curl.socket_t {
 	policy := (^Address_Policy)(client)
-	if !public_sockaddr_with(([^]u8)(&address.addr), policy.loopback) {
+	if !public_sockaddr(([^]u8)(&address.addr), policy.loopback) {
 		policy.blocked = true
-		return curl.SOCKET_BAD
-	}
-	return curl.socket_t(posix.socket(posix.AF(address.family), posix.Sock(address.socktype), posix.Protocol(address.protocol)))
-}
-
-// Admits a connection only to a public address.
-@(private = "file")
-open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.sockaddr) -> curl.socket_t {
-	if !public_sockaddr(([^]u8)(&address.addr)) {
-		(^bool)(client)^ = true
 		return curl.SOCKET_BAD
 	}
 	return curl.socket_t(posix.socket(posix.AF(address.family), posix.Sock(address.socktype), posix.Protocol(address.protocol)))
@@ -132,7 +107,6 @@ Fetch :: struct {
 	limit:     int,
 	too_large: bool,
 	deadline:  time.Time,
-	blocked:   bool,
 }
 
 @(private = "file")
@@ -165,19 +139,13 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	e := curl.easy_init()
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)
-	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
+	policy := web_address_policy()
+	curl_common(e, url, &policy, 20)
 	curl.easy_setopt(e, .REDIR_PROTOCOLS_STR, cstring("https,http"))
 	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(1))
 	curl.easy_setopt(e, .MAXREDIRS, c.long(5))
-	curl.easy_setopt(e, .PROXY, cstring(""))
-	curl.easy_setopt(e, .NOPROXY, cstring("*"))
-	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
-	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(20))
 	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 	curl.easy_setopt(e, .USERAGENT, cstring("Mozilla/5.0 (compatible; Prime Agent)"))
-	curl.easy_setopt(e, .OPENSOCKETFUNCTION, open_socket)
-	curl.easy_setopt(e, .OPENSOCKETDATA, &f.blocked)
 	curl.easy_setopt(e, .WRITEFUNCTION, collect_body)
 	curl.easy_setopt(e, .WRITEDATA, &f)
 	curl.easy_setopt(e, .NOPROGRESS, c.long(0))
@@ -186,7 +154,7 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
 	code := curl.easy_perform(e)
 	switch {
-	case f.blocked: return false, "refused: the address is not on the public internet"
+	case policy.blocked: return false, "refused: the address is not on the public internet"
 	case interrupted(): return false, "cancelled"
 	case code == .E_ABORTED_BY_CALLBACK: return false, "the cell's time ran out"
 	case code == .E_WRITE_ERROR && f.too_large:

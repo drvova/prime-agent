@@ -4,20 +4,7 @@
 # all wait on the event loop); one session's turns and close take turns. Each model delta
 # is written to the client as it arrives. A connection keeps being read while its requests
 # run, so a client can answer questions and cancel. Protocol, one JSON object per line:
-#   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
-#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?,"untrusted":source?,
-#       "steps":n?,"context-budget":tokens?,"reasoning":level?}
-#      "untrusted" names the outside source of the text (e.g. a relayed webhook): the turn runs
-#      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
-#      cwd, provider, model, access, web and restore-checkpoints apply when the prompt
-#      creates the session; steps and context-budget apply to this turn (else 24 and the
-#      session's: from the settings, else 100000).
-#      reasoning (Rust's --thinking: off, minimal, low, medium, high, xhigh or max) sets the
-#      session's thinking level from this turn on ("off": none, the provider's default);
-#      without it the session keeps its level.
-#      A session is created over the settings of its cwd (agent/settings.janet
-#      session-choice): without provider and model, defaultProvider/defaultModel choose
-#      them; without reasoning, defaultThinkingLevel; compaction gives its context budget.
+#   -> a prompt: prompt-request below (its declaration is its validation)
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?,
@@ -50,8 +37,6 @@
 # sessions, subagents included, also those running on after their turn, and its model
 # streams; agent/assembly.janet).
 
-(def- session-name-peg '(* (some (+ (range "az" "09") "-")) -1))
-
 # A projection of turn events onto protocol messages (shared with the line client).
 (defn event-message [event]
   (case (event :type)
@@ -68,10 +53,39 @@
   # or close of it runs.
   @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
 
-(defn- session-name [request]
-  (def name (request :session))
-  (assert (and (string? name) (peg/match session-name-peg name)) "session names use lowercase letters, digits and dashes")
-  name)
+(defn- session-name [request] (checked-session-name (request :session)))
+
+# A field check that raises its own error (contract-decode's is only "invalid field").
+(defn- must [ok? why] (fn [v] (assert (ok? v) why) true))
+(defn- positive-int [why] (must |(and (int? $) (pos? $)) why))
+
+(def- default-context-budget 100000)
+
+# A prompt (agent/client.janet prompt-fields builds one), decoded with contract-decode.
+# cwd, provider, model, access, web and restore-checkpoints apply when the prompt creates
+# the session (over the settings of its cwd: agent/settings.janet session-choice; without
+# provider and model, defaultProvider/defaultModel choose them); steps and context-budget
+# apply to this turn.
+(def prompt-request
+  [[:type |(= "prompt" $) true]
+   [:session |(checked-session-name $) true]
+   [:text :string true]
+   [:cwd :string false "the session's working directory, an existing directory"]
+   [:provider :string false]
+   [:model :string false]
+   [:access |(checked-access-level $ "access") false
+    "the cells' reach (agent/client.janet access-levels); default shell"]
+   [:web :boolean false "whether cells reach the web; default true"]
+   [:restore-checkpoints :boolean false]
+   [:untrusted (must |(and (string? $) (<= 1 (length $) 200)) "untrusted names the outside source, 1 to 200 characters")
+    false (string "the outside source of the text (e.g. a relayed webhook): the turn runs untrusted "
+                  "(agent/assembly.janet, Rust's trust gate); a client can only lower trust")]
+   [:steps (positive-int "steps must be a positive integer") false "this turn's model calls" default-turn-steps]
+   [:context-budget (positive-int "context-budget must be a positive integer") false
+    "this turn's context budget; default the session's (the settings' compaction, else 100000)"]
+   [:reasoning |(checked-thinking-level $ "reasoning") false
+    (string "the session's thinking level from this turn on (Rust's --thinking; off for none, the "
+            "provider's default); without it the session keeps its level, a new one defaultThinkingLevel")]])
 
 # One client connection: write sends a message to it; questions are the ids it may answer.
 (defn daemon-connection [write]
@@ -166,33 +180,19 @@
                         (defer (put asker :running false) ((agent :run) nil))))))
              ([_] nil)))))
 
-# A prompt's thinking level: nil when it names none, else a level of the thinking ladder
-# (agent/model.janet), :off included.
-(defn- prompt-reasoning [request]
-  (when-let [level (request :reasoning)]
-    (def level (when (string? level) (keyword (string/ascii-lower level))))
-    (assert (index-of level thinking-ladder)
-            (string "reasoning must be one of: " (string/join (map string thinking-ladder) ", ")))
-    level))
-
-(def- default-steps 24)
-(def- default-context-budget 100000)
-
+# The open session a decoded prompt-request names, else one opened for it.
 (defn- agent-for [daemon request]
-  (def name (session-name request))
+  (def name (request :session))
   (or (get-in daemon [:agents name])
       (let [access (keyword (or (request :access) "shell"))
             cwd (request :cwd)
             config (daemon :config)
             # The running turn's question hook (set per turn: the asking connection).
             asker @{}]
-        (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
-        (each key [:provider :model]
-          (assert (or (nil? (request key)) (string? (request key))) (string key " must be a string")))
         (def choice (session-choice cwd (config :registry)
                                     {:provider (request :provider) :model (request :model)
-                                     :reasoning (prompt-reasoning request)}))
+                                     :reasoning (checked-thinking-level (request :reasoning) "reasoning")}))
         (def agent (open-agent (merge config choice
                                       {:root cwd :access access :web (not= false (request :web))
                                        :log (string (config :sessions-dir) "/" name ".jdn")
@@ -208,11 +208,6 @@
         (put agent :context-budget (if (nil? (choice :context-budget)) default-context-budget (choice :context-budget)))
         (put (daemon :agents) name agent)
         agent)))
-
-(defn- turn-limit [request key default]
-  (def value (get request key default))
-  (assert (and (int? value) (pos? value)) (string key " must be a positive integer"))
-  value)
 
 # The transcript summary of the session the client names (context.janet history-summary):
 # the open session's history, else its durable log read without opening it; nothing of any
@@ -233,28 +228,23 @@
 (defn daemon-handle [daemon request conn]
   (case (request :type)
     "prompt"
-    (one-at-a-time daemon (session-name request)
-      (fn []
-        (def steps (turn-limit request :steps default-steps))
-        (def turn-budget (unless (nil? (request :context-budget)) (turn-limit request :context-budget nil)))
-        (def reasoning (prompt-reasoning request))
-        (def agent (agent-for daemon request))
-        (def context-budget (if (nil? turn-budget) (agent :context-budget) turn-budget))
-        (when reasoning (put (agent :agent) :reasoning (unless (= :off reasoning) reasoning)))
-        (def text (assert (request :text) "text is required"))
-        (def untrusted (request :untrusted))
-        (assert (or (nil? untrusted) (and (string? untrusted) (<= 1 (length untrusted) 200)))
-                "untrusted names the outside source, 1 to 200 characters")
-        (def asker (agent :asker))
-        (put (agent :agent) :budget steps)
-        (put (agent :agent) :context-budget context-budget)
-        (put asker :running true)
-        (put asker :asked 0)
-        (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
-        (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      ((agent :run) text |(when-let [m (event-message $)] (send conn m)) untrusted)))
-        (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
-                    :error (get-in result [:failure :message])})))
+    (let [request (contract-decode prompt-request request)]
+      (one-at-a-time daemon (request :session)
+        (fn []
+          (def agent (agent-for daemon request))
+          (def reasoning (checked-thinking-level (request :reasoning) "reasoning"))
+          (when reasoning (put (agent :agent) :reasoning (unless (= :off reasoning) reasoning)))
+          (def asker (agent :asker))
+          (put (agent :agent) :budget (request :steps))
+          (put (agent :agent) :context-budget (or (request :context-budget) (agent :context-budget)))
+          (put asker :running true)
+          (put asker :asked 0)
+          (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
+          (def result (defer (do (put asker :running false) (put asker :ask nil))
+                        ((agent :run) (request :text) |(when-let [m (event-message $)] (send conn m))
+                                      (request :untrusted))))
+          (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
+                      :error (get-in result [:failure :message])}))))
     "answer"
     (let [id (request :id)
           open (when (string? id) (get-in conn [:questions id]))
@@ -300,12 +290,12 @@
 (set create-root
   (fn [daemon spec]
     (def name (or (spec :name) (string "root-" (string/join (map |(string/format "%02x" $) (os/cryptorand 4))))))
-    (assert (and (string? name) (peg/match session-name-peg name))
-            "rlm-spawn: a root session's name uses lowercase letters, digits and dashes")
+    (assert (session-name? name) "rlm-spawn: a root session's name uses lowercase letters, digits and dashes")
     (assert (nil? (get-in daemon [:agents name])) (string "rlm-spawn: a session named " name " already exists"))
-    (def request {:type "prompt" :session name :text (spec :prompt) :cwd (spec :cwd)
-                  :provider (string (spec :provider)) :model (spec :model)
-                  :access (string (spec :access)) :web (truthy? (spec :web))})
+    (def request (contract-decode prompt-request
+                                  {:type "prompt" :session name :text (spec :prompt) :cwd (spec :cwd)
+                                   :provider (string (spec :provider)) :model (spec :model)
+                                   :access (string (spec :access)) :web (truthy? (spec :web))}))
     (def agent (agent-for daemon request))
     (put (agent :agent) :reasoning (spec :reasoning))
     (def conn (daemon-connection (fn [_] nil)))

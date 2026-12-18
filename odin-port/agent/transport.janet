@@ -5,21 +5,39 @@
 # One HTTP transfer driven from the calling fiber: the native side (transport.odin)
 # enforces every policy and limit and never blocks, so other fibers run while this
 # one waits; an idle transfer sleeps until its sockets have activity (native/http-wait).
-# on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
-# cancel ({:cancelled true}, one turn's cancel). Policy violations raise.
-(defn http-stream [request on-chunk &opt cancel]
-  (def id (native/http-open request))
+# request is a request for native/http-open (policy violations raise), or a transfer it
+# opened. on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
+# cancel ({:cancelled true}, one turn's cancel), and :stop ends the transfer early as
+# settled. on-head, when given, sees (status headers) once, when the response's first
+# bytes arrive or it ends without them (not after a transport error). until (os/clock
+# :monotonic) bounds the whole transfer. The outcome: {:status n :headers {name value}
+# :error s? :cancelled bool? :timeout bool? :stopped bool?}; headers are the native
+# allowlist's (transport.odin RESPONSE_HEADERS).
+(defn http-stream [request on-chunk &opt cancel &named until on-head]
+  (def id (if (number? request) request (native/http-open request)))
   (defer (native/http-close id)
     (var outcome nil)
+    (var headers {})
+    (var headed false)
     (while (nil? outcome)
       (def r (native/http-read id))
       (def data (r :data))
-      (if (or (and cancel (cancel :cancelled))
-              (and (not (empty? data)) (= :cancel (on-chunk (r :status) data))))
-        (set outcome {:status (r :status) :error "cancelled" :cancelled true})
-        (if (r :done)
-          (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled)})
-          (if (empty? data) (native/http-wait id) (ev/sleep 0)))))
+      (when (r :headers) (set headers (r :headers)))
+      (defn settled [& fields] (set outcome (struct :status (r :status) :headers headers ;fields)))
+      (cond
+        (and cancel (cancel :cancelled)) (settled :error "cancelled" :cancelled true)
+        (and until (>= (os/clock :monotonic) until)) (settled :error "timed out" :timeout true)
+        (do
+          (when (and on-head (not headed) (or (r :done) (not (empty? data))) (not (r :error)))
+            (set headed true)
+            (on-head (r :status) headers))
+          (def verdict (unless (empty? data) (on-chunk (r :status) data)))
+          (cond
+            (= :cancel verdict) (settled :error "cancelled" :cancelled true)
+            (= :stop verdict) (settled :stopped true)
+            (r :done) (settled :error (r :error) :cancelled (r :cancelled))
+            (empty? data) (native/http-wait id)
+            (ev/sleep 0)))))
     outcome))
 
 (def- max-error-body 65536)

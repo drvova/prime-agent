@@ -288,12 +288,6 @@ field :: proc(o: json.Object, key: string) -> string {
 	return s
 }
 
-@(private = "file")
-write_json_string :: proc(b: ^strings.Builder, s: string) {
-	out, _ := json.marshal(s, {}, context.temp_allocator)
-	strings.write_string(b, string(out))
-}
-
 // Rewrites the store in place (its identity is what guards it) and syncs it.
 @(private = "file")
 store_write :: proc(fd: linux.Fd, entries: map[string]OAuth_Token) -> bool {
@@ -303,9 +297,9 @@ store_write :: proc(fd: linux.Fd, entries: map[string]OAuth_Token) -> bool {
 	for name, t in entries {
 		if !first do strings.write_string(&b, ",")
 		first = false
-		write_json_string(&b, name)
+		strings.write_string(&b, json_text(name))
 		strings.write_string(&b, `:{"type":"oauth","access":`)
-		write_json_string(&b, t.access)
+		strings.write_string(&b, json_text(t.access))
 		fmt.sbprintf(&b, `,"expires":%d`, t.expires)
 		pairs := [?][2]string {
 			{"refresh", t.refresh}, {"endpoint", t.endpoint}, {"tokenEndpoint", t.token_endpoint},
@@ -314,9 +308,9 @@ store_write :: proc(fd: linux.Fd, entries: map[string]OAuth_Token) -> bool {
 		for p in pairs {
 			if p[1] == "" do continue
 			strings.write_string(&b, ",")
-			write_json_string(&b, p[0])
+			strings.write_string(&b, json_text(p[0]))
 			strings.write_string(&b, ":")
-			write_json_string(&b, p[1])
+			strings.write_string(&b, json_text(p[1]))
 		}
 		strings.write_string(&b, "}")
 	}
@@ -380,17 +374,15 @@ collect :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size
 	return c.size_t(n)
 }
 
-// The address policy of an OAuth request for server name to origin (agent/mcp.janet's
-// discovery applies the same): none for the origin mcp.json configured (the user chose
+// The address policy of an OAuth request for server name to origin (token requests here,
+// agent/mcp.janet's discovery through native/http-open :oauth-server): none for the origin mcp.json configured (the user chose
 // it), else the web's (web.odin): public addresses, loopback only when the configured
 // server is itself on this machine (a literal loopback host).
-@(private = "file")
 oauth_policy :: proc(name, origin: string) -> (policy: Address_Policy, applies: bool) {
 	configured, ok := url_origin(oauth_servers[name].url)
 	if !ok do return {}, true
 	if configured == origin do return {}, false
-	_, _, rest := strings.partition(configured, "://")
-	for host in ([?]string{"localhost:", "127.0.0.1:", "[::1]:"}) do if strings.has_prefix(rest, host) do policy.loopback = true
+	policy.loopback = loopback_origin(configured)
 	return policy, true
 }
 
@@ -410,23 +402,13 @@ token_post :: proc(url, form, name: string) -> (status: int, body: string, failu
 	headers = curl.slist_append(headers, "Accept: application/json")
 	defer curl.slist_free_all(headers)
 	collected := Collected{data = make([dynamic]u8, context.temp_allocator)}
-	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
-	curl.easy_setopt(e, .PROXY, cstring(""))
-	curl.easy_setopt(e, .NOPROXY, cstring("*"))
-	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
-	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
-	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(CONNECT_TIMEOUT_SECONDS))
+	curl_common(e, url, &policy if checked else nil)
 	curl.easy_setopt(e, .TIMEOUT, c.long(60))
 	curl.easy_setopt(e, .HTTPHEADER, headers)
 	curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(form)))
 	curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(form))
 	curl.easy_setopt(e, .WRITEFUNCTION, collect)
 	curl.easy_setopt(e, .WRITEDATA, &collected)
-	if checked {
-		curl.easy_setopt(e, .OPENSOCKETFUNCTION, policy_open_socket)
-		curl.easy_setopt(e, .OPENSOCKETDATA, &policy)
-	}
 	if curl.easy_perform(e) != .E_OK {
 		mem.zero_slice(collected.data[:])
 		if policy.blocked do return 0, "", "the token endpoint's address is not allowed (a private, link-local or loopback address)"
@@ -721,13 +703,10 @@ login_prompt :: proc(handle: string) -> string {
 
 @(private = "file")
 login_reply :: proc(status, message: string) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"status":`)
-	write_json_string(&b, status)
-	strings.write_string(&b, `,"message":`)
-	write_json_string(&b, message)
-	strings.write_string(&b, "}")
-	return strings.to_string(b)
+	return json_text(struct {
+		status:  string `json:"status"`,
+		message: string `json:"message"`,
+	}{status, message})
 }
 
 @(private = "file")
@@ -811,38 +790,37 @@ complete_login :: proc(l: ^OAuth_Login, given: string) -> (string, string) {
 }
 
 // The capability "mcp-login" (a cell's mcp-reload :login, after the host began the login):
-// the user is asked where cells' questions go (a daemon client, as a confirmation, or the
-// terminal under run/chat); with nobody to ask the login is unavailable.
+// the user is asked where cells' questions go (question.odin ask_user: a daemon client, as a
+// confirmation, or the terminal under run/chat); with nobody to ask the login is unavailable.
 oauth_login_perform :: proc(handle: string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {
 	if !login_exists(handle) do return false, "unknown or expired login"
-	if questions_to_host {
-		given, answered := asking.answer.?
-		if !answered {
-			asking.kind, asking.question, asking.digest = "confirm", login_prompt(handle), handle
-			return true, ""
-		}
-		if asking.digest != handle do return false, "the login changed while the user was asked"
-		l := take_login(handle)
-		if l == nil do return false, "unknown or expired login"
-		status, message := complete_login(l, given)
-		return true, login_reply(status, message)
+	Login_Question :: struct {
+		handle, prompt: string,
+		login:          ^OAuth_Login,
 	}
-	prompt := login_prompt(handle)
-	l := take_login(handle)
-	if l == nil do return false, "unknown or expired login"
-	if !questions_to_terminal {
-		status, message := complete_login(l, "no_user")
-		return true, login_reply(status, message)
+	// On the terminal the login is taken first, so its redirect can end the question.
+	terminal :: proc(data: rawptr) -> string {
+		q := (^Login_Question)(data)
+		q.login = take_login(q.handle)
+		return ask_login_terminal(q.login, q.prompt) if q.login != nil else ""
 	}
-	asked := time.now()
-	answer := ask_login_terminal(l, prompt)
-	clock^ = time.time_add(clock^, time.diff(asked, time.now()))
-	status, message := complete_login(l, answer)
+	q := Login_Question{handle = handle, prompt = login_prompt(handle)}
+	given, asked, refusal := ask_user(asking, clock, {kind = "confirm", shown = q.prompt, digest = handle,
+		changed = "the login changed while the user was asked", terminal = terminal, data = &q})
+	switch asked {
+	case .Refused: return false, refusal
+	case .Waiting: return true, ""
+	case .Nobody: given = "no_user"
+	case .Answered:
+	}
+	if q.login == nil do q.login = take_login(handle)
+	if q.login == nil do return false, "unknown or expired login"
+	status, message := complete_login(q.login, given)
 	return true, login_reply(status, message)
 }
 
 // The login on the terminal: the prompt stays until the user answers or the browser's
-// redirect arrives.
+// redirect arrives. The answer in the host's words.
 @(private = "file")
 ask_login_terminal :: proc(l: ^OAuth_Login, prompt: string) -> string {
 	line, status := terminal_line(strings.concatenate({"\n", prompt, "\n> "}, context.temp_allocator), 4096,

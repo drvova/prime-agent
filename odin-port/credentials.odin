@@ -112,8 +112,66 @@ bindable_header :: proc(name: string) -> bool {
 	return !strings.has_prefix(name, "proxy-") && name != "cookie"
 }
 
-// Bindings for the HTTP MCP servers of the merged configuration (see the top of this file). A malformed
-// file or entry binds nothing; Janet then reports the credential as unbound.
+// One HTTP MCP server's credential as its configuration declares it: the one reading of
+// that schema (agent/mcp.janet takes the result from native/mcp-servers and only names the
+// credential). "bearerTokenEnvVar": NAME is "Authorization: Bearer <secret>"; a header
+// {"env": NAME, "prefix"?: p} is that header; "oauth": true with neither is a login's token
+// (oauth.odin), with "clientSecret" only as {"env": NAME}. refusal says why a declaration is
+// unusable (Janet reports it); a declared credential is reported even when it could not be
+// bound, so its requests are refused natively rather than sent without it.
+Mcp_Credential :: struct {
+	credential, header, prefix: string, // heap
+	oauth:                      bool,
+	refusal:                    string, // heap
+	variable, client_secret:    string, // the environment variables named (temporary; not kept)
+}
+
+// The credentials of the configured HTTP MCP servers, by server name (startup only).
+mcp_credentials: map[string]Mcp_Credential
+
+@(private = "file")
+mcp_credential :: proc(server: string, config: json.Object) -> (c: Mcp_Credential, declared: bool) {
+	refuse :: proc(c: ^Mcp_Credential, server, why: string) -> (Mcp_Credential, bool) {
+		return {refusal = strings.concatenate({"MCP server '", server, "' ", why})}, true
+	}
+	count := 0
+	if bearer, given := config["bearerTokenEnvVar"]; given {
+		variable, ok := bearer.(json.String)
+		if !ok do return refuse(&c, server, "bearerTokenEnvVar must name an environment variable")
+		c.variable, c.header, c.prefix = variable, "authorization", "Bearer "
+		count += 1
+	}
+	if headers, ok := config["headers"].(json.Object); ok {
+		for name, value in headers {
+			reference, is_reference := value.(json.Object)
+			env, env_ok := reference["env"].(json.String)
+			if !is_reference || !env_ok do continue
+			prefix, _ := reference["prefix"].(json.String)
+			c.variable, c.header, c.prefix = env, strings.to_lower(name, context.temp_allocator), prefix
+			count += 1
+		}
+	}
+	if count > 1 do return refuse(&c, server, `takes one credential: bearerTokenEnvVar or one {"env": NAME} header`)
+	if secret, given := config["clientSecret"]; given {
+		reference, is_reference := secret.(json.Object)
+		env, env_ok := reference["env"].(json.String)
+		if !is_reference || !env_ok do return refuse(&c, server, `clientSecret carries a secret: name its variable as {"env": NAME}`)
+		c.client_secret = env
+	}
+	// A configured token wins over a login, as in Rust.
+	if oauth, _ := config["oauth"].(json.Boolean); oauth && count == 0 {
+		c.oauth, c.header, c.prefix = true, "authorization", "Bearer "
+		count += 1
+	}
+	if count == 0 do return {}, false
+	c.credential = strings.concatenate({"mcp:", server})
+	c.header, c.prefix = strings.clone(c.header), strings.clone(c.prefix)
+	return c, true
+}
+
+// Bindings for the HTTP MCP servers of the merged configuration (see the top of this file).
+// A declaration that is refused or ambiguous binds nothing; requests naming its credential
+// are then refused as unbound.
 @(private = "file")
 load_mcp_credentials :: proc() {
 	dir := data_dir()
@@ -134,52 +192,51 @@ load_mcp_credentials :: proc() {
 		url, url_ok := config["url"].(json.String)
 		if !url_ok do continue
 		if kind, has_kind := config["type"].(json.String); has_kind && kind != "http" do continue
-		variable, header := "", ""
-		count := 0
-		if bearer, ok := config["bearerTokenEnvVar"].(json.String); ok {
-			variable, header = bearer, "authorization"
-			count += 1
-		}
-		if headers, ok := config["headers"].(json.Object); ok {
-			for name, value in headers {
-				reference, is_reference := value.(json.Object)
-				if !is_reference do continue
-				env, env_ok := reference["env"].(json.String)
-				if !env_ok do continue
-				variable, header = env, strings.to_lower(name, context.temp_allocator)
-				count += 1
-			}
-		}
-		name := strings.concatenate({"mcp:", server}, context.temp_allocator)
+		c, declared := mcp_credential(server, config)
+		if !declared do continue
+		mcp_credentials[strings.clone(server)] = {credential = c.credential, header = c.header, prefix = c.prefix, oauth = c.oauth, refusal = c.refusal}
 		origin, origin_ok := url_origin(url)
-		if !origin_ok || !origin_allowed(origin) || name in bindings do continue
-		// "oauth": true without another credential: the token comes from a login
-		// (oauth.odin), sent as "Authorization: Bearer"; a configured client secret is
-		// named {"env": NAME} and read here like any other.
-		if oauth, _ := config["oauth"].(json.Boolean); oauth && count == 0 {
+		if c.refusal != "" || !origin_ok || !origin_allowed(origin) || c.credential in bindings do continue
+		if c.oauth {
 			client_secret := ""
-			if reference, is_reference := config["clientSecret"].(json.Object); is_reference {
-				env, env_ok := reference["env"].(json.String)
-				if !env_ok || env in bindings do continue
-				append(&scrub, env)
-				client_secret, _ = os.lookup_env(env, context.allocator)
-			} else if _, given := config["clientSecret"]; given do continue
-			if !bind(name, url) do continue
-			credential_headers[strings.clone(name)] = "authorization"
-			oauth_register(name, url, client_secret)
+			if c.client_secret != "" {
+				if c.client_secret in bindings do continue
+				append(&scrub, c.client_secret)
+				client_secret, _ = os.lookup_env(c.client_secret, context.allocator)
+			}
+			if !bind(c.credential, url) do continue
+			credential_headers[strings.clone(c.credential)] = "authorization"
+			oauth_register(c.credential, url, client_secret)
 			continue
 		}
-		// One credential per server; an ambiguous entry binds none.
-		if count != 1 || variable == "" || !bindable_header(header) || variable in bindings do continue
-		append(&scrub, variable)
-		if !bind(name, url) do continue
-		credential_headers[strings.clone(name)] = strings.clone(header)
+		if !bindable_header(c.header) || c.variable in bindings do continue
+		append(&scrub, c.variable)
+		if !bind(c.credential, url) do continue
+		credential_headers[strings.clone(c.credential)] = strings.clone(c.header)
 		// Bound even when unset, so a request is refused as "not set" rather than "not bound".
-		if value, found := os.lookup_env(variable, context.allocator); found && len(value) > 0 {
-			secrets[strings.clone(name)] = value
+		if value, found := os.lookup_env(c.variable, context.allocator); found && len(value) > 0 {
+			secrets[strings.clone(c.credential)] = value
 		}
 	}
 	for variable in scrub do scrub_env(variable)
+}
+
+// native/mcp-servers' :credentials: {server {:credential :header :prefix :oauth} | {:error}}.
+mcp_credentials_janet :: proc() -> Janet {
+	out := janet_table(i32(len(mcp_credentials)))
+	for server, c in mcp_credentials {
+		entry := janet_table(4)
+		if c.refusal != "" {
+			janet_table_put(entry, jkeyword("error"), jstring(c.refusal))
+		} else {
+			janet_table_put(entry, jkeyword("credential"), jstring(c.credential))
+			janet_table_put(entry, jkeyword("header"), jstring(c.header))
+			janet_table_put(entry, jkeyword("prefix"), jstring(c.prefix))
+			janet_table_put(entry, jkeyword("oauth"), janet_wrap_boolean(c.oauth ? 1 : 0))
+		}
+		janet_table_put(out, jstring(server), janet_wrap_table(entry))
+	}
+	return janet_wrap_table(out)
 }
 
 credential_header :: proc(name: string) -> (string, bool) {
@@ -223,11 +280,14 @@ url_origin :: proc(url: string, allocator := context.temp_allocator) -> (string,
 	return strings.to_lower(origin, allocator), true
 }
 
+// Whether an origin (url_origin's form) names this machine by its loopback host.
+loopback_origin :: proc(origin: string) -> bool {
+	_, _, rest := strings.partition(origin, "://")
+	for host in ([?]string{"localhost:", "127.0.0.1:", "[::1]:"}) do if strings.has_prefix(rest, host) do return true
+	return false
+}
+
 // Plain HTTP is only allowed to the local machine.
 origin_allowed :: proc(origin: string) -> bool {
-	if strings.has_prefix(origin, "https://") do return true
-	for local in ([?]string{"http://localhost:", "http://127.0.0.1:", "http://[::1]:"}) {
-		if strings.has_prefix(origin, local) do return true
-	}
-	return false
+	return strings.has_prefix(origin, "https://") || strings.has_prefix(origin, "http://") && loopback_origin(origin)
 }

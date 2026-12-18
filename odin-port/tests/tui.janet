@@ -11,6 +11,7 @@
 (assert (= "x\\u009b1mx" (tui-sanitize "x\u009b1mx")) "8-bit CSI (C1) is escaped")
 (assert (= "\\xff\\xc3!" (tui-sanitize "\xff\xc3!")) "invalid UTF-8 is escaped")
 (assert (= "\\u202e" (tui-sanitize "‮")) "bidirectional overrides are escaped")
+(assert (= "a\\u200eb\\u200f" (tui-sanitize "a\u200eb\u200f")) "bidirectional marks are escaped, as natively")
 (assert (= "line\n    tab é 漢" (tui-sanitize "line\n\ttab é 漢")))
 (def hostile (tui-state {:session "s" :provider "p" :model "m"}))
 (tui-message hostile {:type "text" :delta "ok \e[2J\e]52;c;cGF3bmVk\a\r done"})

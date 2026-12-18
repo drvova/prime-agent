@@ -1,6 +1,6 @@
 package main
 
-// Precompiled worker images. A session or isolate worker compiled every trusted module
+// Precompiled worker images. A session worker compiled every trusted module
 // from source before its first cell (~50 ms); now the host keeps, per list of trusted
 // files, an image of the bindings those files produce in a worker, and a worker
 // unmarshals it (~2 ms) where it would have evaluated the files, before janet_sandbox.
@@ -55,7 +55,6 @@ images_built: sync.Cond
 worker_extras :: proc(kind: string) -> (extra: []Native, ok: bool) {
 	switch kind {
 	case "session": return SESSION_NATIVES[:], true
-	case "isolate": return nil, true
 	}
 	return nil, false
 }

@@ -1,43 +1,13 @@
-# Isolated evaluation of untrusted Janet source (model output, candidate definitions).
-# The native worker supplies the process boundary, the sandbox and the resource
-# limits; this module only frames the request and the reply.
+# Isolated evaluation of untrusted Janet source (model output, candidate definitions) in
+# persistent sessions. The native worker (session.odin, worker.odin) supplies the process
+# boundary, the sandbox and the resource limits; this module frames requests and replies.
 
-# Trusted module files, resolved under the host's root when a worker is started.
-(def- root (or (get-in (curenv) ['prime/root :value]) "."))
-(defn agent-modules []
-  (map |(string root "/" $) (string/split "\n" (string/trim (slurp (string root "/agent/MODULES"))))))
 (def- max-output 65536)
+# What a session worker loads (main.odin session_files), as the host defined it at startup.
+(def- session-files (get-in (curenv) ['prime/session-files :value]))
 
 (defn- shown [value]
   (if (bytes? value) (string value) (string/format "%.20q" value)))
-
-# Runs inside the sandboxed worker: evaluates source in a fresh environment
-# whose prototype holds the trusted modules, and returns one JSON reply, which the worker
-# frames natively with the parent's nonce (worker.odin).
-(defn worker-main [source]
-  (def output @"")
-  (def env (table/setproto @{} (curenv)))
-  (def reply
-    (with-dyns [:out output :err output]
-      (try {:ok true :value (shown (eval-string source env))}
-        ([err] {:ok false :error (shown err)}))))
-  (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
-
-(def- signals {6 "aborted (likely out of memory)" 9 "killed" 14 "wall-clock limit exceeded"
-               24 "CPU limit exceeded"})
-
-# {:ok true :value s :output s} or {:ok false :error s :output s?}.
-# limits: {:cpu seconds :memory-mb n :wall seconds}, clamped natively.
-(defn isolated-eval [source &named limits modules]
-  (def run (native/isolate (or modules (agent-modules)) source (or limits {})))
-  (def output (string/trimr (run :output)))
-  (def reply (when (run :reply) (try (json-decode (run :reply)) ([_] nil))))
-  (cond
-    (run :exceeded) {:ok false :error "output limit exceeded"}
-    (and (dictionary? reply) (= 0 (run :exit))) (table/to-struct reply)
-    (pos? (run :signal)) {:ok false :error (get signals (run :signal) (string "signal " (run :signal)))}
-    {:ok false :error (string "worker failed (exit " (run :exit) "): "
-                              (string/slice output (max 0 (- (length output) 2000))))}))
 
 # Persistent sessions: the model-facing eval keeps definitions across cells.
 # Runs inside the session worker for each cell; returns the JSON reply text. The
@@ -60,7 +30,10 @@
       (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))))
 
 # limits may grant capabilities natively: {:root dir :access :read|:write|:shell}
-# (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
+# (see capabilities.odin); the cell reaches them through agent/cell-api.janet. They also
+# bound the worker: {:memory-mb n :cpu seconds} (session.odin).
+# modules: the files the worker loads, by default the host's prime/session-files (the
+# trusted modules and agent/cell-api.janet, declared once in main.odin).
 # handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
 # the host when a cell asks; their names are the only ones the native side forwards.
 # ask is how a question reaches the human when the host is a daemon (`serve`):
@@ -72,7 +45,7 @@
   (def handlers (or handlers {}))
   @{:id nil :timeout (or timeout 30) :handlers handlers :ask ask
     :limits (merge (or limits {}) {:hosted (sort (keys handlers))})
-    :modules [;(or modules (agent-modules)) (string root "/agent/cell-api.janet")]})
+    :modules (or modules session-files)})
 
 (def- no-user {:confirm "no_user" :ask `{"status":"no_user"}`})
 

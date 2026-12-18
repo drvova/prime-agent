@@ -11,7 +11,9 @@ package main
 // session, and the next evaluation starts a fresh one.
 //
 //   (native/session-open files limits)    -> session id
-//        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
+//        limits: {:memory-mb n :cpu seconds :root dir :access :none|:read|:write|:shell}
+//        :cpu bounds the worker's CPU time over its life (RLIMIT_CPU; default and at most
+//        SESSION_CPU_SECONDS), :memory-mb its address space
 //   (native/session-eval id source secs &opt untrusted)
 //        -> {:reply s} | {:error s :reset true :cancelled bool}; an untrusted cell (its turn
 //        was started by outside content) passes the trust gate (capabilities.odin)
@@ -45,6 +47,8 @@ import "core:time"
 MAX_CELL_SOURCE :: 4 * 1024 * 1024
 MAX_REPLY :: 1024 * 1024
 SESSION_CPU_SECONDS :: 3600 // per worker lifetime; cells are bounded by wall clock
+MAX_SESSION_MEMORY_MB :: 4096
+MAX_CELL_SECONDS :: 300
 
 @(private = "file")
 Session :: struct {
@@ -52,7 +56,7 @@ Session :: struct {
 	to:      ^os.File,
 	from:    ^os.File,
 	worker_in, worker_out: ^os.File, // the worker's ends of to and from, until it starts
-	command:  []string, // the worker's (heap), its image hash at [3]
+	command:  []string, // the worker's (heap), its image hash at [4], the files from [5]
 	pending:  bool, // the worker starts with the first cell (its image is being built)
 	nonce:    string,
 	policy:   Policy,
@@ -67,11 +71,6 @@ Session :: struct {
 	questions: int,          // asked by the running cell (at most MAX_CELL_QUESTIONS)
 	credited:  time.Duration, // asking time given back to the running cell's deadline
 }
-
-// A cell may ask the human this many questions, and the time they take to answer is given
-// back to its wall clock up to this much: asking cannot keep a cell alive indefinitely.
-MAX_CELL_QUESTIONS :: 16
-MAX_QUESTION_CREDIT :: 15 * time.Minute
 
 @(private = "file")
 sessions: map[i32]^Session
@@ -134,8 +133,9 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	entries: [^]Janet
 	count: i32
 	if janet_indexed_view(argv[0], &entries, &count) == 0 do janet_panic("native/session-open: expected (files limits)")
-	memory := 512
-	if m := jfield(argv[1], "memory-mb"); jis(m, .Number) do memory = clamp(int(janet_unwrap_number(m)), 16, MAX_LIMITS.memory_mb)
+	memory, cpu := 512, SESSION_CPU_SECONDS
+	if m := jfield(argv[1], "memory-mb"); jis(m, .Number) do memory = clamp(int(janet_unwrap_number(m)), 16, MAX_SESSION_MEMORY_MB)
+	if n := jfield(argv[1], "cpu"); jis(n, .Number) do cpu = clamp(int(janet_unwrap_number(n)), 1, SESSION_CPU_SECONDS)
 
 	refusal: cstring
 	id: i32
@@ -147,15 +147,16 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		crypto.rand_bytes(nonce_bytes[:])
 		nonce := string(hex.encode(nonce_bytes[:], context.allocator))
 		h := runtime.heap_allocator()
-		command := make([]string, 4 + int(count), h)
+		command := make([]string, 5 + int(count), h)
 		command[0] = strings.clone("/proc/self/exe", h)
 		command[1] = strings.clone("--session", h)
 		command[2] = strconv.write_int(make([]u8, 24, h), i64(memory), 10)
-		command[3] = strings.clone("-", h)
+		command[3] = strconv.write_int(make([]u8, 24, h), i64(cpu), 10)
+		command[4] = strings.clone("-", h)
 		for i in 0 ..< count {
 			path, ok := jbytes(entries[i])
 			if !ok do refusal = "native/session-open: files must be strings"
-			command[4 + i] = strings.clone(path, h)
+			command[5 + i] = strings.clone(path, h)
 		}
 		in_r, in_w, err1 := os.pipe()
 		out_r, out_w, err2 := os.pipe()
@@ -163,7 +164,7 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		s := new(Session)
 		s^ = {to = in_w, from = out_r, worker_in = in_r, worker_out = out_w, command = command, nonce = nonce, policy = policy}
 		if refusal == nil {
-			image, building := worker_image("session", command[4:])
+			image, building := worker_image("session", command[5:])
 			if image != nil || !building {
 				if !start_worker(s, image) do refusal = "native/session-open: cannot start worker"
 			} else {
@@ -187,8 +188,8 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 @(private = "file")
 start_worker :: proc(s: ^Session, image: ^Worker_Image) -> bool {
 	if image != nil {
-		delete(s.command[3], runtime.heap_allocator())
-		s.command[3] = strings.clone(image.hash, runtime.heap_allocator())
+		delete(s.command[4], runtime.heap_allocator())
+		s.command[4] = strings.clone(image.hash, runtime.heap_allocator())
 	}
 	// Cell stderr is discarded: it must neither corrupt frames nor reach the terminal.
 	null := posix.open("/dev/null", {.WRONLY, .CLOEXEC})
@@ -258,7 +259,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id := i32(janet_unwrap_number(argv[0]))
 	source, source_ok := jbytes(argv[1])
 	untrusted := argc == 4 && janet_truthy(argv[3]) != 0
-	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_LIMITS.wall_seconds)) : 10
+	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_CELL_SECONDS)) : 10
 	s, found := sessions[id]
 	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
 	if found && s.running do janet_panic("native/session-eval: a cell is already running in this session")
@@ -283,10 +284,7 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	set_awaiting(s, false)
 	if s.question != "" {
 		// The waiting request is performed again, on the cell's thread, with the human's
-		// answer; the time spent asking is not charged to the cell, up to its credit.
-		credit := clamp(time.diff(s.asked_at, time.now()), 0, MAX_QUESTION_CREDIT - s.credited)
-		s.credited += credit
-		s.deadline = time.time_add(s.deadline, credit)
+		// answer (question.odin ask_user credits the time it took).
 		start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
 	}
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
@@ -295,12 +293,10 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	start_cell(id, s, "ok " if ok else "error ", text)
 }
 
-// Requests host Janet may perform for a cell that waits on a hosted operation: the
-// orchestration of `rlm-spawn :approaches` (agent/assembly.janet) makes worktrees, runs
+// Requests host Janet may perform for a cell that waits on a hosted operation (the ops
+// capabilities.odin declares host): the orchestration of `rlm-spawn :approaches` (agent/assembly.janet) makes worktrees, runs
 // each checkout's check and removes them for the cell, so a stopped cell still has its
 // worktrees removed (the worker cannot clean up after itself once it is ended).
-@(private = "file")
-HOST_PERFORMED :: [?]string{"bash", "worktree-create", "worktree-diff", "worktree-remove"}
 
 // The longest one host-performed request may take, and a cleanup's own bound.
 @(private = "file")
@@ -318,8 +314,8 @@ Host_Perform :: struct {
 	reply:    string, // heap
 }
 
-// (native/session-perform id seconds cleanup op & args): performs one request of
-// HOST_PERFORMED under session id's own policy (its root, access, trust and worktree
+// (native/session-perform id seconds cleanup op & args): performs one host request
+// under session id's own policy (its root, access, trust and worktree
 // store), as if its cell had asked, while that cell waits for a hosted answer. It runs on
 // a thread; the calling fiber waits. Bounded by seconds and the cell's deadline; with
 // cleanup, by seconds alone (at most MAX_CLEANUP_SECONDS) and not stopped by a cancel, as
@@ -332,10 +328,8 @@ native_session_perform :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !jis(argv[0], .Number) || !jis(argv[1], .Number) do janet_panic("native/session-perform: expected (id seconds cleanup op & args)")
 	if !found do janet_panic("native/session-perform: session is not running")
 	if !s.awaiting || s.running || s.question != "" do janet_panic("native/session-perform: the session's cell is not waiting for a hosted answer")
-	op, op_ok := jbytes(argv[3])
-	allowed := false
-	for name in HOST_PERFORMED do if op_ok && op == name do allowed = true
-	if !allowed do janet_panic("native/session-perform: not an operation host Janet performs")
+	name, name_ok := jbytes(argv[3])
+	if op := op_named(name); !name_ok || op == nil || !op.host do janet_panic("native/session-perform: not an operation host Janet performs")
 	cleanup := janet_truthy(argv[2]) != 0
 	seconds := clamp(janet_unwrap_number(argv[1]), 0, f64(MAX_CLEANUP_SECONDS if cleanup else MAX_HOST_PERFORM_SECONDS))
 	deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
@@ -456,8 +450,9 @@ continue_cell :: proc(data: rawptr) {
 	if text, given := run.answer.?; given {
 		// The answer is interpreted here, natively, by the request that asked; a restore
 		// applies only to the change set the human was shown (s.digest).
-		asking := Asking{answer = text, digest = s.digest}
+		asking := Asking{answer = text, digest = s.digest, asked = s.questions, credited = s.credited, asked_at = s.asked_at}
 		ok, reply := perform(&s.policy, s.question, &s.deadline, &asking)
+		s.questions, s.credited = asking.asked, asking.credited
 		delete(s.question, runtime.heap_allocator())
 		delete(s.digest, runtime.heap_allocator())
 		s.question, s.digest = "", ""
@@ -468,7 +463,7 @@ continue_cell :: proc(data: rawptr) {
 	} else {
 		if s.pending {
 			s.pending = false
-			image, _ := worker_image("session", s.command[4:], IMAGE_WAIT)
+			image, _ := worker_image("session", s.command[5:], IMAGE_WAIT)
 			if !start_worker(s, image) {
 				run.failure = .Closed
 				return
@@ -497,16 +492,10 @@ continue_cell :: proc(data: rawptr) {
 			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
 			return
 		}
-		asking := Asking{asked = s.questions, credit_left = MAX_QUESTION_CREDIT - s.credited}
+		asking := Asking{asked = s.questions, credited = s.credited}
 		ok, text := perform(&s.policy, body, &s.deadline, &asking)
-		if asking.on_terminal {
-			s.questions += 1
-			s.credited += asking.credited
-		}
-		if asking.kind != "" && s.questions >= MAX_CELL_QUESTIONS {
-			ok, text = false, "too many questions to the user in one cell"
-		} else if asking.kind != "" {
-			s.questions += 1
+		s.questions, s.credited = asking.asked, asking.credited
+		if asking.kind != "" {
 			// The human answers through the host (questions_to_host): the request waits in
 			// the session and the question returns to the main thread.
 			run.kind, run.question = asking.kind, strings.clone(asking.question, runtime.heap_allocator())
@@ -675,22 +664,23 @@ native_cap_call :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return result
 }
 
-// Entry point of `prime-odin --session memory-mb trusted-file...`; nonce then frames on stdin.
-// Entry point of `prime-odin --session memory-mb image-hash trusted-file...` (the image,
-// unless the hash is "-", on descriptor 3).
+// Entry point of `prime-odin --session memory-mb cpu-seconds image-hash trusted-file...`
+// (the image, unless the hash is "-", on descriptor 3); nonce then frames on stdin.
 session_main :: proc(args: []string) -> int {
-	if len(args) < 2 do return 2
-	linux.close_range(3 if args[1] == "-" else 4, max(linux.Fd), {})
+	if len(args) < 3 do return 2
+	linux.close_range(3 if args[2] == "-" else 4, max(linux.Fd), {})
 	memory, ok := strconv.parse_int(args[0])
-	if !ok || memory <= 0 do return 2
-	if !cap_resource(.CPU, SESSION_CPU_SECONDS, 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
+	cpu, cpu_ok := strconv.parse_int(args[1])
+	if !ok || memory <= 0 || !cpu_ok || cpu <= 0 do return 2
+	// SIGXCPU at the limit, SIGKILL a second later.
+	if !cap_resource(.CPU, u64(cpu), 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
 	   !cap_resource(.FSIZE, 0) || !cap_resource(.CORE, 0) {
 		return 2
 	}
 	nonce, nonce_ok := read_line(0, 64)
 	if !nonce_ok do return 2
 	channel_nonce = strings.clone(nonce)
-	env, env_ok := sandboxed_env(args[2:], args[1], SESSION_NATIVES[:])
+	env, env_ok := sandboxed_env(args[3:], args[2], SESSION_NATIVES[:])
 	if !env_ok do return 2
 	// Resolved once, before any cell runs: a cell may rebind names in its environment
 	// but cannot replace the function that frames its replies.

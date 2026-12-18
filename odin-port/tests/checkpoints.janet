@@ -110,6 +110,18 @@
   (assert (string/find "may not write" (refusal reader `(checkpoint "x")`)))
   (close-eval-session reader)
 
+  # A restore's confirmation is a question to the user like a cell's ask: wherever it is
+  # asked (here the terminal's unattended yes) a cell may put at most 16 (MAX_CELL_QUESTIONS).
+  (def asker (session :write {:restore-checkpoints true}))
+  (def capped (value asker `(def c (checkpoint "cap")) (var n 0)
+                            (def r (try (do (repeat 17 (fs-write "cap.txt" "x") (checkpoint :restore (c :id)) (++ n)) "no limit") ([e] e)))
+                            (string n " " r)`))
+  (assert (string/has-prefix? "16 " capped) capped)
+  (assert (string/find "too many questions to the user in one cell" capped) capped)
+  (assert (= "0 restored" (value asker `(fs-write "cap.txt" "x") (string 0 " " ((checkpoint :restore ((first (checkpoint :list true)) :id)) :status))`))
+          "the next cell may ask again")
+  (close-eval-session asker)
+
   # Another root sees none of these; a root holding its store, or no store, is refused.
   (def other (open-eval-session :timeout 5 :limits {:root outside :access :write :checkpoints store}))
   (assert (= "0" (value other `(length (checkpoint :list true))`)))

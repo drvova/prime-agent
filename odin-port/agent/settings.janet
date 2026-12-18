@@ -32,8 +32,6 @@
 (def project-settings-file ".prime/agent/settings.json")
 (def- max-project-bytes (* 4 1024 1024)) # Rust MAX_PROJECT_SETTINGS_BYTES
 
-(def- thinking-levels ["off" "minimal" "low" "medium" "high" "xhigh" "max"])
-
 (defn- u64? [x] (and (int? x) (>= x 0)))
 (defn- percent? [x] (and (number? x) (>= x 1) (<= x 100))) # pa-types is_valid_threshold_percent
 
@@ -61,7 +59,7 @@
 (def- supported
   {:defaultProvider [|(when (string? $) $) false]
    :defaultModel [|(when (string? $) $) false]
-   :defaultThinkingLevel [|(when (index-of $ thinking-levels) $) false]
+   :defaultThinkingLevel [|(when (and (string? $) (index-of (keyword $) thinking-ladder)) $) false]
    :compaction [compaction-value false]
    :allowedModels [|(when (and (indexed? $) (all string? $)) $) true]
    :mcpServers [|(when (dictionary? $) $) true]

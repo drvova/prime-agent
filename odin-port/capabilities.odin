@@ -29,7 +29,6 @@ package main
 // reaches outside it, and only regular files are read or written. Directory walks
 // never follow symlinks and stop at the cell's deadline or on cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
-import c "core:c"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
@@ -61,21 +60,68 @@ Policy :: struct {
 	browser:             ^Browser, // the running cell's browser (browser.odin), closed when it ends
 }
 
-// The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
-// (an untrusted event) is admitted only reads of the session's working directory and its
-// own session state (todo), whatever the session's access; everything else (writes,
-// commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
-// MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
-// by native/session-eval; a cell cannot change it.
-UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "todo"}
-
-untrusted_refusal :: proc(policy: Policy, op: string) -> string {
-	if !policy.untrusted do return ""
-	for admitted in UNTRUSTED_ADMITTED do if op == admitted do return ""
-	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
+// One capability operation, declared once: the checks perform applies before it runs
+// (its arity, the access it needs, the trust gate, the web) and whether host Janet may have
+// it performed for a waiting cell (native/session-perform, session.odin) all derive from it.
+// Every op runs with the cell's clock (its deadline; only a question to the user moves it,
+// question.odin ask_user) and the cell's questions so far.
+Op :: struct {
+	name:      string,
+	arity:     int,
+	level:     Access, // what it needs of the session's access (.None: nothing)
+	untrusted: bool,   // admitted for an untrusted turn (the trust gate below)
+	web:       bool,   // needs {:web true}
+	host:      bool,   // host Janet may perform it for a cell waiting on a hosted operation
+	run:       proc(policy: ^Policy, args: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string),
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "browse", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove", "mcp-login"}
+OPS := [?]Op {
+	{name = "read", arity = 3, level = .Read, untrusted = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return read_lines(p^, a[0], a[1], a[2])}},
+	{name = "find", arity = 2, level = .Read, untrusted = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return find_files(p^, a[0], a[1], clock^)}},
+	{name = "grep", arity = 3, level = .Read, untrusted = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return grep_files(p^, a[0], a[1], a[2], clock^)}},
+	{name = "write", arity = 2, level = .Write, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return write_file(p^, a[0], a[1])}},
+	{name = "edit", arity = 3, level = .Write, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return edit_file(p^, a[0], a[1], a[2])}},
+	{name = "bash", arity = 2, level = .Shell, host = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return run_shell(p^, a[0], a[1], clock^)}},
+	{name = "job-start", arity = 1, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return job_start(p, a[0])}},
+	{name = "job-status", arity = 2, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return job_status(p, a[0], a[1])}},
+	{name = "job-wait", arity = 2, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return job_wait(p, a[0], a[1], clock^)}},
+	{name = "job-cancel", arity = 1, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return job_cancel(p, a[0])}},
+	{name = "job-list", arity = 0, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return job_list(p)}},
+	// The web needs no file access (saving a capture checks :write itself, browser.odin).
+	{name = "fetch", arity = 2, web = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return web_fetch(a[0], a[1], clock^)}},
+	{name = "browse", arity = 1, web = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return browser_perform(p, a[0], clock^)}},
+	{name = "checkpoint-create", arity = 1, level = .Write, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_create(p^, a[0], clock^)}},
+	{name = "checkpoint-list", arity = 0, level = .Read, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_list(p^)}},
+	{name = "checkpoint-restore", arity = 1, level = .Write, run = proc(p: ^Policy, a: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {return checkpoint_restore(p^, a[0], clock, asking)}},
+	// A question to the user (Rust's kernel `ask`) needs no access (question.odin).
+	{name = "ask", arity = 1, run = proc(p: ^Policy, a: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {return ask_perform(a[0], clock, asking)}},
+	// The second half of a cell's MCP login (oauth.odin): the host began it, the user answers.
+	{name = "mcp-login", arity = 1, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {return oauth_login_perform(a[0], clock, asking)}},
+	{name = "worktree-create", arity = 3, level = .Shell, host = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_create(p^, a[0], a[1], a[2], clock^)}},
+	{name = "worktree-list", arity = 0, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_list(p^, clock^)}},
+	{name = "worktree-diff", arity = 1, level = .Shell, host = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_diff(p^, a[0], clock^)}},
+	{name = "worktree-merge", arity = 3, level = .Shell, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_merge(p^, a[0], a[1], a[2], clock^)}},
+	{name = "worktree-remove", arity = 2, level = .Shell, host = true, run = proc(p: ^Policy, a: []string, clock: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_remove(p^, a[0], a[1], clock^)}},
+}
+
+op_named :: proc(name: string) -> ^Op {
+	for &op in OPS do if op.name == name do return &op
+	return nil
+}
+
+// The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
+// (an untrusted event) is admitted only reads of the session's working directory (the ops
+// declared untrusted) and its own session state (the hosted todo), whatever the session's
+// access; everything else (writes, commands, jobs, the web, checkpoints, questions to the
+// user, subagents, model queries, MCP) is refused with "refused for an untrusted turn:
+// <call>". The trust is given per cell by native/session-eval; a cell cannot change it.
+UNTRUSTED_HOSTED :: "todo"
+
+untrusted_refusal :: proc(policy: Policy, name: string) -> string {
+	if !policy.untrusted || name == UNTRUSTED_HOSTED do return ""
+	if op := op_named(name); op != nil && op.untrusted do return ""
+	return strings.concatenate({"refused for an untrusted turn: ", name}, context.temp_allocator)
+}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -98,7 +144,7 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 		for i in 0 ..< count {
 			name, ok := jbytes(names[i])
 			if !ok || !operation_name(name) do return policy, "hosted operation names use lowercase letters and dashes"
-			for native in NATIVE_OPS do if name == native do return policy, "a native operation cannot be hosted"
+			if op_named(name) != nil do return policy, "a native operation cannot be hosted"
 			append(&policy.hosted, strings.clone(name))
 		}
 	}
@@ -301,82 +347,20 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-// The cell's deadline moves only by the time a human spends answering a question. A
-// request that must ask the human through the host fills asking.question instead
-// (questions_to_host) and is performed again with the answer.
+// The cell's deadline moves only by the time a human spends answering a question
+// (question.odin ask_user). A request that must ask the human through the host fills
+// asking.question instead (questions_to_host) and is performed again with the answer.
 perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^Asking) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
-	deadline := clock^
 	fields, valid := decode_fields(payload)
 	if !valid do return false, "malformed capability request"
-	op, args := fields[0], fields[1:]
-	if refusal := untrusted_refusal(policy^, op); refusal != "" do return false, refusal
-	want := -1
-	switch op {
-	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "browse", "mcp-login": want = 1
-	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
-	case "read", "edit", "grep", "worktree-create", "worktree-merge": want = 3
-	}
-	if want != len(args) do return false, "unknown capability request"
-	level: Access = .Read
-	switch op {
-	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
-	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
-	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove", "mcp-login": level = .Shell
-	}
-	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
-	// it, or under `run`/`chat` the terminal (the time spent asking does not count against
-	// the cell); elsewhere nobody can. The answer is the cell's result.
-	// The question is checked here wherever it is asked (question.odin); an answer through
-	// the host is checked against this question, the one the cell asked.
-	if op == "ask" {
-		q, failure := parse_question(args[0])
-		if failure != "" do return false, failure
-		if !questions_to_host && questions_to_terminal {
-			if asking.asked >= MAX_CELL_QUESTIONS do return false, "too many questions to the user in one cell"
-			asked := time.now()
-			answer := ask_terminal(q)
-			asking.on_terminal = true
-			asking.credited = clamp(time.diff(asked, time.now()), 0, asking.credit_left)
-			clock^ = time.time_add(clock^, asking.credited)
-			return true, answer
-		}
-		if !questions_to_host do return true, no_user_reply(q)
-		if answer, given := asking.answer.?; given do return true, settle_ask(q, answer)
-		asking.kind, asking.question = "ask", question_json(q)
-		return true, ""
-	}
-	if op == "fetch" {
-		if !policy.web do return false, "refused: this session may not use the web"
-		return web_fetch(args[0], args[1], deadline)
-	}
-	if op == "browse" {
-		if !policy.web do return false, "refused: this session may not use the web"
-		return browser_perform(policy, args[0], deadline)
-	}
-	if refusal := needs(policy^, level); refusal != "" do return false, refusal
-	switch op {
-	case "read": return read_lines(policy^, args[0], args[1], args[2])
-	case "write": return write_file(policy^, args[0], args[1])
-	case "edit": return edit_file(policy^, args[0], args[1], args[2])
-	case "find": return find_files(policy^, args[0], args[1], deadline)
-	case "grep": return grep_files(policy^, args[0], args[1], args[2], deadline)
-	case "bash": return run_shell(policy^, args[0], args[1], deadline)
-	case "job-start": return job_start(policy, args[0])
-	case "job-status": return job_status(policy, args[0], args[1])
-	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
-	case "job-cancel": return job_cancel(policy, args[0])
-	case "job-list": return job_list(policy)
-	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
-	case "checkpoint-list": return checkpoint_list(policy^)
-	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
-	// The second half of a cell's MCP login (oauth.odin): the host began it, the user answers.
-	case "mcp-login": return oauth_login_perform(args[0], clock, asking)
-	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove":
-		return worktree_perform(policy^, op, args, deadline)
-	}
-	return false, "unknown capability request"
+	name, args := fields[0], fields[1:]
+	if refusal := untrusted_refusal(policy^, name); refusal != "" do return false, refusal
+	op := op_named(name)
+	if op == nil || op.arity != len(args) do return false, "unknown capability request"
+	if op.web && !policy.web do return false, "refused: this session may not use the web"
+	if refusal := needs(policy^, op.level); refusal != "" do return false, refusal
+	return op.run(policy, args, clock, asking)
 }
 
 @(private = "file")
@@ -601,105 +585,21 @@ grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.T
 	return search(policy, &s, path)
 }
 
-// Starts /bin/sh -c command in root as the leader of a new process group, stdin from
-// /dev/null, stdout and stderr into the returned pipe, no host descriptors.
-// A pipe whose ends no other child inherits (dup2 onto 0-2 clears the flag in a child).
-cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
-	raw: [2]linux.Fd
-	if linux.pipe2(&raw, {.CLOEXEC}) != .NONE do return false
-	fds^ = {posix.FD(raw[0]), posix.FD(raw[1])}
-	return true
-}
-
-// Spawned with posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork: the
-// host's memory is not copied or made copy-on-write, so a large host (the daemon, with
-// many sessions) spawns as cheaply as a small one, and concurrent cells do not
-// serialize on copying its page tables. The child's setup is the same as before: a new
-// session (process group), stdin from /dev/null, stdout and stderr into the pipe, no
-// descriptor above 2, the root as working directory.
+// Starts /bin/sh -c command in root as the leader of a new process group (process.odin
+// spawn), stdin from /dev/null, stdout and stderr into the returned pipe, no host
+// descriptors.
 spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
 	fds: [2]posix.FD
 	if !cloexec_pipe(&fds) do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
-	dir := strings.clone_to_cstring(policy.root, context.temp_allocator)
-	actions: Spawn_Actions
-	attributes: Spawn_Attributes
-	posix_spawn_file_actions_init(&actions)
-	posix_spawnattr_init(&attributes)
-	defer {
-		posix_spawn_file_actions_destroy(&actions)
-		posix_spawnattr_destroy(&attributes)
-	}
-	ready := posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0 &&
-		posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 1) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 2) == 0 &&
-		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
-		posix_spawn_file_actions_addchdir_np(&actions, dir) == 0
-	pid: posix.pid_t
-	started := ready && posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, raw_data(argv[:]), posix.environ) == .NONE
+	pid := spawn({path = "/bin/sh", argv = argv[:], env = posix.environ, stdio = {-1, fds[1], fds[1]}, extra = -1,
+		dir = strings.clone_to_cstring(policy.root, context.temp_allocator), session = true})
 	posix.close(fds[1])
-	if !started {
+	if pid < 0 {
 		posix.close(fds[0])
 		return -1, -1
 	}
 	return pid, fds[0]
-}
-
-// Starts this executable as a worker (or image builder) the same way: posix_spawn, so a
-// large host does not copy its page tables; the given stdin, stdout and stderr, the
-// image's sealed memfd as descriptor 3 when given, no other descriptor, and only
-// PRIME_WORKER=1 in the environment (no credentials).
-spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: ^Worker_Image = nil) -> (os.Process, bool) {
-	argv := make([]cstring, len(command) + 1, context.temp_allocator)
-	for arg, i in command do argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)
-	env := [?]cstring{"PRIME_WORKER=1", nil}
-	actions: Spawn_Actions
-	attributes: Spawn_Attributes
-	posix_spawn_file_actions_init(&actions)
-	posix_spawnattr_init(&attributes)
-	defer {
-		posix_spawn_file_actions_destroy(&actions)
-		posix_spawnattr_destroy(&attributes)
-	}
-	ready := posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0 &&
-		(image == nil || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
-		posix_spawn_file_actions_addclosefrom_np(&actions, 3 if image == nil else 4) == 0
-	pid: posix.pid_t
-	if !ready || posix.posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, raw_data(argv), raw_data(env[:])) != .NONE {
-		return {}, false
-	}
-	process, _ := os.process_open(int(pid))
-	return process, true
-}
-
-// glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
-@(private = "file")
-Spawn_Actions :: struct {
-	_: [32]u64,
-}
-@(private = "file")
-Spawn_Attributes :: struct {
-	_: [64]u64,
-}
-@(private = "file")
-POSIX_SPAWN_SETSID :: c.short(0x80)
-
-foreign import spawn_libc "system:c"
-
-@(private = "file", default_calling_convention = "c")
-foreign spawn_libc {
-	posix_spawn_file_actions_init :: proc(actions: ^Spawn_Actions) -> c.int ---
-	posix_spawn_file_actions_destroy :: proc(actions: ^Spawn_Actions) -> c.int ---
-	posix_spawn_file_actions_addopen :: proc(actions: ^Spawn_Actions, fd: c.int, path: cstring, flags: c.int, mode: c.uint) -> c.int ---
-	posix_spawn_file_actions_adddup2 :: proc(actions: ^Spawn_Actions, fd, new_fd: c.int) -> c.int ---
-	posix_spawn_file_actions_addclosefrom_np :: proc(actions: ^Spawn_Actions, from: c.int) -> c.int ---
-	posix_spawn_file_actions_addchdir_np :: proc(actions: ^Spawn_Actions, path: cstring) -> c.int ---
-	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
-	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
-	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
 }
 
 // /bin/sh -c command in root, in its own process group, stdin from /dev/null and
@@ -713,42 +613,14 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	if time.diff(deadline, stop) > 0 do stop = deadline
 	pid, output := spawn_shell(policy, command)
 	if pid < 0 do return false, "cannot start shell"
-	fds := [2]posix.FD{output, -1}
 	out := strings.builder_make(context.temp_allocator)
-	truncated := false
-	status: c.int
-	exited := false
-	reason := ""
-	chunk: [16 * 1024]u8
-	for {
-		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
-			exited = true
-			posix.kill(-pid, .SIGKILL) // background jobs end with their command
-		}
-		if interrupted() do reason = "cancelled"
-		else if time.diff(time.now(), stop) <= 0 do reason = "timed out"
-		if reason != "" do break
-		pfd := posix.pollfd{fd = fds[0], events = {.IN}}
-		if posix.poll(&pfd, 1, 50) <= 0 {
-			if exited do break // a writer that left the group keeps the pipe open
-			continue
-		}
-		n := posix.read(fds[0], &chunk[0], len(chunk))
-		if n <= 0 {
-			if exited do break
-			continue
-		}
-		keep := min(int(n), MAX_CAP_OUTPUT - strings.builder_len(out))
-		if keep < int(n) do truncated = true
-		if keep > 0 do strings.write_bytes(&out, chunk[:keep])
-	}
-	posix.close(fds[0])
-	if !exited {
-		posix.kill(-pid, .SIGKILL)
-		posix.waitpid(pid, &status, {})
-	}
+	status, stopped, truncated := wait_group(pid, stop, output, &out, MAX_CAP_OUTPUT)
 	if truncated do strings.write_string(&out, "\n[output truncated]")
-	if reason != "" do return false, strings.concatenate({"command ", reason, ":\n", strings.to_string(out)}, context.temp_allocator)
+	switch stopped {
+	case .Cancelled: return false, strings.concatenate({"command cancelled:\n", strings.to_string(out)}, context.temp_allocator)
+	case .Timed_Out: return false, strings.concatenate({"command timed out:\n", strings.to_string(out)}, context.temp_allocator)
+	case .No:
+	}
 	code := int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status))
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_int(&b, code)

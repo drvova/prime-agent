@@ -1,52 +1,19 @@
-# Command-line projection: `prime-odin <command> ...` calls (cli-main args).
-#   run [--provider id] [--model m] [--session name] [--steps n] [--context-budget tokens] [--thinking level]
-#       [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] prompt...
-#     Cells reach the working directory with the given access (default shell, as the
-#     owner of the Rust release has); the policy is enforced natively. Checkpoints a cell
-#     takes are kept under $PRIME_DATA/checkpoints/<session>; restoring one needs
-#     --restore-checkpoints yes and the user's yes on the terminal.
-#     --untrusted SOURCE runs the turn as outside content from SOURCE (Rust's trust gate:
-#     reads only; agent/assembly.janet), e.g. for a relayed webhook body.
-#   chat (same options as run, no prompt): an interactive session; Ctrl-C stops a turn
-#   serve [--socket path] [--question-timeout seconds]: the daemon (agent/daemon.janet),
-#     default $PRIME_DATA/daemon.sock; a cell's questions (checkpoint restore, ask) go to
-#     the client whose turn runs, unanswered ones time out (default 300 s)
-#   ask [--socket path] (run's options) prompt...: one turn on a daemon session; its
-#     questions are answered with a line on stdin. --steps and --context-budget apply to
-#     this turn; the other options when the prompt creates the session.
-#   sessions [--socket path]: the daemon's open sessions
-#   (ask and sessions are agent/client.janet: the host loads only that for them.)
-#   tui (run's options) [--socket path]: full-screen client of an in-process daemon, or with
-#     --socket attached to a running `serve` (agent/tui.janet)
-#   models --provider id
-#   import [--session name] <rust-session.jsonl | session id>: a Rust prime-agent session as
-#     the durable session `name` (default rust-<id>), with a report of what was not migrated
-#     (agent/import.janet); an id is looked up as Rust's --resume does (this directory's
-#     sessions first) in the Rust agent dir's agent.db (read-only) and sessions/ files
-#   mcp login <server> | logout <server>: the user's OAuth login to an HTTP MCP server with
-#     "oauth": true (agent/mcp.janet, oauth.odin): its address is shown here, the browser's
-#     redirect (or the pasted address) completes it; logout forgets the stored login
-#   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
-#     (prune removes rejected and declined generations no activation history names)
-# Settings: Rust's settings.json, global (<agent dir>/settings.json, the agent dir being
-# $PRIME_AGENT_CODING_AGENT_DIR or ~/.prime/agent) and the project's
-# (<cwd>/.prime/agent/settings.json): defaultProvider, defaultModel and defaultThinkingLevel
-# stand in for --provider/--model/--thinking, compaction sets the context budget, and the
-# global allowedModels, mcpServers and webSearchProvider apply (agent/settings.janet; the
-# rest is ignored with a warning).
-# State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
-# (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings; merged over
-# the global settings' mcpServers), generations/ (versioned behaviour) and an optional providers.jdn:
-# extra provider cells, e.g. a local endpoint, as a JDN list of provider declarations (each
-# started as a lifecycle cell, like the built-in ones). Their
-# credentials are still only sent to origins bound in native policy. A declaration of
-# only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
-#   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
+# Command-line projection: `prime-odin <command> ...` calls (cli-main args). The commands,
+# their options and the usage text all come from `commands` at the end (each option's
+# metavar, check and meaning from agent/client.janet option-table); an unknown command
+# prints the usage. Settings: agent/settings.janet. State lives under $PRIME_DATA (default
+# ~/.local/share/prime): sessions/, checkpoints/, worktrees/, generations/, mcp.json and
+# providers.jdn (README.md).
 
 # The usage text; set from the command table (`commands`, at the end) with dispatch.
 (var- usage-text "")
 
-# providers.jdn: [provider cell declarations, model-only declarations].
+# $PRIME_DATA/providers.jdn: extra provider cells, e.g. a local endpoint, as a JDN list of
+# provider declarations (each started as a lifecycle cell, like the built-in ones; their
+# credentials are still only sent to origins bound in native policy). A declaration of
+# only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
+#   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
+# Returns [provider cell declarations, model-only declarations].
 (defn- provider-config []
   (def file (string (data-dir) "/providers.jdn"))
   (def declarations (if (os/stat file) (parse (slurp file)) []))
@@ -83,13 +50,13 @@
   (def base (base-config))
   (def choice (session-choice (os/cwd) (base :registry) turn))
   (def agent (open-agent (merge base choice
-                                {:access (turn :access) :web (turn :web) :steps (turn :steps)
+                                {:access (turn :access) :web (turn :web) :steps (or (turn :steps) default-turn-steps)
                                  :context-budget (or (turn :context-budget) (choice :context-budget))
                                  :root (os/cwd)
                                  :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
                                  :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
                                  :worktree-session (turn :session)
-                                 :restore-checkpoints (= "yes" (options :restore-checkpoints))})))
+                                 :restore-checkpoints (turn :restore-checkpoints)})))
   (defer (do ((agent :close)) (mcp-close (base :mcp)))
     (f agent)))
 
@@ -99,8 +66,7 @@
          :error (get-in result [:failure :message])})
   result)
 
-(defn- run-command [args]
-  (def [options words] (parse-options args [;local-option-names :untrusted]))
+(defn- run-command [options words]
   (assert (not (empty? words)) "prompt required")
   (with-local-agent options
     (fn [agent]
@@ -111,8 +77,7 @@
                :error (get-in woken [:failure :message])}))
       (if (= :complete status) 0 1))))
 
-(defn- chat-command [args]
-  (def [options _] (parse-options args local-option-names))
+(defn- chat-command [options _]
   (with-local-agent options
     (fn [agent]
       (eprint "Prime Agent — session " (or (options :session) "default") ". /exit to leave, Ctrl-C stops a turn.")
@@ -126,10 +91,9 @@
           (local-turn agent prompt)))
       0)))
 
-(defn- serve-command [args]
-  (def [options _] (parse-options args [:socket :question-timeout]))
+(defn- serve-command [options _]
   (def base (base-config))
-  (def daemon (new-daemon (merge base {:question-timeout (integer-option options :question-timeout 300)})))
+  (def daemon (new-daemon (merge base {:question-timeout (options :question-timeout)})))
   (def path (socket-path options))
   (eprint "serving on " path)
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
@@ -140,8 +104,7 @@
 # which cancels it natively (except while a question is open); questions are answered
 # inline either way (main.odin routes them to the host for `tui`). With --socket the TUI
 # attaches to a running `serve`: Ctrl-C sends a cancel request.
-(defn- tui-command [args]
-  (def [options _] (parse-options args [:socket ;local-option-names]))
+(defn- tui-command [options _]
   (def turn (turn-config options))
   # The model shown and sent: the options over this directory's settings (the daemon applies
   # the settings' thinking level and context budget to the session it opens).
@@ -150,11 +113,10 @@
   (defn saved-sessions [dir]
     (fn [] (seq [file :in (or (os/dir dir) [])
                  :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
-                 :when (and (string/has-suffix? ".jdn" file)
-                            (peg/match '(* (some (+ (range "az" "09") "-")) -1) name))]
+                 :when (and (string/has-suffix? ".jdn" file) (session-name? name))]
              name)))
   (def ui {:session (turn :session) :provider (string (choice :provider)) :model (choice :model)
-           :prompt (merge (prompt-fields turn options) {:provider (string (choice :provider)) :model (choice :model)})})
+           :prompt (merge (prompt-fields turn) {:provider (string (choice :provider)) :model (choice :model)})})
   (if (options :socket)
     (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))
                         :saved-sessions (saved-sessions (data-dir "sessions"))}))
@@ -164,20 +126,16 @@
                             :request (fn [request on-message] (daemon-local daemon request on-message))
                             :saved-sessions (saved-sessions (base :sessions-dir))}))))))
 
-(defn- models-command [args]
-  (def [options _] (parse-options args [:provider]))
-  (def models (provider-list-models ((load-runtime) :registry) (keyword (assert (options :provider) "--provider required"))))
+(defn- models-command [options _]
+  (def models (provider-list-models ((load-runtime) :registry) (keyword (options :provider))))
   (if (models :failure)
     (do (eprint "error: " (get-in models [:failure :message])) 1)
     (do (each m (models :models) (print (if (dictionary? m) (m :id) m))) 0)))
 
-(defn- import-command [args]
-  (def [options words] (parse-options args [:session]))
+(defn- import-command [options words]
   (assert (one? (length words)) "import takes one Rust session file or session id")
   (def source (rust-session-source (first words)))
-  (def name (or (options :session) (import-session-name (source :id))))
-  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) name)
-          "session names use lowercase letters, digits and dashes")
+  (def name (checked-session-name (or (options :session) (import-session-name (source :id)))))
   (def log (string (data-dir "sessions") "/" name ".jdn"))
   (assert (not (os/stat log)) (string "session " name " already exists; choose another with --session"))
   (def report (import-rust-session source log))
@@ -186,7 +144,7 @@
          (if (report :cwd) (string "  (from " (report :cwd) ")") ""))
   0)
 
-(defn- generations-command [[action target]]
+(defn- generations-command [_ [action target]]
   (def store (open-store))
   # Starting the active generations here warns about none: list marks those that failed, and
   # rollback works whether or not the generation it leaves could start.
@@ -219,7 +177,7 @@
     "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
     (do (eprint usage-text) 2)))
 
-(defn- mcp-command [[action server]]
+(defn- mcp-command [_ [action server]]
   (unless (and (index-of action ["login" "logout"]) server)
     (eprint usage-text)
     (break 2))
@@ -232,35 +190,35 @@
                  (string "No login is stored for " server ".")))
       0)))
 
-# The command table: each command's usage and handler, the single source of dispatch and
-# of the usage text. (ask and sessions are routed natively to agent/client.janet's
-# client-main; they are here for the usage text and when cli-main gets them.)
-(def- continued "\n                 ")
+# The command table, the single source of dispatch, options and usage text: each command's
+# :run (given its checked options and positional words), :options (agent/client.janet
+# option-table), :required options and :operands as usage shows them. ask and sessions
+# are agent/client.janet's client-commands (the host routes them there natively).
 (def- commands
-  [["run" run-command
-    (string "run [--provider ID] [--model M] [--session NAME] [--steps N] [--context-budget TOKENS]" continued
-            "[--thinking off|minimal|low|medium|high|xhigh|max]" continued
-            "[--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]" continued
-            "[--untrusted SOURCE] PROMPT...")]
-   ["chat" chat-command "chat [--provider ID] [--model M] [run's options]"]
-   ["serve" serve-command "serve [--socket PATH] [--question-timeout SECONDS]"]
-   ["ask" |(client-main ["ask" ;$])
-    (string "ask [--socket PATH] [--provider ID] [--model M] [--session NAME] [--steps N] [--context-budget TOKENS]" continued
-            "[--thinking LEVEL] [--access A] [--web yes|no] [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...")]
-   ["sessions" |(client-main ["sessions" ;$]) "sessions [--socket PATH]"]
-   ["tui" tui-command
-    (string "tui [--socket PATH] [--provider ID] [--model M] [--session NAME] [--access A] [--web yes|no]" continued
-            "[--thinking LEVEL] [--restore-checkpoints yes|no]")]
-   ["models" models-command "models --provider ID"]
-   ["import" import-command "import [--session NAME] RUST-SESSION-FILE|SESSION-ID"]
-   ["generations" generations-command "generations list | show ID | approve ID | activate ID | rollback CELL | prune"]
-   ["mcp" mcp-command "mcp login SERVER | logout SERVER"]])
+  [{:name "run" :run run-command :options [;turn-options :untrusted] :operands "PROMPT..."
+    :doc "one turn (its subagents settle before it exits)"}
+   {:name "chat" :run chat-command :options turn-options
+    :doc "an interactive session; /exit leaves, Ctrl-C stops a turn"}
+   {:name "serve" :run serve-command :options [:socket :question-timeout]
+    :doc "the daemon (agent/daemon.janet) on a user-only socket; cells' questions go to the client whose turn runs"}
+   ;client-commands
+   {:name "tui" :run tui-command :options [:socket ;turn-options]
+    :doc "full-screen client of an in-process daemon, or with --socket of a running serve"}
+   {:name "models" :run models-command :options [:provider] :required [:provider] :doc "the provider's models"}
+   {:name "import" :run import-command :options [:session] :operands "RUST-SESSION-FILE|SESSION-ID"
+    :doc (string "a Rust session (an id is looked up as Rust's --resume does) as the durable session NAME"
+                 " (default rust-<id>), with a report of what was not migrated")}
+   {:name "generations" :run generations-command
+    :operands "list | show ID | approve ID | activate ID | rollback CELL | prune"
+    :doc "versioned behaviour; prune removes rejected and declined generations no activation names"}
+   {:name "mcp" :run mcp-command :operands "login SERVER | logout SERVER"
+    :doc "the user's OAuth login to an HTTP MCP server of mcp.json"}])
 
-(set usage-text (string "usage:\n" (string/join (map |(string "  prime-odin " ($ 2)) commands) "\n")))
+(set usage-text (commands-usage commands))
 
 (defn cli-main [args]
   (try
-    (if-let [command (find |(= (first args) ($ 0)) commands)]
-      ((command 1) (array/slice args 1))
+    (if (find |(= (first args) ($ :name)) commands)
+      (dispatch-command commands args)
       (do (eprint usage-text) 2))
     ([err] (eprint "error: " err) 1)))

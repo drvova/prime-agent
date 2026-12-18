@@ -724,7 +724,7 @@ connect_public :: proc(host, port: string, stopping: ^bool) -> (fd: posix.FD, re
 	defer posix.freeaddrinfo(result)
 	any_public := false
 	for ai := result; ai != nil; ai = ai.ai_next {
-		if ai.ai_addr == nil || !public_sockaddr(([^]u8)(ai.ai_addr)) do continue
+		if ai.ai_addr == nil || !public_sockaddr(([^]u8)(ai.ai_addr), web_address_policy().loopback) do continue
 		any_public = true
 		raw_fd, err := linux.socket(linux.Address_Family(ai.ai_family), .STREAM, {.CLOEXEC, .NONBLOCK}, .TCP)
 		if err != .NONE do continue

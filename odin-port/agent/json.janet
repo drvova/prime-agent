@@ -2,9 +2,11 @@
 # Decoding: objects -> tables with keyword keys, arrays -> arrays, null -> nil.
 # Encoding sorts object keys so identical requests produce identical bytes.
 
-(defn- utf8-encode [cp]
+# The UTF-8 bytes of a code point (U+FFFD past U+10FFFF); also html.janet's entities.
+(defn utf8-encode [cp]
   (def out @"")
   (cond
+    (>= cp 0x110000) (buffer/push out "\xef\xbf\xbd")
     (< cp 0x80) (buffer/push-byte out cp)
     (< cp 0x800) (buffer/push-byte out (bor 0xC0 (brshift cp 6))
                                        (bor 0x80 (band cp 0x3F)))

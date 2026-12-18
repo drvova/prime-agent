@@ -2,6 +2,7 @@ package main
 
 // The native ABI with the embedded Janet VM: only exported functions, no macros.
 import c "core:c"
+import "core:encoding/json"
 import "core:sys/posix"
 
 foreign import janet "libjanet.a"
@@ -112,4 +113,11 @@ jfield :: proc(ds: Janet, name: cstring) -> Janet {
 
 jis :: proc(x: Janet, t: Janet_Type) -> bool {
 	return janet_type(x) == t
+}
+
+// A value as JSON text (temporary): the one encoder of the replies and records the natives
+// write (browser.odin's json_quote alone differs: it replaces invalid UTF-8 on purpose).
+json_text :: proc(value: any) -> string {
+	data, _ := json.marshal(value, allocator = context.temp_allocator)
+	return string(data)
 }

@@ -53,7 +53,16 @@
     (assert (string/find "not bound" (try (mcp-tools mcp "stealer") ([e] e))))
     (assert (string/find "credentials for 'unset' are not available" (try (mcp-tools mcp "unset") ([e] e))))
     (assert (string/find "carries a secret" (try (mcp-tools mcp "literal") ([e] e))))
-    (def moved (new-mcp {:remote {:type "http" :url (string "http://localhost:" port "/sse") :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"}}))
+    # The credential schema is read natively once (credentials.odin): what it refuses binds
+    # nothing and Janet reports the native reason.
+    (assert (string/find "takes one credential" (try (mcp-tools mcp "ambiguous") ([e] e))))
+    (assert (not (native/credential-bound? "mcp:ambiguous" (string origin "/sse"))))
+    (assert (string/find "clientSecret carries a secret" (try (mcp-tools mcp "literal-secret") ([e] e))))
+    (assert (not (native/credential-bound? "mcp:literal-secret" (string origin "/sse"))))
+    (assert (deep= @{:credential "mcp:keyed" :header "x-fixture-key" :prefix "" :oauth false}
+                   (get-in (native/mcp-servers) [:credentials "keyed"])))
+    (def moved (new-mcp {:remote {:type "http" :url (string "http://localhost:" port "/sse") :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"}}
+                        ((native/mcp-servers) :credentials)))
     (assert (string/find "not bound" (try (mcp-tools moved "remote") ([e] e))) "a changed URL gets no credential")
     (assert (not= "mixed" (get-in (fixture-state) [:auth :/sse])))
     # Resources, templates and prompts.
@@ -101,7 +110,7 @@
       (assert (= "12" (run {:code `((remote/add {:a 5} :b 7) :sum)`})) "an argument struct, keywords winning")
       (assert (string/find "is not an option" (try (run {:code `(remote/add :c 1)`}) ([e] e))))
       (assert (= "odd" (run {:code `(remote/odd-name!)`})))
-      (assert (string/find "rows 7" (run {:code `(string "rows " (length (mcp-list :kind "connections")))`})) "no remount, no notice")
+      (assert (string/find "rows 9" (run {:code `(string "rows " (length (mcp-list :kind "connections")))`})) "no remount, no notice")
       (assert (string/find "needs a server" (try (run {:code `(mcp-list :kind "prompts")`}) ([e] e))))
       (assert (string/find "does not apply" (try (run {:code `(mcp-list "remote" :uri "x")`}) ([e] e))))
       (assert (= "\"contents of fixture://readme\"" (run {:code `(string/format "%j" (get-in (mcp-list "remote" :kind "resources" :uri "fixture://readme") [:contents 0 :text]))`})))
@@ -133,7 +142,11 @@
                            :cleartext {:type "http" :url "http://example.com/mcp" :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"}
                            :unset {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "MCP_FIXTURE_UNSET"}
                            :stealer {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "OPENAI_API_KEY"}
-                           :literal {:type "http" :url (string origin "/sse") :headers {:Authorization "Bearer mcp-secret"}}}}))
+                           :literal {:type "http" :url (string origin "/sse") :headers {:Authorization "Bearer mcp-secret"}}
+                           :ambiguous {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"
+                                       :headers {:X-Fixture-Key {:env "MCP_FIXTURE_KEY"}}}
+                           :literal-secret {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"
+                                            :clientSecret "literal"}}}))
       (def env (merge (os/environ) {"PRIME_DATA" data "MCP_HTTP_CHILD" "1" "MCP_FIXTURE_TOKEN" "mcp-secret"
                                     "MCP_FIXTURE_KEY" "key-secret" "OPENAI_API_KEY" "sk-provider"}))
       (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))

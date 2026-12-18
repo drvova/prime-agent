@@ -6,20 +6,10 @@
   {"amp" "&" "lt" "<" "gt" ">" "quot" "\"" "apos" "'" "nbsp" " " "mdash" "—" "ndash" "–"
    "hellip" "…" "copy" "©" "reg" "®" "rsquo" "’" "lsquo" "‘" "rdquo" "”" "ldquo" "“"})
 
-(defn- utf8 [code]
-  (cond
-    (< code 0x80) (string/from-bytes code)
-    (< code 0x800) (string/from-bytes (bor 0xC0 (brshift code 6)) (bor 0x80 (band code 0x3F)))
-    (< code 0x10000) (string/from-bytes (bor 0xE0 (brshift code 12)) (bor 0x80 (band (brshift code 6) 0x3F))
-                                        (bor 0x80 (band code 0x3F)))
-    (< code 0x110000) (string/from-bytes (bor 0xF0 (brshift code 18)) (bor 0x80 (band (brshift code 12) 0x3F))
-                                         (bor 0x80 (band (brshift code 6) 0x3F)) (bor 0x80 (band code 0x3F)))
-    "�"))
-
 (def- entity-peg
   (peg/compile
-    ~(% (any (+ (/ (* "&#" (+ "x" "X") (<- (some :h)) ";") ,|(utf8 (scan-number $ 16)))
-                (/ (* "&#" (<- (some :d)) ";") ,|(utf8 (scan-number $)))
+    ~(% (any (+ (/ (* "&#" (+ "x" "X") (<- (some :h)) ";") ,|(utf8-encode (scan-number $ 16)))
+                (/ (* "&#" (<- (some :d)) ";") ,|(utf8-encode (scan-number $)))
                 (/ (* "&" (<- (some :w)) ";") ,|(get named-entities $ (string "&" $ ";")))
                 (<- 1))))))
 
@@ -119,10 +109,20 @@
                            :snippet ((html->text snippet-html) :text)})))
   results)
 
-# An href resolved against the page it appeared on.
+(defn http-url-parts
+  "[scheme authority path] of an absolute http(s) URL (the scheme lowercased, the path
+  \"/\" when empty), or nil; the fragment is dropped."
+  [url]
+  (when-let [[scheme authority path]
+             (peg/match ~(* (/ (<- (* (set "hH") (set "tT") (set "tT") (set "pP") (? (set "sS")))) ,string/ascii-lower)
+                            "://" (<- (some (if-not (set "/?#") 1))) (<- (any (if-not "#" 1))))
+                        url)]
+    [scheme authority (if (empty? path) "/" path)]))
+
+# An href resolved against the http(s) page it appeared on.
 (defn resolve-url [base href]
-  (def [scheme rest] (or (peg/match ~(* (<- (some (+ :w (set "+.-")))) ":" (<- (any 1))) base) [nil nil]))
-  (def origin (when scheme (string scheme "://" (first (peg/match ~(* "//" (<- (to (+ "/" "?" "#" -1)))) rest)))))
+  (def [scheme authority] (or (http-url-parts base) [nil nil]))
+  (def origin (when scheme (string scheme "://" authority)))
   (cond
     (nil? href) nil
     (peg/match ~(* (some (+ :w (set "+.-"))) ":") href) href

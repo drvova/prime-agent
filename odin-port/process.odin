@@ -1,7 +1,8 @@
 package main
 
-// Long-lived helper processes for host Janet (MCP stdio servers): started in their own
-// process group with the host environment (provider secrets were removed at startup)
+// Starting and ending processes (spawn, wait_group, below: the one implementation every
+// child of this process goes through but the browser's jail), and long-lived helper
+// processes for host Janet (MCP stdio servers): started in their own process group with the host environment (provider secrets were removed at startup)
 // plus the given variables, stdin and stdout piped, stderr discarded. Sends and reads
 // wait on their own thread (offload.odin), so the calling fiber is suspended and the
 // event loop runs on; they wait at most their timeout and observe SIGINT. One send or
@@ -99,18 +100,9 @@ start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
 		posix.close(input[1])
 		return 0, "native/process-open: cannot create pipes"
 	}
-	pid := posix.fork()
-	if pid == 0 {
-		posix.setsid()
-		null := posix.open("/dev/null", {.WRONLY})
-		posix.dup2(input[0], 0)
-		posix.dup2(output[1], 1)
-		posix.dup2(null, 2)
-		linux.close_range(3, max(linux.Fd), {})
-		if dir != nil && posix.chdir(dir) != .OK do posix._exit(126)
-		posix.execve("/bin/sh", argv, envp)
-		posix._exit(127)
-	}
+	count := 0
+	for argv[count] != nil do count += 1
+	pid := spawn({path = "/bin/sh", argv = argv[:count + 1], env = envp, stdio = {input[0], output[1], -1}, extra = -1, dir = dir, session = true})
 	posix.close(input[0])
 	posix.close(output[1])
 	if pid < 0 {
@@ -268,4 +260,130 @@ free_helper :: proc(h: ^Helper) {
 	for posix.waitpid(h.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
 	delete(h.pending)
 	free(h)
+}
+
+// --- starting and ending processes: the one implementation -------------------------------
+
+// A pipe whose ends no other child inherits (dup2 onto 0-2 clears the flag in a child).
+cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
+	raw: [2]linux.Fd
+	if linux.pipe2(&raw, {.CLOEXEC}) != .NONE do return false
+	fds^ = {posix.FD(raw[0]), posix.FD(raw[1])}
+	return true
+}
+
+// What a child starts with: path run with argv (nil-terminated) and env; stdio as its
+// descriptors 0-2 (-1: /dev/null), extra as 3 when not -1, no other descriptor; dir as its
+// working directory when given; with session, a new session (process group) of its own,
+// so its whole group can be killed with it.
+Spawn :: struct {
+	path:    cstring,
+	argv:    []cstring,
+	env:     [^]cstring,
+	stdio:   [3]posix.FD,
+	extra:   posix.FD,
+	dir:     cstring,
+	session: bool,
+}
+
+// The one way this process starts another (shell commands, jobs, git, MCP helpers,
+// workers): posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork, so the host's
+// memory is not copied or made copy-on-write: a large host (the daemon, with many
+// sessions) spawns as cheaply as a small one, and concurrent spawns do not serialize on
+// copying its page tables. The child's pid, or -1. (The browser's jail forks on its own,
+// browser.odin: it needs PDEATHSIG and descriptor moves posix_spawn cannot express.)
+spawn :: proc(s: Spawn) -> posix.pid_t {
+	actions: Spawn_Actions
+	attributes: Spawn_Attributes
+	posix_spawn_file_actions_init(&actions)
+	posix_spawnattr_init(&attributes)
+	defer {
+		posix_spawn_file_actions_destroy(&actions)
+		posix_spawnattr_destroy(&attributes)
+	}
+	ready := !s.session || posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0
+	for fd, i in s.stdio {
+		if fd < 0 do ready = ready && posix_spawn_file_actions_addopen(&actions, c.int(i), "/dev/null", c.int(2) /* O_RDWR */, 0) == 0
+		else do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(fd), c.int(i)) == 0
+	}
+	if s.extra >= 0 do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(s.extra), 3) == 0
+	ready = ready && posix_spawn_file_actions_addclosefrom_np(&actions, 3 if s.extra < 0 else 4) == 0
+	if s.dir != nil do ready = ready && posix_spawn_file_actions_addchdir_np(&actions, s.dir) == 0
+	pid: posix.pid_t
+	if !ready || posix.posix_spawn(&pid, s.path, &actions, &attributes, raw_data(s.argv), s.env) != .NONE do return -1
+	return pid
+}
+
+Stopped :: enum {
+	No, Timed_Out, Cancelled,
+}
+
+// Waits for pid, the leader of its own process group, until it exits, the deadline passes
+// or the work is cancelled (interrupted()), reading output meanwhile when given (into sink,
+// at most limit bytes; cut says more came) until it is drained or quiet after the exit. The
+// group is killed in every case (what the leader left behind ends with it) and the leader
+// reaped; output is closed.
+wait_group :: proc(pid: posix.pid_t, deadline: time.Time, output: posix.FD = -1, sink: ^strings.Builder = nil, limit := 0) -> (status: c.int, stopped: Stopped, cut: bool) {
+	exited := false
+	chunk: [16 * 1024]u8
+	for {
+		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
+			exited = true
+			posix.kill(-pid, .SIGKILL) // background processes end with their leader
+		}
+		if exited && output < 0 do break
+		if interrupted() do stopped = .Cancelled
+		else if time.diff(time.now(), deadline) <= 0 do stopped = .Timed_Out
+		if stopped != .No do break
+		if output < 0 {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
+		pfd := posix.pollfd{fd = output, events = {.IN}}
+		if posix.poll(&pfd, 1, 50) <= 0 {
+			if exited do break // a writer that left the group keeps the pipe open
+			continue
+		}
+		n := posix.read(output, &chunk[0], len(chunk))
+		if n <= 0 {
+			if exited do break
+			continue
+		}
+		keep := min(int(n), limit - strings.builder_len(sink^))
+		if keep < int(n) do cut = true
+		if keep > 0 do strings.write_bytes(sink, chunk[:keep])
+	}
+	if output >= 0 do posix.close(output)
+	if !exited {
+		posix.kill(-pid, .SIGKILL)
+		posix.waitpid(pid, &status, {})
+	}
+	return
+}
+
+// glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
+@(private = "file")
+Spawn_Actions :: struct {
+	_: [32]u64,
+}
+@(private = "file")
+Spawn_Attributes :: struct {
+	_: [64]u64,
+}
+@(private = "file")
+POSIX_SPAWN_SETSID :: c.short(0x80)
+
+foreign import spawn_libc "system:c"
+
+@(private = "file", default_calling_convention = "c")
+foreign spawn_libc {
+	posix_spawn_file_actions_init :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_destroy :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_addopen :: proc(actions: ^Spawn_Actions, fd: c.int, path: cstring, flags: c.int, mode: c.uint) -> c.int ---
+	posix_spawn_file_actions_adddup2 :: proc(actions: ^Spawn_Actions, fd, new_fd: c.int) -> c.int ---
+	posix_spawn_file_actions_addclosefrom_np :: proc(actions: ^Spawn_Actions, from: c.int) -> c.int ---
+	posix_spawn_file_actions_addchdir_np :: proc(actions: ^Spawn_Actions, path: cstring) -> c.int ---
+	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
 }

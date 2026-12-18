@@ -51,11 +51,8 @@
   (each tool tools (contract-decode tool-fields tool))
   true)
 
-# Rust's thinking levels (ModelThinkingLevel), weakest to strongest. A request's :reasoning
-# is one of them but :off (no :reasoning asks for no thinking); provider-request clamps it to
-# what the model supports (agent/providers.janet clamp-thinking).
-(def thinking-ladder [:off :minimal :low :medium :high :xhigh :max])
-
+# :reasoning is a level of agent/client.janet's thinking-ladder but :off (no :reasoning asks
+# for no thinking).
 (def request-fields
   [[:model string? true] [:system string? false] [:messages message-list? true]
    [:tools tool-list? false] [:max-tokens |(and (int? $) (pos? $)) false] [:temperature number? false]
@@ -150,23 +147,15 @@
 
 (defn nonempty [x] (when (and (string? x) (not= "" x)) x))
 
-# Unicode scalar values of a UTF-8 string; a malformed byte counts as U+FFFD.
+# Unicode scalar values of a UTF-8 string (agent/client.janet utf8-at decodes); each byte
+# of a malformed sequence counts as U+FFFD.
 (defn code-points [s]
   (def out @[])
   (var i 0)
   (while (< i (length s))
-    (def b (s i))
-    (def [n init] (cond (< b 0x80) [1 b] (= 0xC0 (band b 0xE0)) [2 (band b 0x1F)]
-                        (= 0xE0 (band b 0xF0)) [3 (band b 0x0F)] (= 0xF0 (band b 0xF8)) [4 (band b 0x07)]
-                        [0 0]))
-    (var cp init)
-    (var ok (and (pos? n) (<= (+ i n) (length s))))
-    (when ok
-      (for k 1 n
-        (def c (s (+ i k)))
-        (if (= 0x80 (band c 0xC0)) (set cp (bor (blshift cp 6) (band c 0x3F))) (set ok false))))
-    (array/push out (if ok cp 0xFFFD))
-    (+= i (if ok n 1)))
+    (def [cp n] (or (utf8-at s i) [0xFFFD 1]))
+    (array/push out cp)
+    (+= i n))
   out)
 
 # Rust's short_hash (pa-ai utils_inner/hash.rs, itself the TS shortHash): two 32-bit

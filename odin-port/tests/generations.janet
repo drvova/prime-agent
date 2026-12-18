@@ -70,6 +70,21 @@
                     "(put (table/getproto (curenv)) 'json-encode @{:value (fn [& _] \"\\\"ok\\\"\")}) "
                     (cell-source mul-tool) ")")}))
   (assert (= :rejected ((validate-generation store forger) :status)))
+  # A candidate's test runs as an untrusted cell of a root-less session: it cannot ask the
+  # user (whoever would answer), and the validation's limits bound it.
+  (def asker (stage-generation store {:cell :math :source (cell-source add-tool) :rationale "ask" :proposed-by "model"
+                                      :tests [{:name "asks" :expect "1" :source `(do (ask "Approve me?") 1)`}]}))
+  (def asked (validate-generation store asker))
+  (assert (= :rejected (asked :status)))
+  (assert (string/find "refused for an untrusted turn: ask" (get-in asked [:evidence :results 1 :error]))
+          (string/format "%j" (asked :evidence)))
+  (def spinner (stage-generation store {:cell :math :source (cell-source add-tool) :rationale "spin" :proposed-by "model"
+                                        :tests [{:name "spins" :expect "1" :source `(forever)`}]}))
+  (def started (os/clock :monotonic))
+  (def spun (validate-generation store spinner :limits {:cpu 1 :wall 20}))
+  (assert (= :rejected (spun :status)))
+  (assert (string/find "resource limit" (get-in spun [:evidence :results 1 :error])) (string/format "%j" (spun :evidence)))
+  (assert (< (- (os/clock :monotonic) started) 15) "the CPU limit, not the wall clock, ended it")
   # Names become paths, so they are checked before any file is touched.
   (assert (fails? |(stage-generation store {:cell (keyword "../escaped") :source "1" :rationale "x" :proposed-by "m"})))
   (assert (fails? |(read-generation store "../../etc")))

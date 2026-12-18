@@ -266,15 +266,6 @@
     (and (number? value) (>= value 1) (or (= name :timeout) (int? value))) (min value most)
     (errorf "web-crawl: %s must be a positive %s" name (if (= name :timeout) "number" "integer"))))
 
-(defn- url-parts
-  "[scheme authority path] of an absolute http(s) URL, or nil; the fragment is dropped."
-  [url]
-  (when-let [[scheme authority path]
-             (peg/match ~(* (/ (<- (* (set "hH") (set "tT") (set "tT") (set "pP") (? (set "sS")))) ,string/ascii-lower)
-                            "://" (<- (some (if-not (set "/?#") 1))) (<- (any (if-not "#" 1))))
-                        url)]
-    [scheme authority (if (empty? path) "/" path)]))
-
 # The host a same-site check compares (Rust's on_site): lowercase, no user, port or "www.".
 (defn- site-host [authority]
   (def host (string/ascii-lower (last (string/split "@" authority))))
@@ -349,7 +340,7 @@
   (map (fn [[key steps]] [(string key) (automation-steps steps)]) pairs-of))
 
 (defn- actions-for [actions url]
-  (def [_ _ path] (or (url-parts url) [nil nil ""]))
+  (def [_ _ path] (or (http-url-parts url) [nil nil ""]))
   (def bare (first (string/split "?" path)))
   (when-let [[_ steps] (find (fn [[key _]] (or (= key url) (= key path) (= key bare))) actions)]
     steps))
@@ -371,7 +362,7 @@
       (unless (nil? v) (errorf "web-crawl: %s: needs render: true" k))))
   (def actions (when actions (crawl-actions actions)))
   (def start (if (string/find "://" raw) raw (string "https://" raw)))
-  (def parts (url-parts start))
+  (def parts (http-url-parts start))
   (unless parts (errorf "web-crawl crawls http(s) URLs; got %j" raw))
   (def [scheme authority _] parts)
   (def max-pages (crawl-option :max-pages max-pages))
@@ -382,7 +373,7 @@
   (def exclude (when exclude (if (indexed? exclude) exclude [exclude])))
   (def host (site-host authority))
   (defn on-site? [url]
-    (when-let [[_ a _] (url-parts url)]
+    (when-let [[_ a _] (http-url-parts url)]
       (def h (site-host a))
       (or (= h host) (and subdomains (string/has-suffix? (string "." host) h)))))
   # Errors that end the crawl rather than one page: a refused session, cancellation.
@@ -420,7 +411,7 @@
     (when (>= (os/time) deadline) (set deadline-hit true) (break))
     (def [url depth] (first queue))
     (array/remove queue 0)
-    (when (robots-allow? robots ((url-parts url) 2))
+    (when (robots-allow? robots ((http-url-parts url) 2))
       (def page (get-page url))
       (cond
         (= page "the cell's time ran out") (do (set deadline-hit true) (break))
@@ -436,7 +427,7 @@
               (array/push pages (merge read {:text note :truncated true}))))
           (when (< depth max-depth)
             (each link (read :links)
-              (def target (when-let [[s a p] (url-parts (or (link :url) ""))] (string s "://" a p)))
+              (def target (when-let [[s a p] (http-url-parts (or (link :url) ""))] (string s "://" a p)))
               (when (and target (not (seen target)) (on-site? target)
                          (or (nil? include) (some |(peg/find $ target) include))
                          (not (and exclude (some |(peg/find $ target) exclude))))
@@ -530,7 +521,7 @@
   [source goal &named max-steps extract max-chars timeout]
   (def url (if (or (string? source) (dictionary? source)) (source-url "web-automate" source) ""))
   (when (empty? url) (error "web-automate requires a url"))
-  (unless (url-parts url)
+  (unless (http-url-parts url)
     (errorf "web-automate drives http(s) pages; got %s" (or (first (string/split ":" url)) url)))
   (def goal (if (string? goal) (string/trim goal) ""))
   (when (empty? goal) (error "web-automate requires a goal"))

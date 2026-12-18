@@ -253,17 +253,11 @@ parse_question :: proc(text: string) -> (q: Question, failure: string) {
 }
 
 @(private = "file")
-write_quoted :: proc(b: ^strings.Builder, s: string) {
-	out, _ := json.marshal(s, {}, context.temp_allocator)
-	strings.write_string(b, string(out))
-}
-
-@(private = "file")
 write_strings :: proc(b: ^strings.Builder, values: []string) {
 	strings.write_byte(b, '[')
 	for v, i in values {
 		if i > 0 do strings.write_byte(b, ',')
-		write_quoted(b, v)
+		strings.write_string(b, json_text(v))
 	}
 	strings.write_byte(b, ']')
 }
@@ -275,25 +269,25 @@ question_json :: proc(q: Question) -> string {
 	for item, i in q.items {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"text":`)
-		write_quoted(&b, item.text)
+		strings.write_string(&b, json_text(item.text))
 		fmt.sbprintf(&b, `,"kind":"%s"`, KIND_NAMES[item.kind])
 		if item.key != "" {
 			strings.write_string(&b, `,"key":`)
-			write_quoted(&b, item.key)
+			strings.write_string(&b, json_text(item.key))
 		}
 		if len(item.choices) > 0 {
 			strings.write_string(&b, `,"choices":[`)
 			for c, k in item.choices {
 				if k > 0 do strings.write_byte(&b, ',')
 				strings.write_string(&b, `{"value":`)
-				write_quoted(&b, c.value)
+				strings.write_string(&b, json_text(c.value))
 				if c.label != "" {
 					strings.write_string(&b, `,"label":`)
-					write_quoted(&b, c.label)
+					strings.write_string(&b, json_text(c.label))
 				}
 				if c.description != "" {
 					strings.write_string(&b, `,"description":`)
-					write_quoted(&b, c.description)
+					strings.write_string(&b, json_text(c.description))
 				}
 				strings.write_byte(&b, '}')
 			}
@@ -312,7 +306,7 @@ question_json :: proc(q: Question) -> string {
 	strings.write_byte(&b, ']')
 	if q.background != "" {
 		strings.write_string(&b, `,"context":`)
-		write_quoted(&b, q.background)
+		strings.write_string(&b, json_text(q.background))
 	}
 	if q.timeout > 0 do fmt.sbprintf(&b, `,"timeout":%v`, q.timeout)
 	strings.write_byte(&b, '}')
@@ -334,9 +328,9 @@ reply_json :: proc(status: string, values: Form_Values) -> string {
 	for n, i in values.notes {
 		if i > 0 do strings.write_byte(&b, ',')
 		fmt.sbprintf(&b, `{{"item":%d,"choice":`, n.item)
-		write_quoted(&b, n.choice)
+		strings.write_string(&b, json_text(n.choice))
 		strings.write_string(&b, `,"note":`)
-		write_quoted(&b, n.note)
+		strings.write_string(&b, json_text(n.note))
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
@@ -347,7 +341,7 @@ reply_json :: proc(status: string, values: Form_Values) -> string {
 refused_json :: proc(error: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"status":"refused","error":`)
-	write_quoted(&b, error)
+	strings.write_string(&b, json_text(error))
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }
@@ -605,6 +599,87 @@ ask_terminal :: proc(q: Question) -> string {
 	values.notes = notes[:]
 	if check_values(q, values) != "" do return reply_json("declined", {})
 	return reply_json("answered", values)
+}
+
+// A cell may ask the user this many questions, and the time they take to answer is given
+// back to its wall clock up to this much: asking cannot keep a cell alive indefinitely.
+MAX_CELL_QUESTIONS :: 16
+MAX_QUESTION_CREDIT :: 15 * time.Minute
+
+// A cell's questions to the user so far, kept by its session across its requests, and the
+// one a request is waiting on when it is asked through the host.
+Asking :: struct {
+	answer:   Maybe(string), // in: the user's answer through the host, on the request's second performance
+	digest:   string,        // in: what that question showed; out: what a question to relay shows
+	kind:     string,        // out: "confirm" (only "yes" approves) or "ask", when the host must ask
+	question: string,        // out: the text the host relays
+	asked:    int,           // in/out: questions this cell has asked
+	credited: time.Duration, // in/out: answering time given back to this cell's clock
+	asked_at: time.Time,     // in: when the host relayed the question being answered
+}
+
+// One question a request puts to the user: what the host relays, what it pins, and how it
+// is asked on the terminal (returning the answer in the host's words).
+User_Question :: struct {
+	kind:     string, // "ask" (answered by a settlement, settle_ask) or "confirm"
+	shown:    string,
+	digest:   string, // a host answer applies only while the request still shows this
+	changed:  string, // the refusal when it no longer does
+	anywhere: bool,   // asked on the terminal outside run/chat too (a checkpoint restore)
+	terminal: proc(data: rawptr) -> string,
+	data:     rawptr,
+}
+
+Asked :: enum {
+	Answered, Waiting, Nobody, Refused,
+}
+
+// The one way a cell's request asks the user (a cell's ask, a checkpoint restore's
+// confirmation, an MCP login): through a daemon client (questions_to_host: the request
+// waits, returns Waiting, and is performed again with the answer), on the terminal (under
+// run/chat, or anywhere for a question that says so), or nobody. Every question the user
+// is put counts against MAX_CELL_QUESTIONS, and the time spent answering is given back to
+// the cell's clock up to MAX_QUESTION_CREDIT, wherever it was asked.
+ask_user :: proc(asking: ^Asking, clock: ^time.Time, q: User_Question) -> (answer: string, asked: Asked, refusal: string) {
+	credit :: proc(asking: ^Asking, clock: ^time.Time, since: time.Time) {
+		given := clamp(time.diff(since, time.now()), 0, MAX_QUESTION_CREDIT - asking.credited)
+		asking.credited += given
+		clock^ = time.time_add(clock^, given)
+	}
+	if given, answered := asking.answer.?; answered {
+		credit(asking, clock, asking.asked_at)
+		if asking.digest != q.digest do return "", .Refused, q.changed
+		return given, .Answered, ""
+	}
+	to_terminal := !questions_to_host && (questions_to_terminal || q.anywhere)
+	if !questions_to_host && !to_terminal do return "", .Nobody, ""
+	if asking.asked >= MAX_CELL_QUESTIONS do return "", .Refused, "too many questions to the user in one cell"
+	asking.asked += 1
+	if !to_terminal {
+		asking.kind, asking.question, asking.digest = q.kind, q.shown, q.digest
+		return "", .Waiting, ""
+	}
+	started := time.now()
+	answer = q.terminal(q.data)
+	credit(asking, clock, started)
+	return answer, .Answered, ""
+}
+
+// The capability "ask": the question is checked here wherever it is asked; an answer through
+// the host is checked against this question, the one the cell asked. The cell reads the
+// settled reply.
+ask_perform :: proc(text: string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {
+	q, failure := parse_question(text)
+	if failure != "" do return false, failure
+	terminal :: proc(data: rawptr) -> string {return ask_terminal((^Question)(data)^)}
+	answer, asked, refusal := ask_user(asking, clock, {kind = "ask", shown = question_json(q), terminal = terminal, data = &q})
+	switch asked {
+	case .Refused: return false, refusal
+	case .Waiting: return true, ""
+	case .Nobody: return true, no_user_reply(q)
+	case .Answered:
+	}
+	return true, settle_ask(q, answer)
 }
 
 // (native/ask-parse question index line) -> {:answer [..] :note s?} or {:error s}

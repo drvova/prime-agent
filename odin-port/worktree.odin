@@ -18,7 +18,6 @@ package main
 // process group, ended with the cell (deadline or cancellation). It runs the repository's
 // own hooks and configuration, so every operation needs :shell access, as Rust refuses
 // them to read-only workers and untrusted turns.
-import c "core:c"
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -105,7 +104,6 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 	append(&env, "GIT_TERMINAL_PROMPT=0")
 	if index != "" do append(&env, strings.clone_to_cstring(strings.concatenate({"GIT_INDEX_FILE=", index}, context.temp_allocator), context.temp_allocator))
 	append(&env, nil)
-	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
 	fds: [3]linux.Fd
 	for i in 0 ..< 3 {
 		ok: bool
@@ -116,29 +114,11 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 		}
 	}
 	defer for fd in fds do linux.close(fd)
-	pid := posix.fork()
-	if pid == 0 {
-		// Child: async-signal-safe calls only.
-		posix.setsid()
-		for fd, i in fds do posix.dup2(posix.FD(fd), posix.FD(i))
-		linux.close_range(3, max(linux.Fd), {})
-		if posix.chdir(cdir) != .OK do posix._exit(126)
-		posix.execve("/bin/sh", raw_data(argv[:]), raw_data(env[:]))
-		posix._exit(127)
-	}
+	pid := spawn({path = "/bin/sh", argv = argv[:], env = raw_data(env[:]), stdio = {posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2])},
+		extra = -1, dir = strings.clone_to_cstring(dir, context.temp_allocator), session = true})
 	if pid < 0 do return run, strings.concatenate({"could not start ", shown}, context.temp_allocator)
-	status: c.int
-	for {
-		if posix.waitpid(pid, &status, {.NOHANG}) == pid do break
-		stopped := interrupted() || time.diff(time.now(), deadline) <= 0
-		if stopped {
-			posix.kill(-pid, .SIGKILL)
-			posix.waitpid(pid, &status, {})
-			return run, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
-		}
-		time.sleep(2 * time.Millisecond)
-	}
-	posix.kill(-pid, .SIGKILL) // whatever it left behind ends with it
+	status, stopped, _ := wait_group(pid, deadline)
+	if stopped != .No do return run, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
 	out_ok, err_ok: bool
 	run.out, out_ok = memfd_text(fds[1])
 	run.err, err_ok = memfd_text(fds[2])
@@ -172,6 +152,7 @@ valid_name :: proc(name: string) -> bool {
 
 @(private = "file")
 repository :: proc(policy: Policy, deadline: time.Time) -> (string, string) {
+	if policy.worktrees == "" do return "", "refused: this session has no worktree store"
 	top, failure := git_text(policy.root, {"rev-parse", "--show-toplevel"}, deadline)
 	if failure != "" do return "", strings.concatenate({"worktree needs a git repository at the session root: ", failure}, context.temp_allocator)
 	resolved := posix.realpath(strings.clone_to_cstring(top, context.temp_allocator))
@@ -200,8 +181,7 @@ load :: proc(record_path: string) -> (Tree, Record, string) {
 
 @(private = "file")
 save :: proc(record_path: string, record: Record) -> string {
-	data, _ := json.marshal(record, allocator = context.temp_allocator)
-	if !write_atomic(record_path, string(data)) do return strings.concatenate({"could not write ", record_path}, context.temp_allocator)
+	if !write_atomic(record_path, json_text(record)) do return strings.concatenate({"could not write ", record_path}, context.temp_allocator)
 	return ""
 }
 
@@ -256,13 +236,6 @@ carry_file :: proc(repo, path, rel: string) -> string {
 	return ""
 }
 
-@(private = "file")
-tree_json :: proc(tree: Tree) -> string {
-	data, _ := json.marshal(tree, allocator = context.temp_allocator)
-	return string(data)
-}
-
-@(private = "file")
 worktree_create :: proc(policy: Policy, name, base, carry: string, deadline: time.Time) -> (bool, string) {
 	if !valid_name(name) do return false, "name must be 1-64 letters, digits, '.', '_' or '-', starting alphanumeric"
 	if base == "" || base[0] == '-' do return false, "base must name a commit"
@@ -283,7 +256,7 @@ worktree_create :: proc(policy: Policy, name, base, carry: string, deadline: tim
 		return false, failure
 	}
 	if saved := save(record_path, {name, path, repo, commit, baseline, ""}); saved != "" do return false, saved
-	return true, tree_json({name, path, repo, commit, true})
+	return true, json_text(Tree{name, path, repo, commit, true})
 }
 
 @(private = "file")
@@ -305,7 +278,6 @@ fill :: proc(repo, path: string, carry: bool, deadline: time.Time) -> (string, s
 	return snapshot(path, deadline)
 }
 
-@(private = "file")
 worktree_list :: proc(policy: Policy, deadline: time.Time) -> (bool, string) {
 	repo, failure := repository(policy, deadline)
 	if failure != "" do return false, failure
@@ -323,8 +295,7 @@ worktree_list :: proc(policy: Policy, deadline: time.Time) -> (bool, string) {
 			append(&trees, tree)
 		}
 	}
-	data, _ := json.marshal(trees[:], allocator = context.temp_allocator)
-	return true, string(data)
+	return true, json_text(trees[:])
 }
 
 // The worktree's changes since it was made (the carried ones excluded) and the tree they end at.
@@ -340,14 +311,12 @@ delta :: proc(tree: Tree, baseline: string, deadline: time.Time) -> (patch: stri
 	return run.out, current, ""
 }
 
-@(private = "file")
 worktree_diff :: proc(policy: Policy, name: string, deadline: time.Time) -> (bool, string) {
 	tree, record, _, failure := resolve(policy, name, deadline)
 	if failure != "" do return false, failure
 	patch, _, delta_failure := delta(tree, record.baseline, deadline)
 	if delta_failure != "" do return false, delta_failure
-	data, _ := json.marshal(patch, allocator = context.temp_allocator)
-	return true, string(data)
+	return true, json_text(patch)
 }
 
 // The paths a patch touches, in its order.
@@ -421,11 +390,9 @@ merge_json :: proc(status: string, files, conflicts: []string, branch: string = 
 	result := Merge_Result{status = status, files = files, conflicts = conflicts, ok = status != "conflicts"}
 	if branch == "" do result.branch = false
 	else do result.branch = branch
-	data, _ := json.marshal(result, allocator = context.temp_allocator)
-	return string(data)
+	return json_text(result)
 }
 
-@(private = "file")
 worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline: time.Time) -> (bool, string) {
 	if strategy != "patch" && strategy != "branch" do return false, `strategy must be "patch" or "branch"`
 	dry := dry_run == "true"
@@ -471,7 +438,6 @@ worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline
 	return true, merge_json("applied", files, {})
 }
 
-@(private = "file")
 worktree_remove :: proc(policy: Policy, name, force: string, deadline: time.Time) -> (bool, string) {
 	tree, record, record_path, failure := resolve(policy, name, deadline)
 	if failure != "" do return false, failure
@@ -488,17 +454,4 @@ worktree_remove :: proc(policy: Policy, name, force: string, deadline: time.Time
 	git(tree.repo, {"worktree", "prune"}, deadline)
 	if os.exists(record_path) && os.remove(record_path) != nil do return false, strings.concatenate({"could not remove ", record_path}, context.temp_allocator)
 	return true, "true"
-}
-
-// One worktree operation; perform has checked the arity and :shell access.
-worktree_perform :: proc(policy: Policy, op: string, args: []string, deadline: time.Time) -> (bool, string) {
-	if policy.worktrees == "" do return false, "refused: this session has no worktree store"
-	switch op {
-	case "worktree-create": return worktree_create(policy, args[0], args[1], args[2], deadline)
-	case "worktree-list": return worktree_list(policy, deadline)
-	case "worktree-diff": return worktree_diff(policy, args[0], deadline)
-	case "worktree-merge": return worktree_merge(policy, args[0], args[1], args[2], deadline)
-	case "worktree-remove": return worktree_remove(policy, args[0], args[1], deadline)
-	}
-	return false, "unknown capability request"
 }

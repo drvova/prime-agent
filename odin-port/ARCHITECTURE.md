@@ -10,7 +10,7 @@ Each concern has one authoritative owner. Organize by behavior, not by architect
 
 ## Stable floor and evolving behavior
 
-Odin owns process lifecycle, generic transport, cancellation, credentials, durable storage, resource limits and permission enforcement. Janet owns the agent loop, protocol lanes, context projections, cells, commands and behavior. Use an intentionally small native ABI. Neither a cell nor a generated definition can modify the native security boundary. Evaluate untrusted code only under independently enforced isolation and budgets. Native kernel changes are normal reviewed source changes, not runtime self-modification.
+Odin owns process lifecycle, generic transport, cancellation, credentials, durable storage, resource limits and permission enforcement. Janet owns the agent loop, protocol lanes, context projections, cells, commands and behavior. Use an intentionally small native ABI. Neither a cell nor a generated definition can modify the native security boundary. Evaluate untrusted code only under independently enforced isolation and budgets. Native kernel changes are normal reviewed source changes, not runtime self-modification. Native single owners: capability operations are declared once (`capabilities.odin` `OPS`), every question to the user goes through `question.odin` `ask_user`, every child process through `process.odin` `spawn`, every connection policy through `web.odin` `Address_Policy` (OAuth's decided natively from the server's configuration), MCP credentials are read only by `credentials.odin`, and all untrusted Janet runs in session workers (validation included).
 
 ## Cells and shared protocols
 

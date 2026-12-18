@@ -127,8 +127,9 @@ native_settings :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 native_mcp_servers :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 0)
-	result := janet_table(2)
+	result := janet_table(3)
 	janet_table_put(result, jkeyword("servers"), jstring(mcp_servers_text))
+	janet_table_put(result, jkeyword("credentials"), mcp_credentials_janet())
 	if mcp_error != "" do janet_table_put(result, jkeyword("error"), jstring(mcp_error))
 	return janet_wrap_table(result)
 }

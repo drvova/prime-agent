@@ -477,21 +477,6 @@ Answer :: enum {
 // connection. Evaluated code cannot change the mode.
 questions_to_host: bool
 
-// A question a cell's request needs answered through the host (questions_to_host). The
-// request is performed again with the answer; digest pins what the question showed.
-Asking :: struct {
-	answer:   Maybe(string), // in: the human's answer, on the second performance
-	digest:   string,        // in: the digest asked about; out: the digest to ask about
-	kind:     string,        // out: "confirm" (native decides: only "yes" approves) or "ask"
-	question: string,        // out: set when the human must be asked
-	// For a question asked on the terminal (questions_to_terminal): the cell's questions so
-	// far and the asking time it may still be credited (in), what this one used (out).
-	asked:       int,
-	credit_left: time.Duration,
-	credited:    time.Duration,
-	on_terminal: bool,
-}
-
 // How a confirmation's host answer reads: only "yes" approves; "no_user" is nobody to ask;
 // anything else (no, timed_out, cancelled) declines.
 host_answer :: proc(text: string) -> Answer {

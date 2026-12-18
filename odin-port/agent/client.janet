@@ -1,6 +1,7 @@
 # The daemon's line client (`prime-odin ask`, `prime-odin sessions`) and what it shares
-# with the rest of the CLI: option parsing, the turn options, showing protocol messages
-# and sanitizing them for the terminal. It needs only agent/json.janet, so the host
+# with the rest of the CLI, the daemon and the TUI: the request vocabulary (thinking
+# levels, access levels, session names), the option table and parsing, the turn options,
+# showing protocol messages and sanitizing them for the terminal. It needs only agent/json.janet, so the host
 # starts a client with just these two files (main.odin CLIENT_COMMANDS) instead of the
 # whole agent: a client only relays one request and its replies.
 
@@ -14,25 +15,126 @@
     (os/mkdir prefix))
   dir)
 
-# --name value options followed by positional words.
-(defn- parse-options [args names]
+# --- The request vocabulary: one declaration each, shared by the CLI, the daemon
+# (agent/daemon.janet prompt-request), the TUI and the settings ---
+
+# Rust's thinking levels (ModelThinkingLevel), weakest to strongest. A model request's
+# :reasoning is one of them but :off (agent/model.janet request-fields); provider-request
+# clamps it to what the model supports (agent/providers.janet clamp-thinking).
+(def thinking-ladder [:off :minimal :low :medium :high :xhigh :max])
+
+# The level a string names (case and surrounding space ignored); nil for nil. `what` names
+# the value in the error.
+(defn checked-thinking-level [value what]
+  (unless (nil? value)
+    (def level (when (string? value) (keyword (string/ascii-lower (string/trim value)))))
+    (assert (index-of level thinking-ladder)
+            (string what " must be one of: " (string/join (map string thinking-ladder) ", ")))
+    level))
+
+# How far a session's cells reach its working directory (enforced natively).
+(def access-levels [:none :read :write :shell])
+
+(defn checked-access-level [value what]
+  (def level (when (string? value) (keyword value)))
+  (assert (index-of level access-levels)
+          (string what " must be " (string/join (map string (slice access-levels 0 -2)) ", ")
+                  " or " (string (last access-levels))))
+  level)
+
+# Session names become file names: lowercase letters, digits and dashes.
+(def session-name-peg (peg/compile '(* (some (+ (range "az" "09") "-")) -1)))
+(defn session-name? [x] (and (string? x) (truthy? (peg/match session-name-peg x))))
+(defn checked-session-name [name]
+  (assert (session-name? name) "session names use lowercase letters, digits and dashes")
+  name)
+
+# A turn's model calls when it names none (the daemon's prompt-request default too).
+(def default-turn-steps 24)
+
+# --- Command-line options ---
+
+(defn- positive-integer [text flag]
+  (def value (scan-number text))
+  (assert (and (int? value) (pos? value)) (string flag " must be a positive integer"))
+  value)
+
+(defn- yes-no [text flag]
+  (case text "yes" true "no" false (error (string flag " must be yes or no"))))
+
+# Every option: [name metavar check doc]. check turns the text given into the option's
+# value or raises why not (nil keeps the text). The CLI's usage text, its validation and
+# parse-options come from here; each command names its options (`commands` below and in
+# agent/cli.janet).
+(def option-table
+  [[:provider "ID" nil "provider (default: the settings' defaultProvider)"]
+   [:model "M" nil "model (default: the settings' defaultModel)"]
+   [:session "NAME" (fn [text _] (checked-session-name text)) "durable session name (default \"default\")"]
+   [:steps "N" positive-integer (string "model calls per turn (default " default-turn-steps ")")]
+   [:context-budget "TOKENS" positive-integer
+    "context kept before older results are evicted (default: the settings' compaction, else 100000)"]
+   [:thinking (string/join (map string thinking-ladder) "|") checked-thinking-level
+    "thinking level (default: the settings' defaultThinkingLevel; off for none)"]
+   [:access (string/join (map string access-levels) "|") checked-access-level
+    "cells' reach into the working directory (default shell), enforced natively"]
+   [:web "yes|no" yes-no "whether cells reach the web (default yes)"]
+   [:restore-checkpoints "yes|no" yes-no "allow restoring checkpoints, each confirmed by the user (default no)"]
+   [:untrusted "SOURCE" nil "run the turn as outside content from SOURCE (reads only)"]
+   [:socket "PATH" nil "daemon socket (default $PRIME_DATA/daemon.sock)"]
+   [:question-timeout "SECONDS" positive-integer "how long a cell's question waits for an answer (default 300)"]])
+
+(def- options-by-name (tabseq [row :in option-table] (row 0) row))
+
+# The options of a turn, shared by run, chat, ask and tui.
+(def turn-options [:provider :model :session :steps :context-budget :thinking :access :web :restore-checkpoints])
+
+# --name value options (of the command's `names`, each checked) followed by positional
+# words; every name in `required` must be given.
+(defn parse-options [args names &opt required]
   (def options @{})
   (var i 0)
   (while (and (< i (length args)) (string/has-prefix? "--" (args i)))
     (def name (keyword (string/slice (args i) 2)))
     (assert (index-of name names) (string "unknown option " (args i)))
     (assert (< (+ i 1) (length args)) (string "missing value for " (args i)))
-    (put options name (args (+ i 1)))
+    (def check (get-in options-by-name [name 2]))
+    (put options name (if check (check (args (+ i 1)) (args i)) (args (+ i 1))))
     (+= i 2))
+  (each name (or required []) (assert (options name) (string "--" name " required")))
   [options (array/slice args i)])
 
-(defn- integer-option [options name default]
-  (def value (if-let [v (options name)] (scan-number v) default))
-  (assert (and (int? value) (pos? value)) (string "--" name " must be a positive integer"))
-  value)
+# words joined into lines of at most 96 columns, each after the first indented.
+(defn- wrap-words [words indent]
+  (def lines @[@""])
+  (each word words
+    (when (and (> (length (last lines)) indent) (> (+ (length (last lines)) 1 (length word)) 96))
+      (array/push lines (buffer (string/repeat " " indent))))
+    (def line (last lines))
+    (unless (or (empty? line) (string/has-suffix? " " line)) (buffer/push line " "))
+    (buffer/push line word))
+  lines)
+
+# A command's usage: `prime-odin NAME [--option METAVAR]... OPERANDS`, then what it does.
+(defn command-usage [{:name name :options names :required required :operands operands :doc doc}]
+  (def words @[(string "  prime-odin " name)])
+  (each n (or names [])
+    (def flag (string "--" n " " (get-in options-by-name [n 1])))
+    (array/push words (if (index-of n (or required [])) flag (string "[" flag "]"))))
+  (when operands (array/push words operands))
+  (def doc-lines (if doc (wrap-words [(string/repeat " " 6) ;(string/split " " doc)] 6) []))
+  (string/join [;(wrap-words words (+ 14 (length name))) ;doc-lines] "\n"))
+
+# The usage text of a command table: each command's line, then what each option means.
+(defn commands-usage [commands]
+  (def used (distinct (mapcat |(or ($ :options) []) commands)))
+  (string "usage:\n" (string/join (map command-usage commands) "\n")
+          "\noptions:\n"
+          (string/join (seq [[name metavar _ doc] :in option-table :when (index-of name used)]
+                         (string "  --" name " " metavar "\n      " doc))
+                       "\n")))
 
 # [codepoint byte-length] of the UTF-8 sequence at i, or nil if it is invalid.
-(defn- utf8-at [s i]
+(defn utf8-at [s i]
   (def b (s i))
   (def [n low] (cond (< b 0x80) [1 0] (< b 0xc2) [0 0] (< b 0xe0) [2 0x80]
                      (< b 0xf0) [3 0x800] (< b 0xf5) [4 0x10000] [0 0]))
@@ -47,11 +149,13 @@
         (if (= 0x80 (band c 0xc0)) (set cp (bor (blshift cp 6) (band c 0x3f))) (set ok false)))
       (when (and ok (>= cp low) (<= cp 0x10ffff) (not (<= 0xd800 cp 0xdfff))) [cp n]))))
 
+# Bidirectional marks (U+200E, U+200F), embeddings, overrides and isolates are shown
+# escaped, as the native printable (store.odin) shows them.
 (defn- escaped? [cp]
-  (or (< cp 32) (<= 0x7f cp 0x9f) (<= 0x202a cp 0x202e) (<= 0x2066 cp 0x2069)))
+  (or (< cp 32) (<= 0x7f cp 0x9f) (<= 0x200e cp 0x200f) (<= 0x202a cp 0x202e) (<= 0x2066 cp 0x2069)))
 
 # Text safe to write to a terminal: newlines stay, tabs become spaces, other C0/C1
-# controls (ESC included), bidirectional overrides and invalid UTF-8 are shown escaped.
+# controls (ESC included), bidirectional controls and invalid UTF-8 are shown escaped.
 (defn tui-sanitize [s]
   (def out @"")
   (var i 0)
@@ -160,39 +264,31 @@
     "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
     nil))
 
-(def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
-(def- local-option-names [;turn-option-names :restore-checkpoints :thinking])
-# The fields of a daemon prompt request from these options. The provider, model and budgets
-# are sent only when given, so the daemon's settings and defaults apply otherwise.
-(defn- prompt-fields [turn options]
+# The fields of a daemon prompt request (agent/daemon.janet prompt-request) from a turn's
+# options. The provider, model and budgets are sent only when given, so the daemon's
+# settings and defaults apply otherwise.
+(defn prompt-fields [turn]
   {:cwd (os/cwd) :provider (when (turn :provider) (string (turn :provider))) :model (turn :model)
    :access (string (turn :access)) :web (turn :web)
-   :steps (when (options :steps) (turn :steps))
+   :steps (turn :steps)
    :context-budget (turn :context-budget)
-   :restore-checkpoints (= "yes" (options :restore-checkpoints))
+   :restore-checkpoints (turn :restore-checkpoints)
    # --thinking: the session's level from this turn on ("off" for none).
    :reasoning (when (turn :reasoning) (string (turn :reasoning)))})
 
-(defn- turn-config [options]
-  (def access (keyword (or (options :access) "shell")))
-  (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
-  (def session-name (or (options :session) "default"))
-  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
-          "session names use lowercase letters, digits and dashes")
-  # --provider, --model and --thinking win over the settings (agent/settings.janet
-  # session-choice resolves them where the session opens); --context-budget over them too.
+# A turn from its (parsed) options; :steps is nil when not given. --provider, --model and --thinking win over the
+# settings (agent/settings.janet session-choice resolves them where the session opens);
+# --context-budget over them too.
+(defn turn-config [options]
   {:provider (when-let [p (options :provider)] (keyword p))
    :model (options :model)
-   :session session-name :access access :web (not= "no" (options :web))
-   :steps (integer-option options :steps 24)
-   :context-budget (when (options :context-budget) (integer-option options :context-budget nil))
-   # --thinking LEVEL (run/chat/tui/ask): the root session's reasoning level, as Rust's
-   # --thinking; off sends none, so the provider's default applies.
-   :reasoning (when-let [level (options :thinking)]
-                (def level (keyword (string/ascii-lower level)))
-                (assert (index-of level [:off :minimal :low :medium :high :xhigh :max])
-                        "--thinking must be off, minimal, low, medium, high, xhigh or max")
-                level)})
+   :session (or (options :session) "default")
+   :access (or (options :access) :shell)
+   :web (not= false (options :web))
+   :restore-checkpoints (= true (options :restore-checkpoints))
+   :steps (options :steps)
+   :context-budget (options :context-budget)
+   :reasoning (options :thinking)})
 
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 
@@ -218,27 +314,39 @@
         (unless (:read conn 65536 pending) (error "the daemon closed the connection"))))
     last))
 
-(defn- ask-command [args]
-  (def [options words] (parse-options args [:socket :untrusted ;local-option-names]))
+(defn- ask-command [options words]
   (assert (not (empty? words)) "prompt required")
   (def turn (turn-config options))
   (def last (daemon-request (socket-path options)
-                            (merge (prompt-fields turn options)
+                            (merge (prompt-fields turn)
                                    {:type "prompt" :session (turn :session) :text (string/join words " ")
                                     :untrusted (options :untrusted)})
                             show))
   (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
 
-(defn- sessions-command [args]
-  (def [options _] (parse-options args [:socket]))
+(defn- sessions-command [options _]
   (def reply (daemon-request (socket-path options) {:type "sessions"} show))
   (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
   (if (= "sessions" (reply :type)) 0 1))
 
+# The daemon client's commands (the host routes them here, loading only this file and
+# agent/json.janet: main.odin CLIENT_COMMANDS); agent/cli.janet's table includes them.
+# :run takes the parsed options and the positional words.
+(def client-commands
+  [{:name "ask" :run ask-command :options [:socket ;turn-options :untrusted] :operands "PROMPT..."
+    :doc (string "one turn on a session of a running serve; its questions are answered on stdin. --steps and"
+                 " --context-budget apply to this turn, the other options when the prompt creates the session")}
+   {:name "sessions" :run sessions-command :options [:socket] :doc "the daemon's open sessions"}])
+
+# Runs a command of a table: its options parsed and checked, then its :run.
+(defn dispatch-command [commands args]
+  (def command (find |(= (first args) ($ :name)) commands))
+  (def [options words] (parse-options (array/slice args 1) (or (command :options) []) (command :required)))
+  ((command :run) options words))
+
 (defn client-main [args]
   (try
-    (case (first args)
-      "ask" (ask-command (array/slice args 1))
-      "sessions" (sessions-command (array/slice args 1))
+    (if (find |(= (first args) ($ :name)) client-commands)
+      (dispatch-command client-commands args)
       (error (string "not a client command: " (first args))))
     ([err] (eprint "error: " err) 1)))

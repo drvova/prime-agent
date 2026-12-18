@@ -89,7 +89,7 @@
   @{:session (options :session) :provider (options :provider) :model (options :model)
     :size [80 24] :entries @[] :transcripts @{} :input "" :cursor 0
     :history @[] :history-at nil :draft "" :scroll 0 :mode :idle :picker nil
-    :usage @{:input 0 :output 0 :cache-read 0 :cache-write 0} :last-status nil})
+    :usage (usage) :last-status nil})
 
 (defn tui-add [state kind text &opt fields]
   (def entry (merge @{:kind kind :text (buffer text)} (or fields {})))
@@ -175,8 +175,7 @@
     "done"
     (do
       (when-let [u (message :usage)]
-        (each key [:input :output :cache-read :cache-write]
-          (put (state :usage) key (+ ((state :usage) key) (or (u key) 0)))))
+        (put state :usage (add-usage (state :usage) (usage ;(kvs u)))))
       (put state :last-status (message :status))
       (if (= "aborted" (message :status))
         (tui-add state :info "[cancelled]")
@@ -343,15 +342,13 @@
     (put state :cursor (to-column s (+ 1 (line-end s i)) column))
     (recall state step)))
 
-(def- session-peg '(* (some (+ (range "az" "09") "-")) -1))
-
 (defn- command [state text]
   (def [name arg] (string/split " " (string/trim text) 0 2))
   (case name
     "/exit" [:exit]
     "/quit" [:exit]
     "/sessions" [:sessions]
-    "/session" (if (and arg (peg/match session-peg arg))
+    "/session" (if (session-name? arg)
                  [:switch arg]
                  (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes)") nil))
     "/clear" (do (array/clear (state :entries)) nil)
