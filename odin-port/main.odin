@@ -14,6 +14,8 @@ import "core:strings"
 import curl "vendor:curl"
 
 main :: proc() {
+	// The browser's jail (browser.odin) keeps the descriptors it was given.
+	if len(os.args) > 1 && os.args[1] == "--browser-jail" do os.exit(browser_jail_main(os.args[2:]))
 	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
@@ -45,6 +47,8 @@ main :: proc() {
 		os.exit(1)
 	}
 	libc.signal(libc.SIGINT, interrupt)
+	libc.signal(libc.SIGTERM, terminate)
+	libc.signal(1 /* SIGHUP */, terminate)
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
 	// A native crash leaves the terminal as it found it (terminal.odin).

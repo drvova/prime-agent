@@ -24,9 +24,9 @@ allow_loopback: bool
 load_web_settings :: proc() {
 	allow_loopback = os.get_env("PRIME_WEB_ALLOW_LOOPBACK", context.temp_allocator) == "yes"
 	os.unset_env("PRIME_WEB_ALLOW_LOOPBACK")
+	load_browser_settings()
 }
 
-@(private = "file")
 public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
 	switch {
 	case a[0] == 127: return allow_loopback
@@ -41,7 +41,6 @@ public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
 	return true
 }
 
-@(private = "file")
 public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
 	zero_prefix := true
 	for i in 0 ..< 10 do if a[i] != 0 do zero_prefix = false
@@ -64,20 +63,24 @@ public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
 	return true
 }
 
-// Admits a connection only to a public address.
-@(private = "file")
-open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.sockaddr) -> curl.socket_t {
-	raw := ([^]u8)(&address.addr)
+// Whether a socket address (struct sockaddr bytes) is public; the browser's proxy
+// (browser.odin) applies the same test to every connection it makes.
+public_sockaddr :: proc "contextless" (raw: [^]u8) -> bool {
 	family := (^u16)(raw)^
-	allowed := false
 	switch c.int(family) {
-	case c.int(posix.AF.INET): allowed = public_ipv4({raw[4], raw[5], raw[6], raw[7]})
+	case c.int(posix.AF.INET): return public_ipv4({raw[4], raw[5], raw[6], raw[7]})
 	case c.int(posix.AF.INET6):
 		a: [16]u8
 		for i in 0 ..< 16 do a[i] = raw[8 + i]
-		allowed = public_ipv6(a)
+		return public_ipv6(a)
 	}
-	if !allowed {
+	return false
+}
+
+// Admits a connection only to a public address.
+@(private = "file")
+open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.sockaddr) -> curl.socket_t {
+	if !public_sockaddr(([^]u8)(&address.addr)) {
 		(^bool)(client)^ = true
 		return curl.SOCKET_BAD
 	}

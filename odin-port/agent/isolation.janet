@@ -90,9 +90,29 @@
         (set run (native/session-answer (session :id) ok text)))))
   run)
 
+# Definitions never cross trust (the trust gate, agent/assembly.janet): an untrusted turn's
+# cells run in a worker of their own, started fresh when trust turns untrusted, so they
+# neither see nor can redefine what the owner's cells defined; when trust turns back, that
+# worker is closed and the owner's (parked meanwhile, never running untrusted code) resumes.
+# Without this a definition made under the gate (say a redefined fs-read) would run with
+# the owner's access in the next trusted turn.
+(defn- settle-trust [session]
+  (def untrusted (truthy? (session :untrusted)))
+  (unless (= untrusted (truthy? (session :worker-untrusted)))
+    (if untrusted
+      (do (put session :parked [(session :id) (session :started)])
+        (put session :id nil) (put session :started nil)
+        (put session :trust-notice true))
+      (let [[id started] (or (session :parked) [nil nil])]
+        (when (session :id) (native/session-close (session :id)))
+        (put session :id id) (put session :started started) (put session :parked nil)
+        (put session :trust-notice nil)))
+    (put session :worker-untrusted untrusted)))
+
 # {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
 # After a reset the next cell starts a fresh session; the reply says so once.
 (defn- eval-running [session source timeout]
+  (settle-trust session)
   (def fresh (nil? (session :id)))
   (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
   # The session's :untrusted (the running turn's trust, agent/assembly.janet) is enforced
@@ -105,7 +125,11 @@
       (do (put session :id nil)
         {:ok false :reset true :cancelled (run :cancelled)
          :error (string (run :error) "; session state was reset")})))
-  (if (and fresh (session :started))
+  (cond
+    (session :trust-notice)
+    (do (put session :trust-notice nil) (put session :started true)
+      (merge reply {:notice "this untrusted turn runs in a separate session: earlier definitions are not visible here, and these are discarded when it ends"}))
+    (and fresh (session :started))
     (merge reply {:notice "a new session started; earlier definitions are gone"})
     (do (put session :started true) reply)))
 
@@ -114,6 +138,7 @@
 # cell yet is started: after a reset the next cell opens a fresh one and says so. A
 # worker that cannot start is left to the first cell to report.
 (defn prestart-eval-session [session]
+  (settle-trust session)
   (unless (or (session :id) (session :started) (session :cancelled))
     (try (put session :id (native/session-open (session :modules) (session :limits))) ([_] nil))))
 
@@ -127,10 +152,13 @@
 # and new ones are refused: one daemon session's cancel.
 (defn cancel-eval-session [session on]
   (put session :cancelled on)
-  (when (session :id) (native/session-cancel (session :id) on)))
+  (when (session :id) (native/session-cancel (session :id) on))
+  (when-let [parked (get-in session [:parked 0])] (native/session-cancel parked on)))
 
 (defn close-eval-session [session]
-  (when (session :id) (native/session-close (session :id)) (put session :id nil)))
+  (when (session :id) (native/session-close (session :id)) (put session :id nil))
+  (when-let [parked (get-in session [:parked 0])] (native/session-close parked))
+  (put session :parked nil))
 
 # Adapts a session to eval-tool: printed output then the value; failures raise so the
 # tool result is marked as an error.

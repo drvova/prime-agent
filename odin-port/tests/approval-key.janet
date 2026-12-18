@@ -28,6 +28,19 @@
     (assert (refused? |(spit path "forged")) path)
     (assert (refused? |(os/open path :r)) path)
     (assert (refused? |(os/open path :rw)) path))
+  # The boot image's own readers (dofile, the module loaders require and import use,
+  # bundle/*) are guarded too: before, (dofile key) opened it with the original file/open.
+  (each path [key (string dir "/via-link")]
+    (assert (refused? |(dofile path)) path)
+    (assert (refused? |((module/loaders :source) path [])) path)
+    (assert (refused? |((module/loaders :image) path [])) path))
+  (assert (fails? |(bundle/add-file @{} key)) "bundle/* is unavailable")
+  (spit (string dir "/mod.janet") "(def answer 42)")
+  (assert (= 42 (get-in (dofile (string dir "/mod.janet")) ['answer :value])) "dofile still loads files")
+  (assert (= 42 (get-in ((module/loaders :source) (string dir "/mod.janet") []) ['answer :value]))
+          "require/import's loader still loads modules")
+  (os/rm (string dir "/mod.janet"))
+
   # Everything else is untouched.
   (spit (string dir "/plain") "plain")
   (assert (= "plain" (string (slurp (string dir "/plain")))))
@@ -52,6 +65,15 @@
       (def grep (eval-cell session `(fs-grep "." :glob "*")`))
       (assert (grep :ok))
       (assert (not (string/find key-name (grep :value))) (grep :value))))
+  # A checkpoint of a root holding a link to the key does not capture it.
+  (def store (string dir "-ck"))
+  (defer (remove-tree store)
+    (def session (open-eval-session :timeout 10 :limits {:root dir :access :write :checkpoints store}))
+    (defer (close-eval-session session)
+      (assert ((eval-cell session `(checkpoint "c")`) :ok)))
+    (def objects (os/dir (string store "/objects")))
+    (assert (= 1 (length objects)) (string/format "%q" objects))
+    (assert (= "plain+" (string (slurp (string store "/objects/" (first objects)))))))
   (assert (= "plain+" (string (slurp (string dir "/plain")))))
   (assert (= 32 (os/stat key :size)))
   (assert (native/approved? "h" token) "the key in memory and on disk is unchanged"))

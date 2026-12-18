@@ -72,32 +72,55 @@ native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // Appends are written before native/append returns, so a record survives the process
 // crashing at any later point. Its fsync (what survives an OS crash or power loss) runs on
 // a thread and is complete before the next append to the same log starts, and before
-// native/sync returns (agent/context.janet syncs at the end of every turn; the host syncs
-// every log before it exits). So at most one record per log is ever unsynced: after an OS
-// crash a log is a synced prefix plus at most its last record, lost or torn, which is the
-// shape a crash in the middle of an append always had and replay already accepts. The
-// only difference is that the effect of that last record (a cell started, a request
-// sent) may have begun: as if the crash had come just before the record was appended.
-// A failed fsync fails the next append or sync of that log.
+// native/sync returns (agent/context.janet syncs at the end of every turn). The host
+// settles every log before a normal exit; an exit by SIGINT, SIGTERM or SIGHUP (transport.
+// odin, terminal.odin) fsyncs the logs still pending from the handler (sync_pending_logs:
+// fsync only, async-signal-safe), and a crash does not (the written record survives the
+// process; only an OS crash right after could lose it). So at most one record per log is
+// ever unsynced: after an OS crash a log is a synced prefix plus at most its last record,
+// lost or torn, which is the shape a crash in the middle of an append always had and
+// replay already accepts. The only difference is that the effect of that last record (a
+// cell started, a request sent) may have begun: as if the crash had come just before it.
+// When no thread can be started, or every pending slot is taken, the fsync runs inline.
+// A failed write or fsync is sticky: every later append and sync of that log fails, so
+// nothing is appended after a record that may be torn or lost.
 @(private = "file")
 Log_Sync :: struct {
 	path:   string,
 	file:   ^os.File,
 	worker: ^thread.Thread,
+	slot:   int, // index in pending_log_fds, or -1
 	ok:     bool,
 }
 
 @(private = "file")
 log_syncs: map[string]^Log_Sync
+@(private = "file")
+failed_logs: map[string]bool
 
-// Waits for the background fsync of path, if any; whether it succeeded.
+// The descriptors (plus one; 0 is free) of appends whose fsync is still running, for a
+// signal handler to fsync without touching the map or any lock.
+@(private = "file")
+pending_log_fds: [64]i32
+
+// Async-signal-safe: fsyncs every log whose background fsync has not finished.
+sync_pending_logs :: proc "contextless" () {
+	for i in 0 ..< len(pending_log_fds) {
+		if fd := sync.atomic_load(&pending_log_fds[i]); fd > 0 do posix.fsync(posix.FD(fd - 1))
+	}
+}
+
+// Waits for the background fsync of path, if any; whether everything appended to path
+// so far is durable.
 @(private = "file")
 settle_log :: proc(path: string) -> bool {
+	if path in failed_logs do return false
 	p, pending := log_syncs[path]
 	if !pending do return true
 	delete_key(&log_syncs, path)
 	thread.destroy(p.worker) // joins
 	ok := p.ok
+	if !ok do failed_logs[strings.clone(path)] = true
 	delete(p.path)
 	free(p)
 	return ok
@@ -112,6 +135,13 @@ settle_all_logs :: proc() {
 	}
 }
 
+@(private = "file")
+log_fsync :: proc(p: ^Log_Sync) {
+	p.ok = os.sync(p.file) == nil
+	if p.slot >= 0 do sync.atomic_store(&pending_log_fds[p.slot], 0)
+	os.close(p.file)
+}
+
 append_durable :: proc(path, data: string) -> bool {
 	if !settle_log(path) do return false
 	f, err := os.open(path, {.Write, .Append, .Create}, {.Read_User, .Write_User})
@@ -119,14 +149,28 @@ append_durable :: proc(path, data: string) -> bool {
 	written, write_err := os.write_string(f, data)
 	if write_err != nil || written != len(data) {
 		os.close(f)
+		failed_logs[strings.clone(path)] = true
 		return false
 	}
 	p := new(Log_Sync)
-	p.path, p.file = strings.clone(path), f
-	p.worker = thread.create_and_start_with_poly_data(p, proc(p: ^Log_Sync) {
-		p.ok = os.sync(p.file) == nil
-		os.close(p.file)
-	})
+	p.path, p.file, p.slot = strings.clone(path), f, -1
+	fd := i32(os.fd(f)) + 1
+	for i in 0 ..< len(pending_log_fds) {
+		if _, swapped := sync.atomic_compare_exchange_strong(&pending_log_fds[i], 0, fd); swapped {
+			p.slot = i
+			break
+		}
+	}
+	if p.slot >= 0 do p.worker = thread.create_and_start_with_poly_data(p, log_fsync)
+	if p.worker == nil {
+		// No slot or no thread: the fsync runs here.
+		log_fsync(p)
+		ok := p.ok
+		if !ok do failed_logs[strings.clone(path)] = true
+		delete(p.path)
+		free(p)
+		return ok
+	}
 	log_syncs[p.path] = p
 	return true
 }
@@ -159,8 +203,9 @@ native_sync :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // Only native/confirm mints a token, after the human answers. The key is read natively at
 // startup, before any Janet runs, and kept only in this process's memory (the host is
 // non-dumpable); afterwards no Janet path reaches the file: host Janet's file/open,
-// os/open, slurp and spit refuse it (guard_key_files), and so do cells' file capabilities
-// (key_file_fd, capabilities.odin), each by device and inode, so neither a symlink nor a
+// os/open, slurp, spit, dofile and the module loaders refuse it (guard_key_files), and so
+// do cells' file capabilities (key_file_fd, capabilities.odin) and checkpoint capture
+// (checkpoints.odin), each by device and inode, so neither a symlink nor a
 // hard link reaches it. What stays possible is documented in LEDGER.md: a process the user
 // runs (a `:shell` cell's command, host Janet's os/spawn) can read it like any user file.
 @(private = "file")
@@ -334,7 +379,33 @@ guard_key_files :: proc(env: ^Janet_Table) {
 	janet_def(env, "os/open", janet_wrap_cfunction(guarded_os_open), "(os/open path &opt flags mode)\n\nos/open, refusing the approval key file.")
 	janet_def(env, "slurp", janet_wrap_cfunction(guarded_slurp), "(slurp path)\n\nReads a whole file (never the approval key file).")
 	janet_def(env, "spit", janet_wrap_cfunction(guarded_spit), "(spit path contents &opt mode)\n\nWrites a file (never the approval key file).")
+	// The boot image's own file readers hold the original file/open: dofile (and through it
+	// require/import's :source loader), the :image loader's slurp, and bundle/* copying
+	// files by name. Each is replaced by one that opens through the guarded file/open above
+	// (so by descriptor, device and inode), or refuses.
+	assert(janet_dostring(env, GUARDED_LOADERS, "guard", nil) == 0, "guarding module loaders failed")
 }
+
+@(private = "file")
+GUARDED_LOADERS :: `
+(def- dofile-unguarded dofile)
+(defn dofile
+  "(dofile path & args)\n\ndofile, opening path through the guarded file/open (never the approval key file)."
+  [path & args]
+  (if (bytes? path)
+    (let [f (file/open path :rb)]
+      (unless f (errorf "could not open file %s" path))
+      (defer (file/close f) (dofile-unguarded f :source path ;args)))
+    (dofile-unguarded path ;args)))
+(put module/loaders :source
+     (fn guarded-source-loader [path args]
+       (put module/loading path true)
+       (defer (put module/loading path nil) (dofile path ;args))))
+(put module/loaders :image (fn guarded-image-loader [path &] (load-image (slurp path))))
+(each name (filter |(and (symbol? $) (string/has-prefix? "bundle/" $)) (keys (curenv)))
+  (put (curenv) name @{:value (fn [&] (error "bundle/* is unavailable in prime (it could copy the approval key file)"))
+                       :doc "Unavailable."}))
+`
 
 @(private = "file")
 approval_token :: proc(content_hash: string) -> string {

@@ -10,7 +10,8 @@ package main
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
-//   web     {:web true} also allows public web reads (web.odin), independent of access
+//   web     {:web true} also allows public web reads (web.odin) and the browser
+//           (browser.odin; saving a capture also needs :write), independent of access
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
@@ -57,6 +58,7 @@ Policy :: struct {
 	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
 	worktree_session:    string, // {:worktree-session name}: this session's part of it
 	untrusted:           bool,   // the running cell's turn is untrusted (trust gate below)
+	browser:             ^Browser, // the running cell's browser (browser.odin), closed when it ends
 }
 
 // The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
@@ -73,7 +75,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "browse", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -144,6 +146,7 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 }
 
 release_policy :: proc(policy: Policy) {
+	close_browser(policy.browser)
 	end_jobs(policy.jobs)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
@@ -286,7 +289,6 @@ encode_fields :: proc(fields: []string) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
 needs :: proc(policy: Policy, level: Access) -> string {
 	if policy.access >= level do return ""
 	switch level {
@@ -312,7 +314,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff": want = 1
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "browse": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge": want = 3
 	}
@@ -348,6 +350,10 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	if op == "fetch" {
 		if !policy.web do return false, "refused: this session may not use the web"
 		return web_fetch(args[0], args[1], deadline)
+	}
+	if op == "browse" {
+		if !policy.web do return false, "refused: this session may not use the web"
+		return browser_perform(policy, args[0], deadline)
 	}
 	if refusal := needs(policy^, level); refusal != "" do return false, refusal
 	switch op {
@@ -417,7 +423,6 @@ make_parents :: proc(policy: Policy, rel: string) -> string {
 	return ""
 }
 
-@(private = "file")
 write_file :: proc(policy: Policy, path, text: string) -> (bool, string) {
 	rel, err := relative(policy, path)
 	if err != "" do return false, err

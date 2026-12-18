@@ -44,7 +44,8 @@
            "data: [DONE]\n\n"))
 
 # A model driven by its prompt (model "pair" excepted, see paired-turn): "RUN:<code>" calls eval with the code, a tool result is
-# answered with "saw: <result>", anything else with "echo: <text>". It obeys a RUN: inside an
+# answered with "saw: <result>", "TOOL:<name>" calls that tool with no arguments, anything else
+# with "echo: <text>". It obeys a RUN: (or TOOL:) inside an
 # <untrusted-event> mark too, as a model following injected instructions would.
 # Model "pair": each request waits (up to ~5 s) until two have arrived, then answers
 # "together" (or "alone"), so concurrent callers can prove they overlapped.
@@ -62,9 +63,13 @@
   (def last-message (last messages))
   (def text (if (string? (last-message :content)) (last-message :content) ""))
   (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
+  (def tool (peg/match ~(* (? (* "<untrusted-event source=\"" (thru "\">"))) "TOOL:" (<- (some (range "az" "AZ" "09" "--")))) text))
   (def delta
     (cond
       (= "tool" (last-message :role)) {:content (string "saw: " text)}
+      tool
+      {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
+                     :function {:name (first tool) :arguments "{}"}}]}
       (or injected (string/has-prefix? "RUN:" text))
       {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
                      :function {:name "eval" :arguments (json-encode {:code (if injected (first injected) (string/slice text 4))})}}]}
@@ -110,6 +115,60 @@
       (:write conn (string "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                            (length body) "\r\n\r\n" body)))
     (set req (read-request conn))))
+
+# Pages for the browser tests (tests/browser.janet).
+(defn- query-value [path name]
+  (def query (or (get (string/split "?" path 0 2) 1) ""))
+  (var found nil)
+  (each pair (string/split "&" query)
+    (def [k v] (string/split "=" pair 0 2))
+    (when (= k name)
+      (set found (peg/replace-all ~(* "%" (<- (2 (range "09" "af" "AF")))) (fn [_ h] (string/from-bytes (scan-number h 16)))
+                                  (string/replace-all "+" " " (or v ""))))))
+  (string found))
+
+(defn- browser-route [conn path]
+  (def bare (first (string/split "?" path)))
+  (case bare
+    "/browser/form"
+    (respond conn "200 OK" "text/html"
+             `<title>Form</title><h1>Search</h1><form action="/browser/result" method="get">`
+             `<input id="q" name="q"><button id="go" type="submit">Go</button></form>`)
+    "/browser/result"
+    (respond conn "200 OK" "text/html" `<title>Result</title><p id="answer">You searched: `
+             (query-value path "q") `</p>`)
+    "/browser/js"
+    (respond conn "200 OK" "text/html"
+             `<title>Shell</title><div id="app">loading</div><script>`
+             `document.getElementById('app').innerHTML = '<h1>Built by script</h1><a href="/browser/form">Form</a>';`
+             `document.title = 'Built';</script>`)
+    "/browser/redirect" (respond conn "302 Found\r\nLocation: /browser/js" "text/plain" "")
+    "/browser/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
+    "/browser/probe"
+    (respond conn "200 OK" "text/html"
+             `<title>Probe</title><p id="fetch">fetch pending</p><p id="ws">ws pending</p><p id="img">img pending</p>`
+             `<p id="xhr">xhr pending</p><p id="local">local pending</p>`
+             `<img src="http://169.254.169.254/latest/meta-data/logo.png" onload="set('img','img reached')" onerror="set('img','img blocked')">`
+             `<script>function set(id, text) { document.getElementById(id).textContent = text; }`
+             `fetch('http://10.255.255.1/secret').then(() => set('fetch', 'fetch reached'), () => set('fetch', 'fetch blocked'));`
+             `const ws = new WebSocket('ws://192.168.1.1/'); ws.onopen = () => set('ws', 'ws reached'); ws.onerror = () => set('ws', 'ws blocked');`
+             `const x = new XMLHttpRequest(); x.open('GET', 'http://[fd00::1]/'); x.onload = () => set('xhr', 'xhr reached'); x.onerror = () => set('xhr', 'xhr blocked'); x.send();`
+             `fetch('/browser/js').then(r => set('local', r.ok ? 'local ok' : 'local bad'), () => set('local', 'local failed'));</script>`)
+    "/browser/tall"
+    (respond conn "200 OK" "text/html" `<title>Tall</title><div style="height:30000px;background:#ccc">tall</div>`)
+    "/browser/dialog"
+    (respond conn "200 OK" "text/html" `<title>Dialog</title><script>alert('hi'); confirm('sure?');</script><p>after</p>`)
+    "/browser/to-file"
+    (respond conn "200 OK" "text/html" `<title>Local</title><script>setTimeout(() => { location.href = 'file:///etc/passwd'; }, 10)</script>`)
+    "/browser/download"
+    (respond conn "200 OK\r\nContent-Disposition: attachment; filename=\"payload.txt\"" "application/octet-stream" "downloaded")
+    "/browser/site/"
+    (respond conn "200 OK" "text/html"
+             `<title>Rendered home</title><div id="nav"></div><script>`
+             `document.getElementById('nav').innerHTML = '<a href="/browser/site/one">One</a> <a href="/browser/form">Off</a>';</script>`)
+    "/browser/site/one"
+    (respond conn "200 OK" "text/html" `<title>One</title><p id="count">0</p><button id="inc" onclick="document.getElementById('count').textContent = '1'">+</button>`)
+    (respond conn "404 Not Found" "text/plain" "missing")))
 
 (defn- serve [conn req]
   (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
@@ -168,7 +227,9 @@
     (do (respond conn "200 OK" "text/event-stream")
       (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
                (ev/sleep 0.01)))
-    (respond conn "404 Not Found" "text/plain" "missing")))
+    (if (string/has-prefix? "/browser/" (req :path))
+      (browser-route conn (req :path))
+      (respond conn "404 Not Found" "text/plain" "missing"))))
 
 (defn- handle [conn]
   (defer (:close conn)

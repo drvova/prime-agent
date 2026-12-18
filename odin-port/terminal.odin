@@ -41,9 +41,11 @@ terminal_restore :: proc "contextless" () {
 	linux.write(1, transmute([]u8)string(TERMINAL_LEAVE))
 }
 
-@(private = "file")
+// SIGTERM and SIGHUP, from startup (main.odin): restore the terminal, fsync the logs still
+// pending (store.odin) and exit as the signal would.
 terminate :: proc "c" (sig: c.int) {
 	terminal_restore()
+	sync_pending_logs() // store.odin: fsync only, async-signal-safe
 	libc._Exit(128 + sig)
 }
 

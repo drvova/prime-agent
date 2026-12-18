@@ -2,7 +2,10 @@
 # tables they write (providers, tools, around-hooks).
 #
 # A cell is {:id kw :requires [ids]? :settings contract-fields? :start (fn [scope settings])}.
-# :start contributes only through its scope; each registration records its inverse as
+# :start contributes only through its scope, which the cell holds as an opaque handle (a
+# function that does nothing): the scope's table (its runtime, undo log and liveness) stays
+# here, so cell code (an activated generation, agent/generations.janet) never reaches the
+# host runtime, its registry, hooks or other cells; each registration records its inverse as
 # it succeeds, and a failed start or a stop unwinds newest first. Starting and stopping
 # return {:id id} or a refusal {:id id :error message}; refusals leave other cells intact.
 
@@ -37,16 +40,26 @@
   (put (runtime :cells) (cell :id) cell)
   (cell :id))
 
-(defn- open-runtime [scope]
+# Handle -> scope table, for the scopes of started cells; a stopped cell's handle names none.
+(def- scopes @{})
+
+(defn- scope-of [handle]
+  (def scope (get scopes handle))
+  (assert scope "the scope is closed")
+  scope)
+
+(defn- open-runtime [handle]
+  (def scope (scope-of handle))
   (assert (scope :live) (string "scope of " (scope :id) " is closed"))
   (scope :runtime))
 
-(defn- record [scope inverse]
-  (array/push (scope :undo) inverse)
+(defn- record [handle inverse]
+  (array/push ((scope-of handle) :undo) inverse)
   nil)
 
 (defn- unwind [scope]
   (put scope :live false)
+  (put scopes (scope :handle) nil)
   (each inverse (reverse (scope :undo)) (inverse))
   (array/clear (scope :undo)))
 
@@ -59,7 +72,7 @@
 
 (defn contribute-provider [scope declaration]
   (def providers (get-in (open-runtime scope) [:registry :providers]))
-  (def id (define-provider ((scope :runtime) :registry) declaration))
+  (def id (define-provider ((open-runtime scope) :registry) declaration))
   (record scope |(put providers id nil)))
 
 (defn around [scope key wrapper]
@@ -93,8 +106,12 @@
 
 (defn- activate [runtime id settings]
   (def cell (get-in runtime [:cells id]))
-  (def scope @{:runtime runtime :id id :requires (or (cell :requires) []) :undo @[] :live true})
-  (try ((cell :start) scope settings)
+  # A fresh closure per activation: unforgeable, and calling it does nothing.
+  (def handle (fn scope [] nil))
+  (def scope @{:runtime runtime :id id :requires (or (cell :requires) []) :undo @[] :live true
+               :handle handle})
+  (put scopes handle scope)
+  (try ((cell :start) handle settings)
     ([err] (unwind scope) (error (string id " failed to start: " err))))
   (put (runtime :active) id scope))
 

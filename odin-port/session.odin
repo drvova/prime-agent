@@ -353,6 +353,9 @@ continue_cell :: proc(data: rawptr) {
 	s := run.session
 	work_abort, work_cancel = &s.closed, &s.cancelled
 	defer work_abort, work_cancel = nil, nil
+	// A browser lives as long as its cell: it ends with the cell's reply or failure (a
+	// hosted request or a question leaves it open for the rest of the cell).
+	defer if run.replied || run.failure != .None do end_policy_browser(&s.policy)
 	if text, given := run.answer.?; given {
 		// The answer is interpreted here, natively, by the request that asked; a restore
 		// applies only to the change set the human was shown (s.digest).

@@ -82,4 +82,11 @@
 (record-entry budgeted {:role :assistant :content [{:type :text :text "done"}]})
 (agent-turn @{:context budgeted :call scripted :model "m" :tools @{} :budget 1 :context-budget 200} "next")
 (assert (string/find "recall history entry 2" (get-in seen [:messages 2 :content 0 :text])))
+# Fifth review: a failed append (or fsync) is sticky for its log: nothing more is appended
+# after a record that may be torn or lost, and native/sync keeps failing.
+(when (os/stat "/dev/full")
+  (assert (fails? |(native/append "/dev/full" "x\n")))
+  (assert (fails? |(native/sync "/dev/full")) "a failed append fails the log's sync")
+  (assert (fails? |(native/append "/dev/full" "y\n")) "and every later append"))
+
 (print "Durable history and context budget fixtures passed")

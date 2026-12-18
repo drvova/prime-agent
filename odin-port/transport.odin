@@ -55,6 +55,7 @@ transfers_open: i32
 interrupt :: proc "c" (sig: c.int) {
 	if sync.atomic_load(&transfers_open) == 0 && sync.atomic_load(&natives_busy) == 0 {
 		terminal_restore()
+		sync_pending_logs() // store.odin: fsync only, async-signal-safe
 		libc._Exit(130)
 	}
 	sync.atomic_store(&cancel_requested, true)

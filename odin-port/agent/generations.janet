@@ -50,20 +50,46 @@
   (def value (resume fiber))
   (if (= :error (fiber/status fiber)) (error value) value))
 
+# A macro's expansion may insert core values the cell must not hold (try inserts fiber/new,
+# resume and fiber/status; seq the loop macro): such a value may only be called where the
+# expansion put it, at the head of a call outside any quote. Anywhere else (an argument, a
+# bracket tuple, a literal, anything quoted) only the environment's own values may appear.
+(defn- check-values [form allowed]
+  (defn foreign? [v] (and (or (function? v) (cfunction? v)) (not (get allowed v))))
+  (defn walk [x quoted]
+    (cond
+      (tuple? x)
+      (let [quoted (or quoted (index-of (first x) ['quote 'quasiquote]))
+            call (and (not quoted) (= :parens (tuple/type x)))]
+        (eachp [i v] x
+          (unless (and call (= i 0) (or (function? v) (cfunction? v))) (walk v quoted))))
+      (or (array? x) (table? x) (struct? x))
+      (each v (if (dictionary? x) (kvs x) x) (walk v quoted))
+      (foreign? x)
+      (error (string "generation: a core value outside the capability environment (" (describe x)
+                     ") cannot be held by a cell"))))
+  (walk form false))
+
 # Evaluates cell source in its capability environment: each form is expanded with the
-# allowed macros, then compiled against an environment without them (a macro's
-# expansion may hold core values the cell must not get hold of directly).
+# allowed macros, then compiled against an environment without them (check-values above).
+# A cell cannot define macros: a binding marked :macro would make the compiler hand it
+# the expanded forms, core values included.
 (defn load-cell-source [source capabilities]
   (assert (capabilities? capabilities) "unknown capability")
   (def capabilities (capability-list capabilities))
   (def expand-env (capability-env capabilities true))
   (def env (capability-env capabilities false))
+  (def allowed (tabseq [[_ binding] :pairs env] (binding :value) true))
   (var value nil)
   (each form (parse-all source)
     (def expanded (in-env expand-env |(macex form)))
+    (check-values expanded allowed)
     (def thunk (compile expanded env "generation"))
     (unless (function? thunk) (error (string "compile error: " (get thunk :error))))
-    (set value (in-env env thunk)))
+    (set value (in-env env thunk))
+    (eachp [name binding] env
+      (when (and (table? binding) (binding :macro))
+        (error (string "generation: cells cannot define macros (" name ")")))))
   value)
 
 # Bounds on what proposals may put in the store; open-generations :quota overrides them.
@@ -158,11 +184,11 @@
               :parent (active-generation store (p :cell)) :staged-at (os/time)})
   id)
 
-# Runs in the sandboxed worker: the candidate must evaluate to a cell declaration
-# that starts in a fresh runtime; each test source runs with `cell` and `runtime`
-# bound and its value is reported. Judging happens in the host.
-(defn observe-candidate [source capabilities tests]
-  (def observations @[])
+# Runs in a sandboxed worker, one per test: the candidate must evaluate to a cell
+# declaration that starts in a fresh runtime; the test source then runs with `cell` and
+# `runtime` bound and its value is reported. Judging happens in the host. A test runs
+# alone in its worker, so it cannot change what another test (a regression) observes.
+(defn observe-candidate [source capabilities test]
   (try
     (do
       (def cell (load-cell-source source capabilities))
@@ -170,38 +196,43 @@
       (declare-cell runtime cell)
       (def started (start-cell runtime (cell :id)))
       (assert (nil? (started :error)) (started :error))
-      (each test tests
-        (def env (table/setproto @{'cell @{:value cell} 'runtime @{:value runtime}} (curenv)))
-        (array/push observations
-          (try {:name (test :name) :value (json-encode (eval-string (test :source) env))}
-            ([err] {:name (test :name) :error (string err)})))))
-    ([err] (array/push observations {:name "load" :error (string err)})))
-  (json-encode observations))
+      (def env (table/setproto @{'cell @{:value cell} 'runtime @{:value runtime}} (curenv)))
+      (json-encode
+        (try {:name (test :name) :value (json-encode (eval-string (test :source) env))}
+          ([err] {:name (test :name) :error (string err)}))))
+    ([err] (json-encode {:name "load" :error (string err)}))))
 
+# Pairs each test with its own observation (by position: names may repeat).
 (defn- judge [tests observations]
-  (def seen (tabseq [o :in observations] (o :name) o))
-  (def load-error (get-in seen ["load" :error]))
-  (seq [test :in tests]
-    (def observed (get seen (test :name)))
+  (seq [[test observed] :in (map tuple tests observations)]
     (def expected (json-encode (test :expect)))
     (cond
-      load-error {:name (test :name) :ok false :error load-error}
-      (nil? observed) {:name (test :name) :ok false :error "no observation"}
       (observed :error) {:name (test :name) :ok false :error (observed :error)}
       (= expected (observed :value)) {:name (test :name) :ok true}
       {:name (test :name) :ok false :error (string "expected " expected ", observed " (observed :value))})))
 
-# Validation needs at least one test; with none the candidate is rejected.
+# One test in its own worker: {:name :value} or {:name :error}; a load failure is
+# reported under the test's name.
+(defn- observe [source capabilities test limits]
+  (def probe {:name (test :name) :source (test :source)})
+  (def program (string/format "(observe-candidate %j %j %j)" source capabilities probe))
+  (def run (isolated-eval program :limits limits))
+  (def o (and (run :ok) (try (json-decode (run :value)) ([_] nil))))
+  (cond
+    (not (dictionary? o)) {:name (test :name) :error (or (run :error) "malformed observation")}
+    (= "load" (o :name)) {:name (test :name) :error (o :error)}
+    (= (test :name) (o :name)) o
+    {:name (test :name) :error "malformed observation"}))
+
+# Validation needs at least one test; with none the candidate is rejected. The store's
+# regressions run first, then the candidate's own tests, each in a fresh worker.
 (defn validate-generation [store id &named limits]
   (def manifest (read-generation store id))
   (assert (= :staged (manifest :status)) "only staged generations are validated")
-  (def tests @[;(manifest :tests) ;(store :regressions)])
-  (def probes (map |{:name ($ :name) :source ($ :source)} tests))
-  (def program (string/format "(observe-candidate %j %j %j)" (verified-source store manifest)
-                              (or (manifest :capabilities) []) probes))
-  (def run (isolated-eval program :limits limits))
-  (def observations (or (and (run :ok) (try (json-decode (run :value)) ([_] nil)))
-                        @[{:name "load" :error (or (run :error) "malformed observations")}]))
+  (def tests @[;(store :regressions) ;(manifest :tests)])
+  (def source (verified-source store manifest))
+  (def capabilities (or (manifest :capabilities) []))
+  (def observations (map |(observe source capabilities $ limits) tests))
   (def results (judge tests observations))
   (def passed (and (not (empty? results)) (all |($ :ok) results)))
   (update-manifest store id {:status (if passed :validated :rejected)
@@ -225,6 +256,9 @@
           (if (empty? capabilities) " only" "")
           (string/join (map |(string "\n  " $ ": " (get-in cell-capabilities [$ :doc])) capabilities)) "\n"
           "Validation: " (length (filter |($ :ok) results)) "/" (length results) " passed\n"
+          (string/join (map |(string "--- test " (string/format "%j" ($ :name)) ", expects "
+                                     (string/format "%j" ($ :expect)) " ---\n" ($ :source) "\n")
+                            (manifest :tests)))
           "--- source ---\n" (verified-source store manifest) "--- end source ---"))
 
 # A human reviews the summary on the terminal; the native token pins the reviewed hash
