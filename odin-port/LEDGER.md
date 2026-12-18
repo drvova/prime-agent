@@ -59,6 +59,8 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Open issues
 
+- `offload.odin` reads Janet's fiber `sched_id` at a fixed offset checked against Janet 1.43.1's `janet.h`; recheck it on any Janet upgrade.
+- From the benchmark: later cells are ~15 ms against Rust's 5–11 ms (worker round trip, per-turn request rebuild, durable log); the daemon shares one event loop and is no faster or smaller than separate processes for 8 sessions; `ask` does not forward `--steps`/`--context-budget` to the daemon.
 - A restore that fails midway (a path that became a symlink out of the root, an I/O error) stops after earlier paths were rewritten; a create waits on the store lock without regard to the cell's deadline.
 - The terminal is not restored after a native crash (SIGSEGV or an Odin panic).
 - `:shell` grants the user's authority: a command can detach (`setsid`) and outlive its cell, as in Rust; containing that needs cgroups or PID namespaces. The confined modes are `:read` and `:write`, which need Linux 5.6+ (`openat2`).
