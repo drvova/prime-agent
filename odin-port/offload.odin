@@ -20,9 +20,14 @@ Offload :: struct {
 @(thread_local)
 work_abort: ^bool
 
-// Whether work on this thread should stop: SIGINT, or its owner abandoned it.
+// Set by work that can be cancelled on its own (a session's cells: native/session-cancel).
+@(thread_local)
+work_cancel: ^bool
+
+// Whether work on this thread should stop: SIGINT, its own cancel, or its owner abandoned it.
 interrupted :: proc "contextless" () -> bool {
-	return sync.atomic_load(&cancel_requested) || work_abort != nil && sync.atomic_load(work_abort)
+	return sync.atomic_load(&cancel_requested) || work_abort != nil && sync.atomic_load(work_abort) ||
+		work_cancel != nil && sync.atomic_load(work_cancel)
 }
 
 // Work in progress on threads; with transfers, what SIGINT cancels instead of exiting.

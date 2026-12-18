@@ -15,6 +15,7 @@ import libc "core:c/libc"
 import "core:sync"
 import "core:sys/linux"
 import "core:sys/posix"
+import "core:time"
 
 @(private = "file")
 TERMINAL_ENTER :: "\x1b[?1049h\x1b[?2004h" // alternate screen, bracketed paste
@@ -109,13 +110,19 @@ native_terminal_size :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 native_terminal_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	janet_fixarity(argc, 0)
+	janet_arity(argc, 0, 1)
+	// With seconds, gives up then with :timeout (0 polls once), so a caller can keep its
+	// event loop running.
+	wait := -1
+	if argc == 1 && jis(argv[0], .Number) do wait = int(max(janet_unwrap_number(argv[0]), 0) * 1000)
+	start := time.now()
 	buffer: [4096]u8
 	for {
 		// Polling in short slices notices a resize even if it lands just before poll.
 		if sync.atomic_exchange(&terminal_resized, false) do return jkeyword("resize")
 		fds := [1]linux.Poll_Fd{{fd = 0, events = {.IN}}}
-		ready, poll_err := linux.poll(fds[:], 200)
+		ready, poll_err := linux.poll(fds[:], 200 if wait < 0 else i32(min(wait, 200)))
+		if wait >= 0 && ready <= 0 && time.duration_milliseconds(time.since(start)) >= f64(wait) do return jkeyword("timeout")
 		if poll_err == .EINTR || (poll_err == .NONE && ready == 0) do continue
 		if poll_err != .NONE do return janet_wrap_nil()
 		n, err := linux.read(0, buffer[:])

@@ -306,3 +306,4 @@ native_turn_start :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	sync.atomic_store(&cancel_requested, false)
 	return janet_wrap_nil()
 }
+

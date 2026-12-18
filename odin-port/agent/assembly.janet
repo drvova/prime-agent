@@ -6,9 +6,11 @@
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
-#          :checkpoints dir? :restore-checkpoints bool}
+#          :checkpoints dir? :restore-checkpoints bool :ask fn?}
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
+# :ask is how the session's questions reach the human (open-eval-session); subagents have
+# nobody to ask.
 
 (def default-system-prompt
   `You are Prime Agent, working in the user's directory through one tool, eval, which runs
@@ -23,6 +25,7 @@ cell these functions reach the system (paths are relative to the working directo
   (todo) -> the session todo list; (todo ["step" {:text t :status "in_progress"}]) replaces it;
   (todo {:id "1" :status "done"} :merge true) changes items
   (checkpoint "label") snapshots the files; (checkpoint :list true); (checkpoint :restore id)
+  (ask question :choices ["a" "b"] :default d :timeout s) -> {:status "answered"|... :answer a}
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
   (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
   (mcp-list) -> MCP servers; (mcp-list server) -> its tools; (mcp-call server tool {args})
@@ -42,16 +45,18 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def request {:model (if (empty? model) (config :model) model)
                   :max-tokens (or (scan-number max-tokens) 4000)
                   :messages [{:role :user :content [{:type :text :text text}]}]})
-    (def reply (provider-call (config :registry) (config :provider) request))
+    (def reply (provider-call (config :registry) (config :provider) request :cancel (config :cancel)))
     (when (reply :failure) (error (string "rlm-query: " (get-in reply [:failure :message]))))
     (text-of (reply :content))))
 
 (def- spawn-parallelism 4)
 
 (defn- run-child [config seconds name task]
-  (def child (open-agent (merge config {:context nil :log nil :checkpoints nil :depth (+ 1 (config :depth))
-                                        :model (or (task :model) (config :model))
-                                        :deadline (remaining config seconds)})))
+  # nil in a struct literal is no entry, so the parent's are removed explicitly.
+  (def child-config (merge config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
+                                   :deadline (remaining config seconds)}))
+  (each key [:context :log :checkpoints :ask] (put child-config key nil))
+  (def child (open-agent child-config))
   (defer ((child :close))
     (def result ((child :run) (task :prompt)))
     {:name name
@@ -91,15 +96,20 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
   (fn open-agent [config]
     (def depth (or (config :depth) 0))
     (def config (merge {:depth depth :max-depth 2 :steps 24 :context-budget 100000} config))
+    # One cancel per root turn, shared with its subagents (they inherit :cancel): the
+    # daemon's cancel of one session stops its model streams and its sessions' cells only.
+    (def cancel (or (config :cancel) @{:cancelled false :sessions @{}}))
+    (put config :cancel cancel)
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
     (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp))))
-    (def session (open-eval-session :handlers handlers
+    (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)}))
+    (put (cancel :sessions) session true)
     (def runtime (config :runtime))
     (def tools (merge (if runtime (runtime :tools) {}) @{}))
     (define-tool tools (eval-tool (session-evaluator session)))
@@ -108,8 +118,14 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
                  :system (or (config :system) default-system-prompt)
                  :budget (config :steps) :retries 3 :context-budget (config :context-budget)
-                 :deadline (config :deadline) :nested (> depth 0)
-                 :call (fn [request on-event] (provider-call (config :registry) (config :provider) request :on-event on-event))})
+                 :deadline (config :deadline) :nested (> depth 0) :cancel cancel
+                 :call (fn [request on-event] (provider-call (config :registry) (config :provider) request
+                                                             :on-event on-event :cancel cancel))})
+    (defn cancel-sessions [on] (each s (keys (cancel :sessions)) (cancel-eval-session s on)))
     @{:agent agent :context ctx :session session
-      :run (fn [prompt &opt on-event] (agent-turn agent prompt :on-event on-event))
-      :close (fn [] (close-eval-session session))}))
+      # A root turn starts uncancelled; a subagent's turn is part of its parent's.
+      :run (fn [prompt &opt on-event]
+             (when (zero? depth) (put cancel :cancelled false) (cancel-sessions false))
+             (agent-turn agent prompt :on-event on-event))
+      :cancel (fn [] (put cancel :cancelled true) (cancel-sessions true))
+      :close (fn [] (put (cancel :sessions) session nil) (close-eval-session session))}))

@@ -312,3 +312,22 @@
     restore (json-decode (request "checkpoint-restore" restore))
     list (json-decode (request "checkpoint-list"))
     (json-decode (request "checkpoint-create" (or label "")))))
+
+(defn ask
+  "Asks the user and waits for the answer (Rust's kernel `ask`): {:status :answer}.
+  Without :choices (at least two strings) the user types free text; :default is the
+  answer on a timeout or when nobody can answer; :timeout is in seconds. status is
+  \"answered\", \"declined\", \"timed_out\", \"no_user\" (no client attached to answer)
+  or \"cancelled\". Waiting for the user does not use up the cell's time."
+  [question &named choices default timeout]
+  (unless (and (string? question) (<= 1 (length question) 2000)) (error "ask: the question is a string of 1 to 2000 characters"))
+  (when choices
+    (unless (and (indexed? choices) (<= 2 (length choices) 20) (all |(and (string? $) (<= 1 (length $) 2000)) choices))
+      (error "ask: choices are 2 to 20 strings")))
+  (when (and default (not (string? default))) (error "ask: default: is a string"))
+  (when (and timeout (not (and (number? timeout) (pos? timeout)))) (error "ask: timeout: is a positive number of seconds"))
+  (def reply (json-decode (request "ask" (json-encode {:text question :choices choices :default default
+                                                       :timeout (when timeout (max 1 (math/round timeout)))}))))
+  (when (= "refused" (reply :status)) (error (string "ask: " (reply :error))))
+  {:status (reply :status)
+   :answer (if (index-of (reply :status) ["timed_out" "no_user"]) default (reply :answer))})

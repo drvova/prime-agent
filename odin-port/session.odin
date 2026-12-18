@@ -11,7 +11,8 @@ package main
 //   (native/session-open files limits)    -> session id
 //        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
 //   (native/session-eval id source secs)  -> {:reply s} | {:error s :reset true :cancelled bool}
-//   (native/session-answer id ok text)    -> as session-eval; answers a hosted request
+//   (native/session-answer id ok text)    -> as session-eval; answers a hosted request,
+//        or, after {:question text :kind k}, carries the human's answer (text; ok ignored)
 //   (native/session-close id)             -> nil
 //
 // While a cell runs, the worker may send capability requests (`cap/call` in the
@@ -46,9 +47,13 @@ Session :: struct {
 	nonce:    string,
 	policy:   Policy,
 	deadline: time.Time, // of the running cell
-	awaiting: bool,      // a hosted request waits for native/session-answer (counts as busy)
+	awaiting: bool,      // a hosted request or a question waits for native/session-answer (counts as busy)
 	running:  bool,      // a cell thread owns the session until its result is delivered
 	closed:   bool,      // closed while running: the thread stops and the result frees it
+	cancelled: bool,     // native/session-cancel: this session's cells stop as on SIGINT
+	question: string,    // the request waiting for the human's answer, when awaiting one (heap)
+	digest:   string,    // what its question showed (heap)
+	asked_at: time.Time,
 }
 
 @(private = "file")
@@ -86,6 +91,8 @@ free_session :: proc(s: ^Session) {
 	os.close(s.from)
 	_, _ = os.process_wait(s.process)
 	delete(s.nonce)
+	delete(s.question, runtime.heap_allocator())
+	delete(s.digest, runtime.heap_allocator())
 	release_policy(s.policy)
 	free(s)
 }
@@ -236,6 +243,12 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !found do return not_running()
 	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
 	set_awaiting(s, false)
+	if s.question != "" {
+		// The waiting request is performed again, on the cell's thread, with the human's
+		// answer; the time spent asking is not charged to the cell.
+		s.deadline = time.time_add(s.deadline, time.diff(s.asked_at, time.now()))
+		start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
+	}
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
@@ -268,21 +281,29 @@ Cell_Run :: struct {
 	replied:  bool,
 	reply:    string,
 	request:  []string,
+	answer:   Maybe(string), // the human's answer to the session's waiting question
+	kind:     string,        // a question for the human: "confirm" or "ask"
+	question: string,
 }
 
 // Sends "<kind><len>\n<body>" and serves the cell on a thread; the calling fiber resumes
 // with the reply, a failure or a hosted request (see continue_cell).
 @(private = "file")
-start_cell :: proc(id: i32, s: ^Session, kind, body: string) -> ! {
-	digits: [24]u8
-	size := strconv.write_int(digits[:], i64(len(body)), 10)
+// With an answer, the session's waiting question is answered instead of sending a frame.
+start_cell :: proc(id: i32, s: ^Session, kind, body: string, human: Maybe(string) = nil) -> ! {
 	run := new(Cell_Run, runtime.heap_allocator())
 	run.id, run.session = id, s
-	run.frame = make([]u8, len(kind) + len(size) + 1 + len(body), runtime.heap_allocator())
-	copy(run.frame, kind)
-	copy(run.frame[len(kind):], size)
-	run.frame[len(kind) + len(size)] = '\n'
-	copy(run.frame[len(kind) + len(size) + 1:], body)
+	if text, given := human.?; given {
+		run.answer = strings.clone(text, runtime.heap_allocator())
+	} else {
+		digits: [24]u8
+		size := strconv.write_int(digits[:], i64(len(body)), 10)
+		run.frame = make([]u8, len(kind) + len(size) + 1 + len(body), runtime.heap_allocator())
+		copy(run.frame, kind)
+		copy(run.frame[len(kind):], size)
+		run.frame[len(kind) + len(size)] = '\n'
+		copy(run.frame[len(kind) + len(size) + 1:], body)
+	}
 	s.running = true
 	await_thread(continue_cell, cell_result, run)
 }
@@ -293,9 +314,21 @@ start_cell :: proc(id: i32, s: ^Session, kind, body: string) -> ! {
 continue_cell :: proc(data: rawptr) {
 	run := (^Cell_Run)(data)
 	s := run.session
-	work_abort = &s.closed
-	defer work_abort = nil
-	if !write_all(posix.FD(os.fd(s.to)), run.frame) {
+	work_abort, work_cancel = &s.closed, &s.cancelled
+	defer work_abort, work_cancel = nil, nil
+	if text, given := run.answer.?; given {
+		// The answer is interpreted here, natively, by the request that asked; a restore
+		// applies only to the change set the human was shown (s.digest).
+		asking := Asking{answer = text, digest = s.digest}
+		ok, reply := perform(&s.policy, s.question, &s.deadline, &asking)
+		delete(s.question, runtime.heap_allocator())
+		delete(s.digest, runtime.heap_allocator())
+		s.question, s.digest = "", ""
+		if !answer(s, ok, reply) {
+			run.failure = .Closed
+			return
+		}
+	} else if !write_all(posix.FD(os.fd(s.to)), run.frame) {
 		run.failure = .Closed
 		return
 	}
@@ -317,7 +350,16 @@ continue_cell :: proc(data: rawptr) {
 			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
 			return
 		}
-		ok, text := perform(&s.policy, body, &s.deadline)
+		asking: Asking
+		ok, text := perform(&s.policy, body, &s.deadline, &asking)
+		if asking.kind != "" {
+			// The human answers through the host (questions_to_host): the request waits in
+			// the session and the question returns to the main thread.
+			run.kind, run.question = asking.kind, strings.clone(asking.question, runtime.heap_allocator())
+			s.question = strings.clone(body, runtime.heap_allocator())
+			s.digest = strings.clone(asking.digest, runtime.heap_allocator())
+			return
+		}
 		if !answer(s, ok, text) {
 			run.failure = .Closed
 			return
@@ -334,6 +376,8 @@ cell_result :: proc(data: rawptr, resumed: bool) -> Janet {
 	defer {
 		delete(run.frame, runtime.heap_allocator())
 		delete(run.reply, runtime.heap_allocator())
+		if text, given := run.answer.?; given do delete(text, runtime.heap_allocator())
+		delete(run.question, runtime.heap_allocator())
 		for f in run.request do delete(f, runtime.heap_allocator())
 		delete(run.request, runtime.heap_allocator())
 		free(run, runtime.heap_allocator())
@@ -349,6 +393,13 @@ cell_result :: proc(data: rawptr, resumed: bool) -> Janet {
 	result := janet_table(2)
 	if run.replied {
 		janet_table_put(result, jkeyword("reply"), jstring(run.reply))
+		return janet_wrap_table(result)
+	}
+	if run.kind != "" {
+		janet_table_put(result, jkeyword("question"), jstring(run.question))
+		janet_table_put(result, jkeyword("kind"), jkeyword("confirm" if run.kind == "confirm" else "ask"))
+		s.asked_at = time.now()
+		set_awaiting(s, true)
 		return janet_wrap_table(result)
 	}
 	items := janet_array(i32(len(run.request)))
@@ -376,6 +427,17 @@ failed :: proc(id: i32, failure: Eval_Failure) -> Janet {
 	janet_table_put(result, jkeyword("reset"), janet_wrap_boolean(1))
 	janet_table_put(result, jkeyword("cancelled"), janet_wrap_boolean(failure == .Cancelled ? 1 : 0))
 	return janet_wrap_table(result)
+}
+
+// (native/session-cancel id on): while on, the session's cells stop as on SIGINT (the
+// daemon's per-session cancel); a turn turns it off again.
+native_session_cancel :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 2)
+	if s, found := sessions[i32(janet_unwrap_number(argv[0]))]; found && jis(argv[0], .Number) {
+		sync.atomic_store(&s.cancelled, janet_truthy(argv[1]) != 0)
+	}
+	return janet_wrap_nil()
 }
 
 native_session_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {

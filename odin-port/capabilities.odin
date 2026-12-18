@@ -14,6 +14,8 @@ package main
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
+//   ask     a question to the user, allowed at any access: answered only through a daemon
+//           client (questions_to_host, store.odin), otherwise {"status":"no_user"}
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.
@@ -51,7 +53,7 @@ Policy :: struct {
 	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -262,8 +264,10 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-// The cell's deadline moves only by the time a human spends answering a question.
-perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time) -> (ok: bool, reply: string) {
+// The cell's deadline moves only by the time a human spends answering a question. A
+// request that must ask the human through the host fills asking.question instead
+// (questions_to_host) and is performed again with the answer.
+perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^Asking) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
 	deadline := clock^
 	fields, valid := decode_fields(payload)
@@ -272,7 +276,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time) -> (ok: boo
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore": want = 1
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch": want = 2
 	case "read", "edit", "grep": want = 3
 	}
@@ -281,6 +285,14 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time) -> (ok: boo
 	switch op {
 	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
+	}
+	// A question to the user (Rust's kernel `ask`) needs no access: only a daemon client
+	// can answer it; elsewhere nobody can. The host's answer is the cell's result.
+	if op == "ask" {
+		if !questions_to_host do return true, `{"status":"no_user"}`
+		if answer, given := asking.answer.?; given do return true, answer
+		asking.kind, asking.question = "ask", args[0]
+		return true, ""
 	}
 	if op == "fetch" {
 		if !policy.web do return false, "refused: this session may not use the web"
@@ -301,7 +313,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time) -> (ok: boo
 	case "job-list": return job_list(policy)
 	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
 	case "checkpoint-list": return checkpoint_list(policy^)
-	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock)
+	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
 	}
 	return false, "unknown capability request"
 }

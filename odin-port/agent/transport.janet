@@ -6,16 +6,17 @@
 
 # One HTTP transfer driven from the calling fiber: the native side (transport.odin)
 # enforces every policy and limit and never blocks, so other fibers run while this
-# one waits. on-chunk sees (status bytes) per arrival; returning :cancel aborts.
-# Policy violations raise.
-(defn http-stream [request on-chunk]
+# one waits. on-chunk sees (status bytes) per arrival; returning :cancel aborts, as does
+# cancel ({:cancelled true}, one turn's cancel). Policy violations raise.
+(defn http-stream [request on-chunk &opt cancel]
   (def id (native/http-open request))
   (defer (native/http-close id)
     (var outcome nil)
     (while (nil? outcome)
       (def r (native/http-read id))
       (def data (r :data))
-      (if (and (not (empty? data)) (= :cancel (on-chunk (r :status) data)))
+      (if (or (and cancel (cancel :cancelled))
+              (and (not (empty? data)) (= :cancel (on-chunk (r :status) data))))
         (set outcome {:status (r :status) :error "cancelled" :cancelled true})
         (if (r :done)
           (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled)})
@@ -39,18 +40,20 @@
     (buffer/push error-body (string/slice chunk 0 (min (length chunk) (- max-error-body (length error-body)))))))
 
 # Streams one model turn. on-event sees each normalized event; returning :cancel stops the turn.
-(defn provider-call [registry id request &named on-event transport]
+(defn provider-call [registry id request &named on-event transport cancel]
   (def stream (provider-stream registry id))
   (def error-body @"")
-  (var cancel false)
-  (def outcome
-    ((or transport http-stream) (provider-request registry id request)
+  (var cancel? false)
+  (def on-chunk
      (fn [status chunk]
        (if (< status 300)
          (each event (stream-feed stream chunk)
-           (when (and on-event (= :cancel (on-event event))) (set cancel true)))
+           (when (and on-event (= :cancel (on-event event))) (set cancel? true)))
          (collect-errors error-body chunk))
-       (when cancel :cancel))))
+       (when cancel? :cancel)))
+  (def outcome (if cancel
+                 ((or transport http-stream) (provider-request registry id request) on-chunk cancel)
+                 ((or transport http-stream) (provider-request registry id request) on-chunk)))
   (def message (stream-finish stream))
   (def cost (usage-cost (provider-model registry id (request :model)) (message :usage)))
   (settle (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message)

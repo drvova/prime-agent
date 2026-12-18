@@ -17,7 +17,8 @@ package main
 // (ignore.odin; Rust's shadow git store skips the same), read through the root
 // descriptor without following symlinks. Restoring is off unless the session was opened
 // with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
-// only after a human answers yes on the terminal; restore writes and removes only
+// only after a human answers yes on the terminal, or under `serve` through the asking
+// daemon client (questions_to_host, store.odin); restore writes and removes only
 // beneath the root descriptor, and never an ignored path.
 //
 // Rust's store grows without bound; this one keeps at most MAX_STORE_CHECKPOINTS
@@ -457,7 +458,7 @@ restore_path :: proc(policy: Policy, change: Change) -> string {
 	}
 }
 
-checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> (bool, string) {
+checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, asking: ^Asking) -> (bool, string) {
 	if policy.checkpoints == "" do return false, policy.no_checkpoints
 	if !policy.restore_checkpoints do return false, RESTORE_DISABLED
 	row: Row
@@ -500,10 +501,25 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 		strings.write_int(&question, len(changes) - QUESTION_PATHS)
 		strings.write_string(&question, " more")
 	}
-	// The human's time to answer does not count against the cell.
-	asked := time.now()
-	answer := ask_human(strings.to_string(question))
-	deadline^ = time.time_add(deadline^, time.diff(asked, time.now()))
+	answer: Answer
+	if questions_to_host {
+		// Asked through the host (a daemon client); performed again with the answer, which
+		// applies only to the change set the human was shown.
+		digest := hash.hash_string(.SHA256, strings.join(change_lines(changes[:]), "\n", context.temp_allocator), context.temp_allocator)
+		shown := string(hex.encode(digest, context.temp_allocator))
+		given, answered := asking.answer.?
+		if !answered {
+			asking.kind, asking.question, asking.digest = "confirm", strings.to_string(question), shown
+			return true, ""
+		}
+		if asking.digest != shown do return false, "the workspace changed while the user was asked; nothing was restored"
+		answer = host_answer(given)
+	} else {
+		// The human's time to answer does not count against the cell.
+		asked := time.now()
+		answer = ask_human(strings.to_string(question))
+		deadline^ = time.time_add(deadline^, time.diff(asked, time.now()))
+	}
 	switch answer {
 	case .No_User: return true, reply_json(Reply{"no_user", 0})
 	case .No: return true, reply_json(Reply{"declined", 0})
@@ -537,6 +553,17 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time) -> 
 		}
 	}
 	return true, reply_json(Reply{"restored", len(changes)})
+}
+
+// One line per change (path, then the target's digest and mode, or "-" for a removal).
+@(private = "file")
+change_lines :: proc(changes: []Change) -> []string {
+	lines := make([]string, len(changes), context.temp_allocator)
+	for change, i in changes {
+		entry, write := change.target.?
+		lines[i] = strings.concatenate({change.path, "\x00", entry.hash if write else "-", "\x00", strconv.write_uint(make([]u8, 24, context.temp_allocator), u64(entry.mode), 8)}, context.temp_allocator)
+	}
+	return lines
 }
 
 // Checkpoint ids are what checkpoint-create made: lowercase hex.

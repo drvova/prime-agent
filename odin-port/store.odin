@@ -171,6 +171,32 @@ Answer :: enum {
 	No_User, No, Yes,
 }
 
+// Set at startup for `prime-odin serve`: the human is a daemon client, not this process's
+// terminal, so a cell's question returns to host Janet (native/session-eval yields
+// {:question text :kind k}) and only native/session-answer, a host native no worker has,
+// carries the human's answer back. Host Janet takes that answer from the prompting client's
+// connection. Evaluated code cannot change the mode.
+questions_to_host: bool
+
+// A question a cell's request needs answered through the host (questions_to_host). The
+// request is performed again with the answer; digest pins what the question showed.
+Asking :: struct {
+	answer:   Maybe(string), // in: the human's answer, on the second performance
+	digest:   string,        // in: the digest asked about; out: the digest to ask about
+	kind:     string,        // out: "confirm" (native decides: only "yes" approves) or "ask"
+	question: string,        // out: set when the human must be asked
+}
+
+// How a confirmation's host answer reads: only "yes" approves; "no_user" is nobody to ask;
+// anything else (no, timed_out, cancelled) declines.
+host_answer :: proc(text: string) -> Answer {
+	switch text {
+	case "yes": return .Yes
+	case "no_user": return .No_User
+	}
+	return .No
+}
+
 // Asks the human on the controlling terminal; without one, the test-only answer or nobody.
 ask_human :: proc(summary: string) -> Answer {
 	// Cells run on their own threads: one question at a time.

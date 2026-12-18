@@ -6,10 +6,14 @@
 #     takes are kept under $PRIME_DATA/checkpoints/<session>; restoring one needs
 #     --restore-checkpoints yes and the user's yes on the terminal.
 #   chat (same options as run, no prompt): an interactive session; Ctrl-C stops a turn
-#   serve [--socket path]: the daemon (agent/daemon.janet), default $PRIME_DATA/daemon.sock
-#   ask [--socket path] (run's options) prompt...: one turn on a daemon session
+#   serve [--socket path] [--question-timeout seconds]: the daemon (agent/daemon.janet),
+#     default $PRIME_DATA/daemon.sock; a cell's questions (checkpoint restore, ask) go to
+#     the client whose turn runs, unanswered ones time out (default 300 s)
+#   ask [--socket path] (run's options) prompt...: one turn on a daemon session; its
+#     questions are answered with a line on stdin
 #   sessions [--socket path]: the daemon's open sessions
-#   tui (run's options): full-screen client of an in-process daemon (agent/tui.janet)
+#   tui (run's options) [--socket path]: full-screen client of an in-process daemon, or with
+#     --socket attached to a running `serve` (agent/tui.janet)
 #   models --provider id
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
@@ -24,10 +28,12 @@
   prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
                  [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] PROMPT...
   prime-odin chat --provider ID --model M [run's options]
-  prime-odin serve [--socket PATH]
-  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no] PROMPT...
+  prime-odin serve [--socket PATH] [--question-timeout SECONDS]
+  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
+                 [--restore-checkpoints yes|no] PROMPT...
   prime-odin sessions [--socket PATH]
-  prime-odin tui --provider ID --model M [--session NAME] [--access A] [--web yes|no]
+  prime-odin tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
+                 [--restore-checkpoints yes|no]
   prime-odin models --provider ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
 
@@ -90,10 +96,26 @@
                      (if cost (string/format "; cost $%.4f" cost) "") "]")
              (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
     "error" (eprint "error: " (tui-sanitize (message :error)))
+    # A daemon question (agent/daemon.janet): answered with one line on stdin; end of
+    # input answers nothing (no_user for a confirmation, declined for an ask).
+    "question" (do
+                 (eprint "\n" (tui-sanitize (message :text))
+                         (if-let [choices (message :choices)] (string "\nchoices: " (tui-sanitize (string/join choices " | "))) "")
+                         (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
+                 (def line (file/read stdin :line))
+                 ((message :send) {:type "answer" :id (message :id)
+                                   :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))}))
+    "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
+    "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
     nil))
 
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
 (def- local-option-names [;turn-option-names :restore-checkpoints])
+# The fields of a daemon prompt request from these options.
+(defn- prompt-fields [turn options]
+  {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
+   :access (string (turn :access)) :web (turn :web)
+   :restore-checkpoints (= "yes" (options :restore-checkpoints))})
 
 (defn- turn-config [options]
   (def access (keyword (or (options :access) "shell")))
@@ -156,9 +178,9 @@
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 
 (defn- serve-command [args]
-  (def [options _] (parse-options args [:socket]))
+  (def [options _] (parse-options args [:socket :question-timeout]))
   (def base (base-config))
-  (def daemon (new-daemon base))
+  (def daemon (new-daemon (merge base {:question-timeout (integer-option options :question-timeout 300)})))
   (def path (socket-path options))
   (eprint "serving on " path)
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
@@ -166,13 +188,12 @@
   0)
 
 (defn- ask-command [args]
-  (def [options words] (parse-options args [:socket ;turn-option-names]))
+  (def [options words] (parse-options args [:socket ;local-option-names]))
   (assert (not (empty? words)) "prompt required")
   (def turn (turn-config options))
   (def last (daemon-request (socket-path options)
-                            {:type "prompt" :session (turn :session) :text (string/join words " ")
-                             :cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
-                             :access (string (turn :access)) :web (turn :web)}
+                            (merge (prompt-fields turn options)
+                                   {:type "prompt" :session (turn :session) :text (string/join words " ")})
                             show))
   (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
 
@@ -182,25 +203,29 @@
   (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
   (if (= "sessions" (reply :type)) 0 1))
 
-# The daemon runs in this process: a model transfer blocks the event loop, so keys are
-# not read during a turn; Ctrl-C raises SIGINT there, which cancels it natively.
+# Without --socket the daemon runs in this process: cells block its event loop, so during a
+# turn Ctrl-C raises SIGINT, which cancels it natively. With --socket the TUI attaches to a
+# running `serve`: Ctrl-C sends a cancel request and questions are answered inline.
 (defn- tui-command [args]
-  (def [options _] (parse-options args turn-option-names))
+  (def [options _] (parse-options args [:socket ;local-option-names]))
   (def turn (turn-config options))
-  (def base (base-config))
-  (def daemon (new-daemon base))
-  (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
-    (tui-run {:session (turn :session) :provider (string (turn :provider)) :model (turn :model)
-              :prompt {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
-                       :access (string (turn :access)) :web (turn :web)}
-              :request (fn [request on-message]
-                         (try (daemon-handle daemon request on-message)
-                           ([err] (on-message {:type "error" :error (string err)}))))
-              :saved-sessions (fn [] (seq [file :in (os/dir (base :sessions-dir))
-                                           :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
-                                           :when (and (string/has-suffix? ".jdn" file)
-                                                      (peg/match '(* (some (+ (range "az" "09") "-")) -1) name))]
-                                       name))})))
+  (defn saved-sessions [dir]
+    (fn [] (seq [file :in (or (os/dir dir) [])
+                 :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
+                 :when (and (string/has-suffix? ".jdn" file)
+                            (peg/match '(* (some (+ (range "az" "09") "-")) -1) name))]
+             name)))
+  (def ui {:session (turn :session) :provider (string (turn :provider)) :model (turn :model)
+           :prompt (prompt-fields turn options)})
+  (if (options :socket)
+    (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))
+                        :saved-sessions (saved-sessions (data-dir "sessions"))}))
+    (let [base (base-config)
+          daemon (new-daemon base)]
+      (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+        (tui-run (merge ui {:signals true
+                            :request (fn [request on-message] (daemon-local daemon request on-message))
+                            :saved-sessions (saved-sessions (base :sessions-dir))}))))))
 
 (defn- models-command [args]
   (def [options _] (parse-options args [:provider]))

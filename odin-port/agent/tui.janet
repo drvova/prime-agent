@@ -9,7 +9,7 @@
 # The terminal itself is native (native/terminal, -size, -read). Model output never
 # reaches the terminal raw: tui-sanitize escapes every control character first.
 
-(def- styles {:user "\e[1m" :thinking "\e[2;3m" :tool "\e[36m" :failed "\e[31m"
+(def- styles {:user "\e[1m" :thinking "\e[2;3m" :tool "\e[36m" :failed "\e[31m" :question "\e[1;33m"
               :info "\e[2m" :error "\e[31m" :status "\e[7m" :selected "\e[7m"})
 
 # --- Text: UTF-8, sanitizing, width, wrapping ---
@@ -156,6 +156,20 @@
           (when (message :error) (tui-add state :error (message :error)))
           (unless (= "complete" (message :status)) (tui-add state :info (string "[" (message :status) "]"))))))
     "error" (tui-add state :error (string (message :error)))
+    # A question the human answers in the input line (agent/daemon.janet); its text is
+    # untrusted and shown escaped like everything else.
+    "question"
+    (do
+      (put state :question @{:id (message :id) :kind (message :kind) :send (message :send)})
+      (tui-add state :question
+               (string (message :text)
+                       (if-let [choices (message :choices)] (string "\nchoices: " (string/join choices " | ")) "")
+                       (if (= "confirm" (message :kind)) "\nType yes to approve." "\nType your answer."))))
+    "question-closed"
+    (when (= (message :id) (get-in state [:question :id]))
+      (put state :question nil)
+      (tui-add state :info (string "[question " (message :status) "]")))
+    "answer-refused" (tui-add state :error (string "answer refused: " (message :error)))
     nil)
   state)
 
@@ -368,6 +382,7 @@
             [[(if (= :failed (entry :state)) (styles :failed) (styles :tool))
               (tui-truncate (if (empty? text) head (string head " " (first (string/split "\n" text)))) width)]])
     :error (map |[(styles :error) $] (tui-wrap (string "error: " text) width))
+    :question (map |[(styles :question) $] (tui-wrap (string "? " text) width))
     (map |[(styles :info) $] (tui-wrap text width))))
 
 # Wrapped lines are cached per entry while its text and width are unchanged.
@@ -409,7 +424,10 @@
 
 (defn- status-line [state width]
   (def u (state :usage))
-  (def mode (case (state :mode) :running "running · Ctrl-C cancels" (if (state :picker) "sessions" "idle")))
+  (def mode (cond (state :question) "question · Enter answers"
+                  (= :running (state :mode)) "running · Ctrl-C cancels"
+                  (state :picker) "sessions"
+                  "idle"))
   (def text (string " prime │ " (state :session) " │ " mode
                     (if (pos? (state :scroll)) (string " │ ↑" (state :scroll)) "")
                     " │ " (state :provider) "/" (state :model)
@@ -454,12 +472,19 @@
 
 # options: {:session :provider :model
 #           :request (fn [request on-message]) one daemon request, messages as they arrive
+#             (a question message carries :send, which answers on the turn's connection)
 #           :prompt {:cwd :provider :model :access :web} the fields of prompt requests
-#           :saved-sessions (fn [] names) sessions with durable history}
+#           :saved-sessions (fn [] names) sessions with durable history
+#           :signals true: the daemon runs in this process, so during a turn Ctrl-C is a
+#             signal (cells block the event loop) rather than a key}
+# Keys are read while a turn runs: Ctrl-C sends a cancel request, Enter answers an open
+# question, and other keys wait until the turn ends (typed ahead, as before).
 # Without a terminal (tests, pipes) the same loop reads keys from stdin and draws to stdout.
 (defn tui-run [options]
   (def terminal (native/terminal :raw))
   (def state (tui-state options))
+  (def events (ev/chan 256))
+  (def typeahead @[])
   (defn size []
     (or (native/terminal-size)
         [(or (scan-number (or (os/getenv "COLUMNS") "")) 80) (or (scan-number (or (os/getenv "LINES") "")) 24)]))
@@ -472,18 +497,21 @@
   (defn turn [text]
     (tui-add state :user text)
     (put state :mode :running)
-    (draw)
-    (when terminal (native/terminal :signals))
-    (defer (when terminal (native/terminal :raw))
-      ((options :request)
-        (merge (options :prompt) {:type "prompt" :session (state :session) :text text})
-        (fn [message]
-          (tui-message state message)
-          # Streamed deltas are drawn at most every 30 ms; everything else at once.
-          (when (or (not (index-of (message :type) ["text" "thinking"]))
-                    (> (- (os/clock :monotonic) drawn) 0.03))
-            (draw)))))
-    (put state :mode :idle))
+    (when (and terminal (options :signals)) (native/terminal :signals))
+    (def request (merge (options :prompt) {:type "prompt" :session (state :session) :text text}))
+    (ev/go (fn []
+             (try ((options :request) request |(ev/give events [:message $]))
+               ([err] (ev/give events [:message {:type "error" :error (string err)}])))
+             (ev/give events [:turn-end]))))
+  (defn cancel []
+    (tui-add state :info "[cancelling]")
+    (def session (state :session))
+    (ev/go (fn [] (try ((options :request) {:type "cancel" :session session} (fn [_] nil)) ([_] nil)))))
+  (defn answer [text]
+    (def question (state :question))
+    (put state :question nil)
+    (tui-add state :user (string "answer: " text))
+    ((question :send) {:type "answer" :id (question :id) :answer text}))
   (defn switch [name]
     (unless (= name (state :session))
       (put (state :transcripts) (state :session) (state :entries))
@@ -499,25 +527,65 @@
     (put names (state :session) true)
     (def items (sort (keys names)))
     (put state :picker @{:items items :index (or (index-of (state :session) items) 0)}))
-  (defer (native/terminal :restore)
+  (var running true)
+  (var eof false)
+  (defn key [k]
+    (cond
+      (and (= :running (state :mode)) (= k :ctrl-c)) (cancel)
+      (and (= :running (state :mode)) (not (state :question))) (array/push typeahead k)
+      (match (tui-key state k)
+        [:exit] (set running false)
+        [:submit text] (if (state :question) (answer text) (turn text))
+        [:sessions] (sessions)
+        [:switch name] (switch name)
+        _ nil)))
+  # Keys typed during a turn, once it ends (until one starts the next turn).
+  (defn drain []
+    (while (and running (= :idle (state :mode)) (not (empty? typeahead)))
+      (def k (first typeahead))
+      (array/remove typeahead 0)
+      (key k))
+    (when (and eof (= :idle (state :mode)) (empty? typeahead)) (set running false)))
+  (def reader
+    (ev/go (fn []
+             (forever
+               (def input (native/terminal-read 0))
+               (if (= :timeout input)
+                 (ev/sleep 0.02)
+                 (do (ev/give events [:input input]) (when (nil? input) (break))))))))
+  (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore))
     (tui-add state :info (string "Prime — session " (state :session)
                                  ". Enter sends, Ctrl-J adds a line, Ctrl-O lists sessions, Ctrl-C cancels a turn or exits."))
     (var pending "")
-    (var running true)
+    (var redraw false)
+    (draw)
     (while running
-      (draw)
-      (def input (native/terminal-read))
-      (cond
-        (nil? input) (set running false)
-        (= :resize input) nil
-        (let [[keys rest] (tui-keys pending input)]
+      (match (ev/take events)
+        [:input nil] (do (set eof true) (drain))
+        [:input :resize] (draw)
+        [:input bytes]
+        (let [[keys rest] (tui-keys pending bytes)]
           (set pending rest)
-          (each key keys
-            (when running
-              (match (tui-key state key)
-                [:exit] (set running false)
-                [:submit text] (turn text)
-                [:sessions] (sessions)
-                [:switch name] (switch name)
-                _ nil)))))))
+          (each k keys (when running (key k)))
+          (draw))
+        [:message message]
+        (do
+          (tui-message state message)
+          # Streamed deltas are drawn at most every 30 ms (a skipped one soon after);
+          # everything else at once.
+          (cond
+            (or (not (index-of (message :type) ["text" "thinking"]))
+                (> (- (os/clock :monotonic) drawn) 0.03))
+            (draw)
+            (not redraw)
+            (do (set redraw true) (ev/spawn (ev/sleep 0.03) (ev/give events [:redraw])))))
+        [:redraw] (do (set redraw false) (draw))
+        [:turn-end]
+        (do
+          (put state :mode :idle)
+          (put state :question nil)
+          (when (and terminal (options :signals)) (native/terminal :raw))
+          (draw)
+          (drain)
+          (draw)))))
   0)

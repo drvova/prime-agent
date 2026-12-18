@@ -60,6 +60,13 @@
   (def [_ deep] (answer {:max-depth 1} `RUN:((rlm-spawn "RUN:(rlm-spawn \"x\" :name \"g\")" :name "c") :answer)`))
   (assert (string/find "unknown capability request" deep) deep)
 
+  # A child keeps neither the parent's durable log nor its checkpoint store.
+  (def log (string root "/parent.jdn"))
+  (def [_ own] (answer {:log log :checkpoints (string root "-store")}
+                       `RUN:((rlm-spawn "RUN:(checkpoint)" :name "c") :answer)`))
+  (assert (string/find "need a saved session" own) own)
+  (assert (= 4 (length ((open-context log) :history))) "only the parent's turn is in its log")
+
   # A child stops at the cell's deadline instead of outliving it.
   (def a (agent))
   (defer ((a :close))

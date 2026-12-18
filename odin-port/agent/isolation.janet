@@ -62,25 +62,35 @@
 # (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
 # handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
 # the host when a cell asks; their names are the only ones the native side forwards.
-(defn open-eval-session [&named limits timeout modules handlers]
+# ask is how a question reaches the human when the host is a daemon (`serve`):
+# (fn [kind text] answer) with kind :confirm (a native confirmation such as a checkpoint
+# restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`;
+# the answer is the JSON reply the cell reads). Without it nobody answers ("no_user").
+(defn open-eval-session [&named limits timeout modules handlers ask]
   (def handlers (or handlers {}))
-  @{:id nil :timeout (or timeout 30) :handlers handlers
+  @{:id nil :timeout (or timeout 30) :handlers handlers :ask ask
     :limits (merge (or limits {}) {:hosted (sort (keys handlers))})
     :modules [;(or modules (agent-modules)) (string root "/agent/cell-api.janet")]})
 
-# Runs hosted requests until the cell replies or fails.
+(def- no-user {:confirm "no_user" :ask `{"status":"no_user"}`})
+
+# Runs hosted requests and questions until the cell replies or fails.
 (defn- serve [session run]
   (var run run)
-  (while (run :request)
-    (def [op & args] (run :request))
-    (def handler (get-in session [:handlers op]))
-    (def [ok text] (try [true (string (handler args (run :seconds)))] ([err] [false (string err)])))
-    (set run (native/session-answer (session :id) ok text)))
+  (while (or (run :request) (run :question))
+    (if-let [question (run :question)]
+      (let [ask (session :ask)
+            answer (or (when ask (try (ask (run :kind) question) ([_] nil))) (no-user (run :kind)))]
+        (set run (native/session-answer (session :id) true (string answer))))
+      (let [[op & args] (run :request)
+            handler (get-in session [:handlers op])
+            [ok text] (try [true (string (handler args (run :seconds)))] ([err] [false (string err)]))]
+        (set run (native/session-answer (session :id) ok text)))))
   run)
 
 # {:ok true :value s :output s} | {:ok false :error s :output s? :reset bool}.
 # After a reset the next cell starts a fresh session; the reply says so once.
-(defn eval-cell [session source &opt timeout]
+(defn- eval-running [session source timeout]
   (def fresh (nil? (session :id)))
   (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
   (def run (serve session (native/session-eval (session :id) source (or timeout (session :timeout)))))
@@ -93,6 +103,18 @@
   (if (and fresh (session :started))
     (merge reply {:notice "a new session started; earlier definitions are gone"})
     (do (put session :started true) reply)))
+
+# A cancelled session (cancel-eval-session) runs no cells.
+(defn eval-cell [session source &opt timeout]
+  (if (session :cancelled)
+    {:ok false :cancelled true :error "cancelled"}
+    (eval-running session source timeout)))
+
+# While on, the session's cells stop (natively, as on Ctrl-C, but for this session only)
+# and new ones are refused: one daemon session's cancel.
+(defn cancel-eval-session [session on]
+  (put session :cancelled on)
+  (when (session :id) (native/session-cancel (session :id) on)))
 
 (defn close-eval-session [session]
   (when (session :id) (native/session-close (session :id)) (put session :id nil)))

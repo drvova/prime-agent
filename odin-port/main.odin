@@ -31,6 +31,7 @@ main :: proc() {
 		root = "." if file_mode || dir_err != nil else dir
 	}
 	load_approval_settings()
+	questions_to_host = !file_mode && os.args[1] == "serve"
 	load_web_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
@@ -104,6 +105,7 @@ NATIVES :: [?]Native {
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
 	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds)\n\nEvaluates one cell in a session."},
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
+	{"native/session-cancel", native_session_cancel, "(native/session-cancel id on)\n\nWhile on, the session's cells stop as on Ctrl-C (one session's cancel)."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
 	{"native/process-open", native_process_open, "(native/process-open argv env cwd)\n\nStarts a helper process (e.g. an MCP server) with piped stdin and stdout."},
 	{"native/process-send", native_process_send, "(native/process-send id bytes)"},
@@ -116,7 +118,7 @@ NATIVES :: [?]Native {
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
 	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},
-	{"native/terminal-read", native_terminal_read, "(native/terminal-read)\n\nBytes from stdin, nil at end of input, or :resize."},
+	{"native/terminal-read", native_terminal_read, "(native/terminal-read &opt seconds)\n\nBytes from stdin, nil at end of input, :resize, or :timeout after seconds."},
 }
 
 evaluate_file :: proc(env: ^Janet_Table, path: string) -> bool {

@@ -74,6 +74,7 @@ foreign janet {
 	janet_wrap_cfunction :: proc(x: Janet_CFunction) -> Janet ---
 
 	janet_fixarity :: proc(argc, arity: i32) ---
+	janet_arity :: proc(argc, min, max: i32) ---
 	janet_getfunction :: proc(argv: [^]Janet, n: i32) -> ^Janet_Function ---
 	janet_sandbox :: proc(flags: u32) ---
 	janet_panic :: proc(message: cstring) -> ! ---
