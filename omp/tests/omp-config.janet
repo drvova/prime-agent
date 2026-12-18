@@ -1,0 +1,202 @@
+# OMP's directories, settings and models.yml (agent/omp-config.janet), and the keys the
+# host binds natively from agent.db and models.yml (omp_data.odin, sqlite.odin), checked
+# in a child host whose HOME is a fixture OMP install.
+(def base (string (or (os/getenv "TMPDIR") "/tmp") "/omp-config-" (os/time) "-"
+                  (math/floor (* 1e9 (math/random)))))
+(defn remove-tree [p]
+  (when (= :directory (os/stat p :mode))
+    (each name (os/dir p) (remove-tree (string p "/" name)))
+    (os/rmdir p))
+  (when (os/stat p) (os/rm p)))
+(defn mkdirs [p]
+  (unless (os/stat p)
+    (mkdirs (string/slice p 0 (last (string/find-all "/" p))))
+    (os/mkdir p)))
+
+(defer (remove-tree base)
+  (def home (string base "/home"))
+  (mkdirs home)
+
+  # --- directories ---------------------------------------------------------------------
+  (def d (omp-dirs :env {"HOME" home} :cwd "/work/p"))
+  (assert (= (string home "/.omp/agent") (d :agent-dir)))
+  (assert (= (string home "/.omp/agent/agent.db") (d :agent-db)))
+  (assert (= (string home "/.omp/agent/sessions") (d :sessions-root)))
+  (assert (= "/work/p/.omp" (d :project-dir)))
+  (def named (omp-dirs :env {"HOME" home "OMP_PROFILE" "work" "PI_PROFILE" "other"
+                             "PI_CODING_AGENT_DIR" "/ignored"} :cwd "/w"))
+  (assert (= (string home "/.omp/profiles/work/agent") (named :agent-dir)) "profiles ignore PI_CODING_AGENT_DIR")
+  (assert (= "other" ((omp-dirs :env {"HOME" home "PI_PROFILE" "other"} :cwd "/w") :profile)))
+  (assert (nil? ((omp-dirs :env {"HOME" home "OMP_PROFILE" "" "PI_PROFILE" "other"} :cwd "/w") :profile))
+          "an empty OMP_PROFILE selects the default profile")
+  (assert (try (do (omp-dirs :env {"HOME" home "OMP_PROFILE" "Bad Name"}) false) ([_] true)))
+  (assert (= "/custom/agent" ((omp-dirs :env {"HOME" home "PI_CODING_AGENT_DIR" "/custom/agent"} :cwd "/w") :agent-dir)))
+  (assert (= (string home "/.pi/agent") ((omp-dirs :env {"HOME" home "PI_CONFIG_DIR" ".pi"} :cwd "/w") :agent-dir)))
+  (assert (= "/s" ((omp-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w") :session-dir-override)))
+  (assert (= "/s" (omp-session-dir (omp-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w"))))
+  # XDG data relocation only once $XDG_DATA_HOME/omp exists.
+  (def xdg (string base "/xdg"))
+  (mkdirs xdg)
+  (assert (= (string home "/.omp/agent/agent.db") ((omp-dirs :env {"HOME" home "XDG_DATA_HOME" xdg}) :agent-db)))
+  (os/mkdir (string xdg "/omp"))
+  (def relocated (omp-dirs :env {"HOME" home "XDG_DATA_HOME" xdg} :cwd "/w"))
+  (assert (= (string xdg "/omp/agent.db") (relocated :agent-db)))
+  (assert (= (string xdg "/omp/sessions") (relocated :sessions-root)))
+  (assert (= (string home "/.omp/agent") (relocated :agent-dir)) "configuration stays in the agent dir")
+
+  # --- settings ------------------------------------------------------------------------
+  (def agent (string home "/.omp/agent"))
+  (def project (string base "/project"))
+  (mkdirs agent)
+  (mkdirs (string project "/.omp"))
+  (spit (string agent "/config.yml") ``
+theme: dark
+compaction:
+  enabled: true
+  thresholdPercent: 80
+modelRoles:
+  default: anthropic/claude-sonnet-4-5
+"tools.bash.timeout": 30
+``)
+  (spit (string project "/.omp/settings.json") `{"compaction": {"thresholdPercent": 60}, "legacy": true}`)
+  (spit (string project "/.omp/config.yml") "compaction:\n  thresholdPercent: 70\nmodelRoles:\n  smol: openai/gpt-5-mini\n")
+  (def dirs (omp-dirs :env {"HOME" home} :cwd project))
+  (def s (omp-settings dirs {"theme" "light"}))
+  (assert (empty? (s :errors)))
+  (assert (= 3 (length (s :sources))))
+  (assert (= "light" (setting s "theme")) "overrides win")
+  (assert (= true (setting s "compaction.enabled")) "maps merge deeply")
+  (assert (= 70 (setting s "compaction.thresholdPercent")) "project config.yml over project settings.json over global")
+  (assert (= true (setting s "legacy")))
+  (assert (= "anthropic/claude-sonnet-4-5" (setting s "modelRoles.default")))
+  (assert (= "openai/gpt-5-mini" (setting s "modelRoles.smol")))
+  (assert (= 30 (setting s "tools.bash.timeout")) "a key written with dots")
+  (assert (= 5 (setting s "missing.key" 5)))
+  (spit (string project "/.omp/config.yml") "compaction: [unclosed\n")
+  (def broken (omp-settings dirs))
+  (assert (= 1 (length (broken :errors))) "a file that does not parse is reported")
+  (assert (= 60 (setting broken "compaction.thresholdPercent")) "and skipped")
+
+  # --- models.yml ----------------------------------------------------------------------
+  (def port (+ 3 (scan-number (or (os/getenv "OMP_TEST_PORT") "18471"))))
+  (spit (string agent "/models.yml") (string ``
+providers:
+  local-llm:
+    baseUrl: http://127.0.0.1:`` port ``/v1
+    apiKey: LOCAL_LLM_KEY
+    api: openai-completions
+    headers:
+      X-Team: core
+    models:
+      - id: qwen3-coder
+        reasoning: true
+        contextWindow: 131072
+        maxTokens: 8192
+        cost: {input: 0.5, output: 1.5, cacheRead: 0.1, cacheWrite: 0}
+  env-provider:
+    baseUrl: https://env.example.com/v1
+    apiKey: OMP_FIXTURE_ENV_KEY
+    api: anthropic-messages
+  literal-provider:
+    baseUrl: https://literal.example.com
+    apiKey: sk-literal-123
+    api: openai-responses
+  unset-provider:
+    baseUrl: https://unset.example.com
+    apiKey: UNSET_FIXTURE_VARIABLE
+    api: openai-completions
+  command-provider:
+    baseUrl: https://command.example.com
+    apiKey: "!echo secret"
+    api: openai-completions
+  plain-http:
+    baseUrl: http://remote.example.com
+    apiKey: sk-plain
+    api: bedrock-converse-stream
+``))
+  (def models (omp-models dirs))
+  (assert (empty? (models :errors)))
+  (assert (= 6 (length (models :providers))))
+  (def declarations (omp-provider-declarations models))
+  (def local (find |(= :local-llm ($ :id)) declarations))
+  (assert (= (string "http://127.0.0.1:" port "/v1") (local :endpoint)))
+  (assert (= :openai-chat (local :protocol)))
+  (assert (= "omp:local-llm" (local :credential)))
+  (assert (deep= {"x-team" "core"} (table/to-struct (local :headers))))
+  (assert (deep= {:reasoning true :context 131072 :max-output 8192 :cost @[0.5 1.5 0.1 0]}
+                 (get-in local [:models "qwen3-coder"])))
+  (assert (nil? (find |(= :plain-http ($ :id)) declarations)) "an api this runtime does not speak")
+  # The declarations define providers in a registry as they are.
+  (def registry (standard-registry))
+  (each decl declarations (define-provider registry decl))
+  (assert (= 131072 (get-in (provider-model registry :local-llm "qwen3-coder") [:context])))
+  # Applied with what the host bound: the key OMP stores is the one sent.
+  (def applied (omp-apply-providers (standard-registry) models
+                                    {:providers {"local-llm" {:credential "omp:local-llm" :source "agent.db"}
+                                                 "anthropic" {:credential "omp:anthropic" :source "agent.db"}}}))
+  (assert (= "omp:local-llm" (get-in applied [:providers :local-llm :credential])))
+  (assert (nil? (get-in applied [:providers :env-provider :credential])) "no key bound: none named")
+  (assert (= :anthropic-messages (get-in applied [:providers :env-provider :protocol])))
+  (assert (= "ANTHROPIC_API_KEY" (get-in applied [:providers :anthropic :credential]))
+          "a standard provider switches only where the host bound its OMP key")
+
+  # --- the native binding of OMP's keys --------------------------------------------------
+  (spit (string agent "/agent.db") (slurp "tests/fixtures/omp/agent.db"))
+  (def script (string base "/credentials.janet"))
+  # One top-level form: the request suspends its fiber.
+  (spit script (string/format ``
+(do
+(def port %d)
+(def c (native/omp-credentials))
+(def fail @[])
+(defn check [ok what] (unless ok (array/push fail what)))
+(check (= %j (c :agent-db)) "agent-db path")
+(check (deep= @["anthropic" "env-provider" "literal-provider" "local-llm"] (sort (keys (c :providers)))) (string/format "providers %%j" (keys (c :providers))))
+(check (= "agent.db" (get-in c [:providers "anthropic" :source])) "anthropic from agent.db")
+(check (= 1 (get-in c [:providers "anthropic" :row])) "the first row")
+(check (= "omp:anthropic" (get-in c [:providers "anthropic" :credential])) "credential name")
+(check (deep= @["https://api.anthropic.com:443"] (get-in c [:providers "anthropic" :origins])) "standard origin")
+(check (= "agent.db" (get-in c [:providers "local-llm" :source])) "agent.db wins over models.yml")
+(check (= "models.yml" (get-in c [:providers "env-provider" :source])) "env-provider")
+(check (native/credential-bound? "omp:anthropic" "https://api.anthropic.com/v1/messages") "bound to anthropic")
+(check (not (native/credential-bound? "omp:anthropic" "https://evil.example.com/")) "not elsewhere")
+(check (native/credential-bound? "omp:env-provider" "https://env.example.com/v1/messages") "env provider bound")
+(check (native/credential-bound? "omp:literal-provider" "https://literal.example.com/x") "literal bound")
+(check (nil? (os/getenv "OMP_FIXTURE_ENV_KEY")) "the variable is scrubbed")
+(def reasons (tabseq [g :in (c :gaps)] (string (g :provider) "/" (or (g :row) 0)) (g :reason)))
+(check (string/find "sealed" (reasons "openai/3")) "sealed row")
+(check (string/find "disabled: revoked" (reasons "groq/4")) "disabled row")
+(check (string/find "oauth" (reasons "github-copilot/5")) "oauth row")
+(check (string/find "another api_key" (reasons "anthropic/2")) "second row")
+(check (string/find "no endpoint" (reasons "mystery/7")) "unknown provider")
+(check (string/find "UNSET_FIXTURE_VARIABLE is not set" (reasons "unset-provider/0")) "unset variable")
+(check (string/find "command" (reasons "command-provider/0")) "command")
+(check (string/find "neither HTTPS" (reasons "plain-http/0")) "plain http elsewhere")
+(check (not (string/find "sk-" (string/format "%%j" c))) "no secret in the metadata")
+# The transport injects the agent.db key for the provider's endpoint.
+(def seen @[])
+(def server (net/server "127.0.0.1" port
+  (fn [conn]
+    (def buf @"")
+    (while (and (not (string/find "\r\n\r\n" buf)) (:read conn 4096 buf)))
+    (each line (string/split "\r\n" buf)
+      (when (string/has-prefix? "authorization:" (string/ascii-lower line)) (array/push seen line)))
+    (:write conn "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+    (:close conn))))
+(def result (http-stream {:url (string "http://127.0.0.1:" port "/v1/models") :method "GET"
+                          :credential "omp:local-llm" :auth {:header "authorization" :prefix "Bearer "}}
+                         (fn [_ _] nil)))
+(:close server)
+(check (= 200 (result :status)) (string/format "status %%j" result))
+(check (deep= @["authorization: Bearer sk-local"] seen) (string/format "header %%j" seen))
+(unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
+`` port (string agent "/agent.db")))
+  (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
+  (def env @{"PATH" (os/getenv "PATH") "HOME" home "OMP_FIXTURE_ENV_KEY" "sk-env" "TMPDIR" base})
+  (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules script] :e env)) "native OMP credentials")
+
+  # Sealed or not, nothing breaks without an OMP install.
+  (def bare-env @{"PATH" (os/getenv "PATH") "HOME" (string base "/nowhere")})
+  (def bare (string base "/bare.janet"))
+  (spit bare `(def c (native/omp-credentials)) (unless (and (empty? (c :providers)) (empty? (c :gaps))) (os/exit 1))`)
+  (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules bare] :e bare-env)) "no OMP data"))

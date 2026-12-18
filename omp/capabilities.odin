@@ -6,7 +6,7 @@ package main
 // Janet can widen a policy afterwards.
 //
 //   access  :none   nothing (the default)
-//           :read   read, find, grep under root
+//           :read   read, find, grep (and lines, walk, search: tools.odin) under root
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
@@ -65,7 +65,7 @@ Policy :: struct {
 // commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
 // MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
 // by native/session-eval; a cell cannot change it.
-UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "todo"}
+UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "todo"}
 
 untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	if !policy.untrusted do return ""
@@ -73,7 +73,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -177,7 +177,6 @@ inside :: proc(root, path: string) -> bool {
 }
 
 // The path relative to root, decided lexically before anything is looked up.
-@(private = "file")
 relative :: proc(policy: Policy, path: string) -> (string, string) {
 	joined := path if filepath.is_abs(path) else strings.concatenate({policy.root, "/", path}, context.temp_allocator)
 	cleaned, _ := filepath.clean(joined, context.temp_allocator)
@@ -314,7 +313,8 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
 	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
-	case "read", "edit", "grep", "worktree-create", "worktree-merge": want = 3
+	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines": want = 3
+	case "walk", "search": want = 6
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
@@ -356,6 +356,9 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "edit": return edit_file(policy^, args[0], args[1], args[2])
 	case "find": return find_files(policy^, args[0], args[1], deadline)
 	case "grep": return grep_files(policy^, args[0], args[1], args[2], deadline)
+	case "lines": return read_snapshot(policy^, args[0], args[1], args[2])
+	case "walk": return walk_paths(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
+	case "search": return search_files(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
 	case "bash": return run_shell(policy^, args[0], args[1], deadline)
 	case "job-start": return job_start(policy, args[0])
 	case "job-status": return job_status(policy, args[0], args[1])
@@ -696,19 +699,30 @@ foreign spawn_libc {
 }
 
 // /bin/sh -c command in root, in its own process group, stdin from /dev/null and
-// stdout+stderr captured (first MAX_CAP_OUTPUT bytes kept). The group is killed when
-// the shell exits, at the timeout, the cell's deadline, or on cancellation.
-// Reply: "<exit status or -signal>\n<output>".
+// stdout+stderr captured: the first and the last MAX_CAP_OUTPUT/2 bytes are kept, and what
+// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n". The group
+// is killed when the shell exits, at the timeout, the cell's deadline, or on cancellation.
+// Reply: "<exit status or -signal> <elapsed ms>\n<output>".
 @(private = "file")
 run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {
 	timeout_ms := clamp(strconv.parse_int(timeout_ms_text, 10) or_else 120_000, 1, 3_600_000)
-	stop := time.time_add(time.now(), time.Duration(timeout_ms) * time.Millisecond)
+	started := time.now()
+	stop := time.time_add(started, time.Duration(timeout_ms) * time.Millisecond)
 	if time.diff(deadline, stop) > 0 do stop = deadline
 	pid, output := spawn_shell(policy, command)
 	if pid < 0 do return false, "cannot start shell"
 	fds := [2]posix.FD{output, -1}
-	out := strings.builder_make(context.temp_allocator)
-	truncated := false
+	head := strings.builder_make(context.temp_allocator)
+	tail := make([dynamic]u8, context.temp_allocator)
+	elided_bytes, elided_lines := 0, 0
+	// Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
+	trim_tail :: proc(tail: ^[dynamic]u8, keep: int, bytes, lines: ^int) {
+		if len(tail) <= keep do return
+		drop := len(tail) - keep
+		bytes^ += drop
+		lines^ += strings.count(string(tail[:drop]), "\n")
+		remove_range(tail, 0, drop)
+	}
 	status: c.int
 	exited := false
 	reason := ""
@@ -731,20 +745,34 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 			if exited do break
 			continue
 		}
-		keep := min(int(n), MAX_CAP_OUTPUT - strings.builder_len(out))
-		if keep < int(n) do truncated = true
-		if keep > 0 do strings.write_bytes(&out, chunk[:keep])
+		data := chunk[:n]
+		take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(head))
+		if take > 0 do strings.write_bytes(&head, data[:take])
+		append(&tail, ..data[take:])
+		if len(tail) > MAX_CAP_OUTPUT do trim_tail(&tail, MAX_CAP_OUTPUT / 2, &elided_bytes, &elided_lines)
 	}
+	trim_tail(&tail, MAX_CAP_OUTPUT / 2, &elided_bytes, &elided_lines)
 	posix.close(fds[0])
 	if !exited {
 		posix.kill(-pid, .SIGKILL)
 		posix.waitpid(pid, &status, {})
 	}
-	if truncated do strings.write_string(&out, "\n[output truncated]")
+	out := strings.builder_make(context.temp_allocator)
+	strings.write_string(&out, strings.to_string(head))
+	if elided_bytes > 0 {
+		strings.write_string(&out, "\n[output truncated: ")
+		strings.write_int(&out, elided_bytes)
+		strings.write_string(&out, " bytes in ")
+		strings.write_int(&out, elided_lines)
+		strings.write_string(&out, " lines elided]\n")
+	}
+	strings.write_bytes(&out, tail[:])
 	if reason != "" do return false, strings.concatenate({"command ", reason, ":\n", strings.to_string(out)}, context.temp_allocator)
 	code := int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status))
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_int(&b, code)
+	strings.write_byte(&b, ' ')
+	strings.write_i64(&b, i64(time.duration_milliseconds(time.diff(started, time.now()))))
 	strings.write_byte(&b, '\n')
 	strings.write_string(&b, strings.to_string(out))
 	return true, strings.to_string(b)

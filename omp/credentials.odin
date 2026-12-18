@@ -162,6 +162,22 @@ load_mcp_credentials :: proc() {
 	for variable in scrub do scrub_env(variable)
 }
 
+// Binds a credential the host read itself at startup (omp_data.odin: OMP's agent.db and
+// models.yml) to origins, with its secret. Refuses a name another binding owns and origins
+// that are neither HTTPS nor loopback. Startup only, before any agent code runs.
+bind_native_credential :: proc(name: string, origins: []string, secret: string) -> bool {
+	if name in bindings || len(origins) == 0 || len(secret) == 0 do return false
+	for origin in origins do if !origin_allowed(origin) do return false
+	for origin in origins do if !bind(name, origin) do return false
+	secrets[strings.clone(name)] = strings.clone(secret)
+	return true
+}
+
+// The origins a credential is bound to (nil when unbound).
+credential_origins :: proc(name: string) -> []string {
+	return bindings[name][:] if name in bindings else nil
+}
+
 credential_header :: proc(name: string) -> (string, bool) {
 	return credential_headers[name]
 }

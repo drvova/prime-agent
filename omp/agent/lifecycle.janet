@@ -71,14 +71,18 @@
   (array/push wrappers entry)
   (record scope |(array/remove wrappers (index-of entry wrappers))))
 
-(defn run-hook [runtime key base & args]
-  (def wrappers (get-in runtime [:hooks key]))
-  (assert wrappers (string "unknown hook point " key))
+# base wrapped by wrappers, newest outermost.
+(defn wrap-hooks [wrappers base]
   (var call base)
   (each wrapper wrappers
     (def inner call)
     (set call (fn [& args] (wrapper inner ;args))))
-  (call ;args))
+  call)
+
+(defn run-hook [runtime key base & args]
+  (def wrappers (get-in runtime [:hooks key]))
+  (assert wrappers (string "unknown hook point " key))
+  ((wrap-hooks wrappers base) ;args))
 
 # Inactive cells needed to start id, dependencies first.
 (defn- start-order [runtime id order visiting]

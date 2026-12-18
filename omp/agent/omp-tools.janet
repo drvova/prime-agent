@@ -1,0 +1,1384 @@
+# OMP's core coding tools (oh-my-pi, MIT: packages/coding-agent/src/tools and crates/edit):
+# read, write, edit, grep, glob and bash, one implementation each. A tool here is
+# {:description s :params contract-fields :run (fn [args io] text)}: the cell functions
+# (tool/read ... in agent/cell-api.janet) run it inside the sandboxed eval worker with io,
+# the session's natively enforced capabilities (capabilities.odin, tools.odin); the model
+# tools (omp-tools below) are the same functions called through a cell. The contract is
+# the one declaration of each tool's arguments: it validates a call and derives the schema.
+#
+# io: {:lines (fn [path start count]) -> {:dir true} | {:total n :tag t :terminated b :lines [..]}
+#            (count nil: the whole file, as :text)
+#      :walk (fn [path globs excludes flags depth limit]) -> {:total n :now ms :entries [..] :stopped s?}
+#      :search (fn [regex path globs excludes flags keep]) -> {:files [..] :capped b :stopped s?}
+#      :write (fn [path text])  :bash (fn [command timeout-ms]) -> {:exit :elapsed :output} or
+#      {:timed-out true :output} | {:cancelled true :output}
+#      :tags @{path @{tag true}}: the snapshot tags this session has shown}
+# Display follows the edit mode, (dyn :omp-edit-mode): :replace (default; plain rows, or
+# N|text rows with (dyn :omp-line-numbers)) or :hashline ([path#TAG] headers, N:text rows).
+
+(def omp-default-read-lines 300)
+(def omp-max-read-lines 3000)
+(def omp-read-columns 768)
+(def omp-max-bytes (* 50 1024))
+(def omp-max-lines 3000)
+(def- grep-file-limit 20)
+(def- grep-multi-file-matches 10)
+(def- grep-single-file-matches 50)
+(def- glob-max-limit 200)
+(def- fuzzy-threshold 0.95)
+(def- fallback-threshold 0.8)
+(def- dominant-min-confidence 0.97)
+(def- dominant-delta 0.08)
+(def- added-run-context 20)
+
+(defn- edit-mode [] (dyn :omp-edit-mode :replace))
+(defn- bucket [t k] (or (t k) (let [a @[]] (put t k a) a)))
+(defn- hashline? [] (= :hashline (edit-mode)))
+
+# ---------------------------------------------------------------------------
+# Text helpers
+
+(defn omp-format-bytes
+  "OMP's formatBytes: 512B, 1.5KB, 2.0MB."
+  [n]
+  (if (< n 1024)
+    (string n "B")
+    (do
+      (var value (/ n 1024))
+      (var unit 0)
+      (while (and (< unit 2) (>= (scan-number (string/format "%.1f" value)) 1024))
+        (set value (/ value 1024))
+        (++ unit))
+      (string (string/format "%.1f" value) (["KB" "MB" "GB"] unit)))))
+
+(defn- file-lines
+  "Lines of text; a final newline does not start another line."
+  [text]
+  (def lines (string/split "\n" text))
+  (when (and (not (empty? lines)) (= "" (last lines))) (array/pop lines))
+  lines)
+
+(defn- chars-before
+  "Byte offset of the n-th code point of s (its length when s is shorter)."
+  [s n]
+  (var count 0)
+  (var at 0)
+  (while (and (< at (length s)) (< count n))
+    (++ at)
+    (while (and (< at (length s)) (= 0x80 (band (s at) 0xC0))) (++ at))
+    (++ count))
+  at)
+
+(defn- char-count [s]
+  (var n 0)
+  (each b s (unless (= 0x80 (band b 0xC0)) (++ n)))
+  n)
+
+(defn- cut-line
+  "line cut to max code points with a trailing …, or nil when it fits."
+  [line max]
+  (when (and (> (length line) max) (> (char-count line) max))
+    (string (string/slice line 0 (chars-before line max)) "…")))
+
+(defn- strip-cr [line] (if (string/has-suffix? "\r" line) (string/slice line 0 -2) line))
+
+(defn- display-path [path]
+  (def p (string/trim path))
+  (if (and (string/has-prefix? "./" p) (> (length p) 2)) (string/slice p 2) p))
+
+# ---------------------------------------------------------------------------
+# Read selectors (read-selector.ts, line-ranges.ts, details/read.ts splitPathAndSel)
+
+(def- range-chunk
+  (peg/compile ~(* (? (set "Ll")) (<- :d+) (? (* (<- (+ ".." "-" "+")) (? (set "Ll")) (? (<- :d+)))) -1)))
+(def- tail-chunk (peg/compile ~(* "-" (<- :d+) -1)))
+
+(defn- parse-range-chunk [chunk]
+  (when-let [[start-text sep end-text] (peg/match range-chunk chunk)]
+    (def start (scan-number start-text))
+    (def end (when end-text (scan-number end-text)))
+    (when (< start 1) (error "Line selector 0 is invalid; lines are 1-indexed. Use :1."))
+    (cond
+      (nil? sep) {:start start :end start}
+      (= sep "+") (do (when (or (nil? end) (< end 1))
+                        (errorf "Invalid range %d+%d: count must be >= 1." start (or end 0)))
+                    {:start start :end (+ start end -1)})
+      (and end (< end start)) (errorf "Invalid range %d-%d: end must be >= start." start end)
+      {:start start :end end})))
+
+(defn omp-merge-ranges
+  "Sorted ranges with overlapping or touching ones merged; an open end absorbs the rest."
+  [ranges]
+  (def sorted (sort-by |($ :start) (array ;ranges)))
+  (def merged @[(first sorted)])
+  (each current (slice sorted 1)
+    (def previous (last merged))
+    (cond
+      (nil? (previous :end)) (break)
+      (> (current :start) (+ 1 (previous :end))) (array/push merged current)
+      (or (nil? (current :end)) (> (current :end) (previous :end)))
+      (put merged (dec (length merged)) {:start (previous :start) :end (current :end)})))
+  merged)
+
+(defn- parse-ranges [list]
+  (def ranges (map parse-range-chunk (string/split "," list)))
+  (unless (some nil? ranges) (omp-merge-ranges ranges)))
+
+(defn- tail-count [chunk]
+  (when-let [[n] (peg/match tail-chunk chunk)]
+    (def count (scan-number n))
+    (when (< count 1) (error "Tail selector -0 is invalid; use :-N with N >= 1 to read the last N lines."))
+    count))
+
+(defn- parse-range-or-tail [chunk raw]
+  (if-let [ranges (parse-ranges chunk)]
+    {:kind :lines :ranges ranges :raw raw}
+    (do
+      (var count 0)
+      (def listed @[])
+      (each part (string/split "," chunk)
+        (if-let [n (tail-count part)] (set count (max count n)) (array/push listed part)))
+      (when (pos? count)
+        (def ranges (if (empty? listed) [] (parse-ranges (string/join listed ","))))
+        (when ranges {:kind :tail :count count :ranges ranges :raw raw})))))
+
+(defn- list-like? [chunk]
+  (truthy? (try (parse-range-or-tail chunk false) ([_] true))))
+
+(defn omp-parse-selector
+  "A path selector (the text after the path's colon) as {:kind :none|:raw|:lines|:tail ...}."
+  [sel]
+  (cond
+    (or (nil? sel) (empty? sel)) {:kind :none}
+    (not (string/find ":" sel))
+    (if (= "raw" (string/ascii-lower sel)) {:kind :raw} (or (parse-range-or-tail sel false) {:kind :none}))
+    (do
+      (def chunks (string/split ":" sel))
+      (def parsed
+        (when (= 2 (length chunks))
+          (def [a b] chunks)
+          (def range-chunk (cond (= "raw" (string/ascii-lower a)) b (= "raw" (string/ascii-lower b)) a))
+          (when range-chunk (parse-range-or-tail range-chunk true))))
+      (cond
+        parsed parsed
+        (all |(or (= "raw" (string/ascii-lower $)) (list-like? $)) chunks)
+        (errorf "Invalid selector ':%s'. Use :N, :N-M, :N+K, :N- (open-ended), :-N (last N lines), a comma-separated list of ranges, :raw, or a range combined with raw (e.g. :raw:50-100)." sel)
+        {:kind :none}))))
+
+(defn omp-split-read-path
+  "[path selector] of a read path: `src/a.ts:50-60`, `a.ts:raw`, `a.ts:1-5:raw`, `a.ts:raw:-9`."
+  [raw-path]
+  (def colon (last (string/find-all ":" raw-path)))
+  (if (or (nil? colon) (<= colon 0))
+    [raw-path nil]
+    (do
+      (def candidate (string/slice raw-path (+ 1 colon)))
+      (def base (string/slice raw-path 0 colon))
+      (def inner-colon (last (string/find-all ":" base)))
+      (def inner (when (and inner-colon (> inner-colon 0)) (string/slice base (+ 1 inner-colon))))
+      (def raw? |(= "raw" (string/ascii-lower $)))
+      (cond
+        (and (list-like? candidate) inner (raw? inner)) [(string/slice base 0 inner-colon) (string inner ":" candidate)]
+        (list-like? candidate) [base candidate]
+        (and (raw? candidate) inner (list-like? inner)) [(string/slice base 0 inner-colon) (string inner ":" candidate)]
+        (raw? candidate) [base candidate]
+        [raw-path nil]))))
+
+# ---------------------------------------------------------------------------
+# read (read.ts, read-format.ts, workspace-tree.ts)
+
+(defn- display-rows
+  "Rows of lines numbered from first in the session's display mode."
+  [lines first mode]
+  (case mode
+    :hashline (seq [[i line] :pairs lines] (string (+ first i) ":" line))
+    :line-numbers (seq [[i line] :pairs lines] (string (+ first i) "|" line))
+    lines))
+
+(defn- read-mode [raw]
+  (cond raw :raw (hashline?) :hashline (dyn :omp-line-numbers) :line-numbers :plain))
+
+# Lines cut for display, and the first and last line the cut touched.
+(defn- cut-for-display [lines first raw]
+  (if raw
+    [lines nil]
+    (do
+      (var cut nil)
+      (def shown (seq [[i line] :pairs lines]
+                   (def line (strip-cr line))
+                   (if-let [short (cut-line line omp-read-columns)]
+                     (do (set cut [(or (get cut 0) (+ first i)) (+ first i)]) short)
+                     line)))
+      [shown cut])))
+
+(defn- column-notice [base cut]
+  (when cut
+    (def [first last] cut)
+    (string "\n\n[Some lines truncated to " omp-read-columns " chars. Use " base ":raw:" first "-" first
+            " to read line " first " whole"
+            (if (> last first) (string "; cut lines run to line " last ", each read the same way") "")
+            "]")))
+
+(defn- remember-tag [io path tag]
+  (when-let [tags (io :tags)]
+    (unless (tags path) (put tags path @{}))
+    (put (tags path) tag true)))
+
+(defn- hashline-header [io path tag]
+  (remember-tag io path tag)
+  (string "[" path "#" tag "]"))
+
+(defn- read-window
+  "One window of a file (no selector, :raw, or one range): OMP's single-range read."
+  [io path base offset limit raw]
+  (def requested-start (if offset (- offset 1) 0))
+  (def leading (if (and (not raw) offset (> offset 1)) (min requested-start 1) 0))
+  (def trailing (if (and (not raw) limit) 3 0))
+  (def start (- requested-start leading))
+  (def count (min (+ (or limit omp-default-read-lines) leading trailing) omp-max-read-lines))
+  (def file ((io :lines) path (+ 1 start) count))
+  (def total (file :total))
+  (cond
+    (>= requested-start total)
+    (let [notice (string "Line " (+ 1 requested-start) " is beyond end of file (" total " lines total). "
+                         (if (zero? total) "The file is empty."
+                           (string "Use " base ":1- to read from the start, or " base ":" total " to read the last line.")))]
+      (if (and raw (zero? total)) "" notice))
+    (do
+      (def lines (file :lines))
+      (def mode (read-mode raw))
+      (def [shown cut] (cut-for-display lines (+ 1 start) raw))
+      (def body
+        (if raw
+          (string (string/join lines "\n")
+                  (if (or (< (+ start (length lines)) total) (file :terminated)) "\n" ""))
+          (string/join (display-rows shown (+ 1 start) mode) "\n")))
+      (string
+        (if (and (= mode :hashline) (not (empty? lines))) (string (hashline-header io base (file :tag)) "\n") "")
+        body
+        (if (and (not raw) (< (+ start (length lines)) total))
+          (string "\n\n[" (- total start (length lines)) " more lines in file. Use " base ":"
+                  (+ start (length lines) 1) "- to continue]")
+          "")
+        (or (column-notice base cut) "")))))
+
+(defn- range-bound [r] (string (r :start) "-" (or (r :end) "")))
+
+(defn- read-ranges
+  "Several ranges: their rows with … between them (raw: the bytes, concatenated)."
+  [io path base ranges raw]
+  (def mode (read-mode raw))
+  (def blocks @[])
+  (def notices @[])
+  (var total nil)
+  (var tag nil)
+  (var cut nil)
+  (each r ranges
+    (def count (min (if (r :end) (+ 1 (- (r :end) (r :start))) omp-default-read-lines) omp-max-read-lines))
+    (def file ((io :lines) path (r :start) count))
+    (set total (file :total))
+    (set tag (file :tag))
+    (if (> (r :start) total)
+      (array/push notices (string "[Range " (range-bound r) " is beyond end of file (" total " lines total); skipped]"))
+      (let [lines (file :lines)
+            [shown c] (cut-for-display lines (r :start) raw)]
+        (when c (set cut [(or (get cut 0) (c 0)) (c 1)]))
+        (array/push blocks
+                    (if raw
+                      (string (string/join lines "\n")
+                              (if (or (< (+ (r :start) -1 (length lines)) total) (file :terminated)) "\n" ""))
+                      (string/join (display-rows shown (r :start) mode) "\n"))))))
+  (def body (string/join blocks (if raw "" "\n…\n")))
+  (def text (string (if (and (= mode :hashline) (not (empty? blocks))) (string (hashline-header io base tag) "\n") "")
+                    body (or (column-notice base cut) "")))
+  (cond
+    (empty? notices) text
+    (and (empty? blocks) (pos? total)) (string/join notices "\n")
+    raw text
+    (empty? text) (string/join notices "\n")
+    (string text "\n" (string/join notices "\n"))))
+
+(defn omp-format-age
+  "OMP's formatAge of seconds: just now, 5m ago, 3h ago, 2d ago, 1w ago, 4mo ago, 1y ago."
+  [seconds]
+  (def mins (math/floor (/ seconds 60)))
+  (def hours (math/floor (/ mins 60)))
+  (def days (math/floor (/ hours 24)))
+  (cond
+    (pos? (math/floor (/ days 365))) (string (math/floor (/ days 365)) "y ago")
+    (pos? (math/floor (/ days 30))) (string (math/floor (/ days 30)) "mo ago")
+    (pos? (math/floor (/ days 7))) (string (math/floor (/ days 7)) "w ago")
+    (pos? days) (string days "d ago")
+    (pos? hours) (string hours "h ago")
+    (pos? mins) (string mins "m ago")
+    "just now"))
+
+(def- directory-child-limit 12)
+
+(defn- read-directory
+  "A depth-2 listing, newest first, child directories cut to 12 entries (workspace-tree.ts)."
+  [io path]
+  (def listing ((io :walk) path "" "" "hd" 2 100000))
+  (def prefix (let [p (display-path path)] (if (or (= p ".") (= p "")) "" (string (string/trimr p "/") "/"))))
+  (def by-parent @{})
+  (each e (listing :entries)
+    (def rel (if (string/has-prefix? prefix (e :path)) (string/slice (e :path) (length prefix)) (e :path)))
+    (def slash (last (string/find-all "/" rel)))
+    (def parent (if slash (string/slice rel 0 slash) ""))
+    (def node @{:name (if slash (string/slice rel (+ 1 slash)) rel) :rel rel :dir (e :dir)
+                :size (e :size) :mtime (e :mtime)})
+    (array/push (bucket by-parent parent) node))
+  (def out @["."])
+  (defn render [parent depth]
+    (def all (sort (array ;(or (by-parent parent) []))
+                   |(or (> ($0 :mtime) ($1 :mtime)) (and (= ($0 :mtime) ($1 :mtime)) (< ($0 :name) ($1 :name))))))
+    (def limit (if (= depth 1) nil directory-child-limit))
+    (def [shown dropped] (if (and limit (> (length all) limit))
+                           [[;(slice all 0 (- limit 1)) (last all)] (- (length all) limit)]
+                           [all 0]))
+    (each [i node] (pairs shown)
+      (when (and (pos? dropped) (= i (- (length shown) 1)))
+        (array/push out (string (string/repeat "  " depth) "- … " dropped " more")))
+      (def age (omp-format-age (max 1 (math/floor (/ (- (listing :now) (node :mtime)) 1000)))))
+      (array/push out (string (string/repeat "  " depth) "- " (node :name) (if (node :dir) "/" "")
+                              (if (node :dir) "" (string " " (omp-format-bytes (node :size)))) " " age))
+      (when (and (node :dir) (< depth 2)) (render (node :rel) (+ depth 1)))))
+  (render "" 1)
+  (if (<= (length out) 1) "(empty directory)" (string/join out "\n")))
+
+(defn omp-read [args io]
+  (def [raw-path sel] (omp-split-read-path (args :path)))
+  (def path (display-path raw-path))
+  (def parsed (omp-parse-selector sel))
+  (def probe ((io :lines) path 1 0))
+  (if (probe :dir)
+    (read-directory io path)
+    (let [raw (or (= :raw (parsed :kind)) (truthy? (parsed :raw)))
+          ranges (case (parsed :kind)
+                   :lines (parsed :ranges)
+                   :tail (let [start (max 1 (+ 1 (- (probe :total) (parsed :count))))]
+                           (omp-merge-ranges [;(parsed :ranges) {:start start :end (max start (probe :total))}]))
+                   nil)]
+      (cond
+        (nil? ranges) (read-window io path path nil nil raw)
+        (= 1 (length ranges))
+        (let [r (first ranges)] (read-window io path path (r :start) (when (r :end) (+ 1 (- (r :end) (r :start)))) raw))
+        (read-ranges io path path ranges raw)))))
+
+# ---------------------------------------------------------------------------
+# write (write.ts)
+
+(defn omp-write [args io]
+  (def path (display-path (args :path)))
+  (def content (args :content))
+  (def existing (try ((io :lines) path 1 1) ([_] nil)))
+  (def first-line (get-in existing [:lines 0] ""))
+  (def crlf (and existing (not (existing :dir)) (string/has-suffix? "\r" first-line) (pos? (existing :total))
+                 (or (> (existing :total) 1) (existing :terminated))
+                 (string/find "\n" content) (not (string/find "\r" content))))
+  (def bom (and existing (string/has-prefix? "\xEF\xBB\xBF" first-line) (not (empty? content))
+                (not (string/has-prefix? "\xEF\xBB\xBF" content))))
+  (def text (string (if bom "\xEF\xBB\xBF" "") (if crlf (string/replace-all "\n" "\r\n" content) content)))
+  ((io :write) path text)
+  (def kept (filter identity [(when crlf "CRLF line endings") (when bom "UTF-8 BOM")]))
+  (string/join
+    (filter identity
+            [(when (hashline?) (hashline-header io path (native/hashline-tag text)))
+             (string "Successfully wrote " (length text) " bytes to " path)
+             (unless (empty? kept) (string "Note: kept the replaced file's " (string/join kept " and ") "."))])
+    "\n"))
+
+# ---------------------------------------------------------------------------
+# Edit support: line endings, the post-edit preview (crates/edit text.rs, diff_string.rs)
+
+(defn- file-text
+  "A file for editing: {:text LF text without BOM :crlf b :bom b :tag t}."
+  [io path]
+  (def file (try ((io :lines) path 1 nil)
+              ([err] (if (= err "no such file or directory") (errorf "File not found: %s" path) (error err)))))
+  (when (file :dir) (errorf "%s is a directory" path))
+  (def raw (file :text))
+  (def bom (string/has-prefix? "\xEF\xBB\xBF" raw))
+  (def body (if bom (string/slice raw 3) raw))
+  (def lf (string/find "\n" body))
+  (def crlf (and lf (pos? lf) (= (chr "\r") (body (- lf 1)))))
+  {:text (string/replace-all "\r\n" "\n" body) :crlf crlf :bom bom :tag (file :tag)})
+
+(defn- file-bytes [file text]
+  (string (if (file :bom) "\xEF\xBB\xBF" "") (if (file :crlf) (string/replace-all "\n" "\r\n" text) text)))
+
+(def- max-diff-cells 250000)
+
+(defn- diff-runs
+  "[kind lines] runs turning old into new (:same, :del, :add), removals before additions."
+  [old new]
+  (def n (length old))
+  (def m (length new))
+  (var p 0)
+  (while (and (< p n) (< p m) (= (old p) (new p))) (++ p))
+  (var s 0)
+  (while (and (< s (- n p)) (< s (- m p)) (= (old (- n s 1)) (new (- m s 1)))) (++ s))
+  (def a (slice old p (- n s)))
+  (def b (slice new p (- m s)))
+  (def runs @[])
+  (defn push [kind line]
+    (if (= kind (get (last runs) 0))
+      (array/push ((last runs) 1) line)
+      (array/push runs [kind @[line]])))
+  (each line (slice old 0 p) (push :same line))
+  (if (> (* (length a) (length b)) max-diff-cells)
+    (do (each line a (push :del line)) (each line b (push :add line)))
+    (let [la (length a) lb (length b) w (+ lb 1)
+          table (array/new-filled (* (+ la 1) w) 0)]
+      # LCS lengths of the suffixes, then a walk that prefers removals first.
+      (loop [i :down-to [(- la 1) 0] j :down-to [(- lb 1) 0]]
+        (put table (+ (* i w) j)
+             (if (= (a i) (b j))
+               (+ 1 (table (+ (* (+ i 1) w) j 1)))
+               (max (table (+ (* (+ i 1) w) j)) (table (+ (* i w) j 1))))))
+      (var i 0)
+      (var j 0)
+      (while (or (< i la) (< j lb))
+        (cond
+          (and (< i la) (< j lb) (= (a i) (b j))) (do (push :same (a i)) (++ i) (++ j))
+          (and (< i la) (or (= j lb) (>= (table (+ (* (+ i 1) w) j)) (table (+ (* i w) j 1)))))
+          (do (push :del (a i)) (++ i))
+          (do (push :add (b j)) (++ j))))))
+  (each line (slice old (- n s)) (push :same line))
+  # A change's removals come before its additions.
+  (def ordered @[])
+  (var k 0)
+  (while (< k (length runs))
+    (def run (runs k))
+    (if (and (= :add (run 0)) (= :del (get-in runs [(+ k 1) 0])))
+      (do (array/push ordered (runs (+ k 1)) run) (+= k 2))
+      (do (array/push ordered run) (++ k))))
+  ordered)
+
+(defn omp-edit-preview
+  "OMP's compact post-edit preview: changed and nearby rows as `N:text` in the new file's
+  numbering (2 context lines, long added runs collapsed), … where rows are skipped."
+  [old-text new-text]
+  (def runs (diff-runs (file-lines old-text) (file-lines new-text)))
+  (def rows @[]) # [new-line text] or :gap
+  (var line 1)
+  (defn row [n text]
+    (def previous (last rows))
+    (when (and previous (not= previous :gap) (> n (+ 1 (previous 0)))) (array/push rows :gap))
+    (array/push rows [n text]))
+  (eachp [k [kind lines]] runs
+    (def changed |(and (>= $ 0) (< $ (length runs)) (not= :same (get-in runs [$ 0]))))
+    (case kind
+      :del nil
+      :add (let [count (length lines) edge added-run-context]
+             (if (<= count (+ 1 (* 2 edge)))
+               (eachp [i text] lines (row (+ line i) text))
+               (do (each i (range edge) (row (+ line i) (lines i)))
+                 (array/push rows :gap)
+                 (each i (range (- count edge) count) (row (+ line i) (lines i)))))
+             (+= line count))
+      :same (let [count (length lines) before (changed (- k 1)) after (changed (+ k 1))]
+              (each i (range count)
+                (when (or (and before (< i 2)) (and after (>= i (- count 2))))
+                  (row (+ line i) (lines i))))
+              (+= line count))))
+  (while (= :gap (last rows)) (array/pop rows))
+  (string/join (map |(if (= $ :gap) "…" (string ($ 0) ":" ($ 1))) rows) "\n"))
+
+# ---------------------------------------------------------------------------
+# edit, replace mode (crates/edit fuzzy.rs, text.rs, modes/replace.rs)
+
+(def- js-space " \t\n\v\f\r")
+(defn- js-trim [s] (string/trim s js-space))
+
+(defn- leading-ws [line]
+  (var n 0)
+  (while (and (< n (length line)) (or (= (line n) 32) (= (line n) 9))) (++ n))
+  n)
+
+(defn- non-empty? [line] (not (empty? (js-trim line))))
+
+(def- fuzzy-folds
+  (peg/compile
+    ~(% (any (+ (/ (+ "\"" "„" "‟" "«" "»") "\"")
+               (/ (+ "'" "‚" "‛" "`" "´") "'")
+               (/ (+ "‐" "‑" "‒" "–" "—" "−") "-")
+               (/ (some (set " \t")) " ")
+               (<- 1))))))
+
+(defn omp-normalize-for-fuzzy
+  "A line for fuzzy comparison: trimmed, quotes and dashes folded, blank runs collapsed."
+  [line]
+  (def trimmed (js-trim line))
+  (if (empty? trimmed) "" (first (peg/match fuzzy-folds trimmed))))
+
+(defn- relative-depths [indents nonempty]
+  (def present (seq [[i n] :pairs indents :when (nonempty i)] n))
+  (def low (if (empty? present) 0 (min ;present)))
+  (def steps (filter pos? (map |(- $ low) present)))
+  (def unit (if (empty? steps) 1 (min ;steps)))
+  (seq [[i n] :pairs indents] (if (nonempty i) (math/round (/ (- n low) unit)) 0)))
+
+(defn- normalized-window [texts indents nonempty depth]
+  (def depths (when depth (relative-depths indents nonempty)))
+  (seq [[i text] :pairs texts] (string (if depths (depths i) "") "|" text)))
+
+(defn- overlaps? [start end excluded]
+  (some |(and (< start ($ 1)) (> end ($ 0))) excluded))
+
+(defn- best-fuzzy-core [lines target offsets threshold depth excluded]
+  (def n (length (target :texts)))
+  (def want (normalized-window (target :texts) (target :indents) (target :nonempty) depth))
+  (var best nil)
+  (var best-score -1)
+  (var second -1)
+  (var above 0)
+  (for start 0 (+ 1 (- (length (lines :raw)) n))
+    (def start-index (offsets start))
+    (def end-line (+ start n -1))
+    (def end-index (max (+ (offsets end-line) (length ((lines :raw) end-line))) (+ start-index 1)))
+    (unless (overlaps? start-index end-index excluded)
+      (def window (normalized-window (slice (lines :texts) start (+ start n)) (slice (lines :indents) start (+ start n))
+                                     (slice (lines :nonempty) start (+ start n)) depth))
+      (var sum 0)
+      (for i 0 n (+= sum (native/similarity (want i) (window i))))
+      (def score (/ sum n))
+      (when (>= score threshold) (++ above))
+      (cond
+        (> score best-score)
+        (do (set second best-score) (set best-score score)
+          (set best {:text (string/join (slice (lines :raw) start (+ start n)) "\n") :index start-index
+                     :line (+ 1 start) :confidence score}))
+        (> score second) (set second score))))
+  {:best best :above above :second second})
+
+(defn- line-profile [lines]
+  {:raw lines :texts (map omp-normalize-for-fuzzy lines) :indents (map leading-ws lines)
+   :nonempty (map non-empty? lines)})
+
+(defn- best-fuzzy [content target threshold excluded]
+  (def content-lines (string/split "\n" content))
+  (def target-lines (string/split "\n" target))
+  (if (or (empty? target) (> (length target-lines) (length content-lines)))
+    {:above 0 :second 0}
+    (do
+      (def offsets @[])
+      (var at 0)
+      (each line content-lines (array/push offsets at) (+= at (+ 1 (length line))))
+      (def lines (line-profile content-lines))
+      (def wanted (line-profile target-lines))
+      (def result (best-fuzzy-core lines wanted offsets threshold true excluded))
+      (def best (result :best))
+      (if (and best (< (best :confidence) threshold) (>= (best :confidence) fallback-threshold))
+        (let [without (best-fuzzy-core lines wanted offsets threshold false excluded)]
+          (if (and (without :best) (> (get-in without [:best :confidence]) (best :confidence))) without result))
+        result))))
+
+(defn- preview-window [lines center]
+  (def start (max 0 (- center 5)))
+  (def end (min (length lines) (+ center 6)))
+  (string/join
+    (seq [i :range [start end]]
+      (def line (lines i))
+      (string "  " (+ i 1) " | " (if (> (char-count line) 80) (string (string/slice line 0 (chars-before line 79)) "…") line)))
+    "\n"))
+
+(defn- exact-matches [content target excluded]
+  (def found @[])
+  (var at 0)
+  (while (def index (string/find target content at))
+    (unless (overlaps? index (+ index (length target)) excluded) (array/push found index))
+    (set at (+ index (max 1 (length target)))))
+  found)
+
+(defn- line-at [content index] (+ 1 (length (string/find-all "\n" (string/slice content 0 index)))))
+
+(defn- find-match [content target threshold excluded]
+  (def exact (exact-matches content target excluded))
+  (cond
+    (> (length exact) 1)
+    (let [lines (string/split "\n" content)
+          recorded (take 5 exact)]
+      {:occurrences (length exact)
+       :previews (map |(preview-window lines (- (line-at content $) 1)) recorded)})
+    (= 1 (length exact))
+    {:matched {:text target :index (first exact) :line (line-at content (first exact)) :confidence 1}}
+    (let [result (best-fuzzy content target threshold excluded)
+          best (result :best)]
+      (cond
+        (nil? best) {}
+        (and (>= (best :confidence) threshold) (= 1 (result :above))) {:matched best :closest best}
+        (and (>= (best :confidence) threshold) (> (result :above) 1)
+             (>= (best :confidence) dominant-min-confidence)
+             (>= (- (best :confidence) (result :second)) dominant-delta))
+        {:matched best :closest best :fuzzy-matches (result :above)}
+        {:closest best :fuzzy-matches (result :above)}))))
+
+(defn- indent-profile [text]
+  (def lines (string/split "\n" text))
+  (var char nil)
+  (var space-only true)
+  (var tab-only true)
+  (var mixed false)
+  (def counts @[])
+  (each line lines
+    (when (non-empty? line)
+      (def indent (string/slice line 0 (leading-ws line)))
+      (array/push counts (length indent))
+      (def has-space (string/find " " indent))
+      (def has-tab (string/find "\t" indent))
+      (when has-space (set tab-only false))
+      (when has-tab (set space-only false))
+      (when (and has-space has-tab) (set mixed true))
+      (when (pos? (length indent))
+        (def c (indent 0))
+        (cond (nil? char) (set char c) (not= char c) (set mixed true)))))
+  (def nonempty (length counts))
+  (defn gcd [a b] (if (zero? b) a (gcd b (% a b))))
+  (def unit (cond
+              (and space-only (pos? nonempty)) (reduce |(if (zero? $1) $0 (if (zero? $0) $1 (gcd $0 $1))) 0 counts)
+              (and tab-only (pos? nonempty)) 1
+              0))
+  {:lines lines :char char :space-only space-only :tab-only tab-only :mixed mixed :unit unit :nonempty nonempty})
+
+(defn omp-adjust-indentation
+  "new re-indented by the uniform indentation change between old and the matched actual text."
+  [old actual new]
+  (def old-lines (string/split "\n" old))
+  (def new-lines (string/split "\n" new))
+  (if (or (= old actual)
+          (and (= (length old-lines) (length new-lines))
+               (all |(= (js-trim $0) (js-trim $1)) old-lines new-lines)))
+    new
+    (let [o (indent-profile old) a (indent-profile actual) n (indent-profile new)]
+      (cond
+        (or (zero? (o :nonempty)) (zero? (a :nonempty)) (zero? (n :nonempty))) new
+        (or (o :mixed) (a :mixed) (n :mixed)) new
+        (and (o :char) (a :char) (not= (o :char) (a :char)))
+        # Tabs authored, spaces in the file: tabs become the file's unit of spaces.
+        (if (and (a :space-only) (o :tab-only) (n :tab-only) (pos? (a :unit))
+                 (all (fn [ol al] (or (not (non-empty? ol)) (not (non-empty? al)) (zero? (leading-ws ol))
+                                      (= (leading-ws al) (* (leading-ws ol) (a :unit)))))
+                      (o :lines) (a :lines)))
+          (string/join (seq [line :in new-lines]
+                         (def lead (string/slice line 0 (leading-ws line)))
+                         (if (and (non-empty? line) (string/find "\t" lead) (not (string/find " " lead)))
+                           (string (string/repeat " " (* (length lead) (a :unit))) (string/slice line (length lead)))
+                           line))
+                       "\n")
+          new)
+        (do
+          (var delta nil)
+          (var uniform true)
+          (each [ol al] (map tuple (o :lines) (a :lines))
+            (when (and (non-empty? ol) (non-empty? al))
+              (def d (- (leading-ws al) (leading-ws ol)))
+              (cond (nil? delta) (set delta d) (not= delta d) (set uniform false))))
+          (cond
+            (or (not uniform) (nil? delta) (zero? delta)) new
+            (and (n :char) (a :char) (not= (n :char) (a :char))) new
+            (let [c (string/from-bytes (or (a :char) (o :char) 32))]
+              (string/join
+                (seq [line :in new-lines]
+                  (cond
+                    (not (non-empty? line)) line
+                    (pos? delta) (string (string/repeat c delta) line)
+                    (string/slice line (min (- delta) (leading-ws line)))))
+                "\n"))))))))
+
+(defn- first-different [a b]
+  (var found nil)
+  (for i 0 (max (length a) (length b))
+    (def x (get a i ""))
+    (def y (get b i ""))
+    (when (not= x y) (set found [x y]) (break)))
+  (or found [(get a 0 "") (get b 0 "")]))
+
+(defn- match-error [path search closest fuzzy-matches]
+  (if (nil? closest)
+    (string "Could not find a close enough match in " path ".")
+    (let [[old new] (first-different (string/split "\n" search) (string/split "\n" (closest :text)))]
+      (string "Could not find a close enough match in " path ".\n\nClosest match ("
+              (math/round (* 100 (closest :confidence))) "% similar) at line " (closest :line) ":\n  - "
+              old "\n  + " new "\n"
+              (if (and fuzzy-matches (> fuzzy-matches 1))
+                (string "Found " fuzzy-matches " high-confidence matches. Provide more context to make it unique.")
+                (string "Closest match was below the " (math/round (* 100 fuzzy-threshold)) "% similarity threshold."))))))
+
+(defn- occurrence-error [path outcome]
+  (def n (outcome :occurrences))
+  (string "Found " n " occurrences in " path (if (> n 5) (string " (showing first 5 of " n ")") "") ":\n\n"
+          (string/join (outcome :previews) "\n\n") "\n\nAdd more context lines to disambiguate."))
+
+(defn omp-replace-text
+  "content with old replaced by new (exact first, then fuzzy line windows); raises OMP's
+  error text when it cannot."
+  [content old new replace-all path]
+  (when (empty? old) (error "old_string must not be empty."))
+  (def content (string/replace-all "\r\n" "\n" content))
+  (def old (string/replace-all "\r\n" "\n" old))
+  (def new (string/replace-all "\r\n" "\n" new))
+  (defn missed [outcome]
+    (if (and (outcome :occurrences) (> (outcome :occurrences) 1))
+      (error (occurrence-error path outcome))
+      (error (match-error path old (outcome :closest) (outcome :fuzzy-matches)))))
+  (if replace-all
+    (if (string/find old content)
+      (string/replace-all old new content)
+      (do
+        (def replacements @[])
+        (forever
+          (def outcome (find-match content old fuzzy-threshold (map |[($ :start) ($ :end)] replacements)))
+          (def use-closest (and (outcome :closest) (>= (get-in outcome [:closest :confidence]) fuzzy-threshold)
+                                (or (nil? (outcome :fuzzy-matches)) (<= (outcome :fuzzy-matches) 1))))
+          (def matched (or (outcome :matched) (when use-closest (outcome :closest))))
+          (def adjusted (when matched (omp-adjust-indentation old (matched :text) new)))
+          (when (or (nil? matched) (= adjusted (matched :text)))
+            (when (empty? replacements) (missed outcome))
+            (break))
+          (array/push replacements {:start (matched :index) :end (+ (matched :index) (max 1 (length (matched :text))))
+                                    :text adjusted}))
+        (sort-by |($ :start) replacements)
+        (def out @"")
+        (var at 0)
+        (each r replacements
+          (buffer/push out (string/slice content at (r :start)) (r :text))
+          (set at (r :end)))
+        (buffer/push out (string/slice content (min at (length content))))
+        (string out)))
+    (let [outcome (find-match content old fuzzy-threshold [])
+          matched (outcome :matched)]
+      (unless (and matched (or (nil? (outcome :occurrences)) (<= (outcome :occurrences) 1))) (missed outcome))
+      (def adjusted (omp-adjust-indentation old (matched :text) new))
+      (string (string/slice content 0 (matched :index)) adjusted
+              (string/slice content (+ (matched :index) (length (matched :text))))))))
+
+(defn- edit-replace [args io]
+  (def path (display-path (args :path)))
+  (when (empty? (args :old_string)) (error "old_string must not be empty."))
+  (def file (file-text io path))
+  (def after (omp-replace-text (file :text) (args :old_string) (args :new_string) (args :replace_all) path))
+  (when (= after (file :text)) (errorf "Edits to %s resulted in no changes being made." path))
+  ((io :write) path (file-bytes file after))
+  (string/join (filter |(not (empty? $)) [(string "[" path "]") (omp-edit-preview (file :text) after)]) "\n"))
+
+# ---------------------------------------------------------------------------
+# edit, hashline mode (crates/edit modes/hashline): [PATH#TAG] sections of PUT/CUT ops on
+# the tagged snapshot's line numbers. Block locators (N*), registers (@name, colonless
+# pastes), REM and MV are not supported here and are refused as such.
+
+(def- block-unavailable
+  "Block locators (`N*` in `PUT N*:`, `PUT >N*`, `CUT N*`) are not available here (no block resolver configured). Use a concrete line range.")
+(def- registers-unavailable
+  "Registers (`@name`, colonless `PUT` pastes) are not available here. Use `PUT N.=M:` with `+TEXT` rows, or `CUT N.=M` to delete.")
+(def- file-ops-unavailable "`REM` and `MV` are not available here; use bash to delete or move files.")
+(def- minus-row-rejected
+  "`-` rows are not valid; the range already names the lines being changed. For Markdown bullets or other literal `-` lines, prefix the literal row with `+`: `+- item`.")
+(def- empty-insert
+  "`PUT <N:` / `PUT >N:` promises body rows and got none. Write `+TEXT` rows, or drop the `:` to paste a register (`PUT >N` = anonymous, `PUT >N @name` = named).")
+(def- cut-takes-no-body
+  "`CUT` deletes (and captures) the named lines and takes no body rows. To write new content, use `PUT N.=M:` with `+TEXT` rows.")
+(def- empty-put-warning "Interpreted an empty `PUT` body as deletion. Use `CUT N.=M` or `CUT N*` for bodyless deletes.")
+(def- cut-colon-warning "Ignored a trailing `:` on bodyless `CUT`. Prefer `CUT N.=M` / `CUT N*` without a colon.")
+
+(def- hashline-header-peg (peg/compile ~(* "[" (<- (some (if-not (+ (* "#" (4 :h) "]" -1) (* "]" -1)) 1))) (? (* "#" (<- (4 :h)))) "]" -1)))
+(def- op-peg
+  (peg/compile
+    ~{:num (/ (<- :d+) ,scan-number)
+      :main (* (<- (+ "PUT" "CUT")) (some " ")
+               (+ (* (constant :range) :num ".=" :num)
+                  (* (constant :before) "<" :num (constant 0))
+                  (* (constant :after) ">" (+ :num (/ "$" :eof)) (constant 0))
+                  (* (constant :block) (? (set "<>")) :d+ "*" (constant 0) (constant 0))
+                  (* (constant :other) (constant 0) (constant 0) (any 1)))
+               (any " ") (<- (any 1)))}))
+
+(defn- hashline-error [line message] (errorf "line %d: %s" line message))
+
+(defn omp-parse-hashline
+  "Sections of hashline input: [{:path :tag :row n :ops [{:op :put|:cut :at kind :start :end :body :row}]}]."
+  [input]
+  (def sections @[])
+  (var op nil)
+  (def warnings @[])
+  (eachp [i line] (string/split "\n" (string/replace-all "\r\n" "\n" input))
+    (def row (+ i 1))
+    (def trimmed (string/trimr line))
+    (cond
+      (or (= trimmed "*** Begin Patch") (= trimmed "*** End Patch")) (set op nil)
+      (string/has-prefix? "+" line)
+      (cond
+        (nil? op) (hashline-error row "a `+` body row needs a `PUT N.=M:`, `PUT <N:` or `PUT >N:` above it.")
+        (= :cut (op :op)) (hashline-error row cut-takes-no-body)
+        (array/push (op :body) (string/slice line 1)))
+      (empty? trimmed) nil
+      (string/has-prefix? "[" trimmed)
+      (if-let [[path tag] (peg/match hashline-header-peg trimmed)]
+        (do (set op nil)
+          (array/push sections @{:path (display-path path) :tag (when tag (string/ascii-upper tag)) :row row :ops @[]}))
+        (hashline-error row (string "malformed header " trimmed "; write `[PATH#TAG]` with the tag from the latest read.")))
+      (or (string/has-prefix? "REM" trimmed) (string/has-prefix? "MV " trimmed)) (hashline-error row file-ops-unavailable)
+      (string/has-prefix? "-" line) (hashline-error row minus-row-rejected)
+      (if-let [[keyword kind a b rest] (peg/match op-peg trimmed)]
+        (let [colon (string/has-prefix? ":" rest)
+              after-colon (string/trim (if colon (string/slice rest 1) rest))]
+          (when (empty? sections) (hashline-error row "an op needs a `[PATH#TAG]` header above it."))
+          (cond
+            (= kind :block) (hashline-error row block-unavailable)
+            (= kind :other) (hashline-error row (string "unrecognized op `" trimmed "`; use `PUT N.=M:`, `PUT <N:`, `PUT >N:`, `PUT >$:` or `CUT N.=M`."))
+            (or (string/has-prefix? "@" after-colon) (and (= keyword "PUT") (not colon))) (hashline-error row registers-unavailable)
+            (not (empty? after-colon)) (hashline-error row (string "unexpected text after the op: " after-colon)))
+          (when (and (= keyword "CUT") (not= kind :range)) (hashline-error row "`CUT` takes a range: `CUT N.=M`."))
+          (when (and (= kind :range) (< b a))
+            (def single (string keyword " " a ".=" a (if (= keyword "PUT") ":" "")))
+            (def counted (string keyword " " a ".=" (+ a b -1) (if (= keyword "PUT") ":" "")))
+            (hashline-error row (string "Invalid absolute range: start " a ", end " b ". The value after `.=` is an absolute source line, not a line count or replacement length. For one line use `" single "`. For " b " lines starting at " a ", use `" counted "`.")))
+          (when (and (= keyword "CUT") colon) (array/push warnings cut-colon-warning))
+          (set op @{:op (if (= keyword "PUT") :put :cut) :at kind :start a :end (if (= kind :range) b a)
+                    :body @[] :row row})
+          (array/push ((last sections) :ops) op))
+        (hashline-error row (string "unrecognized row `" trimmed "`; body rows start with `+`.")))))
+  (when (empty? sections) (error "no `[PATH#TAG]` section: start each file's ops with its header from the latest read."))
+  # Same-path sections merge into the first.
+  (def merged @[])
+  (each section sections
+    (if-let [first-section (find |(= ($ :path) (section :path)) merged)]
+      (array/concat (first-section :ops) (section :ops))
+      (array/push merged section)))
+  {:sections merged :warnings warnings})
+
+(defn- context-rows [lines anchors]
+  (def shown (sorted (distinct (mapcat |(range (max 1 (- $ 2)) (+ 1 (min (length lines) (+ $ 2))))
+                                       (filter |(and (number? $) (<= 1 $ (length lines))) anchors)))))
+  (def marked (tabseq [a :in anchors] a true))
+  (def out @[])
+  (var previous nil)
+  (each n shown
+    (when (and previous (> n (+ previous 1))) (array/push out "..."))
+    (set previous n)
+    (array/push out (string (if (marked n) "*" " ") n ":" (lines (- n 1)))))
+  out)
+
+(defn- tag-mismatch [io section file lines]
+  (def path (section :path))
+  (def actual (file :tag))
+  (def anchors (map |($ :start) (section :ops)))
+  (def rows (context-rows lines anchors))
+  (def advice
+    (if (empty? rows)
+      (string "The current file hashes to #" actual ". Re-read the file with `read` and copy its [path#tag] header verbatim.")
+      (string "The current file hashes to #" actual ". If the rows below are the ones you mean, resend the edit under #"
+              actual "; otherwise re-read the file with `read` and copy its [path#tag] header verbatim.")))
+  (def head
+    (cond
+      (nil? (section :tag)) (string "Edit rejected for " path ": the header needs this file's current tag, #" actual ".")
+      (get-in io [:tags path (section :tag)]) (string "Edit rejected for " path ": file changed between read and edit.")
+      (string "Edit rejected for " path ": hash #" (section :tag) " is not from this session.")))
+  (string/join [head advice ;(if (empty? rows) [] ["" ;rows])] "\n"))
+
+(defn omp-apply-hashline
+  "lines after a section's ops (all numbered against the snapshot); warnings collect notes."
+  [lines ops warnings]
+  (def n (length lines))
+  (def before @{})
+  (def after @{})
+  (def owner @{})
+  (def replaced @{}) # first line of a range -> body
+  (defn gap [table line op] (array/push (bucket table line) op))
+  (each op ops
+    (def {:at at :start start :end end :row row} op)
+    (def last-line (if (= end :eof) n end))
+    (unless (or (and (= at :before) (= start 1)) (and (= at :after) (= end :eof)))
+      (each line [start last-line]
+        (unless (<= 1 line n) (errorf "Line %d does not exist (file has %d lines)" line n))))
+    (case at
+      :range (do
+               (when (and (= :put (op :op)) (empty? (op :body))) (array/push warnings empty-put-warning))
+               (for line start (+ end 1)
+                 (when-let [other (owner line)]
+                   (hashline-error row (string "anchor line " line " is already targeted by another hunk on line " other ". Issue ONE hunk per range; payload is only the final desired content, never a before/after pair.")))
+                 (put owner line row))
+               (put replaced start (if (= :put (op :op)) (op :body) @[])))
+      :before (do (when (empty? (op :body)) (hashline-error row empty-insert)) (gap before start (op :body)))
+      :after (do (when (empty? (op :body)) (hashline-error row empty-insert)) (gap after (if (= end :eof) (max n 0) end) (op :body)))))
+  (def out @[])
+  (each body (or (before 1) []) (array/concat out body))
+  (when (zero? n) (each body (or (after 0) []) (array/concat out body)))
+  (for line 1 (+ n 1)
+    (when (> line 1) (each body (or (before line) []) (array/concat out body)))
+    (cond
+      (replaced line) (array/concat out (replaced line))
+      (owner line) nil
+      (array/push out (lines (- line 1))))
+    (each body (or (after line) []) (array/concat out body)))
+  out)
+
+(defn- edit-hashline [args io]
+  (def {:sections sections :warnings warnings} (omp-parse-hashline (args :input)))
+  (def staged
+    (seq [section :in sections]
+      (def path (section :path))
+      (def file (file-text io path))
+      (def lines (file-lines (file :text)))
+      (unless (= (section :tag) (file :tag)) (error (tag-mismatch io section file lines)))
+      (def result (omp-apply-hashline lines (section :ops) warnings))
+      (def newline (or (empty? (file :text)) (string/has-suffix? "\n" (file :text))))
+      (def text (if (empty? result) "" (string (string/join result "\n") (if newline "\n" ""))))
+      (when (= text (file :text)) (errorf "Edits to %s resulted in no changes being made." path))
+      {:path path :file file :after text}))
+  (def texts
+    (seq [{:path path :file file :after text} :in staged]
+      (def bytes (file-bytes file text))
+      ((io :write) path bytes)
+      (string/join (filter |(not (empty? $)) [(hashline-header io path (native/hashline-tag bytes))
+                                              (omp-edit-preview (file :text) text)]) "\n")))
+  (string (string/join texts "\n\n")
+          (if (empty? warnings) "" (string "\n\nWarnings:\n" (string/join (distinct warnings) "\n")))))
+
+(defn omp-edit [args io]
+  (if (args :input) (edit-hashline args io) (edit-replace args io)))
+
+# ---------------------------------------------------------------------------
+# Path lists: `;`-separated entries, `!glob` exclusions, globs split from their literal base
+# (glob.ts, grep.ts, path-tree.ts)
+
+(defn- glob-char? [s] (some |(string/find $ s) ["*" "?" "[" "{"]))
+
+(defn omp-expand-braces
+  "`a{b,c}d` as [abd acd]; braces without a comma stay literal."
+  [glob]
+  (def open (string/find "{" glob))
+  (def close (when open (string/find "}" glob open)))
+  (def inner (when close (string/slice glob (+ open 1) close)))
+  (if (and inner (string/find "," inner))
+    (mapcat |(omp-expand-braces (string (string/slice glob 0 open) $ (string/slice glob (+ close 1))))
+            (string/split "," inner))
+    (if close
+      (map |(string (string/slice glob 0 (+ close 1)) $) (omp-expand-braces (string/slice glob (+ close 1))))
+      [glob])))
+
+(defn omp-path-entries
+  "Entries of a `;`-separated path: {:targets [{:base dir-or-file :globs [..]}] :excludes [..]}.
+  A bare glob (no /) matches at any depth; `dir/*.ts` only dir's children."
+  [path]
+  (def targets @[])
+  (def excludes @[])
+  (each entry (map string/trim (string/split ";" (or path ".")))
+    (unless (empty? entry)
+      (if (string/has-prefix? "!" entry)
+        (let [glob (string/slice entry 1)]
+          (array/concat excludes (map |(if (string/find "/" $) (string/trim $ "/") (string "**/" $)) (omp-expand-braces glob))))
+        (let [entry (display-path entry)
+              parts (string/split "/" entry)
+              literal (take-while |(not (glob-char? $)) parts)]
+          (if (= (length literal) (length parts))
+            (array/push targets {:base entry :globs []})
+            (let [rest (string/join (slice parts (length literal)) "/")
+                  base (if (empty? literal) "." (string/join literal "/"))
+                  bare (= 1 (length parts))]
+              (array/push targets {:base base
+                                   :globs (map |(if bare (string "**/" $) $) (omp-expand-braces rest))})))))))
+  (when (empty? targets) (array/push targets {:base "." :globs []}))
+  {:targets targets :excludes excludes})
+
+(defn- path-tree
+  "Paths (dirs ending /) as a tree of nodes {:files [[name key]] :dirs [[name node]]}."
+  [entries]
+  (defn node [] @{:files @[] :dirs @[] :index @{}})
+  (def root (node))
+  (each [path key] entries
+    (def dir (string/has-suffix? "/" path))
+    (def segments (string/split "/" (string/trimr path "/")))
+    (var at root)
+    (each segment (if dir segments (slice segments 0 -2))
+      (def child (or ((at :index) segment)
+                     (let [c (node)] (put (at :index) segment c) (array/push (at :dirs) [segment c]) c)))
+      (set at child))
+    (unless dir (array/push (at :files) [(last segments) key])))
+  root)
+
+(defn- walk-tree
+  "[kind depth name key] events: a node's files, then its directories with single-child
+  chains folded (a/b/c)."
+  [node &opt depth out]
+  (def depth (or depth 0))
+  (def out (or out @[]))
+  (each [name key] (node :files) (array/push out [:file depth name key]))
+  (each [name child] (node :dirs)
+    (var at child)
+    (def parts @[name])
+    (while (and (empty? (at :files)) (= 1 (length (at :dirs))))
+      (def [n c] (first (at :dirs)))
+      (array/push parts n)
+      (set at c))
+    (array/push out [:dir depth (string/join parts "/") nil])
+    (walk-tree at (+ depth 1) out))
+  out)
+
+(defn omp-grouped-paths
+  "OMP's formatGroupedPaths: `# dir/` headers (one # per level) with bare names below."
+  [paths]
+  (string/join
+    (seq [[kind depth name] :in (walk-tree (path-tree (map |[$ $] paths)))]
+      (if (= kind :dir) (string (string/repeat "#" (+ depth 1)) " " name "/") name))
+    "\n"))
+
+# ---------------------------------------------------------------------------
+# glob (glob.ts)
+
+(defn omp-glob [args io]
+  (def requested (args :limit))
+  (when (and requested (< requested 1)) (error "limit must be a positive integer"))
+  (def limit (min (or requested glob-max-limit) glob-max-limit))
+  (def flags (string (if (= false (args :hidden)) "" "h") (if (= false (args :gitignore)) "" "g")))
+  (def {:targets targets :excludes excludes} (omp-path-entries (args :path)))
+  (def missing @[])
+  (def found @{})
+  (each {:base base :globs globs} targets
+    # Without "**" a glob cannot match deeper than its segments.
+    (def depth (if (or (empty? globs) (some |(string/find "**" $) globs)) 0
+                 (max ;(map |(length (string/split "/" $)) globs))))
+    (def listing (try ((io :walk) base (string/join globs "\n") (string/join excludes "\n")
+                                    (string flags (if (empty? globs) "" "d")) depth limit)
+                   ([err] (if (= err "no such file or directory") (do (array/push missing base) nil) (error err)))))
+    (when listing
+      (each e (listing :entries)
+        (put found (string (e :path) (if (e :dir) "/" "")) (e :mtime)))))
+  (def sorted (sort (keys found) |(or (> (found $0) (found $1)) (and (= (found $0) (found $1)) (< $0 $1)))))
+  (def missing-note (unless (empty? missing) (string "Skipped missing paths: " (string/join missing ", "))))
+  (if (empty? sorted)
+    (string/join (filter identity ["No files found matching pattern" missing-note]) "\n")
+    (let [shown (take limit sorted)
+          reached (>= (length sorted) limit)
+          suggestion (min (* 2 limit) glob-max-limit)]
+      (string (omp-grouped-paths shown)
+              (if missing-note (string "\n\n" missing-note) "")
+              (cond
+                (not reached) ""
+                (> suggestion limit) (string "\n\n[" limit " results limit reached. Use limit=" suggestion " for more]")
+                (and requested (> requested glob-max-limit))
+                (string "\n\n[" limit " results limit reached (limit=" requested " clamped to the max of " glob-max-limit ")]")
+                (string "\n\n[" limit " results limit reached]"))))))
+
+# ---------------------------------------------------------------------------
+# grep (grep.ts, grouped-file-output.ts, match-line-format.ts)
+
+(defn- grep-rows [matches tagged]
+  (def out @[])
+  (var previous nil)
+  (each [line text] matches
+    (when (and previous (> line (+ previous 1))) (array/push out "..."))
+    (set previous line)
+    (array/push out (string "*" line (if tagged ":" "|") text)))
+  out)
+
+(defn- capped-files [paths]
+  (def shown (string/join (take 5 paths) ", "))
+  (def rest (- (length paths) 5))
+  (if (pos? rest) (string shown " and " rest " more " (if (= rest 1) "file" "files")) shown))
+
+(defn- truncate-head [text limit]
+  (if (<= (length text) limit)
+    [text nil]
+    (let [lines (string/split "\n" text)
+          kept @[]]
+      (var size 0)
+      (each line lines
+        (when (> (+ size (length line) (if (empty? kept) 0 1)) limit) (break))
+        (+= size (+ (length line) (if (empty? kept) 0 1)))
+        (array/push kept line))
+      [(string/join kept "\n") [(length kept) (length lines)]])))
+
+(defn omp-grep [args io]
+  (def pattern (args :pattern))
+  (def skip (max 0 (or (args :skip) 0)))
+  (def flags (string (if (= false (args :case)) "i" "") (if (= false (args :gitignore)) "" "g")))
+  (def {:targets targets :excludes excludes} (omp-path-entries (args :path)))
+  (def tagged (hashline?))
+  (var multi (> (length targets) 1))
+  (def files @[]) # {:path :count :tag :rows}
+  (def seen @{})
+  (def missing @[])
+  (var capped false)
+  (var keep grep-single-file-matches)
+  (var ranges-by-path @{})
+  (each {:base base :globs globs} targets
+    # A file target may carry a line selector: src/a.ts:50-100.
+    (def [base-path sel] (if (empty? globs) (omp-split-read-path base) [base nil]))
+    (def ranges (when sel (get (omp-parse-selector sel) :ranges)))
+    (def probe (when (empty? globs) (try ((io :lines) base-path 1 0) ([err] nil))))
+    (when (or (not (empty? globs)) (and probe (probe :dir))) (set multi true))
+    (when ranges (put ranges-by-path base-path ranges)))
+  (set keep (if multi grep-multi-file-matches grep-single-file-matches))
+  (each {:base base :globs globs} targets
+    (def [base-path sel] (if (empty? globs) (omp-split-read-path base) [base nil]))
+    (def result (try ((io :search) pattern base-path (string/join globs "\n") (string/join excludes "\n") flags
+                       (if (ranges-by-path base-path) 100000 keep))
+                  ([err] (if (= err "no such file or directory") (do (array/push missing base-path) nil) (error err)))))
+    (when result
+      (when (result :capped) (set capped true))
+      (each f (result :files)
+        (unless (seen (f :path))
+          (put seen (f :path) true)
+          (def ranges (ranges-by-path base-path))
+          (def rows (if ranges
+                      (filter (fn [[line]] (some |(and (>= line ($ :start)) (or (nil? ($ :end)) (<= line ($ :end)))) ranges))
+                              (f :rows))
+                      (f :rows)))
+          (unless (empty? rows)
+            (array/push files (merge f {:rows rows :count (if ranges (length rows) (f :count))})))))))
+  (def total (length files))
+  (def total-label (string total (if capped "+" "")))
+  (def window-start (if multi (min skip total) 0))
+  (def window (if multi (slice files window-start (min total (+ window-start grep-file-limit))) files))
+  (def missing-note (unless (empty? missing) (string "Skipped missing paths: " (string/join missing ", "))))
+  (if (empty? window)
+    (let [past (and multi (pos? skip) (pos? total))]
+      (string/join
+        (filter identity
+                [(if past (string "No more results (" total-label " files total; skip=" skip " is past the end)") "No matches found")
+                 (when (and (not past) (zero? total) (string/find "g" flags) multi)
+                   (when-let [probe (try ((io :search) pattern (get-in targets [0 :base]) (string/join (get-in targets [0 :globs]) "\n")
+                                                       (string/join excludes "\n") (string/replace "g" "" flags) 1)
+                                      ([_] nil))
+                              example (get-in probe [:files 0 :path])]
+                     (string "Gitignored files match (e.g. " example "); pass `gitignore: false` to search them.")))
+                 missing-note])
+        "\n"))
+    (let [sections @{}
+          capped-shown @[]
+          _ (each f window
+              (def rows (take keep (f :rows)))
+              (when (> (f :count) keep) (array/push capped-shown (f :path)))
+              (put sections (f :path) {:rows (grep-rows rows tagged) :tag (when tagged (f :tag))}))
+          body (if multi
+                 (let [out @[]]
+                   (each [kind depth name key] (walk-tree (path-tree (map |[($ :path) ($ :path)] window)))
+                     (when (and (not (empty? out)) (or (zero? depth) (= kind :dir))) (array/push out ""))
+                     (def hashes (string/repeat "#" (+ depth 1)))
+                     (if (= kind :dir)
+                       (array/push out (string hashes " " name "/"))
+                       (let [s (sections key)]
+                         (when (s :tag) (remember-tag io key (s :tag)))
+                         (array/push out (string hashes " " name (if (s :tag) (string "#" (s :tag)) "")))
+                         (array/concat out (s :rows)))))
+                   (string/join out "\n"))
+                 (let [f (first window) s (sections (f :path))]
+                   (string (if (s :tag) (string (hashline-header io (f :path) (s :tag)) "\n") "")
+                           (string/join (s :rows) "\n"))))
+          next-skip (+ window-start (length window))
+          notes (filter identity
+                        [(when (and multi (> total next-skip))
+                           (string "Showing files " (+ window-start 1) "-" next-skip " of " total-label
+                                   ". Use skip=" next-skip " for the next page, or narrow paths/pattern."))
+                         missing-note
+                         (unless (empty? capped-shown)
+                           (if multi
+                             (string "More than " keep " matches in " (capped-files capped-shown) "; grep keeps the first "
+                                     keep " per file when searching several. Search one file alone for up to "
+                                     grep-single-file-matches ".")
+                             (string "More than " keep " matches; grep keeps the first " keep
+                                     " in a file. Add a line range (`path:N-M`) or narrow the pattern for the rest.")))])
+          suffix (string/join (map |(string "\n\n" $) notes))
+          [kept cut] (truncate-head body (- omp-max-bytes (length suffix)))]
+      (string kept suffix
+              (if cut (string "\n\n[Showing lines 1-" (cut 0) " of " (cut 1) " (" (omp-format-bytes omp-max-bytes) " limit)]") "")))))
+
+# ---------------------------------------------------------------------------
+# bash (bash.ts, streaming-output.ts truncateMiddle, details/bash.ts)
+
+(defn omp-truncate-middle
+  "[text notice?]: text within omp-max-bytes and omp-max-lines, its middle elided."
+  [text &opt elided-bytes elided-lines]
+  # A final newline ends the last line rather than starting another.
+  (def end (if (string/has-suffix? "\n" text) "\n" ""))
+  (def body (string/slice text 0 (- (length text) (length end))))
+  (def lines (string/split "\n" body))
+  (def total-lines (+ (length lines) (or elided-lines 0)))
+  (def total-bytes (+ (length text) (or elided-bytes 0)))
+  (if (and (<= (length text) omp-max-bytes) (<= (length lines) omp-max-lines) (not elided-bytes))
+    [text nil]
+    (let [half (div omp-max-bytes 2)
+          half-lines (div omp-max-lines 2)
+          head @[]
+          tail @[]]
+      (var size 0)
+      (each line lines
+        (when (or (>= (length head) half-lines) (> (+ size (length line) 1) half)) (break))
+        (+= size (+ 1 (length line)))
+        (array/push head line))
+      (var tail-size 0)
+      (loop [i :down-to [(- (length lines) 1) (length head)]]
+        (def line (lines i))
+        (when (or (>= (length tail) half-lines) (> (+ tail-size (length line) 1) half)) (break))
+        (+= tail-size (+ 1 (length line)))
+        (array/insert tail 0 line))
+      (cond
+        (and (= (+ (length head) (length tail)) (length lines)) (not elided-bytes))
+        [text nil]
+        # A giant line fits no line window: keep head and tail bytes instead.
+        (and (empty? head) (empty? tail))
+        (let [head-text (string/slice body 0 (chars-before body (div half 4)))
+              tail-text (string/slice body (- (length body) (min (length body) half)))
+              bytes (max 0 (- total-bytes (length head-text) (length tail-text)))]
+          [(string head-text "\n[…" bytes "B elided…]\n" tail-text end)
+           (string "Showing head and tail bytes of " total-lines " line" (if (= total-lines 1) "" "s") "; "
+                   (omp-format-bytes bytes) " elided")])
+        (let [elided (- total-lines (length head) (length tail))
+              bytes (max 0 (- total-bytes size tail-size))
+              marker (if (<= elided 1) (string "[…" bytes "B elided…]") (string "[…" elided "ln elided…]"))
+              tail-start (+ 1 (- total-lines (length tail)))]
+          [(string (string/join head "\n") "\n" marker "\n" (string/join tail "\n") end)
+           (string "Showing lines 1-" (length head) " and " tail-start "-" total-lines " of " total-lines "; "
+                   elided " middle line" (if (= elided 1) "" "s") " (" (omp-format-bytes bytes) ") elided")])))))
+
+(def- native-elision (peg/compile ~(* (<- (to "\n[output truncated: ")) "\n[output truncated: " (/ (<- :d+) ,scan-number)
+                                      " bytes in " (/ (<- :d+) ,scan-number) " lines elided]\n" (<- (any 1)))))
+
+(defn omp-bash [args io]
+  (def timeout (min 3600 (max 1 (or (args :timeout) 300))))
+  (def result ((io :bash) (args :command) (* 1000 timeout)))
+  (def raw (result :output))
+  # The native capture keeps a head and a tail of very long output (capabilities.odin);
+  # rejoined with a newline, which the elided line count then makes up for.
+  (def [text elided-bytes elided-lines]
+    (if-let [[head bytes lines tail] (peg/match native-elision raw)]
+      [(string head "\n" tail) bytes (- lines 1)]
+      [raw nil nil]))
+  (def [shown truncation] (omp-truncate-middle text elided-bytes elided-lines))
+  (def notice (if truncation (string "\n\n[" truncation "]") ""))
+  (cond
+    (result :cancelled) (error (string (if (empty? shown) "" (string shown "\n\n")) "[aborted]" notice))
+    (result :timed-out) (error (string (if (empty? shown) "" (string shown "\n\n")) "[timed out after " timeout "s]" notice))
+    (let [exit (result :exit)
+          notices (filter identity [(when (>= (result :elapsed) 1000)
+                                      (string/format "[took %.2fs]" (/ (result :elapsed) 1000)))])
+          out (string (if (empty? shown) (if (zero? exit) "(no output, exit code 0)" "(no output)") shown)
+                      (if (empty? notices) "" (string "\n\n" (string/join notices "\n")))
+                      (if (zero? exit) "" (string "\n\n[exit code " exit "]"))
+                      notice)]
+      (if (zero? exit) out (error out)))))
+
+# ---------------------------------------------------------------------------
+# Declarations: the model tools' names, descriptions (adapted from OMP's prompts, MIT) and
+# argument contracts; the cell functions use the same contracts.
+
+(def omp-tool-specs
+  {"read"
+   {:run omp-read
+    :params [[:path :string true "File or directory path, with an optional line selector suffix (e.g. src/a.ts:50-80)"]]
+    :description
+    `Reads a file (or lists a directory) under the working directory.
+Put line ranges in path, never a separate range/offset/limit parameter:
+- {"path":"notes.txt:450-455"} reads lines 450-455; {"path":"notes.txt:-5"} reads the last 5.
+- Include the selector on every ranged call; repeating a bare path does not advance through the file.
+Path suffixes:
+- :50 line 50; :50- from line 50 on; :50-200 inclusive; :50+150 counts lines; :-60 last 60.
+- Commas join ranges (:5-16,960-973) or individual lines (:19,59).
+- A single non-raw range also shows 1 line before and 3 after (:50-80 shows 49-83).
+- :raw verbatim (skips the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
+A plain read shows the first 300 lines. Directory: listing two levels deep, child listings cap at 12 (… N more); read the child to see it.`
+    :hashline-description
+    "\nSelected file: `[foo.ts#1A2B]` snapshot header, then `LINE:TEXT` rows. Copy `[FILENAME#TAG]` for anchored edits; NEVER invent a tag."}
+   "write"
+   {:run omp-write
+    :params [[:path :string true "File path to create or replace"]
+             [:content :string true "The complete new file content"]]
+    :description
+    "Creates or replaces a whole file (missing directories are created). SHOULD use `edit` for existing files; `write` for required new files or whole-file replacement. NEVER create docs or emojis unless requested. A replaced file keeps its CRLF line endings and UTF-8 BOM."}
+   "edit"
+   {:run omp-edit
+    :params [[:path :string true "File to edit"]
+             [:old_string :string true "Text to replace; the smallest snippet that identifies the change uniquely"]
+             [:new_string :string true "Replacement text"]
+             [:replace_all :boolean false "Replace every occurrence"]]
+    :description
+    `Single file string replacement; fuzzy whitespace matching.
+- MUST use smallest old_string uniquely identifying change.
+- Nonunique old_string → MUST add context or use replace_all: true for all occurrences.
+- Rename a string across file → use replace_all: true.
+- MUST read the file at least once in the conversation before editing.
+Success: the file is modified in place and the changed rows are shown. Failure (old_string absent, or several matches without replace_all) describes the issue.`}
+   "edit/hashline"
+   {:run omp-edit
+    :params [[:input :string true "Hashline patch: [PATH#TAG] sections of PUT/CUT ops with +TEXT body rows"]]
+    :description
+    `Hashline patches existing files; new files: write. Each file: [PATH#TAG], TAG the required 4-hex snapshot from the latest read/grep/edit. Numbers: original LINE:TEXT, never hunk-shifted.
+Ops:
+- PUT N.=M: replaces inclusive N–M with the + body (N.=N for one line).
+- PUT <N: / PUT >N: insert before/after N (<1 head, >$ tail).
+- CUT N.=M deletes lines N–M.
+Rules:
+- Body rows +TEXT verbatim incl. indent; lone + is a blank line. Literal "- item"/"+ item" → "+- item"/"++ item". NEVER -/bare context rows. Body length is independent of the range; delete with CUT, not an empty PUT.
+- Touch displayed changed lines only; re-read first. Split nonadjacent changes; NEVER include keepers or start/end mid-expression.
+- After EVERY edit the tag and numbers change: use the edit response or a fresh read; stale tag → STOP, re-read.
+- Block locators (N*), registers (@name), REM and MV are not available here.
+Example:
+[greet.py#A1B2]
+PUT 2.=3:
++def greet(name):
++    print(name)
+[PLAN.md#3C4D]
+PUT >$:
++- task`}
+   "grep"
+   {:run omp-grep
+    :params [[:pattern :string true "Regular expression"]
+             [:path :string false "`;`-separated files, directories or globs (default .); `!glob` excludes"]
+             [:case :boolean false "Case-sensitive (default true)"]
+             [:gitignore :boolean false "Respect .gitignore (default true)"]
+             [:skip :integer false "Files to skip, for the next page"]]
+    :description
+    `Searches file contents with a regular expression. path: ;-separated file/dir/glob; default ".". Default case-sensitive, gitignore respected; skip paginates files (20 per page; 10 matches per file when searching several, 50 in one file).
+File-only selector: src/foo.ts:50-100.
+Bare glob *.ts matches any depth; dir/*.ts only dir's direct children (dir/**/*.ts recurses). A !glob entry excludes matching files and folders below the searched paths (src;!**/*.test.ts).
+Rows: *N|line for matches, grouped under # dir/ and ## file headers.`}
+   "glob"
+   {:run omp-glob
+    :params [[:path :string false "`;`-separated paths or globs (default the working directory); `!glob` excludes"]
+             [:hidden :boolean false "Include dotfiles (default true)"]
+             [:gitignore :boolean false "Respect .gitignore (default true)"]
+             [:limit :integer false "Most paths to return (default and max 200)"]]
+    :description
+    `Finds files by glob: ;-separated paths (default the working directory). gitignore and hidden default true; ignored dotfiles need gitignore: false. A !glob entry excludes matching files and folders below the searched paths (src/**/*.ts;!**/*.test.ts). Newest first; folded # dir/ headers with bare file names; dirs end /.
+{a,b} alternates; braces without a comma are literal. No backslash escapes: [*], [?], [[] match those literally. A bare glob (*.ts) matches at any depth; dir/*.ts only dir's children.`}
+   "bash"
+   {:run omp-bash
+    :params [[:command :string true "Shell command"]
+             [:timeout :integer false "Seconds before the command is killed (1-3600, default 300; cells are capped at 300 natively)"]]
+    :description
+    `Runs a shell command (/bin/sh -c) in the working directory; each call starts fresh in that directory, stdin from /dev/null.
+Run finite commands directly (default deadline 300s). Long output keeps its head and tail with the middle elided. A failing exit status is reported as [exit code N]; runs of a second or more report [took Xs].
+For background work use the eval tool's (bash cmd :background true) and job-status/job-wait.`}})
+
+(defn omp-tool-spec
+  "The declaration of tool name under the current edit mode."
+  [name]
+  (if (and (= name "edit") (hashline?)) (omp-tool-specs "edit/hashline") (omp-tool-specs name)))
+
+(def omp-tool-names ["read" "write" "edit" "grep" "glob" "bash"])
+
+(defn omp-run-tool
+  "Runs tool name with args (a dictionary, checked against its contract) and io."
+  [name args io]
+  (def spec (or (omp-tool-spec name) (errorf "unknown tool %s" name)))
+  ((spec :run) (contract-decode (spec :params) args) io))
+
+(defn- cell-call [name args edit-mode]
+  (string "(with-dyns [:omp-edit-mode " (string/format "%j" edit-mode) "] (tool/" name
+          (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
+
+(defn omp-tools
+  "The model tools, each running its cell function in the session through evaluate
+  (fn [source timeout-seconds] text): one implementation, run under the session's policy."
+  [evaluate &named edit-mode]
+  (def mode (or edit-mode :replace))
+  (seq [name :in omp-tool-names]
+    (def spec (with-dyns [:omp-edit-mode mode] (omp-tool-spec name)))
+    {:name name
+     :description (string (spec :description) (if (= mode :hashline) (or (spec :hashline-description) "") ""))
+     :params (spec :params)
+     # A command may take its whole timeout; cells are bounded natively anyway.
+     :run (fn [args]
+            (evaluate (cell-call name args mode)
+                      (if (= name "bash") (+ 5 (min 3600 (max 1 (or (args :timeout) 300)))) 120)))}))

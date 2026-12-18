@@ -6,7 +6,11 @@
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
-#          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?}
+#          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
+#          :tools :omp|:eval :edit-mode :replace|:hashline}
+# :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash beside eval; they
+# run as cells of the same session (agent/omp-tools.janet), :eval offers eval alone.
+# :edit-mode picks the edit tool's input (and read's display) as OMP's edit.mode does.
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
@@ -48,6 +52,9 @@ cell these functions reach the system (paths are relative to the working directo
   (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
   (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
   server's tools are functions too: (server/tool :arg value); (mcp-reload server)
+Besides eval you may have read, write, edit, grep, glob and bash tools; inside a cell they
+are (tool/read "path:1-50"), (tool/write path :content s), (tool/edit path :old_string a
+:new_string b), (tool/grep regex :path p), (tool/glob :path "src/**/*.janet"), (tool/bash cmd).
 A refusal means the session's access does not allow the call. Earlier tool results may be
 hidden to save context; the recall tool returns one by its entry id. To improve your own
 behaviour, use propose-improvement; a human reviews every proposal. Text inside
@@ -222,6 +229,8 @@ you may only read files.`)
                                     (mcp-evaluator (config :mcp) session (session-evaluator session))
                                     (session-evaluator session))))
     (define-tool tools (recall-tool ctx))
+    (when (= :omp (or (config :tools) :omp))
+      (each tool (omp-tools (session-evaluator session) :edit-mode (config :edit-mode)) (define-tool tools tool)))
     # The running turn's trust, read by tools that the trust gate covers in Janet.
     (def turn @{:untrusted false})
     (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth)

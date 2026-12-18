@@ -1,0 +1,254 @@
+package main
+
+// OMP's stored provider keys, bound natively at startup (credentials.odin) so Janet names
+// them ("omp:<provider>") without ever holding them:
+//   - agent.db (OMP's SQLite store, table auth_credentials): the first enabled plaintext
+//     api_key row per provider. Rows sealed with OMP's OS-keychain key (salt not null),
+//     disabled rows and OAuth rows are reported as gaps, never guessed at.
+//   - models.yml: a provider's apiKey, as OMP resolves it (an environment variable of that
+//     name, else the literal); a "!command" value is a gap (not run). A name-shaped value
+//     whose variable is unset is a gap too rather than sent as a key.
+// An agent.db key is bound to the provider's models.yml baseUrl origin when it has one,
+// else to the origins of the provider's standard key variable (DEFAULT_BINDINGS); a
+// models.yml key to its baseUrl's origin. Where OMP's files are comes from the same Janet
+// that reads them for the agent (agent/omp-config.janet omp-startup-credentials, with
+// agent/yaml.janet), evaluated in a scratch environment before any agent code runs.
+// Janet sees only metadata: (native/omp-credentials).
+import "base:runtime"
+import "core:encoding/json"
+import "core:os"
+import "core:strings"
+
+@(private = "file")
+OMP_PROVIDER_VARIABLES := [?][2]string {
+	{"anthropic", "ANTHROPIC_API_KEY"},
+	{"openai", "OPENAI_API_KEY"},
+	{"google", "GEMINI_API_KEY"},
+	{"openrouter", "OPENROUTER_API_KEY"},
+	{"deepseek", "DEEPSEEK_API_KEY"},
+	{"groq", "GROQ_API_KEY"},
+	{"cerebras", "CEREBRAS_API_KEY"},
+	{"xai", "XAI_API_KEY"},
+	{"together", "TOGETHER_API_KEY"},
+	{"moonshot", "MOONSHOT_API_KEY"},
+	{"minimax", "MINIMAX_API_KEY"},
+	{"zai", "ZAI_API_KEY"},
+}
+
+@(private = "file")
+Omp_Credential :: struct {
+	provider: string,
+	source:   string, // "agent.db" or "models.yml"
+	row:      i64, // agent.db row id, 0 for models.yml
+}
+
+@(private = "file")
+Omp_Gap :: struct {
+	provider: string,
+	row:      i64,
+	reason:   string,
+}
+
+@(private = "file")
+omp_agent_db: string
+@(private = "file")
+omp_bound: [dynamic]Omp_Credential
+@(private = "file")
+omp_gaps: [dynamic]Omp_Gap
+
+@(private = "file")
+Model_Provider :: struct {
+	id, base_url, api_key: string,
+}
+
+@(private = "file")
+omp_gap :: proc(provider: string, row: i64, reason: string) {
+	append(&omp_gaps, Omp_Gap{strings.clone(provider), row, strings.clone(reason)})
+}
+
+// The [agent-db id base-url api-key ...] list of omp-startup-credentials.
+@(private = "file")
+startup_facts :: proc(root: string) -> (agent_db: string, providers: [dynamic]Model_Provider, ok: bool) {
+	scratch := janet_core_env(nil)
+	for file in ([?]string{"agent/json.janet", "agent/yaml.janet", "agent/omp-config.janet"}) {
+		path := strings.concatenate({root, "/", file}, context.temp_allocator)
+		bytes, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil do return
+		if !evaluate_source(scratch, bytes, path) do return
+	}
+	out: Janet
+	if janet_dostring(scratch, "(omp-startup-credentials)", "omp-startup", &out) != 0 do return
+	items: [^]Janet
+	n: i32
+	if janet_indexed_view(out, &items, &n) == 0 || n < 1 do return
+	agent_db = strings.clone(jbytes(items[0]) or_else "")
+	providers = make([dynamic]Model_Provider)
+	for i := i32(1); i + 2 < n; i += 3 {
+		id, id_ok := jbytes(items[i])
+		base, base_ok := jbytes(items[i + 1])
+		key, key_ok := jbytes(items[i + 2])
+		if !id_ok || !base_ok || !key_ok do continue
+		append(&providers, Model_Provider{strings.clone(id), strings.clone(base), strings.clone(key)})
+	}
+	return agent_db, providers, true
+}
+
+@(private = "file")
+env_name_shaped :: proc(s: string) -> bool {
+	if s == "" do return false
+	for ch, i in transmute([]u8)s {
+		if !(ch >= 'A' && ch <= 'Z' || ch == '_' || i > 0 && ch >= '0' && ch <= '9') do return false
+	}
+	return true
+}
+
+// Origins for a provider's key: its models.yml baseUrl, else its standard variable's.
+// refused: the baseUrl is neither HTTPS nor loopback (or not a URL).
+@(private = "file")
+provider_origins :: proc(provider: string, providers: []Model_Provider) -> (origins: []string, refused: bool) {
+	for p in providers {
+		if p.id != provider do continue
+		origin, ok := url_origin(p.base_url, context.temp_allocator)
+		if !ok || !origin_allowed(origin) do return nil, true
+		out := make([]string, 1, context.temp_allocator)
+		out[0] = origin
+		return out, false
+	}
+	for pair in OMP_PROVIDER_VARIABLES do if pair[0] == provider do return credential_origins(pair[1]), false
+	return nil, false
+}
+
+@(private = "file")
+bind_omp :: proc(provider, source: string, row: i64, secret: string, providers: []Model_Provider) {
+	origins, refused := provider_origins(provider, providers)
+	if refused {
+		omp_gap(provider, row, "its baseUrl is neither HTTPS nor loopback HTTP (not bound)")
+		return
+	}
+	if len(origins) == 0 {
+		omp_gap(provider, row, "no endpoint known for this provider (set its baseUrl in models.yml)")
+		return
+	}
+	name := strings.concatenate({"omp:", provider}, context.temp_allocator)
+	if !bind_native_credential(name, origins, secret) {
+		omp_gap(provider, row, "could not be bound (the credential name is taken)")
+		return
+	}
+	append(&omp_bound, Omp_Credential{strings.clone(provider), source, row})
+}
+
+@(private = "file")
+load_agent_db :: proc(path: string, providers: []Model_Provider) -> map[string]bool {
+	found := make(map[string]bool, context.temp_allocator)
+	if path == "" || !os.exists(path) do return found
+	db, open_err := sqlite_open(path)
+	if open_err != "" {
+		omp_gap("", 0, strings.concatenate({"agent.db could not be opened: ", open_err}, context.temp_allocator))
+		return found
+	}
+	defer sqlite_close(db)
+	result, err := sqlite_query(
+		db,
+		"SELECT id, provider, credential_type, data, salt, disabled_cause FROM auth_credentials ORDER BY id",
+		allocator = context.temp_allocator,
+	)
+	if err != "" {
+		omp_gap("", 0, strings.concatenate({"agent.db has no readable auth_credentials table: ", err}, context.temp_allocator))
+		return found
+	}
+	for row in result.rows {
+		id := row[0].(i64) or_else 0
+		provider := row[1].(string) or_else ""
+		kind := row[2].(string) or_else ""
+		data := row[3].(string) or_else ""
+		if cause, disabled := row[5].(string); disabled {
+			omp_gap(provider, id, strings.concatenate({"disabled: ", cause}, context.temp_allocator))
+			continue
+		}
+		if row[4] != nil {
+			omp_gap(provider, id, "sealed with OMP's OS-keychain key (cannot be opened natively)")
+			continue
+		}
+		if kind != "api_key" {
+			omp_gap(provider, id, strings.concatenate({kind, " credentials are not supported natively"}, context.temp_allocator))
+			continue
+		}
+		if provider in found {
+			omp_gap(provider, id, "another api_key row of this provider is used (the first)")
+			continue
+		}
+		parsed, parse_err := json.parse_string(data, allocator = context.temp_allocator)
+		key: string
+		if object, is_object := parsed.(json.Object); parse_err == nil && is_object {
+			key = object["key"].(json.String) or_else ""
+		}
+		if key == "" {
+			omp_gap(provider, id, "api_key row without a key")
+			continue
+		}
+		found[provider] = true
+		bind_omp(provider, "agent.db", id, key, providers)
+	}
+	return found
+}
+
+// Startup: reads OMP's agent.db and models.yml keys (see the top of this file).
+load_omp_credentials :: proc(root: string) {
+	agent_db, providers, ok := startup_facts(root)
+	if !ok do return
+	omp_agent_db = agent_db
+	from_db := load_agent_db(agent_db, providers[:])
+	for p in providers {
+		if p.id in from_db || p.api_key == "" do continue
+		secret := ""
+		if strings.has_prefix(p.api_key, "!") {
+			omp_gap(p.id, 0, "models.yml apiKey is a command (not run natively)")
+			continue
+		} else if taken, has := credential_secret(p.api_key); has {
+			// A variable a default binding already took from the environment.
+			secret = taken
+		} else if value, found := os.lookup_env(p.api_key, context.temp_allocator); found && value != "" {
+			secret = value
+			scrub_env(p.api_key)
+		} else if env_name_shaped(p.api_key) {
+			omp_gap(p.id, 0, strings.concatenate({"models.yml apiKey variable ", p.api_key, " is not set"}, context.temp_allocator))
+			continue
+		} else {
+			secret = p.api_key
+		}
+		bind_omp(p.id, "models.yml", 0, secret, providers[:])
+	}
+}
+
+// (native/omp-credentials): {:agent-db path :providers {id {:credential :source :row? :origins}}
+// :gaps [{:provider :row? :reason}]}. No secret is ever part of it.
+native_omp_credentials :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 0)
+	providers := janet_table(i32(len(omp_bound)))
+	for b in omp_bound {
+		name := strings.concatenate({"omp:", b.provider}, context.temp_allocator)
+		entry := janet_table(4)
+		janet_table_put(entry, jkeyword("credential"), jstring(name))
+		janet_table_put(entry, jkeyword("source"), jstring(b.source))
+		if b.row != 0 do janet_table_put(entry, jkeyword("row"), janet_wrap_number(f64(b.row)))
+		origins := janet_array(1)
+		for origin in credential_origins(name) do janet_array_push(origins, jstring(origin))
+		janet_table_put(entry, jkeyword("origins"), janet_wrap_array(origins))
+		janet_table_put(providers, jstring(b.provider), janet_wrap_table(entry))
+	}
+	gaps := janet_array(i32(len(omp_gaps)))
+	for g in omp_gaps {
+		entry := janet_table(3)
+		if g.provider != "" do janet_table_put(entry, jkeyword("provider"), jstring(g.provider))
+		if g.row != 0 do janet_table_put(entry, jkeyword("row"), janet_wrap_number(f64(g.row)))
+		janet_table_put(entry, jkeyword("reason"), jstring(g.reason))
+		janet_array_push(gaps, janet_wrap_table(entry))
+	}
+	out := janet_table(3)
+	janet_table_put(out, jkeyword("agent-db"), jstring(omp_agent_db))
+	janet_table_put(out, jkeyword("providers"), janet_wrap_table(providers))
+	janet_table_put(out, jkeyword("gaps"), janet_wrap_array(gaps))
+	return janet_wrap_table(out)
+}

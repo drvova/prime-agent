@@ -4,7 +4,7 @@ Experimental first slice, not a replacement for the Rust release.
 
 ## Build (Linux, initial target)
 
-Install Odin, libcurl (development package) and a static Janet library copied to `odin-port/libjanet.a`. From the repository root:
+Install Odin, libcurl and SQLite 3 (development packages) and a static Janet library copied to `odin-port/libjanet.a`. From the repository root:
 
     odin build odin-port -out:prime-odin -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
     PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh

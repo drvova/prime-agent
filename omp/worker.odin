@@ -236,7 +236,8 @@ worker_main :: proc(args: []string) -> int {
 }
 
 // The VM of a worker before its trusted files: the core, every host native refusing
-// (but the pure native/cell-env) and the worker's own natives. nil if Janet cannot start.
+// (but the pure ones: native/cell-env and the tools' text natives, tools.odin) and the
+// worker's own natives. nil if Janet cannot start.
 worker_vm :: proc(extra: []Native) -> ^Janet_Table {
 	if janet_init() != 0 do return nil
 	env := janet_core_env(nil)
@@ -245,6 +246,8 @@ worker_vm :: proc(extra: []Native) -> ^Janet_Table {
 	// constructor of a cell's capability environment (validation loads candidates with it).
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
 	janet_def(env, "native/cell-env", janet_wrap_cfunction(native_cell_env), nil)
+	janet_def(env, "native/hashline-tag", janet_wrap_cfunction(native_hashline_tag), nil)
+	janet_def(env, "native/similarity", janet_wrap_cfunction(native_similarity), nil)
 	for n in extra do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
 	return env
 }

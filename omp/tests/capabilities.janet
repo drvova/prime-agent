@@ -82,7 +82,7 @@
   (assert (string/find "timed out" (refusal shell `(bash "sleep 30" :timeout 200)`)))
   (value shell `(bash "sleep 30 & echo started")`)
   (assert (< (- (os/clock) started) 5) "timeouts and background jobs do not hold the cell")
-  (assert (string/find "[output truncated]" (value shell `(bash "head -c 400000 /dev/zero | tr '\\0' x")`)))
+  (assert (string/find "[output truncated:" (value shell `(bash "head -c 400000 /dev/zero | tr '\\0' x")`)))
   (assert (= "true" (value shell `(def kept 1) true`)))
   (assert (= "1" (value shell `kept`)) "capability calls keep the session")
   (close-eval-session shell)

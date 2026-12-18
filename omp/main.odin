@@ -55,6 +55,8 @@ main :: proc() {
 		os.exit(1)
 	}
 	env := janet_core_env(nil)
+	// OMP's stored keys are bound before any agent code runs (omp_data.odin).
+	if !client do load_omp_credentials(root)
 	snapshot_cell_core(env)
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
 	guard_key_files(env)
@@ -142,6 +144,7 @@ NATIVES :: [?]Native {
 	{"native/http-wait", native_http_wait, "(native/http-wait id)\n\nSuspends the fiber until the transfer's sockets have activity (at most a short slice)."},
 	{"native/turn-start", native_turn_start, "(native/turn-start)\n\nStarts a turn: an interrupt aimed at earlier work no longer applies."},
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
+	{"native/omp-credentials", native_omp_credentials, "(native/omp-credentials)\n\nWhich OMP providers have a natively bound key (agent.db, models.yml) and what could not be used; never a secret."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
@@ -154,6 +157,9 @@ NATIVES :: [?]Native {
 	{"native/process-line", native_process_line, "(native/process-line id seconds)\n\nNext output line, or :timeout, :closed or :cancelled."},
 	{"native/process-close", native_process_close, "(native/process-close id)\n\nKills the helper's process group."},
 	{"native/sha256", native_sha256, "(native/sha256 bytes)"},
+	{"native/hashline-tag", native_hashline_tag, "(native/hashline-tag text)\n\nOMP's 4-hex snapshot tag of text (XXH32 of its lines without trailing blanks); pure, also in workers."},
+	{"native/similarity", native_similarity, "(native/similarity a b)\n\n1 - Levenshtein distance / longer length, over code points; pure, also in workers."},
+	{"native/regex-find", native_regex_find, "(native/regex-find pattern text &opt flags)\n\n[start end] of the first match, or nil; flags \"i\" (regex.odin)."},
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
 	{"native/append", native_append, "(native/append path bytes)\n\nAppends to path (created 0600); fsynced in the background before the next append."},
 	{"native/sync", native_sync, "(native/sync path)\n\nWaits until everything appended to path is fsynced."},

@@ -9,16 +9,24 @@
 # malformed record refuses the log. The append's fsync overlaps the work that follows
 # it: it completes before the next record is appended and at sync-context (the end of
 # every turn), so at most the last record is ever unsynced (store.odin, Log_Sync).
+#
+# A context may instead persist through a backend, (ctx :backend) = {:append (fn [record])
+# :sync (fn [])}, given the same records: agent/omp-session.janet open-omp-context makes the
+# OMP session file itself the durable history this way. The interface is the same.
 
 (defn new-context [&opt log]
   @{:history @[] :hidden @{} :log log :todos {:items []}})
 
 (defn- persist [ctx record]
-  (when (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
+  (cond
+    (ctx :backend) ((get-in ctx [:backend :append]) record)
+    (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
 
 # Returns once every record so far is fsynced.
 (defn sync-context [ctx]
-  (when (ctx :log) (native/sync (ctx :log))))
+  (cond
+    (ctx :backend) ((get-in ctx [:backend :sync]))
+    (ctx :log) (native/sync (ctx :log))))
 
 (defn- push-entry [ctx id message meta]
   (contract-decode (get message-contracts (message :role)) message)
@@ -169,7 +177,9 @@
   (each entry (ctx :history)
     (def m (entry :message))
     (case (m :role)
-      :user (let [text (text-of (m :content))] (unless (empty? text) (array/push rows {:kind "user" :text text})))
+      # A hidden entry (e.g. a stream rule's interrupt, agent/ttsr.janet) is the model's only.
+      :user (let [text (text-of (m :content))]
+              (unless (or (empty? text) (get-in entry [:meta :hidden])) (array/push rows {:kind "user" :text text})))
       :assistant
       (each b (m :content)
         (case (b :type)

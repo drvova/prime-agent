@@ -7,7 +7,12 @@
 # With a :context-budget, old tool results are hidden (fit-context) before each request.
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
 # With a :runtime, model calls and tool runs pass through its :model-request and
-# :tool hooks, and its tools are used when :tools is absent.
+# :tool hooks, and its tools are used when :tools is absent. An agent's own :hooks
+# ({:model-request [wrapper ...] :tool [...]}, same shape; per session, e.g. its stream
+# rules) wrap closest to the model call or tool, inside the runtime's.
+# A :model-request hook may answer a message carrying :inject [{:message m :meta meta?}]:
+# the reply is dropped (not recorded), the messages are recorded instead and the step is
+# asked again (it counts against the budget).
 
 # The model-facing evaluator; isolation is the injected evaluate function's job.
 (defn eval-tool [evaluate]
@@ -62,7 +67,8 @@
 (defn- tools-of [agent] (or (agent :tools) (get-in agent [:runtime :tools])))
 
 (defn- extended [agent key base & args]
-  (if-let [runtime (agent :runtime)] (run-hook runtime key base ;args) (base ;args)))
+  (def own (wrap-hooks (or (get-in agent [:hooks key]) []) base))
+  (if-let [runtime (agent :runtime)] (run-hook runtime key own ;args) (own ;args)))
 
 (defn- request-for [agent]
   (when-let [limit (agent :context-budget)] (fit-context (agent :context) limit))
@@ -98,17 +104,20 @@
     (def message (extended agent :model-request (partial call-model agent)
                            (request-for agent) on-event))
     (set total (add-usage total (message :usage)))
-    (unless (empty? (message :content))
-      (record-entry ctx {:role :assistant :content (message :content)}
-                    {:usage (message :usage) :stop (message :stop) :model (message :model)}))
-    (case (message :stop)
-      :tool-use (each block (message :content)
-                  (when (= :tool-call (block :type))
-                    (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
-                    (record-entry ctx result)
-                    (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
-      :stop (set result {:status :complete :message message})
-      :length (set result {:status :length :message message})
-      (set result {:status (message :stop) :message message :failure (message :failure)})))
+    (if-let [injected (message :inject)]
+      (each {:message m :meta meta} injected (record-entry ctx m meta))
+      (do
+        (unless (empty? (message :content))
+          (record-entry ctx {:role :assistant :content (message :content)}
+                        {:usage (message :usage) :stop (message :stop) :model (message :model)}))
+        (case (message :stop)
+          :tool-use (each block (message :content)
+                      (when (= :tool-call (block :type))
+                        (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
+                        (record-entry ctx result)
+                        (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
+          :stop (set result {:status :complete :message message})
+          :length (set result {:status :length :message message})
+          (set result {:status (message :stop) :message message :failure (message :failure)})))))
   (sync-context ctx)
   (merge (or result {:status :budget}) {:usage (or total (usage)) :steps step}))

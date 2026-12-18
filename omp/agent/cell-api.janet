@@ -33,7 +33,88 @@
     (do
       (def reply (request "bash" command timeout))
       (def newline (string/find "\n" reply))
-      {:exit (scan-number (string/slice reply 0 newline)) :output (string/slice reply (+ newline 1))})))
+      (def [status] (string/split " " (string/slice reply 0 newline)))
+      {:exit (scan-number status) :output (string/slice reply (+ newline 1))})))
+
+# OMP's coding tools (agent/omp-tools.janet) on this session's capabilities: the same
+# functions back the model's read/write/edit/grep/glob/bash tools.
+(def- shown-tags @{})
+
+(defn- snapshot [path start count]
+  (def reply (request "lines" path start count))
+  (def newline (string/find "\n" reply))
+  (def [kind total tag terminated] (string/split " " (string/slice reply 0 newline)))
+  (def body (string/slice reply (+ newline 1)))
+  (if (= kind "dir")
+    {:dir true}
+    (let [file @{:total (scan-number total) :tag tag :terminated (= terminated "1")}]
+      (if (nil? count)
+        (put file :text body)
+        (let [lines (string/split "\n" body)]
+          (when (= "" (last lines)) (array/pop lines))
+          (put file :lines lines))))))
+
+(defn- walk [path globs excludes flags depth limit]
+  (def [header & rows] (string/split "\n" (request "walk" path globs excludes flags depth limit)))
+  (def [total now] (string/split " " header))
+  (def result @{:total (scan-number total) :now (scan-number now) :entries @[]})
+  (each row rows
+    (cond
+      (string/has-prefix? "?" row) (put result :stopped (string/slice row 1))
+      (not (empty? row))
+      (let [[kind size mtime] (string/split " " row 0 4)
+            path (string/slice row (+ 3 (length kind) (length size) (length mtime)))]
+        (array/push (result :entries) {:dir (= kind "d") :size (scan-number size) :mtime (scan-number mtime) :path path}))))
+  result)
+
+(defn- search [regex path globs excludes flags keep]
+  (def result @{:files @[]})
+  (each row (string/split "\n" (request "search" regex path globs excludes flags keep))
+    (cond
+      (= row "!") (put result :capped true)
+      (string/has-prefix? "?" row) (put result :stopped (string/slice row 1))
+      (string/has-prefix? "#" row)
+      (let [[count tag] (string/split " " (string/slice row 1) 0 3)]
+        (array/push (result :files) @{:count (scan-number count) :tag tag :rows @[]
+                                      :path (string/slice row (+ 3 (length count) (length tag)))}))
+      (not (empty? row))
+      (let [colon (string/find ":" row)]
+        (array/push ((last (result :files)) :rows) [(scan-number (string/slice row 0 colon)) (string/slice row (+ 1 colon))]))))
+  result)
+
+(defn- run-command [command timeout-ms]
+  (try
+    (let [reply (request "bash" command timeout-ms)
+          newline (string/find "\n" reply)
+          [status elapsed] (string/split " " (string/slice reply 0 newline))]
+      {:exit (scan-number status) :elapsed (scan-number elapsed) :output (string/slice reply (+ newline 1))})
+    ([err]
+      (def text (string err))
+      (cond
+        (string/has-prefix? "command timed out:\n" text) {:timed-out true :output (string/slice text 19)}
+        (string/has-prefix? "command cancelled:\n" text) {:cancelled true :output (string/slice text 19)}
+        (error err)))))
+
+(def- tool-io {:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
+               :bash run-command :tags shown-tags})
+
+(defn- tool-call [name args]
+  # (tool/read "a.txt:1-5") names the first field; the rest are :field value pairs.
+  (def fields ((omp-tool-spec name) :params))
+  (def pairs (if (or (empty? args) (keyword? (first args))) args [((first fields) 0) ;args]))
+  (omp-run-tool name (struct ;pairs) tool-io))
+
+(defn tool/read
+  "OMP's read: (tool/read \"src/a.janet:10-20\") -> text; selectors :N :N- :N-M :N+K :-N :raw."
+  [& args] (tool-call "read" args))
+(defn tool/write "OMP's write: (tool/write path :content text)." [& args] (tool-call "write" args))
+(defn tool/edit
+  "OMP's edit: (tool/edit path :old_string a :new_string b :replace_all bool); in hashline
+  mode (with-dyns [:omp-edit-mode :hashline] ...) (tool/edit :input patch)."
+  [& args] (tool-call "edit" args))
+(defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
+(defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
+(defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
 
 (defn- job-id [handle] (if (dictionary? handle) (handle :job) handle))
 
