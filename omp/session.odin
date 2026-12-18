@@ -265,6 +265,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
 	s.questions, s.credited = 0, 0
 	s.policy.untrusted = untrusted
+	clear_attachments(&s.policy)
 	start_cell(id, s, "", source)
 }
 
@@ -290,6 +291,17 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
 	start_cell(id, s, "ok " if ok else "error ", text)
+}
+
+// (native/session-attachment id n): image n the session's last cell read (tools.odin),
+// as {:mime :data base64}, taken from the session; nil when there is none.
+native_session_attachment :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 2)
+	if !jis(argv[0], .Number) || !jis(argv[1], .Number) do janet_panic("native/session-attachment: expected (id n)")
+	s, found := sessions[i32(janet_unwrap_number(argv[0]))]
+	if !found || s.running || s.awaiting do return janet_wrap_nil()
+	return take_attachment(&s.policy, int(janet_unwrap_number(argv[1])))
 }
 
 @(private = "file")
@@ -580,7 +592,7 @@ native_cap_call :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // unless the hash is "-", on descriptor 3).
 session_main :: proc(args: []string) -> int {
 	if len(args) < 2 do return 2
-	linux.close_range(3 if args[1] == "-" else 4, max(linux.Fd), {})
+	linux.close_range(4 if image_on_fd3(args[1]) else 3, max(linux.Fd), {})
 	memory, ok := strconv.parse_int(args[0])
 	if !ok || memory <= 0 do return 2
 	if !cap_resource(.CPU, SESSION_CPU_SECONDS, 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
@@ -590,7 +602,7 @@ session_main :: proc(args: []string) -> int {
 	nonce, nonce_ok := read_line(0, 64)
 	if !nonce_ok do return 2
 	channel_nonce = strings.clone(nonce)
-	env, env_ok := sandboxed_env(args[2:], args[1], SESSION_NATIVES[:])
+	env, env_ok := sandboxed_env(args[2:], args[1], "session", SESSION_NATIVES[:])
 	if !env_ok do return 2
 	// Resolved once, before any cell runs: a cell may rebind names in its environment
 	// but cannot replace the function that frames its replies.

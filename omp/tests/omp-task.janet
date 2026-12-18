@@ -245,6 +245,8 @@ Option notes:
       (def result ((a :run) prompt))
       [a (result :status) (text-of (get-in result [:message :content]))]))
   (defn call [tool args] (string "CALL:" tool " " (json-encode args)))
+  # The synchronous task tool (:task-async false): results come back in the call.
+  (def sync {:task-async false})
 
   # todo as a model tool and as the cell function, on the same session list.
   (def [todo-agent _ todo-said] (run nil (call "todo" {:op "init" :list [{:phase "Do" :items ["first" "second"]}]})))
@@ -290,7 +292,7 @@ Option notes:
 
   # task: subagents with roles, in order; a structured agent yields its data; a read-only
   # agent cannot write; an unknown agent is refused; the result blocks are OMP's.
-  (def [_ _ said] (run nil (call "task" {:context "# Goal\nTest."
+  (def [_ _ said] (run sync (call "task" {:context "# Goal\nTest."
                                           :tasks [{:name "Adder" :task "RUN:(+ 1 2)" :solutionSpace "one fix"}
                                                   {:agent "scout" :task (call "yield" {:data {:summary "found"}}) :solutionSpace "open"}
                                                   {:agent "scout" :task `RUN:(fs-write "made.txt" "x")` :solutionSpace "none"}
@@ -306,18 +308,97 @@ Option notes:
   (assert (has? (blocks 3) `Unknown agent "nobody"`) (blocks 3))
 
   # Depth: a child has no task tool, and its cells cannot spawn task agents either.
-  (def [_ _ deep] (run nil (call "task" {:context "" :tasks [{:name "Kid" :task (call "task" {:context "" :tasks []}) :solutionSpace "x"}]})))
+  (def [_ _ deep] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task (call "task" {:context "" :tasks []}) :solutionSpace "x"}]})))
   (assert (has? deep "<output>\nsaw: unknown tool task\n</output>") deep)
-  (def [_ _ deep-cell] (run nil (call "task" {:context "" :tasks [{:name "Kid" :task `RUN:(tool/task :context "" :tasks [{:task "x" :solutionSpace "y"}])` :solutionSpace "x"}]})))
+  (def [_ _ deep-cell] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task `RUN:(tool/task :context "" :tasks [{:task "x" :solutionSpace "y"}])` :solutionSpace "x"}]})))
   (assert (has? deep-cell "may not spawn further subagents") deep-cell)
   (assert (nil? (get-in (agent {:task-depth 0}) [:agent :tools "task"])) "task-depth 0 disables task")
+  (assert (nil? (get-in (agent {:task-depth 0}) [:agent :tools "wait"])) "no wait without background tasks")
+  (assert (nil? (get-in (agent sync) [:agent :tools "wait"])) "no wait for the synchronous task tool")
 
   # isolated: the child works in its own worktree; its completed change is applied home.
-  (def [_ _ iso] (run nil (call "task" {:context "" :tasks [{:name "Iso" :isolated true :solutionSpace "x"
+  (def [_ _ iso] (run sync (call "task" {:context "" :tasks [{:name "Iso" :isolated true :solutionSpace "x"
                                                              :task `RUN:(do (fs-write "a.txt" "one\nfrom iso\n") (os/cwd))`}]})))
   (assert (has? iso `status="completed"`) iso)
   (assert (has? iso "<merge-summary>\nIsolation: applied the agent's changes to your checkout (a.txt).\n</merge-summary>") iso)
   (assert (= "one\nfrom iso\n" (string (slurp (string repo "/a.txt")))) "the change came home")
   (assert (empty? (json-decode (or ((eval-cell ((agent) :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
           "an applied worktree is removed")
+
+  # Background tasks (OMP's async task): the call returns the spawn feedback at once; the
+  # turn the model ends is held open until the result arrives as OMP's async-result notice.
+  (def async-agent (agent))
+  (assert (has? (get-in async-agent [:agent :tools "task" :description]) "IDs return immediately") "the async task.md")
+  (assert (has? (get-in async-agent [:agent :tools "task" :description]) "- `wake`: `\"each\"` (default)"))
+  ((async-agent :close))
+  (def [held status held-said] (run nil (call "task" {:context "" :tasks [{:name "Adder" :task "RUN:(+ 1 2)" :solutionSpace "x"}]})))
+  (assert (= :complete status))
+  (assert (peg/match ~(* "echo: <system-notice>\nBackground job Adder has completed.\nResume your work using the result below.\n"
+                         "<task-result id=\"Adder\" agent=\"task\" status=\"completed\" model=\"m\" duration=\""
+                         (thru "\">\n<output>\nsaw: 3\n</output>\n</task-result>\n</system-notice>") -1)
+                     held-said) held-said)
+  (def seen-texts (map |(text-of ($ :content)) (visible-messages (held :context))))
+  (assert (find |(= "Spawned agent `Adder` (job `Adder`)." $) seen-texts) (string/format "%q" seen-texts))
+  (assert (find |(= "saw: Spawned agent `Adder` (job `Adder`)." $) seen-texts) "the model went on before the result came")
+
+  # Results that landed meanwhile join at the next model request.
+  (def early (agent))
+  (defer ((early :close))
+    (def task-tool (get-in early [:agent :tools "task"]))
+    (assert (= "Spawned agent `Early` (job `Early`)." ((task-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:(+ 2 2)" :solutionSpace "x"}]})))
+    (assert (omp-jobs-await (early :jobs) nil (+ (os/clock :monotonic) 30)))
+    (def r ((early :run) "hello"))
+    (def texts (map |(text-of ($ :content)) (visible-messages (early :context))))
+    (def at-hello (find-index |(and (string? $) (string/has-suffix? "hello" $)) texts))
+    (assert (string/has-prefix? "<system-notice>\nBackground job Early has completed." (texts (+ 1 at-hello))) (string/format "%q" texts))
+    (assert (string/has-prefix? "echo: <system-notice>" (text-of (get-in r [:message :content]))))
+    # A second call naming the same child gets a fresh job id.
+    (assert (= "Spawned agent `Early` (job `Early-2`)." ((task-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:1" :solutionSpace "x"}]}))))
+
+  # wait: blocks until a job settles, reports it and what still runs; then the rest; then nothing.
+  (def waiter (agent))
+  (defer ((waiter :close))
+    (def tools (get-in waiter [:agent :tools]))
+    (assert (= omp-wait-nothing (((tools "wait") :run) {})))
+    (def spawned (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}
+                                                            {:name "Slow" :task `RUN:(bash "sleep 2")` :solutionSpace "x"}]}))
+    (assert (= "Spawned 2 background agents using task.\n- `Fast` (job `Fast`)\n- `Slow` (job `Slow`)" spawned) spawned)
+    (def first-wait (((tools "wait") :run) {}))
+    (assert (peg/match ~(* "## Completed (1)\n\n### Fast [task] — completed\nLabel: Fast\n```\n<task-result id=\"Fast\""
+                           (thru "saw: 3\n</output>\n</task-result>\n```\n\n## Still Running (1)\n\n- `Slow` [task] — Slow") -1)
+                       first-wait) first-wait)
+    (def second-wait (((tools "wait") :run) {}))
+    (assert (string/has-prefix? "## Completed (1)\n\n### Slow [task] — completed" second-wait) second-wait)
+    (assert (= omp-wait-nothing (((tools "wait") :run) {})))
+    # wake "all": a finished sibling waits for its wave; the wave is delivered whole.
+    (def wave (((tools "task") :run) {:context "" :wake "all"
+                                      :tasks @[{:name "Quick" :task "RUN:1" :solutionSpace "x"}
+                                              {:name "Later" :task `RUN:(bash "sleep 1")` :solutionSpace "x"}]}))
+    (assert (has? wave "2 of them share one wave (`wake: \"all\"`)") wave)
+    (def together (((tools "wait") :run) {}))
+    (assert (string/has-prefix? "## Completed (2)" together) together)
+    (assert (not (has? together "Still Running")) together)
+    # Refusals: one bad task of two is reported; all bad fails the call.
+    (def mixed (((tools "task") :run) {:context "" :tasks @[{:name "Ok" :task "RUN:1" :solutionSpace "x"}
+                                                         {:agent "nobody" :task "x" :solutionSpace "x"}]}))
+    (assert (string/has-prefix? "Spawned 1 background agent using task. Failed to schedule 1 spawn: Nobody1: Unknown agent \"nobody\"" mixed) mixed)
+    (assert (has? mixed "\n- `Ok` (job `Ok`)") mixed)
+    (def none (((tools "task") :run) {:context "" :tasks @[{:agent "nobody" :task "x" :solutionSpace "x"}]}))
+    (assert (string/has-prefix? "Failed to start background task job: Nobody1: Unknown agent" none) none))
+
+  # Cancelling the parent's turn cancels its children: the turn ends at once, the child's
+  # session is gone and its worktree removed.
+  (def parent (agent))
+  (defer ((parent :close))
+    (ev/spawn (ev/sleep 1.5) ((parent :cancel)))
+    (def began (os/clock :monotonic))
+    (def r ((parent :run) (call "task" {:context "" :tasks @[{:name "Sleeper" :isolated true :solutionSpace "x"
+                                                               :task `RUN:(bash "sleep 30")`}]})))
+    (assert (= :aborted (r :status)) (string/format "%q" r))
+    (assert (< (- (os/clock :monotonic) began) 15) "the cancel ended the turn and its child")
+    (assert (empty? ((parent :jobs) :jobs)) "the turn's jobs were reaped")
+    (assert (= 1 (length (keys (get-in parent [:agent :cancel :sessions])))) "only the parent's session is left")
+    (assert (empty? (get-in parent [:agent :cancel :children])) "no child cancel is left")
+    (def listed (eval-cell (parent :session) `(json-encode (job-list :kind "worktree"))`))
+    (assert (empty? (json-decode (or (listed :value) "[]"))) (string/format "the child's worktree was removed: %q" listed)))
   (print "OMP todo, ask and task fixtures passed"))

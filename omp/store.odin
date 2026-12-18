@@ -225,19 +225,41 @@ load_approval_key :: proc() -> bool {
 	return key_identity.known
 }
 
-// Whether fd is the approval key file (any name or link to it).
+// OMP's credential store (agent.db and the WAL/journal beside it, omp_data.odin): its
+// plaintext api_key rows are bound natively and never handed to Janet, so they are
+// guarded exactly as the approval key is. Set at startup, read-only afterwards.
+@(private = "file")
+credential_identities: [3]Key_Identity
+
+// Guards the credential store at path (and its -wal/-journal when they exist), by identity.
+protect_credential_store :: proc(path: string) {
+	for suffix, i in ([?]string{"", "-wal", "-journal"}) {
+		st: posix.stat_t
+		name := strings.clone_to_cstring(strings.concatenate({path, suffix}, context.temp_allocator), context.temp_allocator)
+		if posix.stat(name, &st) == .OK do credential_identities[i] = {u64(st.st_dev), u64(st.st_ino), true}
+	}
+}
+
+@(private = "file")
+guarded_identity :: proc "contextless" (st: posix.stat_t) -> bool {
+	if key_identity.known && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino do return true
+	for id in credential_identities {
+		if id.known && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino do return true
+	}
+	return false
+}
+
+// Whether fd is the approval key file or OMP's credential store (any name or link to it).
 key_file_fd :: proc "contextless" (fd: posix.FD) -> bool {
-	if !key_identity.known do return false
 	st: posix.stat_t
-	return posix.fstat(fd, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+	return posix.fstat(fd, &st) == .OK && guarded_identity(st)
 }
 
 @(private = "file")
 key_file_path :: proc(path: string) -> bool {
-	if !key_identity.known do return false
 	st: posix.stat_t
 	name := strings.clone_to_cstring(path, context.temp_allocator)
-	return posix.stat(name, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+	return posix.stat(name, &st) == .OK && guarded_identity(st)
 }
 
 @(private = "file")
@@ -246,7 +268,7 @@ original: struct {
 }
 
 @(private = "file")
-KEY_REFUSED :: "the approval key file is not readable from Janet"
+KEY_REFUSED :: "the approval key file (and OMP's credential store) is not readable from Janet"
 
 // Whether an opened file or stream value is the key file.
 @(private = "file")
@@ -319,6 +341,10 @@ guarded_spit :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	original.file_close(1, &f)
 	return janet_wrap_nil()
 }
+
+// The core functions guard_key_files replaces (a precompiled image names them,
+// agent_image.odin).
+GUARDED_CORE :: [?]cstring{"file/open", "os/open", "slurp", "spit"}
 
 // Replaces host Janet's ways of opening a file by name with guarded ones; run before any
 // module is loaded, so every module binds the guarded versions.

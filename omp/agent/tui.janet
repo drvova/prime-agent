@@ -8,13 +8,133 @@
 #   (tui-answer state text) -> request?       the typed answer to the open question
 #   (tui-render state) -> {:lines [[style text]...] :cursor [row col]}
 #   (tui-frame render) -> bytes for the terminal
+#   (tui-completions state) -> rows             the slash menu (the daemon's command registry
+#                                             and the session's file commands and skills)
+#   (tui-theme name dir) (tui-theme-styles theme depth) (tui-set-styles styles)  OMP themes
+# Commands are the daemon's (agent/daemon.janet registry): their pickers, state and actions
+# arrive as "command" and "state" messages; picks go back as quiet prompts.
 # The terminal itself is native (native/terminal, -size, -read). Model output never
 # reaches the terminal raw: tui-sanitize escapes every control character first.
 
-(def- styles {:user "\e[1m" :thinking "\e[2;3m" :tool "\e[36m" :failed "\e[31m" :question "\e[1;33m"
-              :info "\e[2m" :error "\e[31m" :status "\e[7m" :selected "\e[7m"
-              :heading "\e[1m" :heading1 "\e[1;4m" :bold "\e[1m" :italic "\e[3m" :code "\e[32m"
-              :tool-body "\e[2m"})
+(def- default-styles
+  {:user "\e[1m" :thinking "\e[2;3m" :tool "\e[36m" :failed "\e[31m" :question "\e[1;33m"
+   :info "\e[2m" :error "\e[31m" :status "\e[7m" :selected "\e[7m"
+   :heading "\e[1m" :heading1 "\e[1;4m" :bold "\e[1m" :italic "\e[3m" :code "\e[32m"
+   :code-block "\e[32m" :fence "\e[2m" :tool-body "\e[2m" :menu "\e[2m"})
+
+# The styles in use: the defaults, or an OMP theme's (tui-set-styles).
+(def- styles (merge default-styles @{}))
+
+# --- Themes: OMP's theme JSON (packages/tui/src/theme, docs/theme.md) ---
+#
+# A theme's color tokens (hex "#rrggbb", a 256-color index, a vars reference, or "" for the
+# terminal default) become this client's styles: SGR prefixes computed once, so a frame is
+# still one buffer written once. Built in: OMP's "dark" and "light" (oh-my-pi
+# packages/tui/src/theme/data, MIT, Copyright (c) 2025 Mario Zechner, 2025-2026 Can Bölük,
+# 2026 Stencil Labs, Inc.; name, vars and colors kept). Others are read from the agent
+# dir's themes/<name>.json. The slot (settings theme.dark / theme.light) follows the
+# terminal's background as COLORFGBG reports it, else dark, as OMP's auto mode does.
+
+(def- bundled-themes
+  {"dark"
+   `{"name":"dark","vars":{"cyan":"#4ca1ff","blue":"#30a6d3","green":"#89d281","red":"#ff5c61","yellow":"#e1d22a","gray":"#a2a8b4","dimGray":"#8f97a5","darkGray":"#3d424a","accent":"#febc38","selectedBg":"#292d36","userMsgBg":"#221d1a","toolPendingBg":"#1d2129","toolSuccessBg":"#161a1f","toolErrorBg":"#291d1d","customMsgBg":"#2a2530"},"colors":{"accent":"accent","border":"blue","borderAccent":"cyan","borderMuted":"darkGray","success":"green","error":"red","warning":"yellow","muted":"gray","dim":"dimGray","text":"","thinkingText":"gray","selectedBg":"selectedBg","userMessageBg":"userMsgBg","userMessageText":"","customMessageBg":"customMsgBg","customMessageText":"","customMessageLabel":"#b281d6","toolPendingBg":"toolPendingBg","toolSuccessBg":"toolSuccessBg","toolErrorBg":"toolErrorBg","toolTitle":"","toolOutput":"gray","mdHeading":"#febc38","mdLink":"cyan","mdLinkUrl":"dimGray","mdCode":"#e0b7ff","mdCodeBlock":"#98dbff","mdCodeBlockBorder":"gray","mdQuote":"gray","mdQuoteBorder":"darkGray","mdHr":"darkGray","mdListBullet":"accent","toolDiffAdded":"green","toolDiffRemoved":"red","toolDiffContext":"gray","link":"cyan","syntaxComment":"#71a05c","syntaxKeyword":"#569CD6","syntaxFunction":"#e1dc8d","syntaxVariable":"#98dbff","syntaxString":"#e5946f","syntaxNumber":"#a7d48e","syntaxType":"#4EC9B0","syntaxOperator":"#D4D4D4","syntaxPunctuation":"#D4D4D4","thinkingOff":"dimGray","thinkingMinimal":"#98a0ae","thinkingLow":"blue","thinkingMedium":"cyan","thinkingHigh":"#b281d6","thinkingXhigh":"#e0b7ff","bashMode":"cyan","statusLineBg":"#121212","statusLineSep":244,"statusLineModel":"#d787af","statusLinePath":"#00afaf","statusLineGitClean":"#5faf5f","statusLineGitDirty":"#d7af5f","statusLineContext":"#9896da","statusLineSpend":"#49b8b8","statusLineStaged":70,"statusLineDirty":178,"statusLineUntracked":39,"statusLineOutput":205,"statusLineCost":205,"statusLineSubagents":"accent","pythonMode":"yellow","btwMode":"accent"}}`
+   "light"
+   `{"name":"light","vars":{"teal":"#436868","blue":"#49719a","green":"#497549","red":"#a24e4e","yellow":"#8e6716","mediumGray":"#676767","dimGray":"#6d6d6d","lightGray":"#b0b0b0","selectedBg":"#f0f0ff","userMsgBg":"#f1f1f1","toolPendingBg":"#f0f0f8","toolSuccessBg":"#ebf3eb","toolErrorBg":"#f7efef","customMsgBg":"#f5effe"},"colors":{"accent":"teal","border":"blue","borderAccent":"teal","borderMuted":"lightGray","success":"green","error":"red","warning":"yellow","muted":"mediumGray","dim":"dimGray","text":"","thinkingText":"mediumGray","selectedBg":"selectedBg","userMessageBg":"userMsgBg","userMessageText":"","customMessageBg":"customMsgBg","customMessageText":"","customMessageLabel":"#7952bd","toolPendingBg":"toolPendingBg","toolSuccessBg":"toolSuccessBg","toolErrorBg":"toolErrorBg","toolTitle":"","toolOutput":"mediumGray","mdHeading":"yellow","mdLink":"blue","mdLinkUrl":"dimGray","mdCode":"teal","mdCodeBlock":"green","mdCodeBlockBorder":"mediumGray","mdQuote":"mediumGray","mdQuoteBorder":"mediumGray","mdHr":"mediumGray","mdListBullet":"green","toolDiffAdded":"green","toolDiffRemoved":"red","toolDiffContext":"mediumGray","syntaxComment":"#008000","syntaxKeyword":"#0000FF","syntaxFunction":"#795E26","syntaxVariable":"#001080","syntaxString":"#A31515","syntaxNumber":"#007e52","syntaxType":"#1b7791","syntaxOperator":"#000000","syntaxPunctuation":"#000000","thinkingOff":"dimGray","thinkingMinimal":"#6d6d6d","thinkingLow":"blue","thinkingMedium":"teal","thinkingHigh":"#875f87","thinkingXhigh":"#8b008b","bashMode":"green","statusLineBg":"userMsgBg","statusLineSep":"#808080","statusLineModel":"#815981","statusLinePath":"#005f87","statusLineGitClean":"#005f00","statusLineGitDirty":"#9c5400","statusLineContext":"#5f5f87","statusLineSpend":"#005f5f","statusLineStaged":"#007800","statusLineDirty":"#816300","statusLineUntracked":"#006f91","statusLineOutput":"#974998","statusLineCost":"#974998","statusLineSubagents":"teal","pythonMode":"yellow","btwMode":"teal"}}`})
+
+(def- required-tokens
+  [:accent :border :borderAccent :borderMuted :success :error :warning :muted :dim :text :thinkingText
+   :selectedBg :userMessageBg :customMessageBg :toolPendingBg :toolSuccessBg :toolErrorBg :statusLineBg
+   :userMessageText :customMessageText :customMessageLabel :toolTitle :toolOutput
+   :mdHeading :mdLink :mdLinkUrl :mdCode :mdCodeBlock :mdCodeBlockBorder :mdQuote :mdQuoteBorder :mdHr :mdListBullet
+   :thinkingOff :thinkingMinimal :thinkingLow :thinkingMedium :thinkingHigh :thinkingXhigh
+   :statusLineSep :statusLineModel :statusLinePath :statusLineContext :statusLineCost])
+
+# The theme named name as data (bundled, else <dir>/<name>.json), checked: its tokens
+# resolved through vars to hex strings, numbers or "". Errors name what is wrong.
+(defn tui-theme [name &opt dir]
+  (def text (or (bundled-themes name)
+                (let [path (and dir (string dir "/" name ".json"))]
+                  (if (and path (os/stat path)) (slurp path) (errorf "Theme not found: %s" name)))))
+  (def theme (json-decode text))
+  (assert (dictionary? theme) "a theme is a JSON object")
+  (def colors (theme :colors))
+  (assert (dictionary? colors) "a theme needs colors")
+  (def missing (filter |(nil? (colors $)) required-tokens))
+  (unless (empty? missing) (errorf "theme %s is missing colors: %s" name (string/join (map string missing) ", ")))
+  (def vars (or (theme :vars) {}))
+  (defn resolve [v seen]
+    (cond
+      (number? v) v
+      (not (string? v)) (errorf "theme %s: a color must be a string or a number" name)
+      (or (empty? v) (string/has-prefix? "#" v)) v
+      (seen v) (errorf "theme %s: circular variable %s" name v)
+      (nil? (vars (keyword v))) (errorf "theme %s: unknown variable %s" name v)
+      (resolve (vars (keyword v)) (merge seen {v true}))))
+  {:name (or (theme :name) name) :colors (tabseq [[k v] :pairs colors] k (resolve v {}))})
+
+(defn- hex-rgb [h]
+  (when (peg/match '(* "#" (repeat 6 (+ (range "09") (range "af") (range "AF"))) -1) h)
+    (map |(scan-number (string/slice h $ (+ $ 2)) 16) [1 3 5])))
+
+# The nearest xterm-256 color: the 6x6x6 cube or the gray ramp.
+(defn- rgb-256 [[r g b]]
+  (def levels [0 95 135 175 215 255])
+  (defn nearest [x] (var best 0) (for i 0 6 (when (< (math/abs (- x (levels i))) (math/abs (- x (levels best)))) (set best i))) best)
+  (def [ri gi bi] (map nearest [r g b]))
+  (def cube [(levels ri) (levels gi) (levels bi)])
+  (def gray-i (max 0 (min 23 (math/round (/ (- (/ (+ r g b) 3) 8) 10)))))
+  (def gray (+ 8 (* 10 gray-i)))
+  (defn dist [[x y z]] (+ (* (- x r) (- x r)) (* (- y g) (- y g)) (* (- z b) (- z b))))
+  (if (< (dist [gray gray gray]) (dist cube)) (+ 232 gray-i) (+ 16 (* 36 ri) (* 6 gi) bi)))
+
+# The SGR parameters of a color for the foreground (38) or background (48); nil for "".
+(defn- color-sgr [v layer depth]
+  (cond
+    (number? v) (string layer ";5;" v)
+    (empty? v) nil
+    (let [rgb (hex-rgb v)]
+      (cond (nil? rgb) nil
+            (= depth :truecolor) (string layer ";2;" (string/join (map string rgb) ";"))
+            (string layer ";5;" (rgb-256 rgb))))))
+
+# Styles (SGR prefixes) of a theme (tui-theme) at a color depth (:truecolor or :256).
+(defn tui-theme-styles [theme &opt depth]
+  (def depth (or depth :256))
+  (def c (theme :colors))
+  (defn style [attrs &opt fg bg]
+    (def parts (filter truthy? [;attrs (when fg (color-sgr (c fg) 38 depth)) (when bg (color-sgr (c bg) 48 depth))]))
+    (if (empty? parts) "" (string "\e[" (string/join parts ";") "m")))
+  (def tool (if (empty? (string (c :toolTitle))) :borderAccent :toolTitle))
+  (def status-bg (color-sgr (c :statusLineBg) 48 depth))
+  (defn on-status [fg] (string (style [] fg :statusLineBg)))
+  @{:user (style ["1"] :userMessageText) :thinking (style ["3"] :thinkingText) :tool (style [] tool)
+    :failed (style [] :error) :question (style ["1"] :warning) :info (style [] :dim) :error (style [] :error)
+    :status (if status-bg (style [] :text :statusLineBg) "\e[7m") :selected (style ["1"] :accent :selectedBg)
+    :heading (style ["1"] :mdHeading) :heading1 (style ["1" "4"] :mdHeading) :bold "\e[1m" :italic "\e[3m"
+    :code (style [] :mdCode) :code-block (style [] :mdCodeBlock) :fence (style [] :mdCodeBlockBorder)
+    :tool-body (style [] :toolOutput) :menu (style [] :muted)
+    :status-sep (on-status :statusLineSep) :status-model (on-status :statusLineModel)
+    :status-context (on-status :statusLineContext) :status-cost (on-status :statusLineCost)
+    :status-path (on-status :statusLinePath)
+    :thinking-off (on-status :thinkingOff) :thinking-minimal (on-status :thinkingMinimal)
+    :thinking-low (on-status :thinkingLow) :thinking-medium (on-status :thinkingMedium)
+    :thinking-high (on-status :thinkingHigh) :thinking-xhigh (on-status :thinkingXhigh)
+    :thinking-max (on-status (if (c :thinkingMax) :thinkingMax :thinkingXhigh))})
+
+# Uses styles (tui-theme-styles) from now on; nil restores the defaults.
+(defn tui-set-styles [new-styles]
+  (table/clear styles)
+  (merge-into styles default-styles (or new-styles {})))
+
+# The theme for options {:dark name :light name :dir themes-dir} (settings theme.dark and
+# theme.light): [theme warning?]. A theme that does not load falls back to dark, with the
+# reason as the warning, as OMP does.
+(defn tui-pick-theme [options &named colorfgbg]
+  (def bg (when-let [v (or colorfgbg (os/getenv "COLORFGBG"))] (scan-number (or (last (string/split ";" v)) ""))))
+  (def light (and bg (or (= bg 7) (<= 9 bg 15))))
+  (def name (or (if light (options :light) (options :dark)) (if light "light" "dark")))
+  (try [(tui-theme name (options :dir)) nil]
+    ([err] [(tui-theme "dark") (string "theme " name " not used: " err "; using dark")])))
 
 # --- Text: UTF-8, sanitizing, width, wrapping ---
 
@@ -85,10 +205,15 @@
 # --- State ---
 
 (defn tui-state [options]
-  # options: {:session :provider :model}; size is [columns rows]
+  # options: {:session :provider :model :thinking? :omp?}; size is [columns rows]
+  # :commands and :inputs are the daemon's command registry and prompt inputs (completion);
+  # :thinking :levels :context-tokens :context-window :cost :title follow its "state";
+  # :actions are command actions the loop carries out (exit, switch, reload).
   @{:session (options :session) :provider (options :provider) :model (options :model)
+    :thinking (options :thinking) :omp (options :omp) :levels @[]
     :size [80 24] :entries @[] :transcripts @{} :input "" :cursor 0
     :history @[] :history-at nil :draft "" :scroll 0 :mode :idle :picker nil
+    :commands @[] :inputs @[] :menu-index 0 :menu-off nil :actions @[] :cost 0
     :usage @{:input 0 :output 0 :cache-read 0 :cache-write 0} :last-status nil})
 
 (defn tui-add [state kind text &opt fields]
@@ -212,6 +337,24 @@
       (put state :locked true)
       (tui-add state :info (string "[question " (message :status) "]")))
     "answer-refused" (tui-add state :error (string "answer refused: " (message :error)))
+    # The session's state after a turn or command (agent/daemon.janet session-state).
+    "state"
+    (when (and (= (message :session) (state :session)) (message :model))
+      (each key [:provider :model :thinking :context-tokens :context-window :title]
+        (put state key (message key)))
+      (put state :levels (or (message :levels) @[]))
+      (put state :cost (or (message :cost) 0)))
+    # A command's requests (agent/daemon.janet run-command): pickers, the input line and
+    # clearing are applied here; exit, switch and reload are left to the loop.
+    "command"
+    (each a (or (message :actions) [])
+      (case (a :action)
+        "picker" (let [items (or (a :items) [])]
+                   (put state :picker @{:kind (a :kind) :title (a :title) :command (a :command) :items items
+                                        :filter "" :index (or (find-index |($ :current) items) 0)}))
+        "editor" (do (put state :input (string (a :text))) (put state :cursor (length (state :input))))
+        "clear" (array/clear (state :entries))
+        (array/push (state :actions) a)))
     nil)
   state)
 
@@ -220,13 +363,13 @@
 (def- escape-keys
   {"[A" :up "[B" :down "[C" :right "[D" :left "[H" :home "[F" :end "OA" :up "OB" :down
    "OC" :right "OD" :left "OH" :home "OF" :end "[1~" :home "[7~" :home "[4~" :end "[8~" :end
-   "[3~" :delete "[5~" :page-up "[6~" :page-down})
+   "[3~" :delete "[5~" :page-up "[6~" :page-down "[Z" :shift-tab})
 
 (def- control-keys
   {"\r" :enter "\n" :newline "\x7f" :backspace "\x08" :backspace "\x01" :home "\x05" :end
    "\x03" :ctrl-c "\x04" :ctrl-d "\x0b" :kill-end "\x15" :kill-start "\x17" :kill-word
    "\x0c" :redraw "\x0f" :sessions "\x02" :left "\x06" :right "\x10" :up "\x0e" :down
-   "\x14" :toggle-tools})
+   "\x14" :toggle-tools "\t" :tab})
 
 # Pasted text is inserted as text: line breaks kept, other controls shown escaped.
 (defn- paste-text [s]
@@ -274,7 +417,8 @@
             (do
               (when-let [key (escape-keys (string/slice s (+ i 1) (+ j 1)))] (array/push keys key))
               (set i (+ j 1)))))
-        (+= i 2)) # Alt-<key>: unbound
+        # Alt-<key>: Alt-M opens the model picker (OMP's app.model.select); others unbound.
+        (do (when (= (chr "m") (s (+ i 1))) (array/push keys :alt-m)) (+= i 2)))
       (< b 32)
       (do (when-let [key (control-keys (string/from-bytes b))] (array/push keys key)) (++ i))
       (= b 0x7f) (do (array/push keys :backspace) (++ i))
@@ -304,6 +448,7 @@
 (defn- line-end [s i] (or (string/find "\n" s i) (length s)))
 
 (defn- set-input [state text cursor]
+  (put state :menu-index 0)
   (put state :input text)
   (put state :cursor (max 0 (min cursor (length text)))))
 
@@ -345,42 +490,114 @@
 
 (def- session-peg '(* (some (+ (range "az" "09") "-")) -1))
 
+# Slash commands: /exit and /quit, /sessions and /session NAME (switching daemon sessions)
+# are this client's; /clear outside an OMP session clears the screen. Every other /name goes
+# to the daemon, whose registry runs it (agent/daemon.janet) or passes it to the model.
 (defn- command [state text]
   (def [name arg] (string/split " " (string/trim text) 0 2))
   (case name
     "/exit" [:exit]
     "/quit" [:exit]
+    "/q" [:exit]
     "/sessions" [:sessions]
-    "/session" (if (and arg (peg/match session-peg arg))
-                 [:switch arg]
-                 (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes)") nil))
-    "/clear" (do (array/clear (state :entries)) nil)
-    (do (tui-add state :info "commands: /session NAME, /sessions (Ctrl-O), /clear, /exit") nil)))
+    "/session" (cond
+                 (nil? arg) [:submit text]
+                 (peg/match session-peg arg) [:switch arg]
+                 (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes); /session alone shows its info") nil))
+    "/clear" (if (state :omp) [:submit text] (do (array/clear (state :entries)) nil))
+    [:submit text]))
+
+# --- Completion menu: the daemon's commands and the session's file commands and skills ---
+
+# Rows completing the typed /name: [{:name :args :description :takes-args}], or nil.
+(defn tui-completions [state]
+  (def s (state :input))
+  (when (and (string/has-prefix? "/" s) (not (string/find " " s)) (not (string/find "\n" s))
+             (not (state :question)) (not (state :picker)) (not= s (state :menu-off)))
+    (def typed (string/slice s 1))
+    (def rows @[])
+    (each c (state :commands)
+      (def names [(c :name) ;(or (c :aliases) [])])
+      (when-let [n (find |(string/has-prefix? typed $) names)]
+        (array/push rows {:name n :args (c :args) :takes-args (truthy? (c :args))
+                          :description (if (= n (c :name)) (c :description) (string (c :description) " (/" (c :name) ")"))})))
+    (each i (state :inputs)
+      (when (string/has-prefix? typed (i :name))
+        (array/push rows {:name (i :name) :takes-args true :description (or (i :description) (i :kind) "")})))
+    (unless (empty? rows) rows)))
+
+# --- Pickers: sessions (Ctrl-O) and the daemon's (/model, /resume, /tree, /effort) ---
+# A picker is @{:kind :title :items [{:value :label :detail? :current?}] :index :filter
+# :command}; typing filters it. A pick of a daemon picker is sent as `command value`.
+
+(defn- picker-items [picker]
+  (def needle (string/ascii-lower (or (picker :filter) "")))
+  (if (empty? needle)
+    (picker :items)
+    (filter |(or (string/find needle (string/ascii-lower (string ($ :label))))
+                 (string/find needle (string/ascii-lower (string ($ :value)))))
+            (picker :items))))
 
 (defn- picker-key [state key]
   (def picker (state :picker))
-  (def n (length (picker :items)))
-  (case key
-    :up (put picker :index (max 0 (- (picker :index) 1)))
-    :down (put picker :index (min (- n 1) (+ 1 (picker :index))))
-    :enter (do (put state :picker nil) (when (pos? n) [:switch ((picker :items) (picker :index))]))
-    :escape (put state :picker nil)
-    :ctrl-c (put state :picker nil)
-    :sessions (put state :picker nil)
-    nil))
+  (def items (picker-items picker))
+  (def n (length items))
+  (defn refilter [f] (put picker :filter f) (put picker :index 0) nil)
+  (cond
+    (string? key) (refilter (string (picker :filter) key))
+    (case key
+      :up (put picker :index (max 0 (- (picker :index) 1)))
+      :down (put picker :index (max 0 (min (- n 1) (+ 1 (picker :index)))))
+      :page-up (put picker :index (max 0 (- (picker :index) 10)))
+      :page-down (put picker :index (max 0 (min (- n 1) (+ 10 (picker :index)))))
+      :backspace (refilter (string/slice (picker :filter) 0 (max 0 (- (length (picker :filter)) 1))))
+      :enter (do (put state :picker nil)
+               (when (pos? n)
+                 (def value ((items (min (picker :index) (- n 1))) :value))
+                 (if (picker :command) [:command (string (picker :command) " " value)] [:switch value])))
+      :escape (put state :picker nil)
+      :ctrl-c (put state :picker nil)
+      :sessions (put state :picker nil)
+      nil)))
 
 # An open ask (not a confirmation) takes an empty line (its recommended answer, or a
 # decline) and Esc (declines).
 (defn- asking? [state] (and (state :question) (= "ask" (get-in state [:question :kind]))))
 
-# Applies one key; returns an action for the loop: [:submit text] [:decline] [:exit]
-# [:sessions] [:switch name], or nil.
+(defn- menu-key [state rows key]
+  (def n (length rows))
+  (def at (min (state :menu-index) (- n 1)))
+  (def row (rows at))
+  (def typed (string/slice (state :input) 1))
+  (defn complete [] (set-input state (string "/" (row :name) (if (row :takes-args) " " "")) 1e9))
+  (case key
+    :up (do (put state :menu-index (% (+ at n -1) n)) [:handled])
+    :down (do (put state :menu-index (% (+ at 1) n)) [:handled])
+    :tab (do (complete) [:handled])
+    :escape (do (put state :menu-off (state :input)) [:handled])
+    :enter (cond
+             (find |(= typed ($ :name)) rows) nil
+             (row :takes-args) (do (complete) [:handled])
+             (do (set-input state (string "/" (row :name)) 1e9) nil))
+    nil))
+
+(defn- thinking-cycle [state]
+  (def levels (state :levels))
+  (unless (empty? levels)
+    (def i (or (index-of (or (state :thinking) "off") levels) -1))
+    [:command (string "/effort " (levels (% (+ i 1) (length levels))))]))
+
+# Applies one key; returns an action for the loop: [:submit text] [:command text] (a
+# command sent without echo) [:decline] [:exit] [:sessions] [:switch name], or nil.
 (defn tui-key [state key]
   (def s (state :input))
   (def i (state :cursor))
+  (def rows (when (not (state :picker)) (tui-completions state)))
+  (def menu (when rows (menu-key state rows key)))
   (def action (cond
     (state :picker) (picker-key state key)
-    (string? key) (do (edit state i i key) (put state :history-at nil) nil)
+    (= menu [:handled]) nil
+    (string? key) (do (edit state (state :cursor) (state :cursor) key) (put state :history-at nil) nil)
     (case key
       :newline (edit state i i "\n")
       :backspace (when (> i 0) (edit state (prev-boundary s i) i))
@@ -402,10 +619,12 @@
       :page-down (put state :scroll (max 0 (- (state :scroll) (max 1 (- ((state :size) 1) 6)))))
       :sessions [:sessions]
       :toggle-tools (do (put state :expanded (not (state :expanded))) nil)
+      :shift-tab (thinking-cycle state)
+      :alt-m [:command "/model"]
       :escape (when (asking? state) [:decline])
       :ctrl-c (if (empty? s) [:exit] (do (set-input state "" 0) nil))
       :ctrl-d (cond (empty? s) [:exit] (< i (length s)) (edit state i (next-boundary s i)))
-      :enter (let [text (string/trim s)]
+      :enter (let [text (string/trim (state :input))]
                (cond
                  (and (empty? text) (asking? state)) [:submit ""]
                  (empty? text) nil
@@ -414,7 +633,7 @@
                    (put state :history-at nil)
                    (set-input state "" 0)
                    (put state :scroll 0)
-                   (if (string/has-prefix? "/" text) (command state text) [:submit text]))))
+                   (if (and (string/has-prefix? "/" text) (not (state :question))) (command state text) [:submit text]))))
       nil)))
   (when (tuple? action) action))
 
@@ -471,8 +690,8 @@
   (each line (string/split "\n" text)
     (cond
       (peg/match '(* (any " ") "```") line)
-      (do (set fenced (not fenced)) (array/push out [(styles :info) (tui-truncate line width)]))
-      fenced (each row (tui-wrap line width) (array/push out [(styles :code) row]))
+      (do (set fenced (not fenced)) (array/push out [(styles :fence) (tui-truncate line width)]))
+      fenced (each row (tui-wrap line width) (array/push out [(styles :code-block) row]))
       (if-let [[level heading] (peg/match heading-peg line)]
         (array/concat out (styled-rows heading width (if (= 1 (length level)) (styles :heading1) (styles :heading))))
         (if-let [[indent marker item] (peg/match list-peg line)]
@@ -538,18 +757,70 @@
   (when (and (nil? cursor) (>= column avail)) (++ row) (set column 0) (array/push rows @""))
   [(map string rows) (or cursor [row column])])
 
+(defn- short-tokens [n]
+  (cond (>= n 1000000) (string/format "%.1fM" (/ n 1000000)) (>= n 1000) (string/format "%.1fK" (/ n 1000)) (string n)))
+
+# The status line as OMP's: session, mode, model and thinking level, context use of the
+# window, cost, token counts; segments colored by the theme's statusLine* tokens.
 (defn- status-line [state width]
   (def u (state :usage))
   (def mode (cond (state :question) (if (asking? state) "question · Enter answers, Esc declines" "question · Enter answers")
                   (= :running (state :mode)) "running · Ctrl-C cancels"
-                  (state :picker) "sessions"
+                  (state :picker) (string (or (get-in state [:picker :kind]) "sessions"))
                   "idle"))
-  (def text (string " omp │ " (state :session) " │ " mode
-                    (if (pos? (state :scroll)) (string " │ ↑" (state :scroll)) "")
-                    " │ " (state :provider) "/" (state :model)
-                    " │ tokens in " (u :input) " out " (u :output) " cache " (u :cache-read) "/" (u :cache-write)))
-  (def shown (tui-truncate (tui-sanitize text) width))
-  [(styles :status) (string shown (string/repeat " " (max 0 (- width (tui-width shown)))))])
+  (def session (or (state :title) (let [n (string (state :session))] (if (> (length n) 16) (string/slice n 0 8) n))))
+  (def tokens (state :context-tokens))
+  (def window (state :context-window))
+  (def segments
+    (filter truthy?
+            [[" omp" nil] [(string " │ " session) nil] [(string " │ " mode) nil]
+             (when (pos? (state :scroll)) [(string " │ ↑" (state :scroll)) nil])
+             [" │ " :status-sep] [(string (state :provider) "/" (state :model)) :status-model]
+             (when-let [t (state :thinking)] [(string " · " t) (keyword "thinking-" t)])
+             (when (and tokens (pos? tokens))
+               [(if window (string/format " │ ctx %d%% of %s" (math/round (* 100 (/ tokens window))) (short-tokens window))
+                  (string " │ ctx " (short-tokens tokens))) :status-context])
+             (when (pos? (or (state :cost) 0)) [(string/format " │ $%.3f" (state :cost)) :status-cost])
+             [(string " │ tokens in " (u :input) " out " (u :output) " cache " (u :cache-read) "/" (u :cache-write)) nil]]))
+  (def text @"")
+  (def spans @[])
+  (each [part style] segments
+    (def part (tui-sanitize part))
+    (def from (length text))
+    (buffer/push text part)
+    (when-let [st (and style (styles style))]
+      (unless (empty? st) (array/push spans [from (length text) st]))))
+  (def shown (tui-truncate (string text) width))
+  (def limit (if (= shown (string text)) (length shown) (- (length shown) (length "…"))))
+  (def kept (seq [[a b st] :in spans :when (< a limit)] [a (min b limit) st]))
+  (def line (string shown (string/repeat " " (max 0 (- width (tui-width shown))))))
+  (if (empty? kept) [(styles :status) line] [(styles :status) line kept]))
+
+# The completion menu's rows (at most 8, the selection kept in view).
+(defn- menu-lines [state width]
+  (when-let [rows (and (not= :running (state :mode)) (tui-completions state))]
+    (def at (min (state :menu-index) (- (length rows) 1)))
+    (def first-row (max 0 (- at 7)))
+    (seq [k :range [first-row (min (length rows) (+ first-row 8))] :let [r (rows k)]]
+      [(if (= k at) (styles :selected) (styles :menu))
+       (tui-truncate (tui-sanitize (string/format " /%-20s %s" (string (r :name) (if (r :args) (string " " (r :args)) ""))
+                                                  (or (r :description) "")))
+                     width)])))
+
+(defn- picker-lines [state picker width height]
+  (def items (picker-items picker))
+  (def at (min (picker :index) (max 0 (- (length items) 1))))
+  (def rows (max 1 (- height 1)))
+  (def first-row (max 0 (- at (- rows 1))))
+  [["\e[1m" (tui-truncate (tui-sanitize (string (or (picker :title) "Sessions") " — Enter selects, Esc closes"
+                                                 (if (empty? (or (picker :filter) "")) ", type to filter"
+                                                   (string " — filter: " (picker :filter)))))
+                           width)]
+   ;(seq [k :range [first-row (min (length items) (+ first-row rows))] :let [item (items k)]]
+      [(if (= k at) (styles :selected) "")
+       (tui-truncate (tui-sanitize (string (if (item :current) "* " "  ") (item :label)
+                                           (if (and (item :detail) (not (empty? (item :detail)))) (string "  " (item :detail)) "")))
+                     width)])])
 
 (defn tui-render [state]
   (def [width height] (state :size))
@@ -557,17 +828,18 @@
   (def input-height (max 1 (min (length input-rows) (math/floor (/ height 3)))))
   (def first-input (max 0 (min (- (length input-rows) input-height) (- cursor-row (- input-height 1)))))
   (def body-height (max 0 (- height input-height 1)))
+  (def menu (or (menu-lines state width) []))
   (def body
     (if-let [picker (state :picker)]
-      [["\e[1m" "Sessions — Enter switches, Esc closes"]
-       ;(seq [[k name] :pairs (picker :items) :when (< k (- body-height 1))]
-          [(if (= k (picker :index)) (styles :selected) "")
-           (tui-truncate (string (if (= name (state :session)) "* " "  ") (tui-sanitize name)) width)])]
+      (picker-lines state picker width body-height)
       (let [lines (transcript-lines state width)
-            scroll (min (state :scroll) (max 0 (- (length lines) body-height)))
+            view (max 0 (- body-height (length menu)))
+            scroll (min (state :scroll) (max 0 (- (length lines) view)))
             end (- (length lines) scroll)]
         (put state :scroll scroll)
-        (array/slice lines (max 0 (- end body-height)) end))))
+        (def shown (array/slice lines (max 0 (- end view)) end))
+        (while (< (length shown) view) (array/push shown ["" ""]))
+        [;shown ;(array/slice menu (max 0 (- (length menu) body-height)))])))
   (def lines @[;body])
   (while (< (length lines) body-height) (array/push lines ["" ""]))
   (array/push lines (status-line state width))
@@ -592,7 +864,8 @@
 
 # --- The loop ---
 
-# options: {:session :provider :model
+# options: {:session :provider :model :thinking? :omp? (an OMP session: /clear is the daemon's)
+#           :theme {:dark :light :dir}? the OMP theme slots (tui-pick-theme)
 #           :request (fn [request on-message]) one daemon request, messages as they arrive
 #             (a question message carries :send, which answers on the turn's connection)
 #           :prompt {:cwd :provider :model :access :web} the fields of prompt requests
@@ -617,11 +890,17 @@
     (file/write stdout (tui-frame (tui-render state)))
     (file/flush stdout)
     (set drawn (os/clock :monotonic)))
-  (defn turn [text]
-    (tui-add state :user text)
+  # A turn (or a command, which quiet sends without echoing it). Prompts carry the model the
+  # status line shows (a session created by /new continues with it) and ask for pickers.
+  (defn turn [text &opt quiet]
+    (unless quiet (tui-add state :user text))
     (put state :mode :running)
     (when (and terminal (options :signals)) (native/terminal :signals))
-    (def request (merge (options :prompt) {:type "prompt" :session (state :session) :text text}))
+    (def request (merge (options :prompt)
+                        {:type "prompt" :session (state :session) :text text :interactive true
+                         :provider (state :provider) :model (state :model)
+                         :pin-model (and (= true (get-in options [:prompt :pin-model])) (= (state :session) (options :session)))}
+                        (if (state :thinking) {:thinking (state :thinking)} {})))
     (ev/go (fn []
              (try ((options :request) request |(ev/give events [:message $]))
                ([err] (ev/give events [:message {:type "error" :error (string err)}])))
@@ -645,15 +924,29 @@
     (try ((options :request) {:type "history" :session name}
            |(when (and (= "history" ($ :type)) (= name (state :session))) (tui-history state $)))
       ([_] nil)))
-  (defn switch [name]
+  (defn switch [name &opt fresh]
     (unless (= name (state :session))
       (put (state :transcripts) (state :session) (state :entries))
       (put state :session name)
       (def kept ((state :transcripts) name))
       (put state :entries (or kept @[]))
-      (unless kept (history name))
+      (unless (or kept fresh) (history name))
+      (put state :title nil)
+      (put state :context-tokens nil)
+      (put state :cost 0)
       (put state :scroll 0)
       (tui-add state :info (string "switched to session " name))))
+  # Command actions (agent/daemon.janet run-command) the loop carries out.
+  (var running true)
+  (defn act []
+    (def actions (array/slice (state :actions)))
+    (array/clear (state :actions))
+    (each a actions
+      (case (a :action)
+        "exit" (set running false)
+        "switch" (when (string? (a :session)) (switch (a :session) (a :fresh)))
+        "reload" (do (put state :entries @[]) (history (state :session)))
+        nil)))
   (defn sessions []
     (def names @{})
     (each name ((options :saved-sessions)) (put names name true))
@@ -661,8 +954,9 @@
       (fn [m] (each s (or (m :sessions) []) (put names (s :name) true))))
     (put names (state :session) true)
     (def items (sort (keys names)))
-    (put state :picker @{:items items :index (or (index-of (state :session) items) 0)}))
-  (var running true)
+    (put state :picker @{:kind "sessions" :title "Sessions" :filter ""
+                         :items (map |@{:value $ :label $ :current (= $ (state :session))} items)
+                         :index (or (index-of (state :session) items) 0)}))
   (var eof false)
   (defn key [k]
     (cond
@@ -672,6 +966,7 @@
       (match (tui-key state k)
         [:exit] (set running false)
         [:submit text] (if (state :question) (answer text) (turn text))
+        [:command text] (unless (state :question) (turn text true))
         [:decline] (when (state :question) (decline))
         [:sessions] (sessions)
         [:switch name] (switch name)
@@ -690,13 +985,24 @@
                (if (= :timeout input)
                  (native/terminal-wait)
                  (do (ev/give events [:input input]) (when (nil? input) (break))))))))
-  (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore))
+  (when-let [theme (options :theme)]
+    (def [chosen warning] (tui-pick-theme theme))
+    (tui-set-styles (tui-theme-styles chosen (if (index-of (os/getenv "COLORTERM") ["truecolor" "24bit"]) :truecolor :256)))
+    (when warning (tui-add state :error warning)))
+  (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore) (tui-set-styles nil))
     (history (state :session))
     (tui-add state :info (string "omp — session " (state :session)
-                                 ". Enter sends, Ctrl-J adds a line, Ctrl-O lists sessions, Ctrl-T expands tool results, Ctrl-C cancels a turn or exits."))
+                                 ". Enter sends, Ctrl-J adds a line, / lists commands (/help), Shift+Tab cycles thinking, "
+                                 "Alt+M picks a model, Ctrl-O lists sessions, Ctrl-T expands tool results, Ctrl-C cancels a turn or exits."))
     (var pending "")
     (var redraw false)
     (draw)
+    # The command registry and the session's file commands and skills, for completion.
+    (try ((options :request) {:type "commands" :session (state :session) :cwd (get-in options [:prompt :cwd])}
+           |(when (= "commands" ($ :type))
+              (put state :commands (or ($ :commands) @[]))
+              (put state :inputs (or ($ :inputs) @[]))))
+      ([_] nil))
     # A prompt given on the command line is the first turn.
     (when-let [text (options :initial)] (turn text))
     (while running
@@ -732,6 +1038,7 @@
           (put state :question nil)
           (put state :locked nil)
           (when (and terminal (options :signals)) (native/terminal :raw))
+          (act)
           (draw)
           (drain)
           (draw)))))

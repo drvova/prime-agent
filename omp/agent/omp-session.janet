@@ -182,6 +182,11 @@
     (put header :title (unless (empty? (slot :title)) (slot :title)))
     (put header :titleSource (slot :source)))
   (def entries (filter |(not= "session" ($ :type)) (array/slice records 1)))
+  # Without a title slot the newest title_change names the session.
+  (unless (session :title-slot)
+    (when-let [change (find |(and (= "title_change" ($ :type)) (string? ($ :title))) (reverse entries))]
+      (put header :title (change :title))
+      (put header :titleSource (change :source))))
   (put session :migrated (migrate header entries))
   (put session :header header)
   (put session :entries entries)
@@ -230,13 +235,14 @@
 # branch sets: {:items :models :thinking-level :mode :report}.
 (defn omp-branch-messages [path report]
   (var thinking "off")
+  (var thinking-set false)
   (def models @{})
   (var has-default false)
   (var compaction nil)
   (var mode "none")
   (each e path
     (case (e :type)
-      "thinking_level_change" (set thinking (or (e :thinkingLevel) "off"))
+      "thinking_level_change" (do (set thinking (or (e :thinkingLevel) "off")) (set thinking-set true))
       "model_change" (when (e :model)
                        (def role (or (e :role) "default"))
                        (put models role (e :model))
@@ -324,7 +330,8 @@
         (when (and (= "toolResult" (r :role)) (has-value? calls (r :toolCallId))) (array/remove items j))
         (-- j)))
     (-- i))
-  @{:items items :models models :thinking-level thinking :mode mode :report report :kept-tail kept-tail})
+  @{:items items :models models :thinking-level thinking :thinking-set thinking-set :mode mode :report report
+    :kept-tail kept-tail})
 
 # --- OMP messages -> this runtime's messages (agent/model.janet) ---------------------
 
@@ -480,7 +487,7 @@
         (array/push entries {:entry id :message message :meta (merge (or meta {}) {:entry id})})
         (gap report "messages that do not fit this runtime's message shape"))))
   @{:entries entries :models (branch :models) :thinking-level (branch :thinking-level) :mode (branch :mode)
-    :gaps (report :gaps)})
+    :thinking-set (branch :thinking-set) :gaps (report :gaps)})
 
 # --- this runtime's messages -> OMP ---------------------------------------------------
 
@@ -566,16 +573,17 @@
 # A writer appends entries under the current leaf. For a new session (or one continued
 # from a migrated file) the title slot, header and copied entries are written with the
 # first entry, so a session nobody wrote to leaves no file.
-(defn omp-new-writer [dir cwd &named parent copy-entries leaf]
+(defn omp-new-writer [dir cwd &named parent copy-entries leaf title title-source]
   (def ms (now-ms))
   (def iso (omp-iso-time ms))
   (def id (omp-session-id ms))
-  (def header @{:type "session" :version omp-session-version :id id :timestamp iso :cwd cwd})
+  (def header @{:type "session" :version omp-session-version :id id :timestamp iso :cwd cwd
+                :title title :titleSource (when title title-source)})
   (when parent (put header :parentSession parent) (put header :forkTrigger "fork"))
   (def taken @{})
   (each e (or copy-entries []) (put taken (e :id) true))
   @{:path (string dir "/" (file-safe iso) "_" id ".jsonl") :dir dir :header header :ids taken
-    :leaf leaf :pending (string (omp-title-slot iso) (header-line header)
+    :leaf leaf :pending (string (omp-title-slot iso title (when title title-source)) (header-line header)
                                 ;(map omp-entry-line (or copy-entries [])))
     :size nil})
 
@@ -608,6 +616,70 @@
   (put (writer :ids) id true)
   (put writer :leaf id)
   entry)
+
+# Writes a new writer's title slot and header (and copied entries) now, without an entry.
+(defn omp-writer-flush [writer]
+  (when-let [pending (writer :pending)]
+    (assert (not (os/stat (writer :path))) (string "session file already exists: " (writer :path)))
+    (mkdirs (writer :dir))
+    (native/append (writer :path) pending)
+    (put writer :pending nil)
+    (put writer :size (length pending)))
+  writer)
+
+(def omp-leaf-custom-type "omp-native/leaf")
+
+# Moves the writer's leaf to leaf (an entry id, or nil for before the root) as OMP's
+# branch()/resetLeaf() do, so the next append starts a branch there. The move is made
+# durable at once with an off-branch marker under the leaf that records it as activeLeafId
+# (resolveSessionLeafId replays it), as OMP's off-branch entries record the leaf they left.
+(defn omp-move-leaf [writer leaf]
+  (put writer :leaf leaf)
+  (omp-append writer "custom" {:customType omp-leaf-custom-type :activeLeafId (if (nil? leaf) :null leaf)})
+  (put writer :leaf leaf))
+
+# Renames the session (setSessionName with source "user"): a title_change entry, then the
+# fixed 256-byte title slot rewritten in place when the file starts with one (the file's
+# size does not change, so appends continue). Returns true when the slot was rewritten.
+(defn omp-set-title [writer title &opt previous]
+  (def entry (omp-append writer "title_change" {:title title :previousTitle previous :source "user"}))
+  (def path (writer :path))
+  (def slot (omp-title-slot (entry :timestamp) title "user"))
+  (def head (with [f (file/open path :rb)] (file/read f title-slot-bytes)))
+  (if (and head (= title-slot-bytes (length head)) (= title-slot-bytes (length slot))
+           (= (- title-slot-bytes 1) (string/find "\n" head))
+           (title-slot? (try (json-decode (string/slice head 0 (- title-slot-bytes 1))) ([_] nil))))
+    (do
+      (with [f (file/open path :r+b)]
+        (file/seek f :set 0)
+        (file/write f slot)
+        (file/flush f))
+      true)
+    false))
+
+# A new session file holding the path from the root to leaf (createBranchedSession with
+# trigger "fork"): labels dropped, recorded leaves cleared, the header naming the source
+# file as parentSession. Written at once; returns the writer.
+(defn omp-fork-session [session leaf dir cwd]
+  (def path (omp-branch session leaf))
+  (def kept (seq [e :in path :when (not= "label" (e :type))]
+              (if (or (has-key? e :activeLeafId) (e :omp/cleared-leaf))
+                (let [copy (merge e {})] (put copy :activeLeafId nil) (put copy :omp/cleared-leaf nil) copy)
+                e)))
+  (def h (session :header))
+  (def writer (omp-new-writer dir cwd :parent (session :path) :copy-entries kept
+                              :leaf (get (last kept) :id) :title (h :title) :title-source (h :titleSource)))
+  (omp-writer-flush writer))
+
+# The user messages of the whole tree in file order (OMP's /tree and /branch selectors):
+# [{:id :parent :text :on-branch}].
+(defn omp-user-messages [session]
+  (def branch (tabseq [e :in (omp-branch session)] (e :id) true))
+  (seq [e :in (session :entries)
+        :when (and (= "message" (e :type)) (= "user" (get-in e [:message :role])))
+        :let [c (get-in e [:message :content])
+              text (if (string? c) c (string/join (seq [b :in (or c []) :when (= "text" (get b :type))] (b :text)) "\n"))]]
+    {:id (e :id) :parent (e :parentId) :text text :on-branch (truthy? (branch (e :id)))}))
 
 # --- the runtime's context, persisted as the OMP session -----------------------------
 
@@ -660,6 +732,9 @@
       (put info :gaps (rebuilt :gaps))
       (when (pos? (session :malformed)) (put (info :gaps) "malformed lines (skipped)" (session :malformed)))
       (put model :current (get-in rebuilt [:models "default"]))
+      # The branch's model and thinking level, restored when the session is reopened.
+      (put info :models (rebuilt :models))
+      (when (rebuilt :thinking-set) (put info :thinking-level (rebuilt :thinking-level)))
       (each item (rebuilt :entries)
         (array/push ctx-ids (item :entry))
         (array/push (ctx :history) {:id (length (ctx :history)) :message (item :message) :meta (item :meta)}))

@@ -4,6 +4,14 @@ Experimental first slice, not a replacement for the Rust release.
 
 ## Build (Linux, initial target)
 
+`omp/build.sh [out]` builds in two stages: the first executable compiles `agent/` into a
+marshaled image (`OMP_ROOT=omp omp --build-image FILE`), the second embeds it
+(`agent_image.odin`), so `omp` starts in ~15 ms from any directory without the sources
+(`OMP_BUILD_STAGES=1` skips the image). `OMP_ROOT=omp` makes it load `agent/` from source
+instead (development; `run-tests.sh` loads the sources in file mode). `omp/package.sh [dir]`
+builds a release tarball (binary, README, LICENSE, NOTICE, licenses/) and smoke-tests it from
+a clean `HOME`; the binary needs glibc, libcurl 4, libsqlite3 and zlib at runtime.
+
 Install Odin, libcurl and SQLite 3 (development packages) and a static Janet library copied to `odin-port/libjanet.a`. From the repository root:
 
     odin build odin-port -out:prime-odin -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"

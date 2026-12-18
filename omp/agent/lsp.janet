@@ -21,8 +21,8 @@
 # recorded for the cell to apply) and records diagnostics and progress. Documents are
 # synchronised from disk before each use (didOpen, full-text didChange, didClose for files
 # gone). A request has the call's deadline and the turn's cancel; either sends
-# $/cancelRequest. A DAP client would reuse the same frame reader, process handling and
-# turn-taking exchange (requests "seq"/"request_seq" instead of JSON-RPC ids).
+# $/cancelRequest. The DAP client (agent/dap.janet) reuses the frame sender and reader
+# (framed-send, framed-pump) and the turn-taking (taking-turns).
 #
 # Tool: (tool/lsp ...) in a cell (agent/cell-api.janet) and the model's `lsp` tool (lsp-tool)
 # are one function, omp-lsp: the host answers with text, or with workspace edits that the
@@ -31,6 +31,10 @@
 
 (def- lsp-root (or (get-in (curenv) ['omp/root :value]) "."))
 (def lsp-defaults-file (string lsp-root "/agent/lsp-defaults.json"))
+# Read as the module loads in the host (workers have no omp/root), so a precompiled agent
+# carries the table (agent_image.odin).
+(def- lsp-defaults-text
+  (when (get-in (curenv) ['omp/root :value]) (try (slurp lsp-defaults-file) ([_] nil))))
 
 (def lsp-default-timeout 20)
 (def lsp-min-timeout 5)
@@ -461,8 +465,9 @@
                 :initOptions (if (dictionary? (raw :initOptions)) (raw :initOptions) (raw :initializationOptions))})))
 
 # OMP's configFileSources("lsp"), highest precedence first.
-(defn lsp-config-files [cwd home agent-dir]
-  (def names ["lsp.json" ".lsp.json" "lsp.yaml" ".lsp.yaml" "lsp.yml" ".lsp.yml"])
+(defn lsp-config-files [cwd home agent-dir &opt base]
+  (def base (or base "lsp"))
+  (def names (seq [ext :in ["json" "yaml" "yml"] dot :in ["" "."]] (string dot base "." ext)))
   (def dirs [cwd (join-path cwd ".omp") (join-path cwd ".pi") (join-path cwd ".claude")
              agent-dir (join-path home ".pi" "agent") (join-path home ".claude") home])
   (seq [dir :in (distinct dirs) name :in names] (join-path dir name)))
@@ -521,6 +526,10 @@
         (some |(let [p (join-path $ command)] (when (executable? p) p))
               (filter |(not (empty? $)) (string/split ":" (or path-var (os/getenv "PATH") "")))))))
 
+# Shared with the DAP adapter registry (agent/dap.janet).
+(def lsp-plain plain)
+(def lsp-has-markers? has-markers?)
+
 (defn lsp-load-config
   "Servers for cwd: {:servers {name server} serving cwd (markers there, command resolved),
   :nested {name server} (markers elsewhere), :unresolved {name server}, :errors [..]}."
@@ -534,7 +543,8 @@
       (def candidate (if (merged name) (merge (merged name) raw) raw))
       (if (normalize-server name candidate) (put merged name candidate)
         (array/push errors (string "LSP server '" name "' is missing command, fileTypes or rootMarkers")))))
-  (layer (raw-servers (json-decode (slurp (or defaults-file lsp-defaults-file)))))
+  (layer (raw-servers (json-decode (if defaults-file (slurp defaults-file)
+                                      (or lsp-defaults-text (slurp lsp-defaults-file))))))
   (each path (reverse (lsp-config-files cwd home agent-dir))
     (when-let [file (omp-read-config-file path)]
       (if (file :error) (array/push errors (string path ": " (file :error))) (layer (raw-servers (file :value))))))
@@ -639,8 +649,45 @@
   (when (= client (get-in lsp [:clients (client :key)])) (put (lsp :clients) (client :key) nil))
   (native/process-close (client :process)))
 
+# --- framed peers: one implementation for LSP and DAP (agent/dap.janet) -------------------
+
+(defn framed-send
+  "Sends body to a helper process in a Content-Length frame: true, or :timeout (not
+  reading), :closed or :cancelled."
+  [process body]
+  (native/process-send process (string "Content-Length: " (length body) "\r\n\r\n" body)))
+
+(defn framed-pump
+  "Reads Content-Length framed JSON messages from process, handing each decoded object to
+  hear, until hear returns a value (returned), (ready?) holds before a read (:ready), until
+  (an os/clock :monotonic time) passes (:timeout) or the stream ends (:closed). A cancel
+  ({:cancelled true}, polled every 50 ms) raises \"cancelled\"."
+  [process until cancel hear &opt ready?]
+  (var found nil)
+  (while (nil? found)
+    (when (and cancel (cancel :cancelled)) (error "cancelled"))
+    (def left (max 0 (- until (os/clock :monotonic))))
+    (cond
+      (and ready? (ready?)) (set found :ready)
+      (<= left 0) (set found :timeout)
+      (let [body (native/process-frame process (if cancel (min cancel-poll-seconds left) left))]
+        (case body
+          :timeout nil
+          :cancelled (error "cancelled")
+          :closed (set found :closed)
+          (let [message (try (json-decode body) ([_] nil))]
+            (when (dictionary? message) (set found (hear message))))))))
+  found)
+
+(defn taking-turns
+  "Runs f while holding peer's turn (its :turn, an (ev/chan 1)): exchanges on one helper
+  process take turns."
+  [peer f]
+  (ev/give (peer :turn) true)
+  (defer (ev/take (peer :turn)) (f)))
+
 (defn- send-text [lsp client body]
-  (case (native/process-send (client :process) (string "Content-Length: " (length body) "\r\n\r\n" body))
+  (case (framed-send (client :process) body)
     :cancelled (error "cancelled")
     :timeout (errorf "language server %s is not reading" (client :name))
     :closed (do (retire lsp client) (errorf "language server %s exited" (client :name)))))
@@ -699,23 +746,14 @@
 # Reads messages (answering and recording as it goes) until (done? message) holds for one,
 # which is returned, or until is reached (:timeout). A cancel stops the wait.
 (defn- pump [lsp client done? until cancel]
-  (var found nil)
-  (while (nil? found)
-    (when (cancelled? cancel) (error "cancelled"))
-    (def left (remaining until))
-    (if (<= left 0)
-      (set found :timeout)
-      (let [body (native/process-frame (client :process) (if cancel (min cancel-poll-seconds left) left))]
-        (case body
-          :timeout nil
-          :cancelled (error "cancelled")
-          :closed (do (retire lsp client) (errorf "language server %s exited" (client :name)))
-          (let [message (try (json-decode body) ([_] nil))]
-            (when (dictionary? message)
-              (cond
-                (and (message :method) (not (nil? (message :id)))) (answer-server lsp client message)
-                (message :method) (hear client message))
-              (when (done? message) (set found message))))))))
+  (def found
+    (framed-pump (client :process) until cancel
+                 (fn [message]
+                   (cond
+                     (and (message :method) (not (nil? (message :id)))) (answer-server lsp client message)
+                     (message :method) (hear client message))
+                   (when (done? message) message))))
+  (when (= found :closed) (retire lsp client) (errorf "language server %s exited" (client :name)))
   found)
 
 # One request: its result, or an error {:lsp-error code :message m}; on the deadline
@@ -732,10 +770,6 @@
   (reply :result))
 
 (defn- notify [lsp client method params] (send lsp client {:method method :params params}))
-
-(defn- taking-turns [client f]
-  (ev/give (client :turn) true)
-  (defer (ev/take (client :turn)) (f)))
 
 (defn- start-client [lsp key name server until cancel]
   (def root (server :root))

@@ -228,3 +228,52 @@ Median gap per tool step, in ms (from the server log, 10 runs each):
 - **Measurement.** RSS is `ru_maxrss` of the agent process. Tree RSS is sampled every 5 ms,
   so short-lived children can be missed. CPU covers the agent process only, not reaped
   children or the detached daemon.
+
+## Precompiled agent image (2026-12-18, worktree `tembo/omp-image`)
+
+`omp/build.sh` now embeds a marshaled image of the loaded agent (`agent_image.odin`); the
+binary no longer compiles `agent/` (~19k lines of Janet) at every start. Same harness and
+machine as above, `-debug` builds, `--only startup` with 20 reps and the full run with 10.
+The machine was busier than for the first round: the unchanged source-loading binary now
+takes 130–145 ms for `--version` (110 ms above), so compare rows within this section.
+
+- **before**: `e4fc1718` (HEAD before this change), sources from that commit
+  (`omp-native-src`: `OMP_ROOT`, OMP's `-p` launch).
+- **after**: this branch, embedded image, no `OMP_ROOT` (`omp-native`). `after-src` is the same
+  binary with `OMP_ROOT` (sources), i.e. what tests and development run.
+
+| scenario | before p50 / p90 ms | after p50 / p90 ms | after-src p50 ms | RSS MB before → after |
+|---|---|---|---|---|
+| startup version cold (20 reps) | 130 / 171 | 22 / 38 | 130 | 24 → 18 |
+| startup version warm (20 reps) | 139 / 170 | 26 / 35 | 127 | 24 → 18 |
+| startup help cold (20 reps) | 144 / 166 | 24 / 40 | 145 | 24 → 18 |
+| startup help warm (20 reps) | 135 / 162 | 20 / 38 | 135 | 24 → 18 |
+| task hello cold (`-p`, 10 reps) | 182 / 188 (1st request 171) | 64 / 67 (1st request 52) | 189 | 26 → 24 |
+| task hello warm | 181 / 210 (171) | 65 / 76 (54) | 179 | 25 → 24 |
+| task edit warm | 306 / 323 | 102 / 119 | 265 | 26 → 25 |
+| task multi warm | 400 / 435 | 189 / 223 | 389 | 27 → 25 |
+
+All 160 task runs were correct. Request bytes are unchanged (31.2 KB first request: OMP's
+prompt and tools through `-p`).
+
+Without the harness's 5 ms `/proc` sampler, 40 interleaved runs each (`posix_spawn` + `wait4`):
+`--version` before p50 136 ms (min 113), after p50 17 ms (min 13); `--help` after p50 17 ms
+(min 13); `/bin/true` 3 ms. The machine's load moves p50 by ±10 ms; the instruction count
+does not (callgrind, `--version`): **886 M instructions before, 60 M after** (`--help` the
+same). Of the 60 M: unmarshaling the host image 29 M, Janet's own core image 10 M,
+`janet_deinit` at exit 10 M (finalizers: kept), dynamic linking of libcurl/OpenSSL 8 M.
+
+What made up the difference besides not compiling:
+- the image is unmarshaled from a view of the executable's read-only data, not copied into
+  (and hashed as) a Janet string;
+- debug information (source positions and local names) is left out of images: 25% smaller,
+  15% fewer instructions per start. Stack traces of the embedded agent name functions but
+  not lines; `OMP_ROOT` keeps them;
+- libcurl (OpenSSL) is initialized by the first transfer instead of at every start (7.5 M
+  instructions).
+
+Image: 2.65 MB (host 0.90 MB, isolate and session worker images 0.86 and 0.89 MB); binary
+6.3 → 9.0 MB (`-debug`), 5.1 MB stripped `-o:speed` (`omp/package.sh`). The image is
+byte-identical across builds from the same sources and executable, whatever the build
+directory, working directory or `HOME` (`package.sh` checks it). A session worker of the
+embedded binary loads its image from its own executable (no builder child, memfd or hash).

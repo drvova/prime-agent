@@ -18,6 +18,10 @@ package main
 // process). An image is handed out only while the files still have that fingerprint; on
 // a change it is rebuilt and workers load the sources meanwhile. Whoever can change the
 // trusted files decides what workers run either way.
+// An executable with the agent embedded (agent_image.odin) carries these images for the
+// module list too; its workers load them from their own executable instead.
+// Images hold no debug information (strip_debug_info): stack traces name functions but
+// not lines; OMP_ROOT's sources, loaded without an image, keep them.
 import "base:runtime"
 import "core:crypto/sha2"
 import "core:encoding/hex"
@@ -38,7 +42,7 @@ IMAGE_WAIT :: time.Second
 Worker_Image :: struct {
 	state:       enum {Building, Ready, Failed},
 	fingerprint: [32]u8, // of the files: as the builder read them once Ready, else at the build's start
-	memfd:       linux.Fd, // sealed; never closed (an image replaced by a rebuild may still be passed on)
+	memfd:       linux.Fd, // sealed; never closed (an image replaced by a rebuild may still be passed on); -1: embedded
 	hash:        string, // hex SHA-256 of the image
 	kind:        string,
 	files:       []string,
@@ -87,6 +91,7 @@ fingerprint :: proc(files: []string) -> (digest: [32]u8, ok: bool) {
 // missing or stale image starts a build for later workers. Any thread; an image returned
 // stays valid for the process.
 worker_image :: proc(kind: string, files: []string, wait: time.Duration = 0) -> (^Worker_Image, bool) {
+	if image := embedded_worker_image(kind, files); image != nil do return image, false
 	current, ok := fingerprint(files)
 	if !ok do return nil, false
 	key := strings.join({kind, strings.join(files, "\x00", context.temp_allocator)}, "\x00", context.temp_allocator)
@@ -230,7 +235,7 @@ image_main :: proc(args: []string) -> int {
 	}
 	digest: [32]u8
 	sha2.final(&ctx, digest[:])
-	image, ok := marshal_modules(env, snapshot, extra)
+	image, ok := marshal_modules(env, snapshot, image_registry(snapshot, env, extra, true))
 	if !ok do return 1
 	header := fmt.tprintf("%s %d\n", string(hex.encode(digest[:], context.temp_allocator)), len(image))
 	if !write_all(1, transmute([]u8)header) || !write_all(1, image) do return 1
@@ -241,7 +246,6 @@ image_main :: proc(args: []string) -> int {
 // the worker's natives by name, and the environment itself (closures over (curenv)).
 // reverse: value -> name, for marshaling; else name -> value. Names are looked up in
 // pristine, the environment as worker_vm made it (before any trusted file).
-@(private = "file")
 image_registry :: proc(pristine, env: ^Janet_Table, extra: []Native, reverse: bool) -> ^Janet_Table {
 	dict := jfield(janet_get(janet_wrap_table(pristine), jsymbol("make-image-dict" if reverse else "load-image-dict")), "value")
 	if !jis(dict, .Table) do return nil
@@ -257,9 +261,9 @@ image_registry :: proc(pristine, env: ^Janet_Table, extra: []Native, reverse: bo
 }
 
 // The bindings the trusted files added or replaced (compared with snapshot, the
-// environment before them), marshaled.
-@(private = "file")
-marshal_modules :: proc(env, snapshot: ^Janet_Table, extra: []Native) -> ([]u8, bool) {
+// environment before them), marshaled with registry (image_registry's, reverse).
+marshal_modules :: proc(env, snapshot, registry: ^Janet_Table) -> ([]u8, bool) {
+	if registry == nil do return nil, false
 	own := janet_table(256)
 	entries: [^]Janet_KV
 	count, capacity: i32
@@ -268,12 +272,13 @@ marshal_modules :: proc(env, snapshot: ^Janet_Table, extra: []Native) -> ([]u8, 
 		if jis(kv.key, .Nil) do continue
 		if janet_get(janet_wrap_table(snapshot), kv.key) != kv.value do janet_table_put(own, kv.key, kv.value)
 	}
+	strip_debug_info(janet_wrap_table(own))
 	// marshal runs from a private environment holding only it and its arguments, so no
 	// binding a trusted file made can stand in for it.
 	scratch := janet_table(4)
 	janet_table_put(scratch, jsymbol("marshal"), janet_get(janet_wrap_table(snapshot), jsymbol("marshal")))
 	bind_value(scratch, "own", janet_wrap_table(own))
-	bind_value(scratch, "registry", janet_wrap_table(image_registry(snapshot, env, extra, true)))
+	bind_value(scratch, "registry", janet_wrap_table(registry))
 	out: Janet
 	if janet_dostring(scratch, "(marshal own registry)", "image", &out) != 0 do return nil, false
 	bytes, ok := jbytes(out)
@@ -281,13 +286,15 @@ marshal_modules :: proc(env, snapshot: ^Janet_Table, extra: []Native) -> ([]u8, 
 	return transmute([]u8)strings.clone(bytes), true
 }
 
-// In a worker, before the sandbox: the image's bindings into env (fresh from worker_vm).
-unmarshal_modules :: proc(env: ^Janet_Table, image: []u8, extra: []Native) -> bool {
-	registry := image_registry(env, env, extra, false)
+// The image's bindings into env: in a worker before the sandbox (env fresh from worker_vm,
+// registry image_registry's), or the host's (agent_image.odin).
+unmarshal_modules :: proc(env: ^Janet_Table, image: []u8, registry: ^Janet_Table) -> bool {
 	if registry == nil do return false
 	scratch := janet_table(4)
 	janet_table_put(scratch, jsymbol("unmarshal"), janet_get(janet_wrap_table(env), jsymbol("unmarshal")))
-	bind_value(scratch, "image", jstring(string(image)))
+	// A view of the bytes, not a copy (no hashing of a megabyte string): a buffer that
+	// never owns or grows its memory, reachable only from scratch.
+	bind_value(scratch, "image", janet_wrap_buffer(janet_pointer_buffer_unsafe(raw_data(image), i32(len(image)), i32(len(image)))))
 	bind_value(scratch, "registry", janet_wrap_table(registry))
 	own: Janet
 	if janet_dostring(scratch, "(unmarshal image registry)", "image", &own) != 0 || !jis(own, .Table) do return false

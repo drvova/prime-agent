@@ -199,15 +199,16 @@ def omp_ts_setup(home, port):
     return env
 
 
-def native_setup(home, port):
+def native_setup(home, port, root=None):
     data = os.path.join(home, "omp-data")
     os.makedirs(data, exist_ok=True)
     with open(os.path.join(data, "providers.jdn"), "w") as f:
         f.write('[{:id :bench :protocol :openai-chat :endpoint "http://127.0.0.1:%d/v1" :credential "BENCH_KEY" '
                 ':models {"%s" {:context 131072 :max-output 8192 :reasoning false}}}]\n' % (port, MODEL))
     env = base_env(home)
-    env.update({"OMP_DATA": data, "OMP_ROOT": NATIVE_ROOT,
-                "OMP_CREDENTIAL_BINDINGS": f"BENCH_KEY=http://127.0.0.1:{port}"})
+    env.update({"OMP_DATA": data, "OMP_CREDENTIAL_BINDINGS": f"BENCH_KEY=http://127.0.0.1:{port}"})
+    if root:
+        env["OMP_ROOT"] = root
     return env
 
 
@@ -218,10 +219,18 @@ AGENTS = {
     # Original OMP restricted to the six built-in tools the native agent also offers.
     "omp-ts-6tools": {"setup": omp_ts_setup, "version": ["--version"], "help": ["--help"],
                       "prompt": OMP_TS_COMMON + ["--tools", "read,edit,write,grep,glob,bash", "-p", "{prompt}"]},
-    # Native omp today: no --version yet (prints usage, exit 2), `run` for one-shot.
-    "omp-native": {"setup": native_setup, "usage_exit": 2, "version": ["--version"], "help": ["--help"],
-                   "prompt": ["run", "--provider", "bench", "--model", MODEL, "--session", "{session}",
-                              "--steps", "24", "{prompt}"]},
+    # Native omp: OMP's print mode. omp-native runs the agent image embedded in the binary
+    # (omp/build.sh); omp-native-src compiles agent/ from source (OMP_ROOT=omp/, for a binary
+    # built without an image); omp-native-run is the native `run` command the first rounds used.
+    "omp-native": {"setup": native_setup, "version": ["--version"], "help": ["--help"],
+                   "prompt": ["-p", "--model", f"bench/{MODEL}", "{prompt}"]},
+    "omp-native-src": {"setup": lambda home, port: native_setup(home, port, NATIVE_ROOT),
+                       "version": ["--version"], "help": ["--help"],
+                       "prompt": ["-p", "--model", f"bench/{MODEL}", "{prompt}"]},
+    "omp-native-run": {"setup": lambda home, port: native_setup(home, port, NATIVE_ROOT),
+                       "version": ["--version"], "help": ["--help"],
+                       "prompt": ["run", "--provider", "bench", "--model", MODEL, "--session", "{session}",
+                                  "--steps", "24", "{prompt}"]},
 }
 
 # ------------------------------------------------------------ process measurement

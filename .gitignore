@@ -12,4 +12,5 @@ test-compile-*.log
 
 /omp/libjanet.a
 /omp-bin
+/dist
 

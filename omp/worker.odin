@@ -202,7 +202,7 @@ isolate_finish :: proc(data: rawptr, resumed: bool) -> Janet {
 // (source on stdin; the image, unless the hash is "-", on descriptor 3).
 worker_main :: proc(args: []string) -> int {
 	if len(args) < 4 do return 2
-	linux.close_range(3 if args[3] == "-" else 4, max(linux.Fd), {})
+	linux.close_range(4 if image_on_fd3(args[3]) else 3, max(linux.Fd), {})
 	cpu, _ := strconv.parse_int(args[0])
 	memory, _ := strconv.parse_int(args[1])
 	wall, _ := strconv.parse_int(args[2])
@@ -222,7 +222,7 @@ worker_main :: proc(args: []string) -> int {
 	null := posix.open("/dev/null", {})
 	if null < 0 || posix.dup2(null, 0) < 0 do return 2
 	posix.close(null)
-	env, ok := sandboxed_env(args[4:], args[3])
+	env, ok := sandboxed_env(args[4:], args[3], "isolate")
 	if !ok do return 2
 	janet_def(env, "worker/source", jstring(source), "Untrusted source for worker-main.")
 	reply: Janet
@@ -252,15 +252,25 @@ worker_vm :: proc(extra: []Native) -> ^Janet_Table {
 	return env
 }
 
-// A Janet VM with the trusted files loaded (from the image on descriptor 3 when
-// image_hash is not "-"), and the sandbox enabled for everything but in-process
-// compilation. Lives until exit. omp/worker-image tells whether the image was used.
-sandboxed_env :: proc(files: []string, image_hash: string, extra: []Native = nil) -> (^Janet_Table, bool) {
+// Whether a worker's image hash argument names an image on descriptor 3 ("-": none,
+// EMBEDDED_IMAGE: its own executable's, agent_image.odin).
+image_on_fd3 :: proc(image_hash: string) -> bool {
+	return image_hash != "-" && image_hash != EMBEDDED_IMAGE
+}
+
+// A Janet VM of this kind of worker with the trusted files loaded (from the image on
+// descriptor 3, or the embedded one, unless image_hash is "-"), and the sandbox enabled
+// for everything but in-process compilation. Lives until exit. omp/worker-image tells
+// whether an image was used.
+sandboxed_env :: proc(files: []string, image_hash: string, kind: string, extra: []Native = nil) -> (^Janet_Table, bool) {
 	env := worker_vm(extra)
 	if env == nil do return nil, false
-	if image_hash != "-" {
+	if image_hash == EMBEDDED_IMAGE {
+		image, ok := embedded_worker_blob(env, kind)
+		if !ok || !unmarshal_modules(env, image, image_registry(env, env, extra, false)) do return nil, false
+	} else if image_hash != "-" {
 		image, ok := read_image(image_hash)
-		if !ok || !unmarshal_modules(env, image, extra) do return nil, false
+		if !ok || !unmarshal_modules(env, image, image_registry(env, env, extra, false)) do return nil, false
 		delete(image)
 	} else {
 		for path in files {

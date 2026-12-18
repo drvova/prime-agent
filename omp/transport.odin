@@ -32,6 +32,22 @@ import "core:sync"
 import "core:sys/linux"
 import curl "vendor:curl"
 
+// libcurl's global state (OpenSSL's initialization, about 2 ms) is set up by the first
+// transfer rather than at every start; any thread, once.
+@(private = "file")
+curl_once: sync.Once
+@(private = "file")
+curl_ready: bool
+
+curl_init :: proc() -> bool {
+	sync.once_do(&curl_once, proc() {curl_ready = curl.global_init(curl.GLOBAL_DEFAULT) == .E_OK})
+	return curl_ready
+}
+
+curl_cleanup :: proc() {
+	if curl_ready do curl.global_cleanup()
+}
+
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
 MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
@@ -281,6 +297,7 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		for m in METHODS do known ||= m == method
 		if !known do refusal = refuse("method not allowed", method)
 		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", url)
+		if refusal == nil && !curl_init() do refusal = refuse("libcurl initialization failed", url)
 		headers: ^curl.slist
 		if refusal == nil do headers, refusal = build_headers(request, origin)
 		credential, _ := jbytes(jfield(request, "credential"))

@@ -14,6 +14,46 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 14 — review fixes (`regex.odin`, `tools.odin`, `capabilities.odin`, `store.odin`,
+  `omp_data.odin`): an independent review confirmed and fixed (with tests) a host crash from
+  short hostile regexes (count overflow, unbounded repeat expansion, parser/optimizer stack
+  overflow) reachable from untrusted turns and TTSR rules — one `regex_compile` with node and
+  depth limits, unoptimized, for every caller; agent.db (and -wal/-journal) readable by cells and
+  host Janet — now guarded natively like the approval key; per-file memory retention in
+  search/grep (718 MB → 31 MB on 677 MB of text); search ignoring the cell deadline inside a file.
+- Slice 13 — AST tools, image and URL reads (`treesitter.odin`, `agent/omp-ast.janet`,
+  `omp-tools.janet`; tests `ast.janet`, `omp-tools.janet`): `ast_grep`/`ast_edit` with
+  ast-grep metavariables (`$X`, `$$$X`, `$_`, repeated captures) matched natively over
+  tree-sitter (libtree-sitter linked; grammars dlopened in the host only, from `OMP_GRAMMAR_PATH`,
+  `$OMP_DATA/grammars` or system `libtree-sitter-<lang>.so`), tested for TS/JS, Python, Rust, Go,
+  C, JSON; edits checked against snapshot tags and staged before writing. `read` of images
+  (PNG/JPEG/GIF/WebP, 20 MB, image blocks reach the model through `run-tool`) and URLs
+  (reader-mode markdown under OMP's header, `:raw`, line windows).
+- Slice 12 — DAP and async tasks (`agent/dap.janet`, shared framed exchange factored out of
+  `lsp.janet`, `omp-task.janet`, `assembly.janet`, `loop.janet` `:hold`; tests `dap.janet`,
+  `omp-task.janet`, lldb-dap smoke test): OMP's `debug` tool (14 adapter defaults; launch,
+  attach, breakpoints, stepping, threads, stack, scopes, variables, evaluate, output, terminate)
+  for `:shell` sessions. `task` spawns in the background and returns OMP's spawn text; results
+  arrive as OMP's `<system-notice>` at the next request or through the new `wait` tool;
+  `wake: all` batches; a turn stays open while results are owed (OMP's print mode); parent
+  cancel reaches every child; no leftover workers or worktrees.
+- Slice 11 — TUI and one command registry (`agent/daemon.janet`, `agent/tui.janet`,
+  `agent/omp-session.janet`; tests `commands.janet`, `tui.janet`): every built-in command is
+  declared once (name, aliases, hint, description → `/help`, completion, dispatch) and served by
+  the daemon to every client: `/model` (writes `model_change`), `/effort`/`/thinking`,
+  `/compact`, `/new`, `/resume`, `/fork` (OMP fork file), `/tree`/`/branch` (leaf moves persisted
+  with `activeLeafId`), `/rename` (title_change + in-place slot), `/session`, `/usage`, `/todo`,
+  `/context`, `/clear` (`reset_boundary`), `/exit`. TUI: completion menu, model/session/tree/
+  thinking pickers, OMP status line, Shift+Tab thinking cycle, Alt+M model picker, OMP's dark and
+  light themes (+ user themes), one write per frame. Reopened sessions resume their recorded
+  model and thinking level unless `--model` pins one.
+- Slice 10 — embedded agent image and packaging (`agent_image.odin`, `build.sh` two stages,
+  `image.odin`, `worker.odin`, `package.sh`; test `image.janet`): the loaded host environment
+  is marshalled at build time (natives by name, version-checked) and embedded; the binary runs
+  from anywhere without `OMP_ROOT` (which still loads sources for development). Workers read the
+  same embedded image (single source). Startup `--version` 136 → 17 ms p50, `-p` turn 182 → 64 ms,
+  RSS 24 → 18 MB; reproducible image. `package.sh` builds a stripped release tarball with
+  licenses (OMP MIT notice, Janet, Odin) and smoke-tests it from a clean HOME.
 - Slice 9 — one launch path (`agent/cli.janet`, `agent/daemon.janet`, `agent/assembly.janet`,
   `agent/tui.janet`, `main.odin`; test `cli.janet`): `omp [flags] [@file...] [prompt...]` is
   OMP's launch: interactive TUI on a terminal (prompt = first turn), print mode with `-p` or
@@ -164,12 +204,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. TUI parity: model/thinking pickers, `/model`, `/tree`/branching, themes, OMP slash commands.
-2. Startup and packaging: embed a precompiled agent image in the binary (runs from anywhere,
-   no `OMP_ROOT`), instead of compiling the Janet sources per start.
-3. DAP (reuse the LSP process/frame/turn machinery); async `task` + `wait`; remaining OMP tools
-   (ast_grep/ast_edit, web_search provider set, eval py/js), OAuth logins.
-4. TUI parity (themes, model picker, tree/branch view), release packaging.
+1. Parity gaps listed below, highest value first: OAuth logins (Anthropic/Codex/Copilot), MCP
+   config from OMP's `mcp.json` locations, extensions (TS extensions cannot run here: a Janet
+   cell API equivalent is the replacement; document the migration), web_search providers,
+   remaining slash commands, eval for py/js (OMP runs Python/JS kernels; here eval is Janet).
+2. Live verification against real providers (the sandbox's gateway was rate-limited), and a
+   benchmark rerun of the full feature set vs OMP (system prompt now OMP's).
+3. Self-improvement surface on OMP sessions (generations exist; propose/approve flows from TUI).
 
 ## Compatibility gaps (known)
 
@@ -209,3 +250,19 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   max 6 per call, no per-call model/effort/schema, no model roles; ask has no images.
 - LSP: no `rename_file`, workspace-wide diagnostics, lspmux, idle shutdown, file watching or
   server-specific heuristics.
+- Image/packaging: stack traces from the embedded image name functions without line numbers
+  (`OMP_ROOT` restores them); release binaries link libcurl, libsqlite3, zlib and
+  libtree-sitter dynamically; Nix builds are not portable (release from CI's Ubuntu).
+- TUI/commands: subagents keep the opening model after `/model`; tree moves, `/clear` and
+  reopen restart the eval worker (definitions lost); `/tree` is a flat list without summaries
+  or labels; OMP's other commands and its default `titanium` palette are not ported.
+- DAP/tasks: socket/TCP adapters (dlv, js-debug server) refused; no child debug sessions,
+  disassembly or memory ops. Interactive turns stay open while background tasks run (OMP
+  ends the turn and follows up later); notices are plain user messages, not OMP's custom entry.
+- AST/read: no image resizing or model-capability check, no PDF/notebook/archive reads,
+  `ast_edit` writes without a preview step; only OMP's default matching mode; grammars are not
+  bundled.
+- Review leftovers: a literal `apiKey` in models.yml is readable by cells rooted over
+  `~/.omp/agent`; an agent.db `-wal` created after startup is unguarded; session appends check
+  file size only (small race with a concurrent OMP writer); a single huge line with a costly
+  regex cannot be interrupted.

@@ -11,6 +11,12 @@
 #      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
 #      cwd, provider, model, access, web and restore-checkpoints apply when the prompt
 #      creates the session; steps and context-budget apply to this turn (else 24 / 100000).
+#      "thinking" (a level), "pin-model" (true: an explicit model wins over the one a reopened
+#      OMP session recorded) also apply on creation; "interactive": true asks commands for
+#      pickers instead of text lists. A text naming a registered command (/help, /model, ...;
+#      the registry below) runs it instead of a model turn: its report is text, then
+#      <- {"type":"command","name":s,"actions":[...]} when it asks the client for something.
+#      Every prompt ends with <- {"type":"state",...} (session-state) before its "done".
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?,
@@ -29,6 +35,10 @@
 #      "entries":[{"kind":"user"|"text"|"tool","text":s,"name":s?,"error":bool?}]}: a bounded,
 #      sanitized summary of that session's transcript (open, or its durable log)
 #   -> {"type":"sessions"}          <- {"type":"sessions","sessions":[{name,cwd,model}]}
+#   -> {"type":"commands","session":s?,"cwd":dir?} <- {"type":"commands","commands":[{name,aliases,
+#      args,description}],"inputs":[{name,description,kind}]}: the command registry and the
+#      file commands, templates and skills a client completes
+#   -> {"type":"state","session":s} <- {"type":"state",...}: the open session's state
 #   -> {"type":"close","session":s} <- {"type":"closed"}
 # Session names, access and the working directory are validated here; the eval
 # session's reach is enforced natively as everywhere else.
@@ -58,7 +68,7 @@
   # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
   # shared by every session. :turns holds one token channel per session name while a turn
   # or close of it runs.
-  @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
+  @{:config config :agents @{} :turns @{} :overrides @{} :question-timeout (or (config :question-timeout) 300)})
 
 (defn- session-name [request]
   (def name (request :session))
@@ -135,12 +145,18 @@
     (native/ask-check (open :question)
                       (json-encode {:answer answer :more (request :more) :notes (request :notes)}))))
 
+(def- model-name-peg (peg/compile ~(* (<- (to "/")) "/" (<- (some 1)))))
+
+# The session's agent, opened on first use. An OMP session reopened continues with the
+# model and thinking level its branch recorded (unless the request pins them, as an explicit
+# --model does); /model and /effort choices of this daemon session win over both.
 (defn- agent-for [daemon request]
   (def name (session-name request))
   (or (get-in daemon [:agents name])
       (let [access (keyword (or (request :access) "shell"))
             cwd (request :cwd)
             config (daemon :config)
+            registry (config :registry)
             # The running turn's question hook (set per turn: the asking connection).
             asker @{}]
         (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
@@ -150,15 +166,32 @@
         # the cwd's session directory (agent/omp-session.janet), found by its id, else new.
         (def dirs (when (config :omp) (omp-dirs :cwd cwd)))
         (def settings (if dirs (omp-settings dirs) @{}))
+        (def ctx (when dirs
+                   (open-omp-context (omp-session-file dirs name) :dirs dirs
+                                     :model {:provider (request :provider) :model (request :model)})))
+        (def override (get-in daemon [:overrides name] {}))
+        (def pinned (= true (request :pin-model)))
+        (def recorded (unless pinned
+                        (when-let [m (get-in ctx [:omp :models "default"])] (peg/match model-name-peg m))))
+        (def [provider model]
+          (cond (override :model) (override :model)
+                (and recorded (get-in registry [:providers (keyword (recorded 0))])) [(keyword (recorded 0)) (recorded 1)]
+                [(keyword (request :provider)) (request :model)]))
+        (def level (cond (override :thinking) (if (= :none (override :thinking)) nil (override :thinking))
+                         (and (not pinned) (get-in ctx [:omp :thinking-level])) (keyword (get-in ctx [:omp :thinking-level]))
+                         (request :thinking) (keyword (request :thinking))))
+        (def info (provider-model registry provider model))
+        (def level (if (and level info) (clamp-thinking info level) level))
+        (when-let [m (get-in ctx [:backend :model])]
+          (put m :provider (string provider))
+          (put m :model model))
         (def agent (open-agent (merge config
-                                      {:provider (keyword (request :provider)) :model (request :model)
+                                      {:provider provider :model model
                                        :root cwd :access access :web (not= false (request :web))
-                                       :reasoning (when (request :thinking) (keyword (request :thinking)))
+                                       :reasoning level
                                        :settings settings
                                        :edit-mode (when (= "hashline" (setting settings "edit.mode")) :hashline)
-                                       :context (when dirs
-                                                  (open-omp-context (omp-session-file dirs name) :dirs dirs
-                                                                    :model {:provider (request :provider) :model (request :model)}))
+                                       :context ctx
                                        :log (when (and (nil? dirs) (config :sessions-dir)) (string (config :sessions-dir) "/" name ".jdn"))
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
@@ -166,6 +199,10 @@
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)
         (put agent :asker asker)
+        (put agent :provider provider)
+        (put agent :dirs dirs)
+        (put agent :settings settings)
+        (put agent :request request)
         (put (daemon :agents) name agent)
         agent)))
 
@@ -196,17 +233,407 @@
                                        :name (when (row :name) (tui-sanitize (row :name)))}))
                  (summary :rows))})
 
-# Session commands every client shares (OMP's built-in slash commands that act on the
-# session rather than the model): a function of on-event giving the turn result, or nil.
-#   /compact [instructions]   OMP's compaction of the session's context
-(defn- session-command [agent text]
-  (when-let [[instructions] (peg/match ~(* "/compact" (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
-    (fn [on-event]
-      (def r (try ((agent :compact) instructions) ([err] {:error (string err)})))
-      (on-event {:type :text :delta (cond (nil? r) "Nothing to compact."
-                                          (r :error) (string "Compaction failed: " (r :error))
-                                          (string "Compacted: " (r :tokens-before) " → " (r :tokens-after) " tokens."))})
-      {:status (if (and r (r :error)) :error :complete) :usage (usage)})))
+# --- Session commands: one registry ---------------------------------------------------
+#
+# OMP's built-in slash commands, declared once: name, aliases, argument hint and
+# description. Dispatch (a prompt whose first word names one), `/help`, and the clients'
+# completion menus (the "commands" request) all derive from this list, so `omp -p "/cmd"`
+# and the TUI run the same code. Any other /name is a file command, template or skill
+# (expand-input) or goes to the model as typed, as OMP does.
+#
+# A command runs with cmd = @{:daemon :name :agent :request :arg :interactive :out :actions}:
+# it writes its report to :out (sent as text) and may ask the client for :actions:
+#   {"action":"exit"}                      leave (/exit, /quit)
+#   {"action":"switch","session":name}     continue on another daemon session (/new, /resume, /fork)
+#   {"action":"reload"}                    the session's transcript changed (/tree, /clear)
+#   {"action":"clear"}                     clear the screen (/clear)
+#   {"action":"editor","text":t}           put t in the input line (/tree onto a user message)
+#   {"action":"picker","kind":k,"title":t,"command":"/model","items":[{value,label,detail?,current?}]}
+#     an interactive client lets the human pick; the pick is sent as `command value`.
+# A prompt with "interactive": true gets pickers; otherwise the same data is listed as text.
+# After every prompt the daemon sends {"type":"state",...} (session-state): model, thinking
+# level and its ladder, context use, cost, title, so a client's status line follows.
+
+# What /model and /effort chose for a daemon session, kept when its agent is reopened.
+(defn- override-of [daemon name]
+  (or (get-in daemon [:overrides name]) (let [o @{}] (put (daemon :overrides) name o) o)))
+
+(defn- out [cmd & parts] (buffer/push (cmd :out) (string ;parts)))
+(defn- action [cmd a] (array/push (cmd :actions) a))
+
+(defn- omp-ctx [cmd] (get-in cmd [:agent :context :omp]))
+(defn- writer-of [cmd] (get-in (omp-ctx cmd) [:writer]))
+(defn- need-omp [cmd]
+  (assert (and (omp-ctx cmd) (get-in cmd [:agent :dirs])) "this command needs an OMP session (omp, not a named daemon session)"))
+
+# The session file as written so far (nil before anything was written).
+(defn- session-file [cmd]
+  (when-let [w (writer-of cmd)] (when (and (nil? (w :pending)) (os/stat (w :path))) (omp-read-session (w :path)))))
+
+(defn- first-line [text width]
+  (def line (or (first (filter |(not (empty? (string/trim $))) (string/split "\n" (or text "")))) ""))
+  (def line (string/trim line))
+  (if (> (length line) width) (string (string/slice line 0 (- width 1)) "…") line))
+
+(defn- thinking-ladder [info]
+  (cond
+    (nil? (get info :thinking)) (if (and info (not (get info :reasoning)) (get info :name)) [] [:off ;effort-levels])
+    (get info :reasoning) [:off ;(model-efforts info)]
+    []))
+
+(defn- model-info [daemon provider model] (provider-model (get-in daemon [:config :registry]) provider model))
+
+# Points the open agent at provider/model with thinking level (nil: none): its next request
+# goes there, its compaction thresholds follow the new window, and the session's next
+# assistant turns are recorded under it. Subagents it spawns keep the model it opened with.
+(defn- apply-model [daemon agent provider model thinking]
+  (def config (daemon :config))
+  (def registry (config :registry))
+  (def inner (agent :agent))
+  (def cancel (inner :cancel))
+  (put inner :model model)
+  (put inner :reasoning thinking)
+  (put inner :call (fn [request on-event] (provider-call registry provider request :on-event on-event :cancel cancel)))
+  (put agent :provider provider)
+  (defn window [] (get (provider-model registry provider model) :context))
+  (def compaction (compaction-settings (or (agent :settings) @{})))
+  (put inner :hooks {:model-request [;(get-in agent [:prompt :hooks :model-request] [])
+                                     ;(if (and (not= false (config :compaction)) (compaction :enabled))
+                                        ((compaction-hooks inner :settings compaction :window window) :model-request)
+                                        [])]})
+  (put agent :compact (fn [&opt instructions]
+                        (compact-context inner :instructions instructions :settings compaction :window (window))))
+  (when-let [m (get-in agent [:context :backend :model])]
+    (put m :provider (string provider))
+    (put m :model model)))
+
+(defn- record [cmd type fields]
+  (when-let [w (writer-of cmd)] (omp-append w type fields)))
+
+(defn- set-thinking [cmd level &opt configured]
+  (def agent (cmd :agent))
+  (def before (get-in agent [:agent :reasoning]))
+  (put (agent :agent) :reasoning level)
+  (put (override-of (cmd :daemon) (cmd :name)) :thinking (or level :none))
+  (unless (= before level)
+    (record cmd "thinking_level_change" {:thinkingLevel (if level (string level) :null)
+                                         :configured (string (or configured level "off"))})))
+
+(defn- model-name [agent] (string (agent :provider) "/" (get-in agent [:agent :model])))
+
+(defn- cmd-model [cmd]
+  (def daemon (cmd :daemon))
+  (def registry (get-in daemon [:config :registry]))
+  (def agent (cmd :agent))
+  (def current (model-name agent))
+  (if (empty? (cmd :arg))
+    (let [all (list-models registry)
+          rows [;(filter |($ :available) all) ;(filter |(not ($ :available)) all)]]
+      (if (cmd :interactive)
+        (action cmd {:action "picker" :kind "models" :title "Select model" :command "/model"
+                     :items (seq [r :in rows :let [name (string (r :provider) "/" (r :model))]]
+                              {:value name :label name
+                               :detail (string/join (filter truthy? [(r :name) (when (r :context) (string (math/round (/ (r :context) 1000)) "K"))
+                                                                     (unless (r :available) "no key")]) " · ")
+                               :current (= name current)})})
+        (out cmd "Current model: " current "\n" (format-models rows))))
+    (let [selector (cmd :arg)
+          picked (or (resolve-model registry selector)
+                     (when-let [[p id] (peg/match ~(* (<- (to "/")) "/" (<- (some 1))) selector)]
+                       (when (get-in registry [:providers (keyword p)]) {:provider (keyword p) :model id :info nil}))
+                     (errorf "no model matches %s (/model lists them)" selector))
+          provider (picked :provider)
+          model (picked :model)
+          info (or (picked :info) (model-info daemon provider model))
+          previous (get-in agent [:agent :reasoning])
+          level (if (empty? (thinking-ladder info)) nil
+                  (thinking-for info (or (picked :thinking) (if (= :off previous) :off previous))))
+          name (string provider "/" model)]
+      (apply-model daemon agent provider model (get-in agent [:agent :reasoning]))
+      (put (override-of daemon (cmd :name)) :model [provider model])
+      (unless (= name current)
+        (record cmd "model_change" {:model name})
+        (when-let [m (get-in agent [:context :backend :model])] (put m :current name)))
+      (set-thinking cmd level (picked :thinking))
+      (out cmd "Model: " name (if level (string " (thinking " level ")") "")))))
+
+(defn- cmd-effort [cmd]
+  (def agent (cmd :agent))
+  (def info (model-info (cmd :daemon) (agent :provider) (get-in agent [:agent :model])))
+  (def ladder (thinking-ladder info))
+  (def current (get-in agent [:agent :reasoning]))
+  (cond
+    (empty? ladder) (out cmd "Thinking: " (model-name agent) " does not think.")
+    (empty? (cmd :arg))
+    (if (cmd :interactive)
+      (action cmd {:action "picker" :kind "thinking" :title "Thinking level" :command "/effort"
+                   :items (seq [l :in ladder] {:value (string l) :label (string l) :current (= l current)})})
+      (out cmd "Thinking: " (or current "off") " (levels: " (string/join (map string ladder) " ") ")"))
+    (let [requested (keyword (string/ascii-lower (cmd :arg)))]
+      (assert (has-value? thinking-levels requested)
+              (string "thinking levels: " (string/join (map string thinking-levels) " ")))
+      (def level (thinking-for info requested))
+      (set-thinking cmd level requested)
+      (out cmd "Thinking: " (or level "off")))))
+
+(defn- cmd-compact [cmd]
+  (def r ((get-in cmd [:agent :compact]) (unless (empty? (cmd :arg)) (cmd :arg))))
+  (out cmd (if (nil? r) "Nothing to compact."
+             (string "Compacted: " (r :tokens-before) " → " (r :tokens-after) " tokens."))))
+
+(defn- fresh-name [] (string "new-" (os/time) "-" (string/join (map |(string/format "%02x" $) (os/cryptorand 3)))))
+
+(defn- cmd-new [cmd]
+  (def name (fresh-name))
+  (out cmd "New session.")
+  (action cmd {:action "switch" :session name :fresh true}))
+
+# The daemon session already open on the OMP session id, else the id itself.
+(defn- session-name-for [daemon id]
+  (or (find |(= id (get-in daemon [:agents $ :context :omp :session-id])) (keys (daemon :agents))) id))
+
+(defn- cmd-resume [cmd]
+  (need-omp cmd)
+  (def dirs (get-in cmd [:agent :dirs]))
+  (def current (get (omp-ctx cmd) :session-id))
+  (if (empty? (cmd :arg))
+    (let [rows (omp-list-sessions dirs)]
+      (if (cmd :interactive)
+        (action cmd {:action "picker" :kind "sessions" :title "Resume session" :command "/resume"
+                     :items (seq [r :in rows]
+                              {:value (r :id) :label (or (r :title) (string/slice (r :id) 0 8))
+                               :detail (r :timestamp) :current (= current (r :id))})})
+        (out cmd (if (empty? rows) "No sessions in this directory."
+                   (string/join (seq [r :in rows] (string (r :id) "  " (r :timestamp) "  " (or (r :title) ""))) "\n")))))
+    (let [path (or (omp-session-file dirs (cmd :arg)) (errorf "no session %s in %s" (cmd :arg) (dirs :cwd)))
+          id (get-in (omp-read-session path) [:header :id])]
+      (out cmd "Resumed " id ".")
+      (action cmd {:action "switch" :session (session-name-for (cmd :daemon) id)}))))
+
+(defn- cmd-fork [cmd]
+  (need-omp cmd)
+  (def session (or (session-file cmd) (error "nothing to fork yet")))
+  (def path (session :path))
+  (def w (omp-fork-session session (get (writer-of cmd) :leaf)
+                           (string/slice path 0 (last (string/find-all "/" path)))
+                           (or (get-in session [:header :cwd]) (get-in cmd [:agent :cwd]))))
+  (out cmd "Forked to " (w :path))
+  (action cmd {:action "switch" :session (get-in w [:header :id])}))
+
+# Closes the session's agent and opens it again from its file: its context is the file's
+# active branch again (after a leaf move or a reset boundary). The eval session restarts.
+(defn- reopen [cmd]
+  (def daemon (cmd :daemon))
+  (def old (cmd :agent))
+  # The live model and thinking level stay, as OMP keeps them across a tree move.
+  (def o (override-of daemon (cmd :name)))
+  (put o :model [(old :provider) (get-in old [:agent :model])])
+  (put o :thinking (or (get-in old [:agent :reasoning]) :none))
+  ((old :close))
+  (put (daemon :agents) (cmd :name) nil)
+  (put cmd :agent (agent-for daemon (old :request))))
+
+(defn- cmd-tree [cmd]
+  (need-omp cmd)
+  (def session (session-file cmd))
+  (def rows (if session (omp-user-messages session) []))
+  (cond
+    (empty? (cmd :arg))
+    (if (cmd :interactive)
+      (action cmd {:action "picker" :kind "tree" :title "Branch from a message (the old path stays as a branch)"
+                   :command "/tree"
+                   :items (seq [r :in rows] {:value (r :id) :label (first-line (r :text) 200)
+                                             :detail (if (r :on-branch) "on branch" "") :current (r :on-branch)})})
+      (out cmd (if (empty? rows) "No user messages yet."
+                 (string/join (seq [r :in rows] (string (r :id) (if (r :on-branch) " * " "   ") (first-line (r :text) 100))) "\n"))))
+    (let [id (cmd :arg)
+          entry (or (get-in session [:by-id id]) (errorf "no entry %s in this session" id))
+          user (when (and (= "message" (entry :type)) (= "user" (get-in entry [:message :role])))
+                 (find |(= id ($ :id)) rows))
+          leaf (if user (entry :parentId) id)]
+      (omp-move-leaf (writer-of cmd) leaf)
+      (reopen cmd)
+      (out cmd "Moved to " (if user (string "before \"" (first-line (user :text) 60) "\"") id)
+           "; the next message branches from there.")
+      (action cmd {:action "reload"})
+      (when user (action cmd {:action "editor" :text (user :text)})))))
+
+(defn- cmd-rename [cmd]
+  (need-omp cmd)
+  (def title (string/trim (cmd :arg)))
+  (assert (not (empty? title)) "usage: /rename <title>")
+  (def w (writer-of cmd))
+  (def previous (get-in w [:header :title]))
+  (omp-set-title w title previous)
+  (put (w :header) :title title)
+  (out cmd "Session renamed: " title))
+
+(defn- cmd-clear [cmd]
+  (need-omp cmd)
+  (record cmd "reset_boundary" {})
+  (reopen cmd)
+  (out cmd "Context cleared (the history stays in the session file).")
+  (action cmd {:action "clear"}))
+
+# Token and cost totals of assistant turns, overall and per provider/model.
+(defn- usage-totals [cmd]
+  (def totals @{:input 0 :output 0 :cache-read 0 :cache-write 0 :cost 0 :turns 0})
+  (def by-model @{})
+  (def counts @{})
+  (defn add [model u]
+    (def row (or (by-model model) (let [r @{:input 0 :output 0 :cache-read 0 :cache-write 0 :cost 0 :turns 0}] (put by-model model r) r)))
+    (each t [totals row]
+      (each k [:input :output :cache-read :cache-write] (put t k (+ (t k) (or (get u k) 0))))
+      (put t :cost (+ (t :cost) (or (get-in u [:cost :total]) 0)))
+      (put t :turns (+ 1 (t :turns)))))
+  (if-let [session (session-file cmd)]
+    (each e (do (put counts :entries (length (session :entries))) (session :entries))
+      (put counts (e :type) (+ 1 (get counts (e :type) 0)))
+      (def m (e :message))
+      (when (and (= "message" (e :type)) m)
+        (put counts (m :role) (+ 1 (get counts (m :role) 0)))
+        (when (and (= "assistant" (m :role)) (dictionary? (m :usage)))
+          (def u (m :usage))
+          (add (string (m :provider) "/" (m :model))
+               {:input (u :input) :output (u :output) :cache-read (u :cacheRead) :cache-write (u :cacheWrite)
+                :cost {:total (get-in u [:cost :total])}}))))
+    (each e (do (put counts :entries (length (get-in cmd [:agent :context :history])))
+              (get-in cmd [:agent :context :history]))
+      (def role (get-in e [:message :role]))
+      (put counts (string role) (+ 1 (get counts (string role) 0)))
+      (when-let [u (get-in e [:meta :usage])] (when (= :assistant role) (add (string (or (get-in e [:meta :model]) "?")) u)))))
+  {:totals totals :by-model by-model :counts counts})
+
+(defn- money [x] (string/format "$%.4f" (or x 0)))
+
+(defn- cmd-session [cmd]
+  (def agent (cmd :agent))
+  (def info (omp-ctx cmd))
+  (def w (writer-of cmd))
+  (def {:totals t :counts c} (usage-totals cmd))
+  (out cmd "Session " (cmd :name) "\n")
+  (when info
+    (out cmd "  id:     " (info :session-id) "\n"
+         "  file:   " (if (and w (nil? (w :pending))) (w :path) "(nothing written yet)") "\n")
+    (when-let [title (get-in w [:header :title])] (out cmd "  title:  " title "\n")))
+  (out cmd "  cwd:    " (agent :cwd) "\n"
+       "  model:  " (model-name agent) (if-let [r (get-in agent [:agent :reasoning])] (string " (thinking " r ")") "") "\n"
+       "  messages: " (get c "user" 0) " user, " (get c "assistant" 0) " assistant, " (get c "toolResult" (get c "tool-result" 0))
+       " tool results; " (get c :entries 0) " entries\n"
+       "  tokens: in " (t :input) " out " (t :output) " cache " (t :cache-read) "/" (t :cache-write) "\n"
+       "  cost:   " (money (t :cost))))
+
+(defn- cmd-usage [cmd]
+  (def {:totals t :by-model rows} (usage-totals cmd))
+  (out cmd "Usage of this session (" (t :turns) " model turns):\n")
+  (eachp [model r] rows
+    (out cmd "  " model ": in " (r :input) " out " (r :output) " cache " (r :cache-read) "/" (r :cache-write)
+         " · " (money (r :cost)) "\n"))
+  (out cmd "  total: in " (t :input) " out " (t :output) " cache " (t :cache-read) "/" (t :cache-write)
+       " · " (money (t :cost))))
+
+(defn- cmd-todo [cmd]
+  (def phases (omp-todo-phases (get-in cmd [:agent :context :todos])))
+  (if (empty? phases)
+    (out cmd "No todos.")
+    (each p phases
+      (out cmd (p :name) "\n")
+      (each t (p :tasks)
+        (out cmd "  " (case (t :status) "completed" "[x]" "in_progress" "[>]" "abandoned" "[-]" "[ ]") " " (t :content) "\n")))))
+
+(defn- context-window [daemon agent] (get (model-info daemon (agent :provider) (get-in agent [:agent :model])) :context))
+
+(defn- cmd-context [cmd]
+  (def agent (cmd :agent))
+  (def inner (agent :agent))
+  (def ctx (agent :context))
+  (def window (context-window (cmd :daemon) agent))
+  (def system (math/ceil (/ (length (or (inner :system) "")) 4)))
+  (def tools (math/ceil (/ (length (json-encode (tool-specs (or (inner :tools) {})))) 4)))
+  (def by-role @{})
+  (each m (visible-messages ctx)
+    (put by-role (m :role) (+ (get by-role (m :role) 0) (estimate-tokens [m]))))
+  (def messages (sum (values by-role)))
+  (def total ((context-tokens ctx) :tokens))
+  (def all (+ system tools total))
+  (out cmd "Context: " all " tokens" (if window (string/format " of %d (%.1f%%)" window (* 100 (/ all window))) "") "\n"
+       "  system prompt: " system "\n  tools: " tools "\n"
+       "  messages: " messages " estimated (" total " counted)\n")
+  (each [role label] [[:user "user"] [:assistant "assistant"] [:tool-result "tool results"]]
+    (when (by-role role) (out cmd "    " label ": " (by-role role) "\n")))
+  (out cmd "  hidden entries: " (length (keys (or (ctx :hidden) {})))))
+
+(defn- cmd-exit [cmd] (action cmd {:action "exit"}))
+
+(var- command-registry nil)
+
+(defn- cmd-help [cmd]
+  (out cmd "Commands:\n")
+  (each c command-registry
+    (out cmd (string/format "  %-22s %s%s\n" (string "/" (c :name) (if (c :args) (string " " (c :args)) ""))
+                            (c :description)
+                            (if (empty? (c :aliases)) "" (string " (also /" (string/join (c :aliases) ", /") ")")))))
+  (when-let [inputs (get-in cmd [:agent :prompt :inputs])]
+    (unless (empty? (inputs :commands))
+      (out cmd "File commands:\n")
+      (each c (inputs :commands) (out cmd "  /" (c :name) (if (c :description) (string "  " (c :description)) "") "\n")))
+    (unless (empty? (inputs :skills))
+      (out cmd "Skills:\n")
+      (each s (inputs :skills) (out cmd "  /skill:" (s :name) "  " (or (s :description) "") "\n"))))
+  (out cmd "Other /names go to the model as typed."))
+
+(set command-registry
+  [{:name "help" :aliases [] :description "Show the commands" :run cmd-help}
+   {:name "model" :aliases ["models"] :args "[selector]" :description "Switch model for this session" :run cmd-model}
+   {:name "effort" :aliases ["thinking"] :args "[level]" :description "Set the thinking level (Shift+Tab cycles)" :run cmd-effort}
+   {:name "compact" :aliases [] :args "[focus]" :description "Compact the session context" :run cmd-compact}
+   {:name "new" :aliases [] :description "Start a new session" :run cmd-new}
+   {:name "resume" :aliases [] :args "[session id]" :description "Resume a different session" :run cmd-resume}
+   {:name "fork" :aliases [] :description "Fork this session into a new session file" :run cmd-fork}
+   {:name "tree" :aliases ["branch" "rewind"] :args "[entry id]" :description "Branch from an earlier message (the old path stays)" :run cmd-tree}
+   {:name "rename" :aliases [] :args "<title>" :description "Rename the current session" :run cmd-rename}
+   {:name "session" :aliases [] :description "Show session info and stats" :run cmd-session}
+   {:name "usage" :aliases [] :description "Show token usage and cost of this session" :run cmd-usage}
+   {:name "todo" :aliases [] :description "Show the agent's todo list" :run cmd-todo}
+   {:name "context" :aliases [] :description "Show context usage" :run cmd-context}
+   {:name "clear" :aliases [] :description "Clear the conversation context, keeping the session" :run cmd-clear}
+   {:name "exit" :aliases [] :description "Exit the application" :run cmd-exit}
+   {:name "quit" :aliases ["q"] :description "Quit the application" :run cmd-exit}])
+
+# The registry as clients read it (help, completion menus).
+(defn command-list []
+  (seq [c :in command-registry] {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description)}))
+
+# The registered command a prompt names, with its argument text: [command arg] or nil.
+(defn find-command [text]
+  (when-let [[name arg] (peg/match ~(* "/" (<- (some (+ (range "az" "AZ" "09") (set "-_")))) (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
+    (when-let [c (find |(or (= name ($ :name)) (has-value? ($ :aliases) name)) command-registry)]
+      [c (string/trim (or arg ""))])))
+
+# Runs a registered command for the session: the turn result; its report goes out as
+# text and its actions as one "command" message.
+(defn- run-command [daemon name agent request command arg send]
+  (def cmd @{:daemon daemon :name name :agent agent :request request :arg arg
+             :interactive (= true (request :interactive)) :out @"" :actions @[]})
+  (def failure (try (do ((command :run) cmd) nil) ([err] (string err))))
+  (unless (empty? (cmd :out)) (send {:type "text" :delta (string (cmd :out))}))
+  (unless (empty? (cmd :actions)) (send {:type "command" :name (command :name) :actions (cmd :actions)}))
+  {:status (if failure :error :complete) :usage (usage) :failure (when failure {:message failure})})
+
+# The session's state for status lines: model, thinking level and its ladder, context use
+# (tokens of the window), cost so far, title.
+(defn session-state [daemon name agent]
+  (def inner (agent :agent))
+  (def info (model-info daemon (agent :provider) (inner :model)))
+  (def ctx (agent :context))
+  (var cost 0)
+  (each e (ctx :history) (+= cost (or (get-in e [:meta :usage :cost :total]) 0)))
+  (def omp (ctx :omp))
+  {:type "state" :session name :provider (string (agent :provider)) :model (inner :model)
+   :thinking (when (inner :reasoning) (string (inner :reasoning)))
+   :levels (map string (thinking-ladder info))
+   :context-tokens ((context-tokens ctx) :tokens) :context-window (get info :context)
+   :cost cost :session-id (get omp :session-id) :title (get-in omp [:writer :header :title])})
 
 # A prompt as the model gets it: OMP's file commands, prompt templates and /skill:<name>
 # expanded (agent/discovery.janet); an untrusted prompt is never expanded.
@@ -214,6 +641,18 @@
   (if-let [inputs (and (not untrusted) (get-in agent [:prompt :inputs]))]
     (expand-command inputs text)
     text))
+
+# File commands, templates and skills a client may complete (the open agent's, else
+# discovered for cwd): [{:name :description :kind}].
+(defn- prompt-inputs [daemon request]
+  (def inputs (or (get-in daemon [:agents (request :session) :prompt :inputs])
+                  (when (and (string? (request :cwd)) (= :directory (os/stat (request :cwd) :mode)))
+                    (try (discover-prompt-inputs (request :cwd)) ([_] nil)))))
+  (if inputs
+    [;(seq [c :in (or (inputs :commands) [])] {:name (c :name) :description (c :description) :kind "command"})
+     ;(seq [t :in (or (inputs :templates) [])] {:name (last (string/split "/" (t :name))) :description (t :description) :kind "template"})
+     ;(seq [s :in (or (inputs :skills) [])] {:name (string "skill:" (s :name)) :description (s :description) :kind "skill"})]
+    []))
 
 # Handles one request from conn (daemon-connection); replies go to conn.
 (defn daemon-handle [daemon request conn]
@@ -235,10 +674,13 @@
         (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
         (def on-event |(when-let [m (event-message $)] (send conn m)))
+        (def command (when (not untrusted) (find-command text)))
         (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      (if-let [command (and (not untrusted) (session-command agent text))]
-                        (command on-event)
+                      (if command
+                        (run-command daemon (session-name request) agent request (command 0) (command 1) |(send conn $))
                         ((agent :run) (expand-input agent text untrusted) on-event untrusted))))
+        (when-let [now (get-in daemon [:agents (session-name request)])]
+          (try (send conn (session-state daemon (session-name request) now)) ([_] nil)))
         (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
                     :error (get-in result [:failure :message])})))
     "answer"
@@ -262,6 +704,13 @@
       (send conn {:type "cancel" :session (request :session) :cancelled hit}))
     "history"
     (send conn (merge {:type "history"} (session-history daemon (session-name request) (request :cwd))))
+    "commands"
+    (send conn {:type "commands" :commands (command-list) :inputs (prompt-inputs daemon request)})
+    "state"
+    (let [name (session-name request)]
+      (send conn (if-let [agent (get-in daemon [:agents name])]
+                   (session-state daemon name agent)
+                   {:type "state" :session name})))
     "sessions"
     (send conn {:type "sessions"
                 :sessions (seq [[name agent] :pairs (daemon :agents)]

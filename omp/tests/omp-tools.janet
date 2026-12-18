@@ -272,7 +272,8 @@
   (def tool-session (session :shell))
   (def tools @{})
   (each t (omp-tools (session-evaluator tool-session)) (define-tool tools t))
-  (assert (deep= @["bash" "edit" "glob" "grep" "read" "write"] (sort (keys tools))))
+  (def ast-names (if (empty? (native/ast-languages)) [] ["ast_edit" "ast_grep"]))
+  (assert (deep= (sort @[;ast-names "bash" "edit" "glob" "grep" "read" "write"]) (sort (keys tools))))
   (def specs (tabseq [s :in (tool-specs tools)] (s :name) s))
   (assert (deep= @["path" "old_string" "new_string"] (map string (get-in specs ["edit" :parameters :required]))))
   (assert (= :integer (get-in specs ["bash" :parameters :properties :timeout :type])))
@@ -299,6 +300,26 @@
   (assert (string/find "a.janet" (value guarded `(tool/glob :path "src")`)))
   (assert (string/find "refused for an untrusted turn" (failure guarded `(tool/write "u.txt" :content "x")`)))
   (assert (string/find "refused for an untrusted turn" (failure guarded `(tool/bash "true")`)))
+  # Patterns that overflowed the host's stack, panicked its regex compiler or took all its
+  # memory are refused (or matched) without harming the host; the same in the host itself.
+  (defn search-call [pattern] (string/format "(cap/call \"search\" %j \"ten.txt\" \"\" \"\" \"\" \"5\")" pattern))
+  (def hostile ["x{9000000000}" "a{9223372036854775808,}" (string "a" (string/repeat "{2}" 30))
+                (string (string/repeat "(?:" 5000) "a" (string/repeat ")" 5000)) (string "a" (string/repeat "*" 8000))])
+  (each pattern hostile
+    (assert (string/find "invalid pattern" (failure guarded (search-call pattern))) pattern)
+    (assert (= "native/regex-find: invalid pattern" (try (native/regex-find pattern "a") ([err] err))) pattern))
+  (assert (= "" (value guarded (search-call (string "(" (string/join (map |(string "x" $ "y") (range 1000)) "|") ")"))))
+          "a long alternation compiles without the optimizer")
+  (assert (string/has-prefix? "#10 " (value guarded (search-call `^l\w{2}e`))) "bounded repeats still match")
+  # A search keeps one file's content at a time, not every file it read until the reply.
+  (os/mkdir (string root "/bulk"))
+  (def bulk-file (string/repeat (string (string/repeat "abcdefghij" 7) "\n") 60000))
+  (for i 0 24 (spit (string root "/bulk/f" i ".txt") bulk-file))
+  (defn peak-kb [] (scan-number (get (peg/match '(* (thru "VmHWM:") (any (set " \t")) (<- :d+)) (slurp "/proc/self/status")) 0)))
+  (def before (peak-kb))
+  (assert (= "" (value guarded `(cap/call "search" "zzz" "bulk" "" "" "" "5")`)))
+  (assert (< (- (peak-kb) before) 40000) (string "searching 100 MB raised the host's peak by " (- (peak-kb) before) " KB"))
+  (each name (os/dir (string root "/bulk")) (os/rm (string root "/bulk/" name)))
   (close-eval-session guarded)
 
   # open-agent offers them beside eval by default; :tools :eval leaves eval alone, and
@@ -306,7 +327,73 @@
   (defn agent-tools [config]
     (def a (open-agent (merge {:registry (standard-registry) :provider :openai :model "m" :root root :access :read} config)))
     (defer ((a :close)) (get-in a [:agent :tools])))
-  (assert (deep= @["bash" "edit" "eval" "glob" "grep" "read" "recall" "task" "todo" "write"] (sort (keys (agent-tools {})))))
+  (assert (deep= (sort @[;ast-names "bash" "edit" "eval" "glob" "grep" "read" "recall" "task" "todo" "wait" "write"])
+                 (sort (keys (agent-tools {})))))
   (assert (deep= @["eval" "recall"] (sort (keys (agent-tools {:tools :eval})))))
   (assert (deep= @[[:input :string true]] (map |(slice $ 0 3) (get-in (agent-tools {:edit-mode :hashline}) ["edit" :params]))))
+
+  # read of an image: an image block, the bytes kept by the host as the cell's attachment.
+  (def png (string "\x89PNG\r\n\x1A\n" (string/repeat "\0\x01" 40)))
+  (spit (string root "/pixel.png") png)
+  (def image-session (session :read))
+  (def image-tools @{})
+  (each t (omp-tools (session-evaluator image-session) :attachment |(native/session-attachment (image-session :id) $))
+    (define-tool image-tools t))
+  (def image-read (run-tool image-tools {:id "i" :name "read" :arguments {:path "pixel.png"}}))
+  (assert (not (image-read :error)) (get-in image-read [:content 0 :text]))
+  (assert (deep= [{:type :text :text "Read image file [image/png]"} {:type :image :mime "image/png" :data (omp-base64 png)}]
+                 (tuple ;(image-read :content))) (string/format "%q" image-read))
+  (assert (nil? (native/session-attachment (image-session :id) 1)) "an attachment is taken once")
+  (assert (= "\x89PNG\r\n" (value image-session `(tool/read "pixel.png:1:raw")`)) "a raw read is the bytes")
+  (assert (string/find ":type :image" (value image-session `(tool/read "pixel.png")`)) "a cell gets the blocks")
+  (spit (string root "/huge.png") (string png (string/repeat "\0" (* 20 1024 1024))))
+  (assert (string/find "Image file too large: 20.0MB exceeds 20.0MB limit."
+                       (failure image-session `(tool/read "huge.png")`)))
+  (os/rm (string root "/huge.png"))
+  (close-eval-session image-session)
+  (assert (= "aGk=" (omp-base64 "hi")))
+  (assert (= "YWJj" (omp-base64 "abc")))
+  (assert (= "" (omp-base64 "")))
+
+  # read of a URL: reader-mode text under a header, :raw as sent, line windows (served on
+  # loopback, which run-tests.sh allows with OMP_WEB_ALLOW_LOOPBACK).
+  (def origin (string "http://127.0.0.1:" (or (os/getenv "OMP_TEST_PORT") "18471")))
+  (def server (os/spawn [(os/getenv "OMP_BIN") "agent/json.janet" "tests/http-server.janet"] :p))
+  (defer (do (os/proc-kill server) (os/proc-wait server))
+    (var ready false)
+    (for attempt 0 200
+      (unless ready
+        (set ready (= 200 ((http-stream {:url (string origin "/ready") :method "GET"} (fn [_ _] nil)) :status)))
+        (unless ready (os/sleep 0.025))))
+    (assert ready "fixture server did not start")
+    (def web (open-eval-session :timeout 20 :limits {:root root :access :read :web true}))
+    (defn read-url [path] (value web (string/format "(tool/read %j)" path)))
+    (assert (= (string "URL: " origin "/page\nContent-Type: text/html\nMethod: local\n---\n\n# Fixture & page\n\n# Title\n\nBody text.\n\nNext page (/next)")
+               (read-url (string origin "/page"))))
+    (assert (= `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1><p>Body text.</p><a href="/next">Next page</a></body></html>`
+               (read-url (string origin "/page:raw"))))
+    (def long (read-url (string origin "/long.txt")))
+    (assert (string/has-prefix? (string "URL: " origin "/long.txt\nContent-Type: text/plain\nMethod: raw\n---\n\nrow 1\n") long) long)
+    (assert (string/has-suffix? (string "row 295\n\n[Showing lines 1-300 of 405. Use " origin "/long.txt:301- to continue]") long) long)
+    (assert (= (string "row 9\nrow 10\nrow 11\nrow 12\nrow 13\nrow 14\n\n[386 more lines in file. Use " origin "/long.txt:20- to continue]")
+               (read-url (string origin "/long.txt:15-16"))) "line windows count the header's 5 lines")
+    (assert (= "row 398\nrow 399\nrow 400" (read-url (string origin "/long.txt:-2"))))
+    (assert (= (string "URL: " origin "/binary\nContent-Type: application/octet-stream\nMethod: binary\n---\n\n[Binary content: application/octet-stream, 3B] " origin "/binary")
+               (read-url (string origin "/binary"))))
+    (assert (= (string "URL: " origin "/gone\nContent-Type: text/html\nMethod: failed\nNotes: HTTP 404\n---\n\n# Gone\n\nNo such page.")
+               (read-url (string origin "/gone"))))
+    (assert (string/has-prefix? (string "URL: " origin "/page\nContent-Type: text/html\n")
+                                (read-url (string "http:/127.0.0.1:" (or (os/getenv "OMP_TEST_PORT") "18471") "/page:1")))
+            "http:/ is repaired")
+    (def web-tools @{})
+    (each t (omp-tools (session-evaluator web) :attachment |(native/session-attachment (web :id) $)) (define-tool web-tools t))
+    (def fetched (run-tool web-tools {:id "u" :name "read" :arguments {:path (string origin "/pixel.png")}}))
+    (assert (deep= [{:type :text :text (string "URL: " origin "/pixel.png\nContent-Type: image/png\nMethod: image\n---\n\nFetched image content (image/png).")}
+                    {:type :image :mime "image/png" :data (omp-base64 "\x89PNG\r\n\x1A\nfixture")}]
+                   (tuple ;(fetched :content))) (string/format "%q" fetched))
+    (failure web `(tool/read "https://")`)
+    (close-eval-session web)
+    (def offline (session :read))
+    (assert (string/find "web" (failure offline (string/format "(tool/read %j)" (string origin "/page")))))
+    (close-eval-session offline))
   (print "OMP tool fixtures passed"))

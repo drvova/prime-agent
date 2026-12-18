@@ -141,6 +141,8 @@ bind_omp :: proc(provider, source: string, row: i64, secret: string, providers: 
 load_agent_db :: proc(path: string, providers: []Model_Provider) -> map[string]bool {
 	found := make(map[string]bool, context.temp_allocator)
 	if path == "" || !os.exists(path) do return found
+	// Its keys are bound natively: no cell or host Janet reads the file itself (store.odin).
+	protect_credential_store(path)
 	db, open_err := sqlite_open(path)
 	if open_err != "" {
 		omp_gap("", 0, strings.concatenate({"agent.db could not be opened: ", open_err}, context.temp_allocator))

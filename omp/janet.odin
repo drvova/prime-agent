@@ -47,6 +47,8 @@ foreign janet {
 	janet_pcall :: proc(fun: ^Janet_Function, argc: i32, argv: [^]Janet, out: ^Janet, fiber: rawptr) -> c.int ---
 
 	janet_string :: proc(data: [^]u8, len: i32) -> [^]u8 ---
+	janet_pointer_buffer_unsafe :: proc(memory: rawptr, capacity, count: i32) -> rawptr ---
+	janet_wrap_buffer :: proc(x: rawptr) -> Janet ---
 	janet_csymbol :: proc(s: cstring) -> [^]u8 ---
 	janet_table :: proc(capacity: i32) -> ^Janet_Table ---
 	janet_table_put :: proc(t: ^Janet_Table, key, value: Janet) ---

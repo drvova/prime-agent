@@ -20,7 +20,9 @@ agent/transport.janet
 agent/mcp.janet
 agent/lifecycle.janet
 agent/omp-tools.janet
+agent/omp-ast.janet
 agent/lsp.janet
+agent/dap.janet
 agent/context.janet
 agent/omp-session.janet
 agent/todo.janet

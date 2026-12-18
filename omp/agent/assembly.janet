@@ -7,13 +7,15 @@
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
 #          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
-#          :tools :omp|:eval :edit-mode :replace|:hashline :can-ask bool :agents defs :task-depth n}
+#          :tools :omp|:eval :edit-mode :replace|:hashline :can-ask bool :agents defs :task-depth n
+#          :task-async bool :task-seconds n :lsp lsp? :dap dap?}
 # :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash, todo, ask and task beside eval; they
 # run as cells of the same session (agent/omp-tools.janet), :eval offers eval alone.
 # :edit-mode picks the edit tool's input (and read's display) as OMP's edit.mode does.
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # Language servers likewise (agent/lsp.janet): with :shell access the agent offers the lsp
-# tool, on :lsp (a new-lsp shared with its subagents) or on one it owns and closes.
+# tool, on :lsp (a new-lsp shared with its subagents) or on one it owns and closes; and the
+# debug tool on :dap (agent/dap.janet, a new-dap), the same way.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
 # :worktree-session; subagents get none.
@@ -22,7 +24,8 @@
 # native side asks on the terminal (run/chat).
 # :agents are OMP's agent definitions for the task tool (omp-discover-agents of :root by
 # default); the task tool is offered while :depth < :task-depth (default 1, OMP's
-# task.maxRecursionDepth).
+# task.maxRecursionDepth). The model's task tool spawns in the background (OMP's async task,
+# agent/omp-task.janet) with a `wait` tool beside it; :task-async false keeps it synchronous.
 #
 # Trust (Rust's trust gate, pa-runtime trust/ and session/runner.rs): a turn started by
 # outside content (an event from a source, e.g. a webhook relayed to the daemon) runs
@@ -199,6 +202,25 @@ you may only read files.`)
              {:model (child-config :model) :duration (math/round (* 1000 (- (os/clock :monotonic) started)))}
              {}))))
 
+# A refusal row per task that may not run (nil for the others, which get :root and, for
+# an OMP agent, :definition).
+(defn- admit-tasks [config tasks]
+  (def names @{})
+  (seq [task :in tasks]
+      (def name (task :name))
+      (cond
+        (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
+        (names name) {:name name :status "refused" :error "an earlier task has this name"}
+        (and (task :agent) (>= (config :depth) (or (config :task-depth) 1)))
+        {:name name :status "refused" :error "task: subagents may not spawn further subagents at this depth"}
+        (and (task :agent) (nil? (do (put task :definition (find |(= (task :agent) ($ :name)) (or (config :agents) [])))
+                                      (task :definition))))
+        {:name name :status "refused"
+         :error (string "Unknown agent \"" (task :agent) "\"; available: " (string/join (map |($ :name) (or (config :agents) [])) ", "))}
+        (do (put names name true)
+          (try (do (put task :root (child-root config (task :cwd))) nil)
+            ([err] {:name name :status "refused" :error (string "rlm-spawn: " err)}))))))
+
 # Children run concurrently (at most spawn-parallelism at once) within the cell's
 # remaining time, each on a fresh in-memory context with the parent's reach (never
 # more) one level deeper, in the parent's root or a task's :cwd (child-root). Results
@@ -207,22 +229,7 @@ you may only read files.`)
   (fn [[tasks-json] seconds]
     (def tasks (json-decode tasks-json))
     (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "rlm-spawn: 1 to 6 tasks")
-    (def names @{})
-    (def results
-      (seq [task :in tasks]
-        (def name (task :name))
-        (cond
-          (not (and (string? name) (string? (task :prompt)))) {:name name :status "refused" :error "a task needs name and prompt"}
-          (names name) {:name name :status "refused" :error "an earlier task has this name"}
-          (and (task :agent) (>= (config :depth) (or (config :task-depth) 1)))
-          {:name name :status "refused" :error "task: subagents may not spawn further subagents at this depth"}
-          (and (task :agent) (nil? (do (put task :definition (find |(= (task :agent) ($ :name)) (or (config :agents) [])))
-                                        (task :definition))))
-          {:name name :status "refused"
-           :error (string "Unknown agent \"" (task :agent) "\"; available: " (string/join (map |($ :name) (or (config :agents) [])) ", "))}
-          (do (put names name true)
-            (try (do (put task :root (child-root config (task :cwd))) nil)
-              ([err] {:name name :status "refused" :error (string "rlm-spawn: " err)}))))))
+    (def results (admit-tasks config tasks))
     (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
     (def finished (ev/chan))
     (def workers (min spawn-parallelism (length queue)))
@@ -235,6 +242,30 @@ you may only read files.`)
                (ev/give finished true))))
     (repeat workers (ev/take finished))
     (json-encode results)))
+
+# The model's task tool spawns in the background (agent/omp-task.janet): each admitted task
+# is a job of the root agent's registry, running its child under a cancel of its own that
+# the parent's cancel reaches (cancel-tree), within :task-seconds (default 3600).
+(defn- task-spawn-handler [config jobs]
+  (fn [[tasks-json] seconds]
+    (def tasks (json-decode tasks-json))
+    (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "task: 1 to 6 tasks")
+    (def refusals (admit-tasks config tasks))
+    (def wave (when (some |(= "all" ($ :wake)) tasks) (omp-jobs-new-wave jobs)))
+    (json-encode
+      (seq [[i task] :pairs tasks]
+        (or (refusals i)
+            {:name (task :name)
+             :job (omp-jobs-start jobs task
+                                  (fn [job-cancel]
+                                    (run-child (merge config {:cancel job-cancel}) (or (config :task-seconds) 3600) (task :name) task))
+                                  (config :cancel) (when (= "all" (task :wake)) wave))})))))
+
+# A cancel and everything under it: its sessions' cells and its background jobs' cancels.
+(defn- cancel-tree [cancel on]
+  (put cancel :cancelled on)
+  (each s (keys (cancel :sessions)) (cancel-eval-session s on))
+  (each child (keys (or (cancel :children) {})) (cancel-tree child on)))
 
 (set open-agent
   (fn open-agent [config]
@@ -249,10 +280,19 @@ you may only read files.`)
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
+    # The task tool's background jobs (OMP's async task), unless :task-async false.
+    (def jobs (when (and (handlers "rlm-spawn") (< depth (or (config :task-depth) 1)) (not= false (config :task-async))
+                         (= :omp (or (config :tools) :omp)))
+                (omp-jobs-new)))
+    (when jobs (put handlers "task-spawn" (task-spawn-handler config jobs)))
     (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp) cancel)))
     (def own-lsp (when (and (= :shell (config :access)) (nil? (config :lsp))) (new-lsp)))
     (when own-lsp (put config :lsp own-lsp))
     (when (= :shell (config :access)) (merge-into handlers (lsp-handlers (config :lsp) (config :root) cancel)))
+    # Debug adapters likewise (agent/dap.janet): one :dap per root agent, shared with its subagents.
+    (def own-dap (when (and (= :shell (config :access)) (nil? (config :dap))) (new-dap)))
+    (when own-dap (put config :dap own-dap))
+    (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
@@ -260,6 +300,22 @@ you may only read files.`)
                                              :restore-checkpoints (config :restore-checkpoints)
                                              :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
     (put (cancel :sessions) session true)
+    # Background task results: an isolated job's worktree comes home through a cell (the
+    # session's native worktree policy); the notice is OMP's async-result.
+    (defn take-results []
+      (omp-jobs-take jobs (fn [row]
+                            (def reply (eval-cell session (string/format "(tool/task-merge %j)" (json-encode row)) 120))
+                            (if (reply :ok) (reply :value) (error (reply :error))))))
+    (defn notice [entries] {:message {:role :user :content [{:type :text :text (omp-async-notice entries)}]}})
+    # A turn's end reaps its jobs: running ones are cancelled, undelivered worktrees removed.
+    (defn end-jobs []
+      (def leftovers (omp-jobs-reap jobs cancel-tree))
+      (unless (empty? leftovers)
+        (def was (session :cancelled))
+        (when was (cancel-eval-session session false))
+        (eval-cell session (string/format "(each wt (json-decode %j) (try (job-cancel wt :force true) ([_] nil)))"
+                                          (json-encode leftovers)) 60)
+        (when was (cancel-eval-session session true))))
     (def runtime (config :runtime))
     (def tools (merge (if runtime (runtime :tools) {}) @{}))
     (define-tool tools (eval-tool (if (handlers "mcp-call")
@@ -267,14 +323,27 @@ you may only read files.`)
                                     (session-evaluator session))))
     (define-tool tools (recall-tool ctx))
     (when (= :omp (or (config :tools) :omp))
-      (each tool (omp-tools (session-evaluator session) :edit-mode (config :edit-mode)) (define-tool tools tool))
+      # A read's images come back as the session's attachments (agent/omp-tools.janet).
+      (each tool (omp-tools (session-evaluator session) :edit-mode (config :edit-mode)
+                            :attachment |(native/session-attachment (session :id) $))
+        (define-tool tools tool))
       # OMP's todo; ask only when someone can answer; task while depth < :task-depth.
       (define-tool tools (omp-todo-tool (session-evaluator session)))
       (when (or (config :ask) (config :can-ask)) (define-tool tools (omp-ask-tool (session-evaluator session))))
       (when (and (handlers "rlm-spawn") (< depth (or (config :task-depth) 1)))
-        (define-tool tools (omp-task-tool (session-evaluator session) (config :agents)
+        (define-tool tools (omp-task-tool (session-evaluator session) (config :agents) :async (not (nil? jobs))
                                           :isolation (and (config :worktrees) (= :shell (config :access))))))
-      (when (handlers "lsp") (define-tool tools (lsp-tool (session-evaluator session)))))
+      (when jobs
+        (define-tool tools {:name "wait" :description omp-wait-description :params []
+                            :run (fn [_]
+                                   (if (omp-jobs-owed? jobs)
+                                     (do (omp-jobs-await jobs cancel (config :deadline))
+                                       (when (cancel :cancelled) (error "cancelled"))
+                                       (omp-wait-report (take-results)
+                                                        (map |{:id ($ :id) :label (get-in $ [:row :name])} (omp-jobs-running jobs))))
+                                     omp-wait-nothing))}))
+      (when (handlers "lsp") (define-tool tools (lsp-tool (session-evaluator session))))
+      (when (handlers "dap") (define-tool tools (debug-tool (session-evaluator session)))))
     # The running turn's trust, read by tools that the trust gate covers in Janet.
     (def turn @{:untrusted false})
     (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth)
@@ -302,8 +371,21 @@ you may only read files.`)
                                           ((compaction-hooks agent :settings compaction :window window) :model-request)
                                           [])]})
     (when session-prompt (ttsr-restore (session-prompt :watcher) ctx))
+    # Finished background results join the conversation at the next model request, and a
+    # turn the model ends while results are owed waits for them (agent/loop.janet :hold).
+    (when jobs
+      (put agent :hooks (merge (agent :hooks)
+                               {:model-request [;((agent :hooks) :model-request)
+                                                (fn [next request on-event]
+                                                  (def entries (take-results))
+                                                  (if (empty? entries)
+                                                    (next request on-event)
+                                                    {:inject [(notice entries)] :content @[] :usage (usage)}))]}))
+      (put agent :hold (fn []
+                         (when (omp-jobs-owed? jobs)
+                           (if (omp-jobs-await jobs cancel (agent :deadline)) [(notice (take-results))] @[])))))
     (defn cancel-sessions [on] (each s (keys (cancel :sessions)) (cancel-eval-session s on)))
-    @{:agent agent :context ctx :session session :prompt session-prompt
+    @{:agent agent :context ctx :session session :prompt session-prompt :jobs jobs
       # /compact [instructions]: OMP's soft compaction of this context.
       :compact (fn [&opt instructions]
                  (compact-context agent :instructions instructions :settings compaction :window (window)))
@@ -315,9 +397,10 @@ you may only read files.`)
              (put turn :untrusted untrusted)
              (put session :untrusted untrusted)
              (prestart-eval-session session)
-             (defer (do (put turn :untrusted false) (put session :untrusted false))
+             (defer (do (put turn :untrusted false) (put session :untrusted false) (when jobs (end-jobs)))
                (agent-turn agent (if untrusted (marked-untrusted untrusted-source prompt) prompt)
                            :on-event on-event)))
-      :cancel (fn [] (put cancel :cancelled true) (cancel-sessions true))
-      :close (fn [] (put (cancel :sessions) session nil) (close-eval-session session)
-               (when own-lsp (lsp-close own-lsp)))}))
+      :cancel (fn [] (cancel-tree cancel true))
+      :close (fn [] (when jobs (end-jobs)) (put (cancel :sessions) session nil) (close-eval-session session)
+               (when own-lsp (lsp-close own-lsp))
+               (when own-dap (dap-close own-dap)))}))

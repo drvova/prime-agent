@@ -12,7 +12,11 @@
 #      :search (fn [regex path globs excludes flags keep]) -> {:files [..] :capped b :stopped s?}
 #      :write (fn [path text])  :bash (fn [command timeout-ms]) -> {:exit :elapsed :output} or
 #      {:timed-out true :output} | {:cancelled true :output}
-#      :tags @{path @{tag true}}: the snapshot tags this session has shown}
+#      :tags @{path @{tag true}}: the snapshot tags this session has shown
+#      :image (fn [path]) -> "none" | "large <mime> <size>" | "<mime> <size> <attachment>"
+#      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}}
+# read may return {:content [blocks]} instead of text: an image block carries base64 :data,
+# or the number of an :attachment the host holds (omp-tool-envelope below).
 # Display follows the edit mode, (dyn :omp-edit-mode): :replace (default; plain rows, or
 # N|text rows with (dyn :omp-line-numbers)) or :hashline ([path#TAG] headers, N:text rows).
 
@@ -346,7 +350,139 @@
   (render "" 1)
   (if (<= (length out) 1) "(empty directory)" (string/join out "\n")))
 
-(defn omp-read [args io]
+# ---------------------------------------------------------------------------
+# read of an image file (read.ts: images go to the model as image blocks; no resizing here)
+
+(defn- read-image
+  "An image file as {:content [text image]}, nil for any other file."
+  [io path]
+  (when-let [image (io :image)]
+    (def reply (image path))
+    (unless (= reply "none")
+      (def parts (string/split " " reply))
+      (if (= "large" (first parts))
+        (errorf "Image file too large: %s exceeds 20.0MB limit." (omp-format-bytes (scan-number (parts 2))))
+        {:content [{:type :text :text (string "Read image file [" (parts 0) "]")}
+                   {:type :image :mime (parts 0) :attachment (scan-number (parts 2))}]}))))
+
+# ---------------------------------------------------------------------------
+# read of a URL (read.ts with web/fetch: reader-mode text of a page; :raw the page as sent)
+
+(def- url-fetch-bytes (* 4 1024 1024))
+(def- url-inline-image-bytes (* 300 1024))
+(def- url-image-types ["image/png" "image/jpeg" "image/gif" "image/webp"])
+
+(def- url-start (peg/compile ~(* (+ (* (+ "http" "HTTP" "Http") (? (set "sS")) ":") (* "www.")))))
+
+(defn omp-url-path?
+  "Whether a read path names a web page: http(s):// (or the shell-mangled http:/) or www."
+  [path]
+  (truthy? (peg/match url-start path)))
+
+(defn- split-url
+  "[url selector]: a line selector is peeled only after the URL's authority (a port is no selector)."
+  [path]
+  (def path (if-let [[scheme rest] (peg/match ~(* (<- (* (+ "http" "HTTP" "Http") (? (set "sS")) ":")) "/" (! "/") (<- (any 1))) path)]
+              (string scheme "//" rest)
+              path))
+  (def full (if (string/has-prefix? "www." path) (string "https://" path) path))
+  (def authority-end (or (string/find "/" full (+ 3 (or (string/find "//" full) 0))) (length full)))
+  (def [rest sel] (omp-split-read-path (string/slice full authority-end)))
+  [(string (string/slice full 0 authority-end) rest) sel])
+
+(def- base64-chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+(defn omp-base64
+  "Standard padded base64 of bytes."
+  [bytes]
+  (def out @"")
+  (def n (length bytes))
+  (loop [i :range [0 n 3]]
+    (def b0 (bytes i))
+    (def b1 (if (< (+ i 1) n) (bytes (+ i 1)) 0))
+    (def b2 (if (< (+ i 2) n) (bytes (+ i 2)) 0))
+    (def v (bor (blshift b0 16) (blshift b1 8) b2))
+    (buffer/push-byte out (base64-chars (band (brshift v 18) 63)) (base64-chars (band (brshift v 12) 63)))
+    (buffer/push-byte out (if (< (+ i 1) n) (base64-chars (band (brshift v 6) 63)) 61))
+    (buffer/push-byte out (if (< (+ i 2) n) (base64-chars (band v 63)) 61)))
+  (string out))
+
+(defn- text-like? [mime body]
+  (or (string/has-prefix? "text/" mime) (string/find "json" mime) (string/find "xml" mime)
+      (string/find "javascript" mime) (string/find "yaml" mime)
+      (and (empty? mime) (not (string/find "\0" body)))))
+
+(defn- url-lines-io
+  "An io whose :lines serve text, for the read windows over a fetched page."
+  [text]
+  (def lines (string/split "\n" text))
+  (def terminated (and (> (length lines) 1) (= "" (last lines))))
+  (when terminated (array/pop lines))
+  {:lines (fn [_ start count]
+            (def from (min (length lines) (max 0 (- start 1))))
+            {:total (length lines) :tag "" :terminated terminated
+             :lines (slice lines from (min (length lines) (+ from (or count (length lines)))))})})
+
+(defn- truncate-page
+  "The first 300 lines (at most 50KB) of text, with a continuation notice when cut."
+  [text url]
+  (def lines (string/split "\n" text))
+  (def shown @[])
+  (var bytes 0)
+  (each line lines
+    (when (or (>= (length shown) omp-default-read-lines) (> (+ bytes (length line) 1) omp-max-bytes)) (break))
+    (+= bytes (+ 1 (length line)))
+    (array/push shown line))
+  (if (= (length shown) (length lines))
+    text
+    (string (string/join shown "\n") "\n\n[Showing lines 1-" (length shown) " of " (length lines)
+            ". Use " url ":" (+ 1 (length shown)) "- to continue]")))
+
+(defn omp-read-url [args io]
+  (def [url sel] (split-url (args :path)))
+  (def parsed (omp-parse-selector sel))
+  (def raw (or (= :raw (parsed :kind)) (truthy? (parsed :raw))))
+  (unless (io :fetch) (error "Reading URLs is not available here"))
+  (def page ((io :fetch) url url-fetch-bytes))
+  (def mime (string/ascii-lower (string/trim (first (string/split ";" (page :content-type))))))
+  (def body (page :body))
+  (def failed (>= (page :status) 400))
+  (def notes @[])
+  (when failed (array/push notes (string "HTTP " (page :status))))
+  (unless (page :whole) (array/push notes (string "Response truncated at " (omp-format-bytes url-fetch-bytes))))
+  (def html (or (string/find "html" mime) (and (empty? mime) (string/find "<html" (string/ascii-lower (string/slice body 0 (min 2048 (length body))))))))
+  (def [method content]
+    (cond
+      (and (not failed) (find |(= $ mime) url-image-types) (page :whole) (<= (length body) url-inline-image-bytes))
+      ["image" nil]
+      (and html (not raw))
+      (let [{:title title :text text} (html->text body)]
+        ["local" (string (if (and title (not (empty? title))) (string "# " title "\n\n") "") text)])
+      (or html (text-like? mime body)) ["raw" body]
+      ["binary" (string "[Binary content: " (if (empty? mime) "unknown" mime) ", " (omp-format-bytes (length body)) "] " (page :final-url))]))
+  (def header (string "URL: " (page :final-url) "\nContent-Type: " (if (empty? mime) "unknown" mime)
+                      "\nMethod: " (if failed "failed" method) "\n"
+                      (if (empty? notes) "" (string "Notes: " (string/join notes "; ") "\n"))
+                      "---\n\n"))
+  (if (= method "image")
+    {:content [{:type :text :text (string header "Fetched image content (" mime ").")}
+               {:type :image :mime mime :data (omp-base64 body)}]}
+    (let [text (if (and raw (not failed) (not (empty? content))) content (string header content))
+          ranges (case (parsed :kind)
+                   :lines (parsed :ranges)
+                   :tail (let [total (length (string/split "\n" (string/trimr text "\n")))
+                               start (max 1 (+ 1 (- total (parsed :count))))]
+                           (omp-merge-ranges [;(parsed :ranges) {:start start :end (max start total)}]))
+                   nil)]
+      (with-dyns [:omp-edit-mode :replace :omp-line-numbers nil]
+        (cond
+          (nil? ranges) (truncate-page text url)
+          (= 1 (length ranges))
+          (let [r (first ranges)]
+            (read-window (url-lines-io text) url url (r :start) (when (r :end) (+ 1 (- (r :end) (r :start)))) false))
+          (read-ranges (url-lines-io text) url url ranges false))))))
+
+(defn- omp-read-file [args io]
   (def [raw-path sel] (omp-split-read-path (args :path)))
   (def path (display-path raw-path))
   (def parsed (omp-parse-selector sel))
@@ -359,11 +495,18 @@
                    :tail (let [start (max 1 (+ 1 (- (probe :total) (parsed :count))))]
                            (omp-merge-ranges [;(parsed :ranges) {:start start :end (max start (probe :total))}]))
                    nil)]
+      (def image (when (and (nil? ranges) (not raw)) (read-image io path)))
       (cond
+        image image
         (nil? ranges) (read-window io path path nil nil raw)
         (= 1 (length ranges))
         (let [r (first ranges)] (read-window io path path (r :start) (when (r :end) (+ 1 (- (r :end) (r :start)))) raw))
         (read-ranges io path path ranges raw)))))
+
+(defn omp-read [args io]
+  (if (omp-url-path? (args :path))
+    (omp-read-url args io)
+    (omp-read-file args io)))
 
 # ---------------------------------------------------------------------------
 # write (write.ts)
@@ -1269,7 +1412,7 @@
 # argument contracts; the cell functions use the same contracts.
 
 (def omp-tool-specs
-  {"read"
+  @{"read"
    {:run omp-read
     :params [[:path :string true "File or directory path, with an optional line selector suffix (e.g. src/a.ts:50-80)"]]
     :description
@@ -1282,7 +1425,9 @@ Path suffixes:
 - Commas join ranges (:5-16,960-973) or individual lines (:19,59).
 - A single non-raw range also shows 1 line before and 3 after (:50-80 shows 49-83).
 - :raw verbatim (skips the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
-A plain read shows the first 300 lines. Directory: listing two levels deep, child listings cap at 12 (… N more); read the child to see it.`
+A plain read shows the first 300 lines. Directory: listing two levels deep, child listings cap at 12 (… N more); read the child to see it.
+Images (PNG, JPEG, GIF, WebP, up to 20MB) are returned as images.
+A URL (https://…, www.…) is fetched and shown as reader-mode markdown under a URL/Content-Type/Method header; :raw gives the page as sent, and line selectors apply to the text (https://example.com/doc:50-120).`
     :hashline-description
     "\nSelected file: `[foo.ts#1A2B]` snapshot header, then `LINE:TEXT` rows. Copy `[FILENAME#TAG]` for anchored edits; NEVER invent a tag."}
    "write"
@@ -1361,7 +1506,7 @@ For background work use the eval tool's (bash cmd :background true) and job-stat
   [name]
   (if (and (= name "edit") (hashline?)) (omp-tool-specs "edit/hashline") (omp-tool-specs name)))
 
-(def omp-tool-names ["read" "write" "edit" "grep" "glob" "bash"])
+(def omp-tool-names @["read" "write" "edit" "grep" "glob" "bash"])
 
 (defn omp-run-tool
   "Runs tool name with args (a dictionary, checked against its contract) and io."
@@ -1369,24 +1514,54 @@ For background work use the eval tool's (bash cmd :background true) and job-stat
   (def spec (or (omp-tool-spec name) (errorf "unknown tool %s" name)))
   ((spec :run) (contract-decode (spec :params) args) io))
 
+# A read's value crosses from the cell as an envelope, so its blocks survive the trip:
+# the marker, then JSON {:text s} or {:content blocks}. Images stay in the host as
+# attachments (a cell's reply is capped at 1MB); attachment (fn [n]) -> {:mime :data}.
+(def- envelope-marker "\x1Eomp-tool\x1E")
+
+(defn omp-tool-envelope [value]
+  (string envelope-marker (json-encode (if (bytes? value) {:text (string value)} value))))
+
+(defn omp-tool-unwrap
+  "A cell's text whose last part is an envelope as text, or {:content blocks}."
+  [text attachment]
+  (if-let [at (last (string/find-all envelope-marker text))]
+    (let [prefix (string/slice text 0 at)
+          value (json-decode (string/slice text (+ at (length envelope-marker))))]
+      (if (value :text)
+        (string prefix (value :text))
+        (let [blocks (seq [b :in (value :content)]
+                       (if (= "image" (b :type))
+                         (if-let [image (if (b :data) b (and attachment (attachment (b :attachment))))]
+                           {:type :image :mime (image :mime) :data (image :data)}
+                           {:type :text :text "[image no longer available]"})
+                         {:type :text :text (b :text)}))]
+          (when (and (not (empty? prefix)) (= :text (get-in blocks [0 :type])))
+            (put blocks 0 {:type :text :text (string prefix (get-in blocks [0 :text]))}))
+          {:content blocks})))
+    text))
+
 (defn- cell-call [name args edit-mode]
-  (string "(with-dyns [:omp-edit-mode " (string/format "%j" edit-mode) "] (tool/" name
-          (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
+  (def call (string "(with-dyns [:omp-edit-mode " (string/format "%j" edit-mode) "] (tool/" name
+                    (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
+  (if (= name "read") (string "(omp-tool-envelope " call ")") call))
 
 (defn omp-tools
   "The model tools, each running its cell function in the session through evaluate
   (fn [source timeout-seconds] text): one implementation, run under the session's policy."
-  [evaluate &named edit-mode]
+  [evaluate &named edit-mode attachment]
   (def mode (or edit-mode :replace))
-  (seq [name :in omp-tool-names]
-    (def spec (with-dyns [:omp-edit-mode mode] (omp-tool-spec name)))
+  (seq [name :in omp-tool-names
+        :let [spec (with-dyns [:omp-edit-mode mode] (omp-tool-spec name))]
+        :when (or (nil? (spec :available)) ((spec :available)))]
     {:name name
      :description (string (spec :description) (if (= mode :hashline) (or (spec :hashline-description) "") ""))
      :params (spec :params)
      # A command may take its whole timeout; cells are bounded natively anyway.
      :run (fn [args]
-            (evaluate (cell-call name args mode)
-                      (if (= name "bash") (+ 5 (min 3600 (max 1 (or (args :timeout) 300)))) 120)))}))
+            (def text (evaluate (cell-call name args mode)
+                                (if (= name "bash") (+ 5 (min 3600 (max 1 (or (args :timeout) 300)))) 120)))
+            (if (= name "read") (omp-tool-unwrap text attachment) text))}))
 
 (defn omp-cell-tool
   "A model tool that evaluates (fn-name :field value ...) with the call's arguments in the

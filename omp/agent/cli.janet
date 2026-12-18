@@ -225,7 +225,9 @@
           "       omp models [search] | config list|get KEY|path | sessions-list\n"
           "       omp run|chat|serve|ask|sessions|tui|import|generations ... (native daemon commands)\n\nflags:\n"
           (string/join (map (fn [[f v h]] (string/format "  %-28s %s" (string f " " v) h)) rows) "\n")
-          "\n\nIn the interactive session: /compact [focus], /<command> from .omp/commands, /skill:<name>."))
+          "\n\nIn the interactive session (and as a -p prompt): /help lists the commands (/model, /effort,\n"
+          "/compact, /new, /resume, /fork, /tree, /rename, /session, /usage, /todo, /context, /clear),\n"
+          "/<command> from .omp/commands, /skill:<name>."))
 
 (defn- parse-launch [args]
   (def by-name @{})
@@ -318,6 +320,7 @@
       (when (options :no-session) (put base :sessions-dir nil))
       (def fields {:cwd cwd :provider (string (model :provider)) :model (model :model)
                    :thinking (when (model :thinking) (string (model :thinking)))
+                   :pin-model (truthy? (options :model))
                    :access (string access) :web (not= "no" (options :web))
                    :steps (when (options :steps) (scan-number (options :steps)))})
       (when-let [extra (options :append-system-prompt)]
@@ -335,6 +338,9 @@
                             (when (= "done" (m :type)) (set status (if (= "complete" (m :status)) 0 1)))))
             status)
           (tui-run {:session name :provider (string (model :provider)) :model (model :model)
+                    :thinking (fields :thinking) :omp (not (options :no-session))
+                    :theme {:dark (setting settings "theme.dark") :light (setting settings "theme.light")
+                            :dir (string (dirs :agent-dir) "/themes")}
                     :prompt fields :signals true :initial (unless (empty? prompt) prompt)
                     :request (fn [request on-message] (daemon-local daemon request on-message))
                     :saved-sessions (fn [] (map |($ :id) (omp-list-sessions dirs)))}))))))

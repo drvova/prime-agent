@@ -95,8 +95,11 @@
         (string/has-prefix? "command cancelled:\n" text) {:cancelled true :output (string/slice text 19)}
         (error err)))))
 
-(def- tool-io {:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
-               :bash run-command :tags shown-tags})
+# :fetch is added below, where fetch is defined.
+(def- tool-io @{:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
+                :bash run-command :tags shown-tags
+                :image (fn [path] (request "image" path))
+                :ast (fn [& fields] (json-decode (request "ast" ;fields)))})
 
 (defn- tool-call [name args]
   # (tool/read "a.txt:1-5") names the first field; the rest are :field value pairs.
@@ -115,6 +118,13 @@
 (defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
 (defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
 (defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
+(defn tool/ast_grep
+  "OMP's ast_grep: (tool/ast_grep \"foo($A)\" :path \"src\" :lang \"typescript\" :skip n) -> text."
+  [& args] (tool-call "ast_grep" args))
+(defn tool/ast_edit
+  "OMP's ast_edit: (tool/ast_edit :ops [{:pat \"foo($A)\" :out \"bar($A)\"}] :paths [\"src\"]) -> text;
+  the rewrite is applied at once."
+  [& args] (tool-call "ast_edit" args))
 (defn tool/lsp
   "OMP's lsp: (tool/lsp \"definition\" :file f :line n :symbol s), actions diagnostics
   definition references hover symbols rename type_definition implementation code_actions
@@ -124,6 +134,15 @@
   (def pairs (if (odd? (length args)) [:action ;args] args))
   (omp-lsp (contract-decode lsp-params (struct ;pairs))
            (merge tool-io {:lsp (fn [payload] (json-decode (request "lsp" (json-encode payload))))})))
+(defn tool/debug
+  "OMP's debug: (tool/debug \"launch\" :program p :args [..]), then set_breakpoint (:file :line
+  or :function), continue, step_over, step_in, step_out, pause, threads, stack_trace, scopes,
+  variables (:scope_id/:variable_ref), evaluate (:expression), output, terminate, sessions.
+  The debug adapters are the host's (sessions with shell access)."
+  [& args]
+  (def pairs (if (odd? (length args)) [:action ;args] args))
+  (omp-debug (contract-decode dap-params (struct ;pairs))
+             (fn [payload] (json-decode (request "dap" (json-encode payload))))))
 
 (defn- job-id [handle] (if (dictionary? handle) (handle :job) handle))
 
@@ -204,6 +223,8 @@
   (def [status content-type final-url cut] (string/split "\n" reply 0 5))
   {:status (scan-number status) :content-type content-type :final-url final-url :whole (= cut "whole")
    :body (string/slice reply (+ 4 (length status) (length content-type) (length final-url) (length cut)))})
+
+(put tool-io :fetch fetch)
 
 (defn- readable
   "A fetched page as web-read shows it, its text cut at limit characters."
@@ -385,6 +406,21 @@
   [prompt &named context max-tokens model]
   (request "rlm-query" prompt context max-tokens model))
 
+# One worktree per task that asks for one (:worktree), one after another (a worktree is a
+# write of the repository); a task named as an earlier one gets none (the host refuses it).
+# [checkouts failures], each by task index.
+(defn- task-checkouts [tasks]
+  (def checkouts @{})
+  (def failures @{})
+  (def seen @{})
+  (eachp [i task] tasks
+    (def n (task :name))
+    (when (and (task :worktree) (string? n) (not (seen n)))
+      (put seen n true)
+      (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
+        ([err] (put failures i (string "worktree: " err))))))
+  [checkouts failures])
+
 (defn rlm-spawn
   "Runs subagents one level deeper, each on its own context with this session's reach,
   until they finish or this cell's time runs out. A prompt (with :name) returns one row;
@@ -411,17 +447,7 @@
                         :context ($ :context) :isolated ($ :isolated) :solution-space ($ :solution-space)
                         :worktree (or worktree ($ :worktree))})
                     prompt-or-tasks)))
-  # One worktree per task, one after another (a worktree is a write of the repository);
-  # a task named as an earlier one gets none (the host refuses it).
-  (def checkouts @{})
-  (def failures @{})
-  (let [seen @{}]
-    (eachp [i task] tasks
-      (def n (task :name))
-      (when (and (task :worktree) (string? n) (not (seen n)))
-        (put seen n true)
-        (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
-          ([err] (put failures i (string "worktree: " err)))))))
+  (def [checkouts failures] (task-checkouts tasks))
   (def sent (seq [[i task] :pairs tasks :when (not (failures i))]
               (if-let [wt (checkouts i)] (merge task {:cwd (wt :path)}) task)))
   (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent)))))
@@ -688,6 +714,33 @@
   (omp-ask-form (if (= 1 (length args)) (first args) (struct ;args))
                 (fn [questions context] (ask questions :context context))
                 question choice))
+
+(defn tool/task-spawn
+  "OMP's task as the model's tool runs it: the agents of (tool/task ...)'s arguments start
+  in the background (the host's jobs) and this returns OMP's spawn feedback at once; their
+  <task-result> blocks reach the conversation later (async-result notices, wait)."
+  [& args]
+  (omp-task-spawn
+    (struct ;args)
+    {:spawn (fn [rows]
+              (def [checkouts failures] (task-checkouts rows))
+              (def sent (seq [[i row] :pairs rows :when (not (failures i))]
+                          (if-let [wt (checkouts i)] (merge row {:cwd (wt :path) :checkout wt}) row)))
+              (def replies (if (empty? sent) @[] (json-decode (request "task-spawn" (json-encode sent)))))
+              (var at 0)
+              (seq [[i row] :pairs rows]
+                (if-let [why (failures i)]
+                  {:name (row :name) :status "refused" :error why}
+                  (let [reply (replies at) wt (checkouts i)]
+                    (++ at)
+                    (when (and wt (nil? (reply :job))) (try (request "worktree-remove" (wt :name) "true") ([_] nil)))
+                    reply))))}))
+
+(defn tool/task-merge
+  "A finished background task's worktree brought home (OMP's task.isolation.apply): row is
+  the child's result row as JSON with :worktree; returns the merge summary."
+  [row-json]
+  (omp-task-merge-summary {:merge worktree-merge :remove job-cancel} (json-decode row-json)))
 
 (defn tool/task
   "OMP's task: (tool/task :context c :tasks [{:name n :agent \"scout\" :task t

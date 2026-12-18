@@ -120,6 +120,7 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	f := Fetch{body = make([dynamic]u8, context.temp_allocator), deadline = deadline}
 	f.limit = clamp(strconv.parse_int(max_text, 10) or_else 2 * 1024 * 1024, 1024, MAX_FETCH)
 	error_buffer: [curl.ERROR_SIZE]u8
+	if !curl_init() do return false, "libcurl initialization failed"
 	e := curl.easy_init()
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)

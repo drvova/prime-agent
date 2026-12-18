@@ -5,23 +5,25 @@ package main
 //   omp <command> args...   loads the agent from the root and runs (cli-main args)
 // The root holds agent/MODULES and agent/cli.janet: $OMP_ROOT, else the executable's
 // directory in command mode and the working directory in file mode. Janet sees it as
-// omp/root.
+// omp/root. In command mode without OMP_ROOT, an executable built with the agent's image
+// (agent_image.odin, omp/build.sh) loads that instead of the sources under the root.
 import libc "core:c/libc"
 import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import curl "vendor:curl"
 
 main :: proc() {
 	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--image" do os.exit(image_main(os.args[2:]))
+	if len(os.args) > 1 && os.args[1] == "--build-image" do os.exit(build_image_main(os.args[2:]))
 	// `omp` alone is OMP's interactive launch (agent/cli.janet).
 	command := os.args[1] if len(os.args) > 1 else ""
 	file_mode := strings.has_suffix(command, ".janet")
 	root := os.get_env("OMP_ROOT", context.allocator)
+	from_image := root == "" && !file_mode && has_embedded_image()
 	if root == "" {
 		dir, dir_err := os.get_executable_directory(context.allocator)
 		root = "." if file_mode || dir_err != nil else dir
@@ -29,7 +31,7 @@ main :: proc() {
 	// Everything but the listed commands opens sessions: run and chat on the terminal, the
 	// rest (serve, tui and OMP's launch, `omp [flags] [prompt]`) through the daemon.
 	session := !file_mode && !slice.contains(NON_SESSION_COMMANDS, command) && !is_client_command(command)
-	if session do prebuild_session_image(root)
+	if session && !from_image do prebuild_session_image(root)
 	load_approval_settings()
 	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
 	questions_to_terminal = session && (command == "run" || command == "chat")
@@ -39,12 +41,8 @@ main :: proc() {
 		fmt.eprintln("invalid OMP_CREDENTIAL_BINDINGS")
 		os.exit(2)
 	}
-	// A daemon client makes no HTTP requests: it skips libcurl and its TLS libraries.
+	// libcurl is initialized by the first transfer (curl_init); a daemon client makes none.
 	client := !file_mode && is_client_command(command)
-	if !client && curl.global_init(curl.GLOBAL_DEFAULT) != .E_OK {
-		fmt.eprintln("libcurl initialization failed")
-		os.exit(1)
-	}
 	libc.signal(libc.SIGINT, interrupt)
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
@@ -63,12 +61,12 @@ main :: proc() {
 	guard_key_files(env)
 	janet_def(env, "omp/root", jstring(root), "Directory holding agent/.")
 
-	status := run_files(env) if file_mode else run_cli(env, root)
+	status := run_files(env) if file_mode else run_cli(env, root, from_image)
 	settle_all_logs()
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
 	terminal_restore()
 	janet_deinit()
-	if !client do curl.global_cleanup()
+	curl_cleanup()
 	os.exit(status)
 }
 
@@ -104,21 +102,24 @@ is_client_command :: proc(command: string) -> bool {
 	return false
 }
 
-run_cli :: proc(env: ^Janet_Table, root: string) -> int {
+run_cli :: proc(env: ^Janet_Table, root: string, from_image: bool) -> int {
 	client := len(os.args) > 1 && is_client_command(os.args[1])
 	entry: cstring = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (cli-main omp/args))))"
-	if client {
+	if client do entry = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (client-main omp/args))))"
+	if from_image {
+		// The image holds the whole agent, the client's files included.
+		if !load_embedded_agent(env, root) do return 2
+	} else if client {
 		for file in CLIENT_FILES do if !evaluate_file(env, strings.concatenate({root, "/", file})) do return 1
-		entry = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (client-main omp/args))))"
 	} else {
 		modules, modules_err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}), context.allocator)
 		if modules_err != nil {
 			fmt.eprintln("cannot read agent/MODULES under", root, "(set OMP_ROOT)")
 			return 2
 		}
-		for line in strings.split_lines(strings.trim_space(string(modules)), context.allocator) {
-			if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
-		}
+		lines := strings.split_lines(strings.trim_space(string(modules)), context.allocator)
+		for line in lines do if !evaluate_file(env, strings.concatenate({root, "/", line})) do return 1
+		define_modules(env, lines)
 		if !evaluate_file(env, strings.concatenate({root, "/agent/cli.janet"})) do return 1
 	}
 	args := janet_array(i32(len(os.args) - 1))
@@ -154,6 +155,8 @@ NATIVES :: [?]Native {
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
 	{"native/session-cancel", native_session_cancel, "(native/session-cancel id on)\n\nWhile on, the session's cells stop as on Ctrl-C (one session's cancel)."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
+	{"native/session-attachment", native_session_attachment, "(native/session-attachment id n)\n\nImage n the session's last cell read, {:mime :data base64}, or nil (tools.odin)."},
+	{"native/ast-languages", native_ast_languages, "(native/ast-languages)\n\nThe languages whose tree-sitter grammar is available (treesitter.odin)."},
 	{"native/process-open", native_process_open, "(native/process-open argv env cwd)\n\nStarts a helper process (e.g. an MCP server) with piped stdin and stdout."},
 	{"native/process-send", native_process_send, "(native/process-send id bytes)"},
 	{"native/process-line", native_process_line, "(native/process-line id seconds)\n\nNext output line, or :timeout, :closed or :cancelled."},

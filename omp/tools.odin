@@ -16,6 +16,7 @@ package main
 //     .git/info/exclude (ignore.odin), d list directories too, i ignore case.
 // Walks stop at the cell's deadline, on cancellation, or after MAX_VISITED entries.
 import "base:runtime"
+import "core:encoding/base64"
 import "core:hash/xxhash"
 import "core:mem/virtual"
 import "core:slice"
@@ -292,8 +293,11 @@ record :: proc(w: ^Walk, path: string, dir: bool, st: linux.Stat) {
 // Unless named directly, a file with a NUL byte in its first 8 KB is binary and skipped.
 @(private = "file")
 search_file :: proc(w: ^Walk, fd: linux.Fd, path: string, named: bool) {
-	data, err := read_regular(fd, MAX_GREP_FILE)
+	// Each file's content is released after it is searched: in the request's temporary
+	// memory, a walk would keep every file it read until the reply.
+	data, err := read_regular(fd, MAX_GREP_FILE, runtime.heap_allocator())
 	if err != "" do return
+	defer delete(data, runtime.heap_allocator())
 	if !named && slice.contains(data[:min(len(data), 8192)], 0) do return
 	scratch := virtual.arena_allocator(&w.scratch)
 	capture := regex.preallocate_capture(context.temp_allocator)
@@ -301,6 +305,12 @@ search_file :: proc(w: ^Walk, fd: linux.Fd, path: string, named: bool) {
 	count := 0
 	line, at := 0, 0
 	for at < len(data) {
+		// A costly pattern over a large file must not outlive the cell's time or a cancel.
+		if line % 256 == 255 {
+			if interrupted() do w.stopped = "cancelled"
+			else if time.diff(time.now(), w.deadline) <= 0 do w.stopped = "the cell's time ran out"
+			if w.stopped != "" do break
+		}
 		newline := slice.linear_search(data[at:], '\n') or_else len(data) - at
 		text := string(data[at:at + newline])
 		at += newline + 1
@@ -423,14 +433,32 @@ walk_paths :: proc(policy: Policy, path, globs, excludes, flags, depth_text, lim
 	return true, strings.to_string(out)
 }
 
+// The regular files under path (or path itself when it is a file), relative to the root
+// and in path order, filtered as "walk" filters them: for the "ast" capability.
+walk_files :: proc(policy: Policy, path, globs, excludes, flags: string, deadline: time.Time) -> (files: []string, stopped: string, failure: string, is_file: bool) {
+	w := Walk{globs = split_globs(globs), excludes = split_globs(excludes)}
+	fd, is_dir, open_failure := walk_open(policy, &w, path, flags, deadline)
+	if open_failure != "" do return nil, "", open_failure, false
+	if is_dir {
+		walk_dir(&w, fd, w.start, "", 0)
+	} else if st, ok := file_stat(fd); ok && linux.S_ISREG(st.mode) {
+		record(&w, w.start, false, st)
+	}
+	linux.close(fd)
+	paths := make([]string, len(w.entries), context.temp_allocator)
+	for e, i in w.entries do paths[i] = e.rel
+	slice.sort(paths)
+	return paths, w.stopped, "", !is_dir
+}
+
 // "search": per file with matches, in path order, "#<count> <tag> <path>\n" and its first
 // keep rows "<line>:<text>\n"; "!\n" last when SEARCH_TOTAL_CAP matches (or the output
 // cap) stopped the search, "?<why>\n" when the walk stopped otherwise.
 search_files :: proc(policy: Policy, pattern, path, globs, excludes, flags, keep_text: string, deadline: time.Time) -> (bool, string) {
 	regex_flags: regex.Flags
 	if strings.contains_rune(flags, 'i') do regex_flags += {.Case_Insensitive}
-	compiled, regex_err := regex.create(pattern, regex_flags, context.temp_allocator, context.temp_allocator)
-	if regex_err != nil do return false, "invalid pattern"
+	compiled, regex_ok := regex_compile(pattern, regex_flags)
+	if !regex_ok do return false, "invalid pattern"
 	w := Walk{globs = split_globs(globs), excludes = split_globs(excludes), search = true, pattern = compiled}
 	w.keep = max(strconv.parse_int(keep_text, 10) or_else 50, 0)
 	w.out = strings.builder_make(context.temp_allocator)
@@ -448,4 +476,79 @@ search_files :: proc(policy: Policy, pattern, path, globs, excludes, flags, keep
 		strings.write_byte(&w.out, '\n')
 	}
 	return true, strings.to_string(w.out)
+}
+
+// Images for the read tool. A cell cannot hand the host more than MAX_REPLY bytes, so an
+// image it reads stays here: "image" keeps the file as an attachment of the running cell
+// and tells the cell its number, and host Janet takes it after the cell
+// (native/session-attachment) to put it in the tool result as an image block.
+MAX_IMAGE_BYTES :: 20 * 1024 * 1024 // OMP's MAX_IMAGE_INPUT_BYTES
+MAX_ATTACHMENTS :: 8                // images one cell may read
+
+Attachment :: struct {
+	mime: string, // static
+	data: []u8,   // heap, owned by the policy until taken
+}
+
+// The image format of a file's first bytes (PNG, JPEG, GIF, WebP: what OMP sends
+// models), or "".
+image_mime :: proc(head: []u8) -> string {
+	h := string(head)
+	switch {
+	case strings.has_prefix(h, "\x89PNG\r\n\x1a\n"): return "image/png"
+	case strings.has_prefix(h, "\xff\xd8\xff"): return "image/jpeg"
+	case strings.has_prefix(h, "GIF87a"), strings.has_prefix(h, "GIF89a"): return "image/gif"
+	case len(h) >= 12 && strings.has_prefix(h, "RIFF") && h[8:12] == "WEBP": return "image/webp"
+	}
+	return ""
+}
+
+// read_image_file, "image" path: "none" unless path is a regular file holding one of those images;
+// "large <mime> <size>" past MAX_IMAGE_BYTES; else "<mime> <size> <n>", the image kept as
+// the cell's attachment n (1-based).
+read_image_file :: proc(policy: ^Policy, path: string) -> (bool, string) {
+	rel, err := relative(policy^, path)
+	if err != "" do return false, err
+	fd, open_err := beneath(policy^, rel, {.NONBLOCK})
+	if open_err != "" do return false, open_err
+	defer linux.close(fd)
+	st, ok := file_stat(fd)
+	if !ok || !linux.S_ISREG(st.mode) do return true, "none"
+	head: [16]u8
+	n, read_err := linux.pread(fd, head[:], 0)
+	if read_err != .NONE do return false, "cannot read file"
+	mime := image_mime(head[:max(n, 0)])
+	if mime == "" do return true, "none"
+	size := strconv.write_int(make([]u8, 24, context.temp_allocator), i64(st.size), 10)
+	if int(st.size) > MAX_IMAGE_BYTES do return true, strings.concatenate({"large ", mime, " ", size}, context.temp_allocator)
+	if len(policy.attachments) >= MAX_ATTACHMENTS do return false, "too many images read in one cell"
+	data: []u8
+	{
+		context.allocator = runtime.heap_allocator()
+		data, err = read_regular(fd, MAX_IMAGE_BYTES)
+	}
+	if err != "" do return false, err
+	append(&policy.attachments, Attachment{mime, data})
+	index := strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(policy.attachments)), 10)
+	return true, strings.concatenate({mime, " ", size, " ", index}, context.temp_allocator)
+}
+
+// Releases the images of the previous cell (each cell starts without any).
+clear_attachments :: proc(policy: ^Policy) {
+	for a in policy.attachments do delete(a.data, runtime.heap_allocator())
+	clear(&policy.attachments)
+}
+
+// Attachment n as {:mime :data base64}, removed from the policy; nil if there is none.
+take_attachment :: proc(policy: ^Policy, n: int) -> Janet {
+	if n < 1 || n > len(policy.attachments) || policy.attachments[n - 1].data == nil do return janet_wrap_nil()
+	a := &policy.attachments[n - 1]
+	encoded := base64.encode(a.data, allocator = runtime.heap_allocator())
+	defer delete(encoded, runtime.heap_allocator())
+	delete(a.data, runtime.heap_allocator())
+	a.data = nil
+	result := janet_table(2)
+	janet_table_put(result, jkeyword("mime"), jstring(a.mime))
+	janet_table_put(result, jkeyword("data"), jstring(encoded))
+	return janet_wrap_table(result)
 }

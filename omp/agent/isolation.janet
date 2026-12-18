@@ -2,10 +2,16 @@
 # The native worker supplies the process boundary, the sandbox and the resource
 # limits; this module only frames the request and the reply.
 
-# Trusted module files, resolved under the host's root when a worker is started.
-(def- root (or (get-in (curenv) ['omp/root :value]) "."))
+# Trusted module files, resolved under the host's root when a worker is started. Read
+# from the host's environment when called: a precompiled agent (agent_image.odin) is loaded
+# into an environment other than the one it was compiled in, under another root, and
+# omp/modules (the host's agent/MODULES) stands in for the file it may not have.
+(def- host-env (curenv))
+(defn- root [] (or (get-in host-env ['omp/root :value]) "."))
 (defn agent-modules []
-  (map |(string root "/" $) (string/split "\n" (string/trim (slurp (string root "/agent/MODULES"))))))
+  (def names (or (get-in host-env ['omp/modules :value])
+                 (string/split "\n" (string/trim (slurp (string (root) "/agent/MODULES"))))))
+  (map |(string (root) "/" $) names))
 (def- max-output 65536)
 
 (defn- shown [value]
@@ -72,7 +78,7 @@
   (def handlers (or handlers {}))
   @{:id nil :timeout (or timeout 30) :handlers handlers :ask ask
     :limits (merge (or limits {}) {:hosted (sort (keys handlers))})
-    :modules [;(or modules (agent-modules)) (string root "/agent/cell-api.janet")]})
+    :modules [;(or modules (agent-modules)) (string (root) "/agent/cell-api.janet")]})
 
 (def- no-user {:confirm "no_user" :ask `{"status":"no_user"}`})
 

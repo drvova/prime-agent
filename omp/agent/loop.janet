@@ -13,6 +13,10 @@
 # A :model-request hook may answer a message carrying :inject [{:message m :meta meta?}]:
 # the reply is dropped (not recorded), the messages are recorded instead and the step is
 # asked again (it counts against the budget).
+# An agent's :hold (fn [] [{:message m :meta meta?}] or nil) may keep a turn open when the
+# model ends it: while background work owes the turn results, it waits for them and
+# returns them to record (an empty list when the wait was cancelled or timed out), and the
+# model is asked again; nil lets the turn end.
 
 # The model-facing evaluator; isolation is the injected evaluate function's job.
 (defn eval-tool [evaluate]
@@ -28,15 +32,17 @@
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]
     {:name name :description (tool :description) :parameters (contract-schema (tool :params))}))
 
+# A tool returns text, or {:content blocks} for a result with images (the read tool's).
 (defn run-tool [tools call]
   (def tool (get tools (call :name)))
   (def [ok value]
     (if tool
-      (try [true (string ((tool :run) (contract-decode (tool :params) (call :arguments))))]
+      (try [true (let [v ((tool :run) (contract-decode (tool :params) (call :arguments)))]
+                   (if (and (dictionary? v) (indexed? (v :content))) v (string v)))]
         ([err] [false (string err)]))
       [false (string "unknown tool " (call :name))]))
   (def result {:role :tool-result :id (call :id) :name (call :name)
-               :content [{:type :text :text value}]})
+               :content (if (dictionary? value) (value :content) [{:type :text :text value}])})
   (if ok result (merge result {:error true})))
 
 # Costs (present for catalog models with prices) sum like the token counts.
@@ -116,7 +122,10 @@
                         (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
                         (record-entry ctx result)
                         (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
-          :stop (set result {:status :complete :message message})
+          :stop (if-let [held (when-let [hold (agent :hold)] (hold))]
+                  # Owed background results arrived: recorded, and the model goes on.
+                  (each {:message m :meta meta} held (record-entry ctx m meta))
+                  (set result {:status :complete :message message}))
           :length (set result {:status :length :message message})
           (set result {:status (message :stop) :message message :failure (message :failure)})))))
   (sync-context ctx)

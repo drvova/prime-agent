@@ -6,7 +6,8 @@ package main
 // Janet can widen a policy afterwards.
 //
 //   access  :none   nothing (the default)
-//           :read   read, find, grep (and lines, walk, search: tools.odin) under root
+//           :read   read, find, grep (and lines, walk, search, image: tools.odin; ast:
+//                   treesitter.odin) under root
 //           :write  also write and edit under root
 //           :shell  also run shell commands; a command has the user's full authority
 //                   and is not confined to root (as in the Rust release)
@@ -28,6 +29,7 @@ package main
 // reaches outside it, and only regular files are read or written. Directory walks
 // never follow symlinks and stop at the cell's deadline or on cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
+import "base:runtime"
 import c "core:c"
 import "core:os"
 import "core:path/filepath"
@@ -57,6 +59,7 @@ Policy :: struct {
 	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
 	worktree_session:    string, // {:worktree-session name}: this session's part of it
 	untrusted:           bool,   // the running cell's turn is untrusted (trust gate below)
+	attachments:         [dynamic]Attachment, // images the running cell read (tools.odin)
 }
 
 // The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
@@ -65,7 +68,7 @@ Policy :: struct {
 // commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
 // MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
 // by native/session-eval; a cell cannot change it.
-UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "todo"}
+UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "image", "ast", "todo"}
 
 untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	if !policy.untrusted do return ""
@@ -73,7 +76,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -87,6 +90,7 @@ MAX_WALK_DEPTH :: 32
 parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.root_fd = -1
 	policy.jobs = make([dynamic]^Job)
+	policy.attachments = make([dynamic]Attachment)
 	policy.web = janet_truthy(jfield(limits, "web")) != 0
 	hosted := jfield(limits, "hosted")
 	if janet_type(hosted) != .Nil {
@@ -145,6 +149,9 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 
 release_policy :: proc(policy: Policy) {
 	end_jobs(policy.jobs)
+	attached := policy
+	clear_attachments(&attached)
+	delete(attached.attachments)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
 	delete(policy.checkpoints)
@@ -199,10 +206,11 @@ beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 
 	how := Open_How{flags = u64(transmute(u32)(flags + {.CLOEXEC})), mode = mode, resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS}
 	name := strings.clone_to_cstring(rel, context.temp_allocator)
 	ret := linux.syscall(linux.SYS_openat2, policy.root_fd, rawptr(name), &how, size_of(how))
-	// The approval key file (store.odin) is not reachable through any name or link.
+	// The approval key file and OMP's credential store (store.odin) are not reachable
+	// through any name or link.
 	if ret >= 0 && key_file_fd(posix.FD(ret)) {
 		linux.close(linux.Fd(ret))
-		return -1, "the approval key file is not reachable from cells"
+		return -1, "the approval key file (and OMP's credential store) is not reachable from cells"
 	}
 	if ret >= 0 do return linux.Fd(ret), ""
 	#partial switch linux.Errno(-ret) {
@@ -223,11 +231,11 @@ file_stat :: proc(fd: linux.Fd) -> (linux.Stat, bool) {
 }
 
 // The whole content of a regular file, at most limit bytes; the caller frees it.
-read_regular :: proc(fd: linux.Fd, limit: int) -> ([]u8, string) {
+read_regular :: proc(fd: linux.Fd, limit: int, allocator := context.allocator) -> ([]u8, string) {
 	st, ok := file_stat(fd)
 	if !ok || !linux.S_ISREG(st.mode) do return nil, "not a regular file"
 	if int(st.size) > limit do return nil, "file is too large"
-	data := make([dynamic]u8, 0, int(st.size) + 1)
+	data := make([dynamic]u8, 0, int(st.size) + 1, allocator)
 	chunk: [64 * 1024]u8
 	for {
 		n, err := linux.read(fd, chunk[:])
@@ -311,10 +319,11 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff": want = 1
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines": want = 3
 	case "walk", "search": want = 6
+	case "ast": want = 7
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
@@ -359,6 +368,8 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "lines": return read_snapshot(policy^, args[0], args[1], args[2])
 	case "walk": return walk_paths(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
 	case "search": return search_files(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
+	case "image": return read_image_file(policy, args[0])
+	case "ast": return ast_search(policy^, args[0], args[1], args[2], args[3], args[4], args[5], args[6], deadline)
 	case "bash": return run_shell(policy^, args[0], args[1], deadline)
 	case "job-start": return job_start(policy, args[0])
 	case "job-status": return job_status(policy, args[0], args[1])
@@ -493,9 +504,10 @@ should_stop :: proc(s: ^Search) -> bool {
 grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
 	if !glob_matches(s.glob, shown) do return
 	context.allocator = context.temp_allocator
-	data, err := read_regular(fd, MAX_GREP_FILE)
+	// Released after the file (the temporary allocator cannot free one allocation).
+	data, err := read_regular(fd, MAX_GREP_FILE, runtime.heap_allocator())
 	if err != "" do return
-	defer delete(data, context.temp_allocator)
+	defer delete(data, runtime.heap_allocator())
 	if strings.index_byte(string(data[:min(len(data), 8192)]), 0) >= 0 do return
 	text := string(data)
 	line := 0
@@ -591,8 +603,8 @@ find_files :: proc(policy: Policy, path, glob: string, deadline: time.Time) -> (
 
 @(private = "file")
 grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.Time) -> (bool, string) {
-	compiled, regex_err := regex.create(pattern, {}, context.temp_allocator, context.temp_allocator)
-	if regex_err != nil do return false, "invalid pattern"
+	compiled, regex_ok := regex_compile(pattern, {})
+	if !regex_ok do return false, "invalid pattern"
 	s := Search{glob = glob, pattern = compiled, grep = true, deadline = deadline, out = strings.builder_make(context.temp_allocator)}
 	return search(policy, &s, path)
 }
@@ -650,6 +662,8 @@ spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: 
 	argv := make([]cstring, len(command) + 1, context.temp_allocator)
 	for arg, i in command do argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)
 	env := [?]cstring{"OMP_WORKER=1", nil}
+	// An embedded image (agent_image.odin) is not handed over: the worker has its own copy.
+	image_fd := image != nil && image.memfd >= 0
 	actions: Spawn_Actions
 	attributes: Spawn_Attributes
 	posix_spawn_file_actions_init(&actions)
@@ -661,8 +675,8 @@ spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: 
 	ready := posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0 &&
 		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
 		posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0 &&
-		(image == nil || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
-		posix_spawn_file_actions_addclosefrom_np(&actions, 3 if image == nil else 4) == 0
+		(!image_fd || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
+		posix_spawn_file_actions_addclosefrom_np(&actions, 4 if image_fd else 3) == 0
 	pid: posix.pid_t
 	if !ready || posix.posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, raw_data(argv), raw_data(env[:])) != .NONE {
 		return {}, false

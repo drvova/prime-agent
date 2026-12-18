@@ -189,6 +189,14 @@ providers:
 (:close server)
 (check (= 200 (result :status)) (string/format "status %%j" result))
 (check (deep= @["authorization: Bearer sk-local"] seen) (string/format "header %%j" seen))
+# The stored keys never reach Janet: neither host Janet nor a cell (even one whose root holds
+# the OMP data, e.g. omp run in ~) reads agent.db itself.
+(check (not ((protect (slurp (c :agent-db))) 0)) "host Janet reads agent.db")
+(def cell (open-eval-session :timeout 20 :limits {:root (string/slice (c :agent-db) 0 -10) :access :read}))
+(each request [`(cap/call "lines" "agent.db" "1" "")` `(cap/call "search" "sk-" "agent.db" "" "" "" "5")`]
+  (def reply (eval-cell cell request))
+  (check (and (not (reply :ok)) (string/find "credential store" (reply :error))) (string/format "cell reads agent.db: %%j" reply)))
+(close-eval-session cell)
 (unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
 `` port (string agent "/agent.db")))
   (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
