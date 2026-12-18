@@ -59,7 +59,8 @@
 (assert (= "rs_0a1b" (replay :id)))
 (assert (= "gAAAAABo_opaque==" (replay :encrypted_content)))
 (assert (= "Let me check the weather — ☀?" (text :text)))
-(assert (= "call_Wx9" (call :id)))
+# The call id carries the item id, "call|item", as Rust records it.
+(assert (= "call_Wx9|fc_0e5f" (call :id)))
 (assert (= "get_weather" (call :name)))
 (assert (deep= @{:city "Paris" :unit "c"} (call :arguments)))
 (assert (= :tool-use (reference :stop)))
@@ -74,6 +75,7 @@
 (assert (deep= replay (get-in next-body [:input 0])))
 (assert (= "function_call" (get-in next-body [:input 2 :type])))
 (assert (= "call_Wx9" (get-in next-body [:input 2 :call_id])))
+(assert (= "fc_0e5f" (get-in next-body [:input 2 :id])))
 
 # Items finished without deltas still deliver their final content.
 (defn event [kind & kvs]
@@ -89,7 +91,7 @@
 (def quiet-message (stream-finish quiet))
 (assert (= "whole" (get-in quiet-message [:content 0 :text])))
 (assert (deep= @{:a 1} (get-in quiet-message [:content 1 :arguments])))
-(assert (= "call_q" (get-in quiet-message [:content 1 :id])))
+(assert (= "call_q|fc_q" (get-in quiet-message [:content 1 :id])))
 (assert (= :tool-use (quiet-message :stop)))
 
 # Terminal states: length, failure, in-band error, truncation.

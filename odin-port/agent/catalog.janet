@@ -23,9 +23,9 @@
     "gpt-5.4-mini" (merge openai-reasoning {:cost [0.75 4.5 0.075 0]})
     "gpt-5.2" (merge openai-reasoning {:cost [1.75 14 0.175 0]})
     "gpt-5.1" (merge openai-reasoning {:cost [1.25 10 0.125 0]})
-    "gpt-5" (merge openai-reasoning {:cost [1.25 10 0.125 0]})
-    "gpt-5-mini" (merge openai-reasoning {:cost [0.25 2 0.025 0]})
-    "gpt-5-nano" (merge openai-reasoning {:cost [0.05 0.4 0.005 0]})
+    "gpt-5" (merge openai-reasoning {:thinking-off false :cost [1.25 10 0.125 0]})
+    "gpt-5-mini" (merge openai-reasoning {:thinking-off false :cost [0.25 2 0.025 0]})
+    "gpt-5-nano" (merge openai-reasoning {:thinking-off false :cost [0.05 0.4 0.005 0]})
     "gpt-4.1" {:reasoning false :context 1047576 :max-output 32768 :cost [2 8 0.5 0]}
     "gpt-4o" {:reasoning false :context 128000 :max-output 16384 :cost [2.5 10 1.25 0]}
     "gpt-4" {:reasoning false :context 8192 :max-output 8192 :cost [30 60 0 0]}}

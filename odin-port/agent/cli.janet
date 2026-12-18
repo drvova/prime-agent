@@ -15,6 +15,9 @@
 #   tui (run's options) [--socket path]: full-screen client of an in-process daemon, or with
 #     --socket attached to a running `serve` (agent/tui.janet)
 #   models --provider id
+#   import [--session name] <rust-session.jsonl | session id>: a Rust prime-agent session as
+#     the durable session `name` (default rust-<id>), with a report of what was not migrated
+#     (agent/import.janet); an id is looked up under the Rust agent dir's sessions/
 #   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
 # (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
@@ -35,6 +38,7 @@
   prime-odin tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
                  [--restore-checkpoints yes|no]
   prime-odin models --provider ID
+  prime-odin import [--session NAME] RUST-SESSION-FILE|SESSION-ID
   prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
 
 (defn- data-dir [& parts]
@@ -136,7 +140,8 @@
   (def runtime (new-runtime registry))
   (restore-active store runtime)
   {:registry registry :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
-   :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")})
+   :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
+   :worktrees (data-dir "worktrees")})
 
 (defn- with-local-agent [options f]
   (def turn (turn-config options))
@@ -144,6 +149,7 @@
   (def agent (open-agent (merge base turn {:root (os/cwd)
                                            :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
                                            :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
+                                           :worktree-session (turn :session)
                                            :restore-checkpoints (= "yes" (options :restore-checkpoints))})))
   (defer (do ((agent :close)) (mcp-close (base :mcp)))
     (f agent)))
@@ -234,6 +240,23 @@
     (do (eprint "error: " (get-in models [:failure :message])) 1)
     (do (each m (models :models) (print (if (dictionary? m) (m :id) m))) 0)))
 
+(defn- import-command [args]
+  (def [options words] (parse-options args [:session]))
+  (assert (one? (length words)) "import takes one Rust session file or session id")
+  (def source (rust-session-path (first words)))
+  (assert (os/stat source) (string "no such file: " source))
+  (def id (assert (rust-session-id source) (string source " is not a Rust session file (no session header line)")))
+  (def name (or (options :session) (import-session-name id)))
+  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) name)
+          "session names use lowercase letters, digits and dashes")
+  (def log (string (data-dir "sessions") "/" name ".jdn"))
+  (assert (not (os/stat log)) (string "session " name " already exists; choose another with --session"))
+  (def report (import-rust-session source log))
+  (print (import-report-text report))
+  (print "Continue it with: prime-odin chat --session " name " --provider ID --model M"
+         (if (report :cwd) (string "  (from " (report :cwd) ")") ""))
+  0)
+
 (defn- generations-command [[action target]]
   (def store (open-store))
   (defn runtime [] (def rt (new-runtime (load-registry))) (restore-active store rt) rt)
@@ -264,6 +287,7 @@
       "sessions" (sessions-command (array/slice args 1))
       "tui" (tui-command (array/slice args 1))
       "models" (models-command (array/slice args 1))
+      "import" (import-command (array/slice args 1))
       "generations" (generations-command (array/slice args 1))
       (do (eprint usage-text) 2))
     ([err] (eprint "error: " err) 1)))

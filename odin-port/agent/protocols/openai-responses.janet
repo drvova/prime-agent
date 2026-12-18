@@ -12,29 +12,52 @@
   (and (dictionary? item) (= "reasoning" (item :type)) item))
 
 # Text replays as a completed message item under its original id (the text block's
-# :signature), else msg_<history index> as Rust does. A tool call id "call|item"
-# carries both the call id and the item id.
-(defn- message-id [block index]
-  (def id (block :signature))
-  (if (and id (< 0 (length id) 65)) id (string "msg_" index)))
+# :signature: a bare id, or Rust's {"v":1,"id":..,"phase":..}); an id over 64 bytes is
+# hashed and a missing one is msg_<history index>, as in Rust (openai_responses_shared.rs).
+(defn- text-signature [signature]
+  (def parsed (when (string/has-prefix? "{" (or signature ""))
+                (try (json-decode signature) ([_] nil))))
+  (if (and (dictionary? parsed) (= 1 (parsed :v)) (string? (parsed :id)))
+    {:id (parsed :id) :phase (find |(= $ (parsed :phase)) ["commentary" "final_answer"])}
+    {:id signature}))
 
-(defn- function-call [block]
-  (def [call-id item-id] (string/split "|" (block :id) 0 2))
+(defn- message-item [block index]
+  (def {:id id :phase phase} (text-signature (block :signature)))
+  (def item @{:type "message" :role "assistant" :status "completed"
+              :id (cond (nonempty id) (if (> (length id) 64) (string "msg_" (short-hash id)) id)
+                        (string "msg_" index))
+              :content [{:type "output_text" :text (block :text) :annotations []}]})
+  (when phase (put item :phase phase))
+  item)
+
+# Tool-call ids as Rust normalizes them for Responses: "call|item" keeps both parts
+# (the item id prefixed fc_) only for providers that issue such ids; elsewhere the
+# whole id is one sanitized call id. Applied to calls and results alike.
+(def- item-id-providers ["openai" "openai-codex" "opencode" "azure-openai-responses"])
+
+(defn- id-part [part]
+  (string/trimr (sanitize-id part 64) "_"))
+
+(defn- responses-call-id [id provider]
+  (def [call item] (string/split "|" id 0 2))
+  (if (and item (has-value? item-id-providers provider))
+    (let [item (id-part item)]
+      (string (id-part call) "|" (if (string/has-prefix? "fc_" item) item (id-part (string "fc_" item)))))
+    (id-part id)))
+
+(defn- function-call [block provider]
+  (def [call-id item-id] (string/split "|" (responses-call-id (block :id) provider) 0 2))
   (def item @{:type "function_call" :call_id call-id :name (block :name)
               :arguments (json-encode (block :arguments))})
   (when (and item-id (not= "" item-id)) (put item :id item-id))
   item)
 
-(defn- assistant-items [message index]
+(defn- assistant-items [message index provider]
   (seq [b :in (message :content)
         :let [item (case (b :type)
                      :thinking (and (b :signature) (reasoning-item (b :signature)))
-                     :text (and (not= "" (b :text))
-                                {:type "message" :role "assistant" :status "completed"
-                                 :id (message-id b index)
-                                 :content [{:type "output_text" :text (b :text)
-                                            :annotations []}]})
-                     :tool-call (function-call b))]
+                     :text (and (not= "" (b :text)) (message-item b index))
+                     :tool-call (function-call b provider))]
         :when item]
     item))
 
@@ -50,11 +73,13 @@
   (when (request :system)
     (array/push input {:role (if reasons "developer" "system")
                        :content (request :system)}))
+  (def provider (string (or (request :provider) "")))
   (eachp [index m] (request :messages)
     (case (m :role)
       :user (array/push input {:role "user" :content (input-parts (m :content))})
-      :assistant (array/concat input (assistant-items m index))
-      :tool-result (array/push input {:type "function_call_output" :call_id (m :id)
+      :assistant (array/concat input (assistant-items m index provider))
+      :tool-result (array/push input {:type "function_call_output"
+                                      :call_id (first (string/split "|" (responses-call-id (m :id) provider)))
                                       :output (tool-output m)})))
   (def body @{:model (request :model) :input input :stream true :store false})
   (when (request :tools)
@@ -63,9 +88,14 @@
                           (request :tools))))
   (when (request :max-tokens) (put body :max_output_tokens (request :max-tokens)))
   (when (request :temperature) (put body :temperature (request :temperature)))
-  (when (request :reasoning)
-    (put body :reasoning {:effort (request :reasoning) :summary "auto"})
-    (put body :include ["reasoning.encrypted_content"]))
+  # Without a requested effort a reasoning model is asked not to think, as Rust does
+  # (thinking off): its :thinking-off value, "none" by default; false sends nothing.
+  (cond
+    (request :reasoning)
+    (do (put body :reasoning {:effort (request :reasoning) :summary "auto"})
+      (put body :include ["reasoning.encrypted_content"]))
+    (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
+    (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))
   {:path "/responses" :body body})
 
 # OpenAI counts cached tokens inside input_tokens; normalized input excludes them.
@@ -106,6 +136,10 @@
     (array/push out {:type :usage :usage (responses-usage (response :usage))}))
   (array/push out {:type :stop :reason reason :message message}))
 
+# A streamed call's id carries its item id, "call|item", as Rust records it, so the
+# function_call replays under the same item.
+(defn- call-item-id [item] (string (or (item :call_id) "") "|" (or (item :id) "")))
+
 (defn- responses-decode [state event _]
   (def out @[])
   # Events without an output_index belong to the item most recently added.
@@ -124,7 +158,7 @@
     (array/push out {:type :meta :id (response :id) :model (response :model)})
     "response.output_item.added"
     (when (= "function_call" (item :type))
-      (emit :tool-call (or (item :arguments) "") {:id (item :call_id) :name (item :name)}))
+      (emit :tool-call (or (item :arguments) "") {:id (call-item-id item) :name (item :name)}))
     "response.output_text.delta" (emit :text (event :delta))
     "response.refusal.delta" (emit :text (event :delta))
     "response.reasoning_summary_part.added"
@@ -139,7 +173,7 @@
       (case (item :type)
         "reasoning" (emit :thinking rest {:signature (json-encode item)})
         "message" (emit :text rest (when (item :id) {:signature (item :id)}))
-        "function_call" (emit :tool-call rest {:id (item :call_id) :name (item :name)})))
+        "function_call" (emit :tool-call rest {:id (call-item-id item) :name (item :name)})))
     "response.completed" (finish out response "completed")
     "response.incomplete" (finish out response "incomplete")
     "response.failed"

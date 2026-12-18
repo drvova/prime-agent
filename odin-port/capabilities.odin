@@ -14,6 +14,8 @@ package main
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
+//   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
+//           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
 //   ask     a question to the user, allowed at any access: answered only through a daemon
 //           client (questions_to_host, store.odin), otherwise {"status":"no_user"}
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
@@ -51,9 +53,11 @@ Policy :: struct {
 	restore_checkpoints: bool,   // {:restore-checkpoints true}: restore after the human confirms
 	checkpoint_count:    int,    // the store keeps at most this many checkpoints
 	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
+	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
+	worktree_session:    string, // {:worktree-session name}: this session's part of it
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -112,6 +116,14 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 		if n := jfield(limits, "checkpoint-count"); jis(n, .Number) do policy.checkpoint_count = int(clamp(janet_unwrap_number(n), 1, MAX_STORE_CHECKPOINTS))
 		if n := jfield(limits, "checkpoint-bytes"); jis(n, .Number) do policy.checkpoint_bytes = i64(clamp(janet_unwrap_number(n), 1, MAX_STORE_BYTES))
 	}
+	if store, has_store := jbytes(jfield(limits, "worktrees")); has_store && store != "" {
+		if !filepath.is_abs(store) do return policy, "the worktree store must be an absolute path"
+		session, has_session := jbytes(jfield(limits, "worktree-session"))
+		if !has_session do session = "no-session"
+		if session == "" || session == "." || session == ".." || strings.contains_any(session, "/\x00") do return policy, "the worktree session must be one path component"
+		policy.worktrees = strings.clone(store)
+		policy.worktree_session = strings.clone(session)
+	}
 	return policy, nil
 }
 
@@ -120,6 +132,8 @@ release_policy :: proc(policy: Policy) {
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
 	delete(policy.checkpoints)
+	delete(policy.worktrees)
+	delete(policy.worktree_session)
 	for name in policy.hosted do delete(name)
 	delete(policy.hosted)
 }
@@ -275,16 +289,17 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	op, args := fields[0], fields[1:]
 	want := -1
 	switch op {
-	case "job-list", "checkpoint-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask": want = 1
-	case "write", "find", "bash", "job-status", "job-wait", "fetch": want = 2
-	case "read", "edit", "grep": want = 3
+	case "job-list", "checkpoint-list", "worktree-list": want = 0
+	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff": want = 1
+	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
+	case "read", "edit", "grep", "worktree-create", "worktree-merge": want = 3
 	}
 	if want != len(args) do return false, "unknown capability request"
 	level: Access = .Read
 	switch op {
 	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
+	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
 	}
 	// A question to the user (Rust's kernel `ask`) needs no access: only a daemon client
 	// can answer it; elsewhere nobody can. The host's answer is the cell's result.
@@ -314,6 +329,8 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
 	case "checkpoint-list": return checkpoint_list(policy^)
 	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
+	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove":
+		return worktree_perform(policy^, op, args, deadline)
 	}
 	return false, "unknown capability request"
 }

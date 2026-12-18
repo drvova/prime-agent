@@ -6,9 +6,11 @@
 # config: {:registry r :provider id :model m :context ctx? :log path? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
-#          :checkpoints dir? :restore-checkpoints bool :ask fn?}
+#          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?}
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
+# :worktrees is the git worktree store (worktree.odin), this session's part named by
+# :worktree-session; subagents get none.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
 # nobody to ask.
 
@@ -20,6 +22,9 @@ cell these functions reach the system (paths are relative to the working directo
   (fs-find :path dir :glob "*.janet")   (fs-grep regex :path dir :glob g)
   (bash command :timeout ms) -> {:exit n :output s}; (bash command :background true) -> {:job id}
   (job-status job :tail n) (job-wait job seconds) (job-cancel job) (job-list)
+  (worktree-create name :base rev) -> {:name :path ...}, a private git checkout (e.g. for a
+  subagent); (worktree-merge wt :strategy "patch"|"branch" :dry-run b); (job-status wt :diff true)
+  (job-list :kind "worktree") (job-cancel wt :force b) removes it
   (web-search query) (web-read url :max-chars n)
   (web-crawl url :max-pages n :max-depth n :include peg :exclude peg) -> same-site pages
   (todo) -> the session todo list; (todo ["step" {:text t :status "in_progress"}]) replaces it;
@@ -55,7 +60,7 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
   # nil in a struct literal is no entry, so the parent's are removed explicitly.
   (def child-config (merge config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
                                    :deadline (remaining config seconds)}))
-  (each key [:context :log :checkpoints :ask] (put child-config key nil))
+  (each key [:context :log :checkpoints :ask :worktrees] (put child-config key nil))
   (def child (open-agent child-config))
   (defer ((child :close))
     (def result ((child :run) (task :prompt)))
@@ -108,7 +113,8 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
                                              :checkpoints (config :checkpoints)
-                                             :restore-checkpoints (config :restore-checkpoints)}))
+                                             :restore-checkpoints (config :restore-checkpoints)
+                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
     (put (cancel :sessions) session true)
     (def runtime (config :runtime))
     (def tools (merge (if runtime (runtime :tools) {}) @{}))

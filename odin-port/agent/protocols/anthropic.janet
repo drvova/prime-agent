@@ -24,7 +24,8 @@
                 (block :redacted) {:type "redacted_thinking" :data signature}
                 (not (empty? (string/trim signature)))
                 {:type "thinking" :thinking (block :text) :signature signature})
-    :tool-call {:type "tool_use" :id (block :id) :name (block :name) :input (block :arguments)}))
+    # Ids as Rust normalizes them for Anthropic: [A-Za-z0-9_-], at most 64 characters.
+    :tool-call {:type "tool_use" :id (sanitize-id (block :id) 64) :name (block :name) :input (block :arguments)}))
 
 (defn- tool-result-content [blocks]
   (if (all |(= :text ($ :type)) blocks)
@@ -43,7 +44,7 @@
         (unless results
           (set results @[])
           (array/push out {:role "user" :content results}))
-        (array/push results {:type "tool_result" :tool_use_id (m :id)
+        (array/push results {:type "tool_result" :tool_use_id (sanitize-id (m :id) 64)
                              :content (tool-result-content (m :content))
                              :is_error (truthy? (m :error))}))
       (let [user (= :user (m :role))

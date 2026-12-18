@@ -30,8 +30,6 @@
 (def stop-names {"stop" :stop "length" :length "toolUse" :tool-use "error" :error})
 
 # Documented deviations:
-# - Rust labels a plain Chat thinking block with the field it came from ("reasoning");
-#   Janet keeps no signature for unsigned thinking, which is never replayed.
 # - Rust wraps a Responses message id as {"v":1,"id":...}; Janet keeps the bare id.
 # - Rust's Gemini totalTokens is the provider's totalTokenCount (absent here, so 0);
 #   Janet always reports the sum, so totals are not compared.
@@ -45,7 +43,6 @@
 (defn- rust-signature [block]
   (def raw (or (block :thinkingSignature) (block :textSignature)))
   (cond
-    (= "reasoning" raw) nil
     (and raw (string/has-prefix? `{"v":1` raw)) ((json-decode raw) :id)
     raw))
 

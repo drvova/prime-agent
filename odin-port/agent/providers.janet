@@ -24,7 +24,13 @@
    [:cost |(and (indexed? $) (= 4 (length $)) (all |(and (number? $) (>= $ 0)) $)) false]
    [:adaptive-thinking boolean? false]  # Anthropic: thinks by effort, not by budget
    [:always-thinking boolean? false]    # Anthropic: thinks every turn, rejects sampling
-   [:developer-role boolean? false]])   # Chat: false when the model refuses that role
+   [:developer-role boolean? false]     # Chat: false when the model refuses that role
+   # Reasoning models asked not to think (Rust's thinking level off): the effort sent,
+   # "none" when absent; false sends none (Responses, e.g. gpt-5).
+   [:thinking-off |(or (string? $) (= false $)) false]
+   # Chat thinking dialect (Rust ThinkingFormat), detected from the provider when absent.
+   [:thinking-format |(has-value? [:openai :deepseek :zai] $) false]
+   [:reasoning-content boolean? false]]) # Chat: assistant turns must carry reasoning_content
 
 (defn- models? [x]
   (assert (dictionary? x) "models must map model ids to metadata")
@@ -110,6 +116,9 @@
   (def request (model-request input))
   (def info (or (provider-model registry id (request :model)) {}))
   (put request :model-info info)
+  # Protocols adapt to the provider as Rust's compat detection does (by id or endpoint).
+  (put request :provider id)
+  (put request :endpoint (cell :endpoint))
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))

@@ -16,6 +16,7 @@ agent/mcp.janet
 agent/lifecycle.janet
 agent/context.janet
 agent/todo.janet
+agent/import.janet
 agent/loop.janet
 agent/isolation.janet
 agent/generations.janet

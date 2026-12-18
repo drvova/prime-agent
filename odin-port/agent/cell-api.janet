@@ -37,6 +37,15 @@
 
 (defn- job-id [handle] (if (dictionary? handle) (handle :job) handle))
 
+# A worktree handle: the row worktree-create returned (anything with :name and :path),
+# or its name with :kind "worktree" (Rust's job verbs take worktrees the same way).
+(defn- worktree? [handle kind]
+  (or (= kind "worktree") (and (dictionary? handle) (handle :path) (handle :name) (nil? (handle :job)))))
+(defn- worktree-name [handle]
+  (def name (if (dictionary? handle) (handle :name) handle))
+  (unless (string? name) (error "a worktree is the row worktree-create returned, or its name"))
+  (string/trim name))
+
 (defn- job-state [id reply]
   (def newline (string/find "\n" reply))
   (def state (string/slice reply 0 newline))
@@ -45,22 +54,60 @@
    :exit-code (unless running (scan-number (string/slice state (length "exited "))))
    :output (string/slice reply (+ newline 1))})
 
-(defn job-status "Where a background job stands; :tail limits output to its last lines."
-  [handle &named tail]
-  (job-state (job-id handle) (request "job-status" (job-id handle) (or tail 0))))
+(defn job-status
+  "Where a background job stands; :tail limits output to its last lines. For a worktree,
+  its row, or with :diff true its changes since it was made (the carried changes
+  excluded) as a patch."
+  [handle &named tail kind diff]
+  (cond
+    (worktree? handle kind)
+    (if diff
+      (json-decode (request "worktree-diff" (worktree-name handle)))
+      (let [name (worktree-name handle)]
+        (or (find |(= name ($ :name)) (json-decode (request "worktree-list")))
+            (errorf "no worktree named '%s' in this session" name))))
+    diff (error "job-status: diff: is for a worktree")
+    (job-state (job-id handle) (request "job-status" (job-id handle) (or tail 0)))))
 
 (defn job-wait "Waits up to seconds (default 10) for a job to end, then its status."
   [handle &opt seconds]
   (job-state (job-id handle) (request "job-wait" (job-id handle) (math/round (* 1000 (or seconds 10))))))
 
-(defn job-cancel "Kills a job's process group; whether it was still running." [handle]
-  (= "true" (request "job-cancel" (job-id handle))))
+(defn job-cancel
+  "Kills a job's process group; whether it was still running. A worktree is removed
+  (true); unmerged changes refuse that unless :force true."
+  [handle &named kind force]
+  (if (worktree? handle kind)
+    (json-decode (request "worktree-remove" (worktree-name handle) (if force "true" "false")))
+    (= "true" (request "job-cancel" (job-id handle)))))
 
-(defn job-list "This session's background jobs." []
-  (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
-    (def [id state] (string/split " " line 0 3))
-    {:job (scan-number id) :status state
-     :command (string/slice line (+ (length id) (length state) 2))}))
+(defn job-list "This session's background jobs; with :kind \"worktree\" its worktrees." [&named kind]
+  (case kind
+    "worktree" (json-decode (request "worktree-list"))
+    nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
+          (def [id state] (string/split " " line 0 3))
+          {:job (scan-number id) :status state
+           :command (string/slice line (+ (length id) (length state) 2))})
+    (errorf "job-list: kind %j is not \"worktree\"" kind)))
+
+(defn worktree-create
+  "A new git checkout of :base (a commit, default \"HEAD\") of the session's repository,
+  named name (1 to 64 letters, digits, \".\", \"_\" or \"-\"), kept outside the project:
+  {:name :path :repo :base :exists}. Unless :carry-changes false, your uncommitted changes
+  (staged, unstaged, untracked) are copied into it. Give a subagent its own checkout with
+  it; bring its changes home with worktree-merge; remove it with (job-cancel wt)."
+  [name &named base carry-changes]
+  (json-decode (request "worktree-create" name (or base "HEAD") (if (= false carry-changes) "false" "true"))))
+
+(defn worktree-merge
+  "Brings a worktree's changes home: {:status :files :conflicts :branch :ok}. :strategy
+  \"patch\" (default) applies them to your checkout only when a `git apply` check passes,
+  as is or three-way; on a conflict nothing is applied and :conflicts lists the paths.
+  \"branch\" commits them to prime-agent/worktree/<name> instead. :dry-run true only checks.
+  status is \"applied\", \"clean\" (a dry run that would apply), \"conflicts\", \"empty\" or
+  \"branch\"; :branch is false unless the changes went to one."
+  [target &named strategy dry-run]
+  (json-decode (request "worktree-merge" (worktree-name target) (or strategy "patch") (if dry-run "true" "false"))))
 
 (defn- fetch [url max-bytes]
   (def reply (request "fetch" url max-bytes))

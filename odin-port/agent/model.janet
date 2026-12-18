@@ -57,6 +57,71 @@
 
 (defn nonempty [x] (when (and (string? x) (not= "" x)) x))
 
+# Unicode scalar values of a UTF-8 string; a malformed byte counts as U+FFFD.
+(defn code-points [s]
+  (def out @[])
+  (var i 0)
+  (while (< i (length s))
+    (def b (s i))
+    (def [n init] (cond (< b 0x80) [1 b] (= 0xC0 (band b 0xE0)) [2 (band b 0x1F)]
+                        (= 0xE0 (band b 0xF0)) [3 (band b 0x0F)] (= 0xF0 (band b 0xF8)) [4 (band b 0x07)]
+                        [0 0]))
+    (var cp init)
+    (var ok (and (pos? n) (<= (+ i n) (length s))))
+    (when ok
+      (for k 1 n
+        (def c (s (+ i k)))
+        (if (= 0x80 (band c 0xC0)) (set cp (bor (blshift cp 6) (band c 0x3F))) (set ok false))))
+    (array/push out (if ok cp 0xFFFD))
+    (+= i (if ok n 1)))
+  out)
+
+# Rust's short_hash (pa-ai utils_inner/hash.rs, itself the TS shortHash): two 32-bit
+# multiplicative hashes over the UTF-16 code units, printed base 36, h2 then h1.
+(def- u32 (int/u64 0xffffffff))
+(defn- mul32 [a b] (band (* a (int/u64 b)) u32))
+(defn- base36 [v]
+  (def digits "0123456789abcdefghijklmnopqrstuvwxyz")
+  (var n v)
+  (def out @"")
+  (forever
+    (buffer/push-byte out (digits (int/to-number (% n (int/u64 36)))))
+    (set n (/ n (int/u64 36)))
+    (when (zero? (int/to-number n)) (break)))
+  (string/reverse out))
+
+(defn short-hash [s]
+  (var h1 (int/u64 0xdeadbeef))
+  (var h2 (int/u64 0x41c6ce57))
+  (each cp (code-points s)
+    (each unit (if (< cp 0x10000) [cp]
+                 [(+ 0xD800 (brshift (- cp 0x10000) 10)) (+ 0xDC00 (band (- cp 0x10000) 0x3FF))])
+      (set h1 (mul32 (bxor h1 (int/u64 unit)) 2654435761))
+      (set h2 (mul32 (bxor h2 (int/u64 unit)) 1597334677))))
+  (set h1 (bxor (mul32 (bxor h1 (brushift h1 16)) 2246822507)
+                (mul32 (bxor h2 (brushift h2 13)) 3266489909)))
+  (set h2 (bxor (mul32 (bxor h2 (brushift h2 16)) 2246822507)
+                (mul32 (bxor h1 (brushift h1 13)) 3266489909)))
+  (string (base36 h2) (base36 h1)))
+
+# The first n characters of a UTF-8 string.
+(defn take-chars [s n]
+  (var seen 0)
+  (var end (length s))
+  (for i 0 (length s)
+    (when (not= 0x80 (band (s i) 0xC0))
+      (when (= seen n) (set end i) (break))
+      (++ seen)))
+  (string/slice s 0 end))
+
+# Tool-call ids as strict providers accept them (Rust normalize_tool_call_id): every
+# character but ASCII letters, digits, "_" and "-" becomes "_", at most limit characters.
+(defn sanitize-id [id limit]
+  (def out @"")
+  (each cp (take limit (code-points id))
+    (buffer/push-byte out (if (or (<= 48 cp 57) (<= 65 cp 90) (<= 97 cp 122) (= cp 95) (= cp 45)) cp 95)))
+  (string out))
+
 (defn text-of [blocks]
   (string/join (seq [b :in blocks :when (= :text (b :type))] (b :text))))
 

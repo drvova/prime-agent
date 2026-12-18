@@ -41,7 +41,7 @@
     nil))
 
 (defn new-daemon [config]
-  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :question-timeout?}
+  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
   # shared by every session. :turns holds one token channel per session name while a turn
   # or close of it runs.
   @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
@@ -129,6 +129,7 @@
                                        :root cwd :access access :web (not= false (request :web))
                                        :log (string (config :sessions-dir) "/" name ".jdn")
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
+                                       :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)

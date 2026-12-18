@@ -20,19 +20,57 @@
         d :in (env :details)]
     d))
 
-(defn- chat-message [message]
+# Chat thinking dialects and replay rules, as Rust detects them (openai_completions
+# detect_compat): DeepSeek must see reasoning_content on assistant turns; model metadata
+# (:thinking-format, :reasoning-content) overrides the detection.
+(defn- chat-compat [request]
+  (def provider (string (or (request :provider) "")))
+  (def endpoint (or (request :endpoint) ""))
+  (def info (or (request :model-info) {}))
+  (def deepseek (or (= provider "deepseek") (truthy? (string/find "deepseek.com" endpoint))))
+  (def zai (or (= provider "zai") (truthy? (string/find "api.z.ai" endpoint))))
+  {:provider provider :reasoning (info :reasoning)
+   :thinking-format (or (info :thinking-format) (cond deepseek :deepseek zai :zai :openai))
+   :reasoning-content (get info :reasoning-content deepseek)})
+
+# Tool-call ids as Rust normalizes them for Chat: a Responses "call|item" id keeps its
+# call part, sanitized, at most 40 characters; OpenAI takes at most 40 characters.
+(defn- chat-call-id [id compat]
+  (cond
+    (string/find "|" id) (sanitize-id (first (string/split "|" id)) 40)
+    (= "openai" (compat :provider)) (take-chars id 40)
+    id))
+
+# Thinking replays under the field it streamed in (its :signature, as in Rust), or
+# reasoning_content where the provider requires it; other thinking is not replayed.
+(def- reasoning-fields ["reasoning_content" "reasoning" "reasoning_text"])
+
+(defn- replay-reasoning [out message compat]
+  (def blocks (seq [b :in (message :content)
+                    :when (and (= :thinking (b :type)) (not= "" (string/trim (b :text)))
+                               (not (b :redacted)))]
+                b))
+  (def field (if (compat :reasoning-content) "reasoning_content"
+               (find |(= $ (get (first blocks) :signature)) reasoning-fields)))
+  (when (and field (not (empty? blocks)))
+    (put out field (string/join (map |($ :text) blocks) "\n")))
+  (when (and (compat :reasoning-content) (compat :reasoning) (nil? (out "reasoning_content")))
+    (put out "reasoning_content" "")))
+
+(defn- chat-message [message compat]
   (case (message :role)
     :user {:role "user" :content (chat-user-content (message :content))}
     :assistant
     (let [calls (seq [b :in (message :content) :when (= :tool-call (b :type))]
-                  {:id (b :id) :type "function"
+                  {:id (chat-call-id (b :id) compat) :type "function"
                    :function {:name (b :name) :arguments (json-encode (b :arguments))}})
           out @{:role "assistant" :content (text-of (message :content))}]
       (when (not (empty? calls)) (put out :tool_calls calls))
       (def details (replay-details message))
       (unless (empty? details) (put out :reasoning_details details))
+      (replay-reasoning out message compat)
       out)
-    :tool-result {:role "tool" :tool_call_id (message :id)
+    :tool-result {:role "tool" :tool_call_id (chat-call-id (message :id) compat)
                   :content (text-of (message :content))}))
 
 (defn- chat-request [request]
@@ -43,7 +81,8 @@
     (array/push messages {:role (if (and (info :reasoning) (not= false (info :developer-role)))
                                   "developer" "system")
                           :content (request :system)}))
-  (each m (request :messages) (array/push messages (chat-message m)))
+  (def compat (chat-compat request))
+  (each m (request :messages) (array/push messages (chat-message m compat)))
   (def body @{:model (request :model) :messages messages :stream true
               :stream_options {:include_usage true} :store false})
   (when (request :tools)
@@ -51,9 +90,22 @@
                             :function {:name ($ :name) :description ($ :description)
                                        :parameters ($ :parameters) :strict false}}
                           (request :tools))))
+  # Some proxies require the tools field once the history holds tool calls (Rust
+  # has_tool_history): an empty list when there are no tools.
+  (when (and (empty? (or (body :tools) []))
+             (some |(or (= :tool-result ($ :role))
+                        (some |(= :tool-call ($ :type)) ($ :content)))
+                   (request :messages)))
+    (put body :tools @[]))
   (when (request :max-tokens) (put body :max_completion_tokens (request :max-tokens)))
   (when (request :temperature) (put body :temperature (request :temperature)))
-  (when (request :reasoning) (put body :reasoning_effort (request :reasoning)))
+  (def thinks (get info :reasoning (truthy? (request :reasoning))))
+  (case (compat :thinking-format)
+    :zai (when thinks (put body :enable_thinking (truthy? (request :reasoning))))
+    :deepseek (when thinks
+                (put body :thinking {:type (if (request :reasoning) "enabled" "disabled")})
+                (when (request :reasoning) (put body :reasoning_effort (request :reasoning))))
+    (when (request :reasoning) (put body :reasoning_effort (request :reasoning))))
   {:path "/chat/completions" :body body})
 
 # Some compatible providers report cached_tokens as previous hits plus current writes.
@@ -102,9 +154,12 @@
         (def delta (or (choice :delta) {}))
         (when-let [text (nonempty (delta :content))]
           (array/push out {:type :text :delta text}))
-        (when-let [thought (some |(nonempty (delta $))
-                                 [:reasoning_content :reasoning :reasoning_text])]
-          (array/push out {:type :thinking :block [:reasoning] :delta thought}))
+        # The first non-empty reasoning field; the block is signed with its name once,
+        # so a replay sends it back under the same field (Rust ensure_thinking_block).
+        (when-let [field (find |(nonempty (delta (keyword $))) reasoning-fields)]
+          (array/push out (merge {:type :thinking :block [:reasoning] :delta (delta (keyword field))}
+                                 (if (state :reasoning-field) {}
+                                   (do (put state :reasoning-field field) {:signature field})))))
         (each detail (or (delta :reasoning_details) [])
           (when (dictionary? detail) (merge-detail state out detail)))
         (each call (or (delta :tool_calls) [])
