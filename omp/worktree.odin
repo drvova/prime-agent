@@ -12,7 +12,10 @@ package main
 //   worktree-merge name strategy dry     "patch": applied to the root checkout once `git
 //                                        apply --check` passes, as is or three-way, else the
 //                                        conflicts are listed; "branch": committed to
-//                                        prime-agent/worktree/<name>
+//                                        omp/worktree/<name> (a worktree whose changes
+//                                        already went to the Prime-era
+//                                        prime-agent/worktree/<name>, and not yet to the
+//                                        new name, keeps updating that branch)
 //   worktree-remove name force           unmerged changes refuse removal unless force
 // git runs natively with the host's environment (GIT_TERMINAL_PROMPT=0), in its own
 // process group, ended with the cell (deadline or cancellation). It runs the repository's
@@ -199,7 +202,7 @@ resolve :: proc(policy: Policy, name: string, deadline: time.Time) -> (tree: Tre
 @(private = "file")
 snapshot :: proc(path: string, deadline: time.Time) -> (string, string) {
 	temp := os.get_env("TMPDIR", context.temp_allocator)
-	template := strings.concatenate({temp if temp != "" else "/tmp", "/prime-worktree-index-XXXXXX\x00"}, context.temp_allocator)
+	template := strings.concatenate({temp if temp != "" else "/tmp", "/omp-worktree-index-XXXXXX\x00"}, context.temp_allocator)
 	scratch := posix.mkdtemp(raw_data(transmute([]u8)template))
 	if scratch == nil do return "", "could not make a scratch index"
 	dir := strings.clone(string(scratch), context.temp_allocator)
@@ -402,6 +405,25 @@ merge_json :: proc(status: string, files, conflicts: []string, branch: string = 
 	return string(data)
 }
 
+WORKTREE_BRANCH_PREFIX :: "omp/worktree/"
+// The Prime-era branch prefix, still honored for branches made before the rename.
+LEGACY_WORKTREE_BRANCH_PREFIX :: "prime-agent/worktree/"
+
+// The branch a "branch" merge commits to: omp/worktree/<name>, unless only the legacy
+// prime-agent/worktree/<name> exists (a worktree merged before the rename), which is kept
+// so its earlier merges and anything built on them stay on one branch.
+@(private = "file")
+merge_branch :: proc(tree: Tree, deadline: time.Time) -> string {
+	branch := strings.concatenate({WORKTREE_BRANCH_PREFIX, tree.name}, context.temp_allocator)
+	legacy := strings.concatenate({LEGACY_WORKTREE_BRANCH_PREFIX, tree.name}, context.temp_allocator)
+	exists :: proc(repo, name: string, deadline: time.Time) -> bool {
+		run, failure := git(repo, {"rev-parse", "--verify", "--quiet", strings.concatenate({"refs/heads/", name}, context.temp_allocator)}, deadline)
+		return failure == "" && run.code == 0
+	}
+	if !exists(tree.repo, branch, deadline) && exists(tree.repo, legacy, deadline) do return legacy
+	return branch
+}
+
 @(private = "file")
 worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline: time.Time) -> (bool, string) {
 	if strategy != "patch" && strategy != "branch" do return false, `strategy must be "patch" or "branch"`
@@ -413,7 +435,7 @@ worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline
 	files := patch_files(patch)
 	if patch == "" do return true, merge_json("empty", {}, {})
 	if strategy == "branch" {
-		branch := strings.concatenate({"prime-agent/worktree/", tree.name}, context.temp_allocator)
+		branch := merge_branch(tree, deadline)
 		if dry do return true, merge_json("clean", files, {}, branch)
 		// The commits carry the repository's own configured identity.
 		start, start_failure := git_text(tree.path, {"commit-tree", record.baseline, "-p", tree.base, "-m", strings.concatenate({"worktree ", tree.name, ": baseline"}, context.temp_allocator)}, deadline)

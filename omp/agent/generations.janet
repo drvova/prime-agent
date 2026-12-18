@@ -225,12 +225,24 @@
   (update-manifest store id {:status (if passed :validated :rejected)
                              :evidence {:results results :validated-at (os/time)}}))
 
-# What an approval pins: the source hash and the declared capabilities.
-(defn- approved-content [manifest]
+# What an approval pins: the source hash and the declared capabilities, under a label.
+# New approvals sign the "omp generation" label. A token signed before the rename under
+# the Prime-era "prime generation" label still verifies: it pins the very same hash and
+# capabilities with the same approval key, so nothing is accepted that a human did not
+# approve; no record is re-signed without a new approval.
+(def- approval-label "omp generation")
+(def- legacy-approval-label "prime generation")
+
+(defn- approved-content [manifest &opt label]
   (def capabilities (capability-list (manifest :capabilities)))
   (assert (capabilities? capabilities) "unknown capability")
-  (native/sha256 (string "prime generation\nsource " (manifest :hash)
+  (native/sha256 (string (or label approval-label) "\nsource " (manifest :hash)
                          "\ncapabilities " (string/join (map string capabilities) " "))))
+
+(defn- approval-valid? [manifest]
+  (def token (get-in manifest [:approval :token] ""))
+  (or (native/approved? (approved-content manifest) token)
+      (native/approved? (approved-content manifest legacy-approval-label) token)))
 
 # The candidate's source against the generation it would replace (the cell's active one,
 # else the one active when it was staged): a line diff ("-", "+", " " rows, 2 lines of
@@ -294,7 +306,7 @@
 (defn- load-cell [store id]
   (def manifest (read-generation store id))
   (assert (= :approved (manifest :status)) (string "generation " id " is not approved"))
-  (assert (native/approved? (approved-content manifest) (get-in manifest [:approval :token] ""))
+  (assert (approval-valid? manifest)
           (string "generation " id " has no valid approval for its source and capabilities"))
   (def cell (load-cell-source (verified-source store manifest) (manifest :capabilities)))
   (assert (= (manifest :cell) (get cell :id)) "generation declares a different cell")

@@ -432,12 +432,12 @@
                 :args (filter string? (or (raw :args) []))
                 :initOptions (if (dictionary? (raw :initOptions)) (raw :initOptions) (raw :initializationOptions))})))
 
-# OMP's configFileSources("lsp"), highest precedence first.
+# OMP's configFileSources("lsp"), highest precedence first (a nil agent-dir: no user agent dir).
 (defn lsp-config-files [cwd home agent-dir &opt base]
   (def base (or base "lsp"))
   (def names (seq [ext :in ["json" "yaml" "yml"] dot :in ["" "."]] (string dot base "." ext)))
-  (def dirs [cwd (join-path cwd ".omp") (join-path cwd ".pi") (join-path cwd ".claude")
-             agent-dir (join-path home ".pi" "agent") (join-path home ".claude") home])
+  (def dirs (filter truthy? [cwd (join-path cwd ".omp") (join-path cwd ".pi") (join-path cwd ".claude")
+                             agent-dir (join-path home ".pi" "agent") (join-path home ".claude") home]))
   (seq [dir :in (distinct dirs) name :in names] (join-path dir name)))
 
 # Servers OMP runs through its own non-LSP clients (biome, swiftlint CLI linters).
@@ -503,7 +503,7 @@
   :nested {name server} (markers elsewhere), :unresolved {name server}, :errors [..]}."
   [cwd &named home agent-dir defaults-file]
   (def home (or home (os/getenv "HOME") "/"))
-  (def agent-dir (or agent-dir (try ((omp-dirs :cwd cwd) :agent-dir) ([_] (join-path home ".omp" "agent")))))
+  (def agent-dir (or agent-dir (try (omp-agent-dir) ([_] nil))))
   (def merged @{})
   (def errors @[])
   (defn layer [servers]

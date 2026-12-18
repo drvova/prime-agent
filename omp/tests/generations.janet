@@ -156,6 +156,34 @@
   (activate-generation store runtime with-json)
   (assert (= `{"a":5}` (run (runtime :tools) "enc" {:a 5})))
 
+  # Approvals signed before the rename (the Prime-era "prime generation" label) still
+  # verify for the same hash and capabilities; another label, or a label with other
+  # capabilities, does not. New approvals sign "omp generation".
+  (defn label-hash [label manifest caps]
+    (native/sha256 (string label "\nsource " (manifest :hash) "\ncapabilities " caps)))
+  (def legacy (stage-generation store {:cell :math :source json-cell :rationale "legacy" :proposed-by "model"
+                                       :tests jt :capabilities ["json"]}))
+  (validate-generation store legacy)
+  (def legacy-file (string root "/" legacy "/manifest.jdn"))
+  (defn approve-as [token]
+    (def m (parse (slurp legacy-file)))
+    (spit legacy-file (string/format "%j" (merge m {:status :approved :approval {:hash (m :hash) :token token}}))))
+  (def lm (read-generation store legacy))
+  (approve-as (native/confirm "test" (label-hash "other generation" lm "json")))
+  (assert (fails? |(activate-generation store runtime legacy)) "an unknown label is refused")
+  (approve-as (native/confirm "test" (label-hash "prime generation" lm "hooks json")))
+  (assert (fails? |(activate-generation store runtime legacy)) "a legacy token pins its capabilities")
+  (approve-as (native/confirm "test" (label-hash "prime generation" lm "json")))
+  (activate-generation store runtime legacy)
+  (assert (= legacy (active-generation store :math)) "a Prime-era approval still activates")
+  (def fresh (stage-generation store {:cell :math :source json-cell :rationale "fresh" :proposed-by "model"
+                                      :tests jt :capabilities ["json"]}))
+  (validate-generation store fresh)
+  (approve-generation store fresh)
+  (def fm (read-generation store fresh))
+  (assert (native/approved? (label-hash "omp generation" fm "json") (get-in fm [:approval :token])) "new approvals sign omp")
+  (assert (not (native/approved? (label-hash "prime generation" fm "json") (get-in fm [:approval :token]))))
+
   # Quotas: per session (the tool's rate) and for the whole store, with the reason.
   (def small-root (string root "-quota"))
   (defer (remove-tree small-root)

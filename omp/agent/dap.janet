@@ -283,7 +283,7 @@
   {:adapters {name adapter} :errors [..]}."
   [cwd &named home agent-dir]
   (def home (or home (os/getenv "HOME") "/"))
-  (def agent-dir (or agent-dir (try ((omp-dirs :cwd cwd) :agent-dir) ([_] (string home "/.omp/agent")))))
+  (def agent-dir (or agent-dir (try (omp-agent-dir) ([_] nil))))
   (def adapters @{})
   (def errors @[])
   (defn layer [raws]

@@ -188,8 +188,9 @@
 # Sends one request and calls on-message for each reply until the last one: done or error
 # for a prompt, the first reply otherwise. A question carries :send, which sends a request
 # (an answer) on this connection.
+# The connection is made natively (daemon_socket.odin: only this user's socket and daemon).
 (defn daemon-request [path request on-message]
-  (def conn (net/connect :unix path))
+  (def conn (native/daemon-connect path))
   (defn send-request [r] (:write conn (string (json-encode r) "\n")))
   (def final (when (= "prompt" (request :type)) ["done" "error"]))
   (defer (:close conn)

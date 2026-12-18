@@ -60,8 +60,10 @@ native_uuid_v5 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return jstring(uuid.to_string(uuid_legacy.generate_v5(namespace, name), context.temp_allocator))
 }
 
-// The name prefix of write_atomic's temporary files (checkpoints.odin sweeps stale ones).
-WRITE_TEMP_PREFIX :: ".prime-write-"
+// The name prefix of write_atomic's temporary files (checkpoints.odin sweeps stale ones,
+// and the Prime-era LEGACY_WRITE_TEMP_PREFIX ones a crash of an older build left).
+WRITE_TEMP_PREFIX :: ".omp-write-"
+LEGACY_WRITE_TEMP_PREFIX :: ".prime-write-"
 
 write_atomic :: proc(path, data: string) -> bool {
 	dir := filepath.dir(path)
@@ -255,9 +257,18 @@ load_approval_key :: proc() -> bool {
 
 // OMP's credential store (agent.db and the WAL/journal beside it, omp_data.odin): its
 // plaintext api_key rows are bound natively and never handed to Janet, so they are
-// guarded exactly as the approval key is. Set at startup, read-only afterwards.
+// guarded exactly as the approval key is; so is a models.yml holding a literal apiKey
+// (the fourth slot; Janet reads it redacted through native/omp-models). Set at startup,
+// read-only afterwards.
 @(private = "file")
-credential_identities: [3]Key_Identity
+credential_identities: [4]Key_Identity
+
+// Guards a file holding keys written literally (OMP's models.yml), by identity.
+protect_credential_file :: proc(path: string) {
+	st: posix.stat_t
+	name := strings.clone_to_cstring(path, context.temp_allocator)
+	if path != "" && posix.stat(name, &st) == .OK do credential_identities[3] = {u64(st.st_dev), u64(st.st_ino), true}
+}
 
 // Guards the credential store at path (and its -wal/-journal when they exist), by identity.
 protect_credential_store :: proc(path: string) {
@@ -296,7 +307,7 @@ original: struct {
 }
 
 @(private = "file")
-KEY_REFUSED :: "the approval key file (and OMP's credential store) is not readable from Janet"
+KEY_REFUSED :: "the approval key file (and OMP's credential stores: agent.db, a models.yml with literal keys) is not readable from Janet"
 
 // Whether an opened file or stream value is the key file.
 @(private = "file")

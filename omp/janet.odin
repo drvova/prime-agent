@@ -25,6 +25,11 @@ Janet_EV_Message :: struct {
 	fiber: rawptr,
 }
 Janet_CFunction :: #type proc "c" (argc: i32, argv: [^]Janet) -> Janet
+// JanetMethod: one entry of an abstract type's method table, ended by {nil, nil}.
+Janet_Method :: struct {
+	name: cstring,
+	cfun: Janet_CFunction,
+}
 
 Janet_Type :: enum c.int {
 	Number, Nil, Boolean, Fiber, String, Symbol, Keyword, Array, Tuple,
@@ -79,6 +84,11 @@ foreign janet {
 	janet_unwrap_table :: proc(x: Janet) -> ^Janet_Table ---
 	janet_unwrap_cfunction :: proc(x: Janet) -> Janet_CFunction ---
 	janet_unwrap_abstract :: proc(x: Janet) -> rawptr ---
+	janet_wrap_abstract :: proc(x: rawptr) -> Janet ---
+	janet_checkabstract :: proc(x: Janet, at: rawptr) -> rawptr ---
+	janet_resolve_core :: proc(name: cstring) -> Janet ---
+	janet_stream :: proc(handle: c.int, flags: u32, methods: [^]Janet_Method) -> rawptr ---
+	janet_stream_type: [1]u8 // the JanetAbstractType of core streams (compared by address)
 	janet_unwrapfile :: proc(x: Janet, flags: ^i32) -> ^posix.FILE ---
 	janet_checkfile :: proc(x: Janet) -> c.int ---
 	janet_wrap_table :: proc(x: ^Janet_Table) -> Janet ---

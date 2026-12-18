@@ -3,7 +3,9 @@ package main
 // Streaming HTTP transfers driven from the Janet event loop (curl multi, one per transfer):
 //   (native/http-open request) -> id; policy violations (bad URL, unbound credential,
 //        unsafe header or method) raise a Janet error.
-//        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}}
+//        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}
+//                  :header-templates {name template}? :expand bool?}; templates and, with :expand,
+//                  the URL have OMP's ${NAME} references expanded natively (MCP's configured servers)
 //   (native/http-read id) -> {:status n :data bytes :done bool :headers {name value}?
 //        :error s? :cancelled bool?}
 //        advances the transfer without blocking and returns the bytes received since the
@@ -241,41 +243,47 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		mem.zero(rawptr(cline), len(line))
 		implied = token_headers(name, secret)
 	}
-	entries: [^]Janet_KV
-	count, capacity: i32
-	headers := jfield(request, "headers")
-	if !jis(headers, .Nil) && janet_dictionary_view(headers, &entries, &count, &capacity) == 0 {
-		return list, refuse("headers must be a dictionary", "")
-	}
-	for kv in entries[:capacity] {
-		if jis(kv.key, .Nil) do continue
-		name, name_ok := jbytes(kv.key)
-		value, value_ok := jbytes(kv.value)
-		if !name_ok || !value_ok || !header_safe(name) || !header_safe(value) || strings.contains(name, ":") {
-			return list, refuse("unsafe header", name)
+	// :headers are sent as given; :header-templates (MCP's configured headers) have OMP's
+	// ${NAME} references expanded here first. A server's own values (a session id) are
+	// never expanded.
+	for field in ([?]cstring{"headers", "header-templates"}) {
+		entries: [^]Janet_KV
+		count, capacity: i32
+		headers := jfield(request, field)
+		if !jis(headers, .Nil) && janet_dictionary_view(headers, &entries, &count, &capacity) == 0 {
+			return list, refuse("headers must be a dictionary", "")
 		}
-		lower := strings.to_lower(name, context.temp_allocator)
-		if auth_header != "" && lower == auth_header {
-			return list, refuse("header would override the credential", name)
-		}
-		for reserved in RESERVED_HEADERS {
-			if lower == reserved || strings.has_prefix(lower, "proxy-") {
-				return list, refuse("header is reserved for the transport", name)
+		for kv in entries[:capacity] {
+			if jis(kv.key, .Nil) do continue
+			name, name_ok := jbytes(kv.key)
+			value, value_ok := jbytes(kv.value)
+			if field == "header-templates" && value_ok do value = expand_env_references(value)
+			if !name_ok || !value_ok || !header_safe(name) || !header_safe(value) || strings.contains(name, ":") {
+				return list, refuse("unsafe header", name)
 			}
-		}
-		// The token's own identity wins over Janet's; a caller-wins header is kept instead.
-		skip := false
-		for &h in implied {
-			if h.name != lower do continue
-			if h.caller_wins {
-				h.name = ""
-			} else {
-				skip = true
+			lower := strings.to_lower(name, context.temp_allocator)
+			if auth_header != "" && lower == auth_header {
+				return list, refuse("header would override the credential", name)
 			}
+			for reserved in RESERVED_HEADERS {
+				if lower == reserved || strings.has_prefix(lower, "proxy-") {
+					return list, refuse("header is reserved for the transport", name)
+				}
+			}
+			// The token's own identity wins over Janet's; a caller-wins header is kept instead.
+			skip := false
+			for &h in implied {
+				if h.name != lower do continue
+				if h.caller_wins {
+					h.name = ""
+				} else {
+					skip = true
+				}
+			}
+			if skip do continue
+			line := strings.concatenate({name, ": ", value}, context.temp_allocator)
+			list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
 		}
-		if skip do continue
-		line := strings.concatenate({name, ": ", value}, context.temp_allocator)
-		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
 	}
 	for h in implied {
 		if h.name == "" || !header_safe(h.value) do continue
@@ -351,20 +359,25 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id: i32
 	{
 		defer free_all(context.temp_allocator)
-		url, url_ok := jbytes(jfield(request, "url"))
+		// :expand (MCP's configured servers): OMP's ${NAME} references in the URL are
+		// expanded here (as in :header-templates, build_headers), so Janet holds only the
+		// template; refusals quote the template.
+		expand := janet_truthy(jfield(request, "expand")) != 0
+		template, url_ok := jbytes(jfield(request, "url"))
+		url := expand_env_references(template) if expand && url_ok else template
 		method, _ := jbytes(jfield(request, "method"))
 		body, has_body := jbytes(jfield(request, "body"))
 		if attest, _ := jbytes(jfield(request, "attest")); has_body && attest == "cch" do body = attest_cch(body)
 		origin, origin_ok := url_origin(url)
 		if !url_ok || !origin_ok || !origin_allowed(origin) {
-			refusal = refuse("URL not allowed", url)
+			refusal = refuse("URL not allowed", template)
 		}
 		if method == "" do method = has_body ? "POST" : "GET"
 		known := false
 		for m in METHODS do known ||= m == method
 		if !known do refusal = refuse("method not allowed", method)
-		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", url)
-		if refusal == nil && !curl_init() do refusal = refuse("libcurl initialization failed", url)
+		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", template)
+		if refusal == nil && !curl_init() do refusal = refuse("libcurl initialization failed", template)
 		headers: ^curl.slist
 		if refusal == nil do headers, refusal = build_headers(request, origin)
 		credential, _ := jbytes(jfield(request, "credential"))

@@ -6,7 +6,11 @@ package main
 // wait on their own thread (offload.odin), so the calling fiber is suspended and the
 // event loop runs on; they wait at most their timeout and observe SIGINT. One send or
 // read per process at a time; closing kills the whole group.
-//   (native/process-open argv env cwd)   -> id        env: {"NAME" "value"}, cwd: string or nil
+//   (native/process-open argv env cwd &opt {:expand true})   -> id
+//     env: {"NAME" "value"}, cwd: string or nil. With :expand (MCP's stdio servers), OMP's
+//     ${NAME} / ${NAME:-default} references in argv, the env values and cwd are expanded
+//     here (credentials.odin expand_env_references), and an env value may be {:env NAME},
+//     the value of this process's NAME (unset: refused); Janet holds only the templates.
 //   (native/process-send id bytes)       -> true | :timeout (not reading) | :closed | :cancelled
 //   (native/process-line id seconds)     -> line | :timeout | :closed | :cancelled
 //   (native/process-frame id seconds)    -> body | :timeout | :closed | :cancelled
@@ -43,10 +47,12 @@ next_helper: i32
 native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	refusal: cstring
+	unavailable := janet_wrap_nil() // an {:env NAME} reference that is not set
 	id: i32
 	{
 		defer free_all(context.temp_allocator)
-		janet_fixarity(argc, 3)
+		janet_arity(argc, 3, 4)
+		expand := argc > 3 && janet_truthy(jfield(argv[3], "expand")) != 0
 		words: [^]Janet
 		count: i32
 		if janet_indexed_view(argv[0], &words, &count) == 0 || count < 1 do refusal = "native/process-open: expected (argv env cwd)"
@@ -55,6 +61,7 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		for i in 0 ..< count {
 			word, ok := jbytes(words[i])
 			if !ok || strings.index_byte(word, 0) >= 0 do refusal = "native/process-open: argv must be strings"
+			if expand do word = expand_env_references(word)
 			append(&args, strings.clone_to_cstring(word, context.temp_allocator))
 		}
 		append(&args, nil)
@@ -68,6 +75,17 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 				name, name_ok := jbytes(extra[i].key)
 				value, value_ok := jbytes(extra[i].value)
 				if janet_type(extra[i].key) == .Nil do continue
+				if expand && value_ok {
+					value = expand_env_references(value)
+				} else if expand && (jis(extra[i].value, .Table) || jis(extra[i].value, .Struct)) {
+					variable, variable_ok := jbytes(jfield(extra[i].value, "env"))
+					found := false
+					if variable_ok do value, found = os.lookup_env(variable, context.temp_allocator)
+					value_ok = found
+					if !found && name_ok && jis(unavailable, .Nil) {
+						unavailable = jstring(strings.concatenate({"the MCP stdio environment reference for '", name, "' is unavailable"}, context.temp_allocator))
+					}
+				}
 				if !name_ok || !value_ok || name == "" || strings.index_any(name, "=\x00") >= 0 || strings.index_byte(value, 0) >= 0 {
 					refusal = "native/process-open: env names and values must be strings"
 					continue
@@ -83,11 +101,13 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		}
 		append(&env, nil)
 		dir, _ := jbytes(argv[2])
+		if expand && dir != "" do dir = expand_env_references(dir)
 		if refusal == nil && len(helpers) >= MAX_PROCESSES do refusal = "native/process-open: too many processes"
-		if refusal == nil {
+		if refusal == nil && jis(unavailable, .Nil) {
 			id, refusal = start_helper(raw_data(args[:]), raw_data(env[:]), dir)
 		}
 	}
+	if !jis(unavailable, .Nil) do janet_panicv(unavailable)
 	if refusal != nil do janet_panic(refusal)
 	return janet_wrap_integer(id)
 }

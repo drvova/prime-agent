@@ -14,6 +14,58 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 29 — one OMP directory resolver, Prime names retired (tests `omp-config.janet`,
+  `generations.janet`, `worktree.janet`, `checkpoint-store.janet`). `omp-config.janet`
+  `omp-dirs` is the only resolver of OMP's directories. The new `omp-agent-dir` is just its
+  `:agent-dir`, and it replaces discovery's own copy. LSP/DAP no longer fall back to
+  `~/.omp/agent`: when the dirs cannot be resolved, there is no user agent dir. The host's
+  startup read (`omp_data.odin`) evaluates the same file, so native and Janet agree, and a
+  test checks this in a child host. The rules now follow OMP's dirs.ts exactly:
+  `PI_CONFIG_DIR` is joined under HOME (normalized, even when absolute); `~` is never
+  expanded, where discovery used to expand it; `PI_CODING_AGENT_DIR` resolves against the
+  process cwd and is ignored for a named profile, or when it equals `PI_PROFILE`'s derived
+  agent dir; Windows device names are refused as profiles; an empty HOME is an error; and
+  `cli-main` reports an invalid profile first. This also fixes a bug: `omp-dirs` dropped the
+  process environment's profile, because `env-reader` did not treat the cfunction
+  `os/getenv` as a function, so `OMP_PROFILE`/`PI_PROFILE` were ignored outside tests.
+  `$OMP_DATA` (native-only) is resolved in Odin by the one `omp_data_dir`, shared by
+  credentials and tree-sitter (`client.janet` `data-dir` keeps the same rule). Renames with
+  migration: "branch" worktree merges commit to `omp/worktree/<name>`, but a worktree whose
+  legacy `prime-agent/worktree/<name>` exists, and whose new branch does not yet, keeps the
+  legacy branch. New generation approvals sign the "omp generation" label. Tokens over the
+  old "prime generation" label still verify: they pin the same hash and capabilities with
+  the same key, nothing is re-signed, and a token over any other label or other capabilities
+  is refused. `write_atomic` temp files are `.omp-write-*`, and the checkpoint sweep also
+  removes `.prime-write-*`. The temp names `omp-isolate-*` and `omp-worktree-index-*` need
+  no sweep, since each is removed by its owner. `omp/README.md` was rewritten for the port
+  (build, run, layout, ownership, data, migration), and the top-level README points to it.
+  The package README's approval-key location is corrected.
+- Slice 28 — ownership fixes (behavior-preserving; full suite green). models.yml: the agent
+  reads it only through `(native/omp-models path)` (`omp_data.odin`): the bytes are read
+  natively and parsed in the startup scratch environment (kept rooted, unreachable from agent
+  code) by `omp-models-redacted`, every `apiKey` replaced by its credential name `omp:<id>`;
+  only `omp-startup-credentials` there sees keys. A file holding a literal key is guarded like
+  agent.db (`store.odin` `protect_credential_file`: host Janet's file functions and cells'
+  file capabilities refuse it by identity). `!command` apiKeys now run natively as OMP's
+  resolveConfigValue (`/bin/sh -c` via `spawn_grouped` in the launch directory, 10 s, trimmed
+  stdout; failure is a gap); a provider without a baseUrl binds its key to the standard
+  origins. MCP: `agent/mcp.janet` keeps `${NAME}`/`${NAME:-default}` templates and
+  `{"env": NAME}` references; `native/process-open ... {:expand true}` expands argv, env
+  values and cwd (an unset reference refused as before), `native/http-open` `:expand` the URL
+  and `:header-templates` the configured headers (the server's own headers, e.g. its session
+  id, never), with one `expand_env_references` (`credentials.odin`, now exactly OMP's regex
+  incl. rescanning after a non-reference `${`); refusals quote the template. Daemon socket
+  (`daemon_socket.odin`): `native/daemon-listen` creates it (stale socket of this user
+  replaced, any other file refused, bound under umask 077, chmod 0600, then listen),
+  `native/daemon-connect` connects only to this user's socket served by this user
+  (SO_PEERCRED), `native/daemon-peer-ok?` drops accepted peers of another uid. Janet gets the
+  descriptors as core streams (methods resolved from core: net/read, net/write, ev/close,
+  net/accept-loop ...), so its event loop only waits on Odin-made, permission-checked fds; no
+  `net/listen`, `net/connect` or `os/chmod` remain in the agent. Tests: omp-config (redacted
+  view, literal/command keys never in Janet, models.yml refused to host Janet, command key
+  bound), mcp (stdio token expanded natively, absent from the config), mcp-http (URL and header
+  templates expanded per request), omp-mcp-config (templates kept), cli (socket refusals).
+
 - Slice 27 — simplification pass (behavior-preserving; full suite green; code −142 lines net:
   228 added incl. the new 28-line `agent/paths.janet`, 398 removed). Odin: one JSON string
   writer (`write_json_string`/`json_quote` in `janet.odin`) replaces oauth's, treesitter's and
@@ -32,13 +84,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   grep, ast_grep/ast_edit and LSP diagnostics; `code-point-slice` and `text-content` (model),
   `strings?` (contracts), `seconds-left` (mcp, also lsp), `openai-wire-effort` (Chat and
   Responses); a second public `omp-base64` (omp-session, silently redefining omp-tools') and
-  dead `position-of`/`cancelled?` (lsp) removed. Found, not changed: two agent-dir
-  resolvers (`discovery.janet` `omp-agent-dir` vs `omp-config.janet` `omp-dirs`, which differ
-  on `PI_CONFIG_DIR`, `~` and profile validation); the daemon socket is opened from Janet
-  (`net/listen`, `net/connect`); MCP `${VAR}`/`env` expansion reads variable values in
-  Janet; `models.yml` (with any literal `apiKey`) is loaded into the agent environment;
-  `native/ast-syntax` is only used by tests; Prime names remain in worktree branches
-  (`prime-agent/worktree/`), the generation approval hash, temp-file prefixes and README.
+  dead `position-of`/`cancelled?` (lsp) removed. Found, not changed: `native/ast-syntax` is
+  only used by tests. (Fixed in slice 28: the daemon socket, MCP expansion and models.yml keys
+  reaching Janet; in slice 29: the two agent-dir resolvers and the Prime names.)
 
 - Slice 26 — Python eval prelude and tool bridge (`kernel.odin`, `python_prelude.py` (OMP's
   prelude.py verbatim, MIT), `capabilities.odin` `py-reply`/`:python-env`, `agent/omp-eval.janet`,
@@ -441,8 +489,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   notebooks, archives, URLs or `:conflicts`; a directory read ignores selectors. write: no
   shebang chmod. grep: no context lines or `[col N]`; regex is `core:text/regex` syntax.
   glob: OMP's space-separated pattern heuristic is not implemented.
-- OMP data: OAuth rows are not used (reported); `!command` apiKeys are not run; an unset
-  name-shaped `apiKey` variable is a gap, where OMP would send the name as a literal key.
+- OMP data: OAuth rows are not used (reported); `!command` apiKeys run once at startup (no
+  OMP-style cache invalidation or 30 s retry); an unset name-shaped `apiKey` variable is a
+  gap, where OMP would send the name as a literal key. models.yml `headers` are sent as
+  literal values only (OMP resolves them like apiKey) and reach Janet as written; a models.yml
+  replaced (new inode) after startup is not guarded. MCP templates are expanded natively, but
+  host Janet can still `os/getenv` variables that are not credential-bound (only bound ones
+  are scrubbed from the environment).
   Context rebuild leaves out provider-native compaction replay (OpenAI remote/Anthropic
   payloads, snapcompact frames, rollover interjections), context notes, `/shake` projections and
   bash output notices (each reported as a gap); custom/developer messages go to the model as

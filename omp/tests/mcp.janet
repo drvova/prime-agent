@@ -60,5 +60,16 @@
   (each [access granted] [[:shell true] [:write false]]
     (def a (open-agent {:registry (standard-registry) :provider :openai :model "m" :root "." :access access :mcp mcp}))
     (defer ((a :close))
-      (assert (= granted (truthy? (get-in a [:session :handlers "mcp-call"]))) (string access))))
+      (assert (= granted (truthy? (get-in a [:session :handlers "mcp-call"]))) (string access)))))
+
+# OMP's ${NAME} references are expanded natively where the server starts: the config Janet
+# holds keeps the templates, and the server gets the values.
+(os/setenv "OMP_MCP_FIXTURE_TOKEN" "fixture-token-value")
+(def templated (new-mcp {:templated {:command "${OMP_BIN}" :args ["agent/json.janet" "${OMP_MCP_UNSET_DIR:-tests}/mcp-server.janet"]
+                                     :env {:MCP_FIXTURE "Bearer ${OMP_MCP_FIXTURE_TOKEN}"}}}))
+(defer (mcp-close templated)
+  (def config (get-in templated [:servers "templated"]))
+  (assert (= "${OMP_BIN}" (config :command)))
+  (assert (not (string/find "fixture-token-value" (string/format "%q" templated))) "the variable's value is not in Janet's config")
+  (assert (= "Bearer fixture-token-value" (mcp-call-tool templated "templated" "env" {})) "the server gets the expanded value")
   (print "MCP fixtures passed"))

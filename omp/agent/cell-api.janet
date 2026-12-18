@@ -235,7 +235,8 @@
   "Brings a worktree's changes home: {:status :files :conflicts :branch :ok}. :strategy
   \"patch\" (default) applies them to your checkout only when a `git apply` check passes,
   as is or three-way; on a conflict nothing is applied and :conflicts lists the paths.
-  \"branch\" commits them to prime-agent/worktree/<name> instead. :dry-run true only checks.
+  \"branch\" commits them to omp/worktree/<name> instead (a worktree already merged to a
+  Prime-era prime-agent/worktree/<name> keeps that branch). :dry-run true only checks.
   status is \"applied\", \"clean\" (a dry run that would apply), \"conflicts\", \"empty\" or
   \"branch\"; :branch is false unless the changes went to one."
   [target &named strategy dry-run]

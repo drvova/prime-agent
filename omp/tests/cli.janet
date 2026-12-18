@@ -141,6 +141,15 @@
     (for attempt 0 400 (unless up (set up (truthy? (os/stat socket))) (unless up (os/sleep 0.025))))
     (assert up "daemon did not start")
     (assert (= "rw-------" (os/stat socket :permissions)))
+    (assert (= :socket (os/stat socket :mode)))
+    # The socket is made and checked natively: only this user's socket is connected to or
+    # replaced, never another kind of file.
+    (def plain-file (string data "/not-a-socket"))
+    (spit plain-file "x")
+    (assert (string/find "not this user's socket" (try (native/daemon-connect plain-file) ([e] e))))
+    (assert (string/find "not this user's socket" (try (native/daemon-listen plain-file) ([e] e))))
+    (assert (= "x" (string (slurp plain-file))) "a file in the way is left alone")
+    (assert (string/find "no daemon" (try (native/daemon-connect (string data "/absent.sock")) ([e] e))))
     (defn ask [& words] (prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "d" ;words))
     (def first-ask (ask "RUN:(def y 41)"))
     (assert (= 0 (first-ask :exit)) (string (first-ask :out) (first-ask :err)))

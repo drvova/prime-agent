@@ -1103,12 +1103,9 @@
             (break))
           (unless (:read stream 65536 pending) (break)))))))
 
-# Listens on path (created user-only) until the process ends.
+# Listens on path until the process ends. The socket is made natively (daemon_socket.odin:
+# user-only before it listens, a stale one of this user replaced); the event loop accepts
+# on it, and a connection whose peer is not this user is closed unserved.
 (defn daemon-serve [daemon path]
-  (when (os/stat path) (os/rm path))
-  # The socket is created user-only, so no other user can connect before it is served.
-  (def previous (os/umask 8r077))
-  (def server (try (net/listen :unix path) ([err] (os/umask previous) (error err))))
-  (os/umask previous)
-  (os/chmod path 8r600)
-  (net/accept-loop server |(serve-connection daemon $)))
+  (def server (native/daemon-listen path))
+  (:accept-loop server |(if (native/daemon-peer-ok? $) (serve-connection daemon $) (:close $))))

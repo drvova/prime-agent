@@ -5,8 +5,8 @@
 # claude 80, agents .agent/.agents 70, standalone files 10); within a kind the first item of
 # a key wins, so a higher provider shadows a lower one.
 #
-# The user agent directory is ~/.omp/agent: PI_CODING_AGENT_DIR relocates it, a profile
-# (OMP_PROFILE or PI_PROFILE) selects ~/.omp/profiles/<name>/agent. The project is the
+# The user agent directory is omp-agent-dir (agent/omp-config.janet omp-dirs: ~/.omp/agent,
+# PI_CONFIG_DIR, PI_CODING_AGENT_DIR, OMP_PROFILE/PI_PROFILE). The project is the
 # directory walk from cwd up to the git repository root (or the home directory without
 # one); home, /tmp, /var/tmp and $TMPDIR are never project directories.
 #
@@ -17,6 +17,7 @@
 
 (defn- home-dir [] (or (os/getenv "HOME") "/"))
 
+# `~` in an @import target (at-imports.ts); directories from the environment are not expanded.
 (defn- expand-tilde [p]
   (cond (= p "~") (home-dir)
         (string/has-prefix? "~/" p) (string (home-dir) (string/slice p 1))
@@ -24,14 +25,6 @@
 
 (defn- path-join [dir & names]
   (reduce (fn [acc n] (if (string/has-suffix? "/" acc) (string acc n) (string acc "/" n))) dir names))
-
-
-(defn omp-agent-dir []
-  (if-let [dir (os/getenv "PI_CODING_AGENT_DIR")]
-    (normalize-path (home-dir) (expand-tilde dir))
-    (if-let [profile (or (os/getenv "OMP_PROFILE") (os/getenv "PI_PROFILE"))]
-      (path-join (home-dir) ".omp/profiles" profile "agent")
-      (path-join (home-dir) ".omp/agent"))))
 
 (defn- file-text [p]
   (when (= :file (os/stat p :mode)) (try (string (slurp p)) ([_] nil))))

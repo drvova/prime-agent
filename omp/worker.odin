@@ -106,7 +106,7 @@ Isolate_Run :: struct {
 @(private = "file")
 isolate_work :: proc(data: rawptr) {
 	run := (^Isolate_Run)(data)
-	input, err := os.create_temp_file("", "prime-isolate-*")
+	input, err := os.create_temp_file("", "omp-isolate-*")
 	if err != nil {
 		run.refusal = "native/isolate: cannot create input file"
 		return

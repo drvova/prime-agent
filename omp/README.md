@@ -1,58 +1,96 @@
-# Prime Odin + Janet migration
+# omp native
 
-Experimental first slice, not a replacement for the Rust release.
+A port of OMP ([oh-my-pi](https://github.com/can1357/oh-my-pi), TypeScript/Bun with Rust
+natives) to one native executable: an Odin host with the agent written in embedded Janet.
+It reads and writes OMP's own data (`~/.omp`), so it runs next to an OMP install on the same
+sessions, settings, models and logins. Linux only for now. Progress, decisions and known gaps
+are in [`LEDGER.md`](LEDGER.md); extension cells are described in [`CELLS.md`](CELLS.md); the
+design rules are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
-## Build (Linux, initial target)
+## Build
 
-`omp/build.sh [out]` builds in two stages: the first executable compiles `agent/` into a
-marshaled image (`OMP_ROOT=omp omp --build-image FILE`), the second embeds it
-(`agent_image.odin`), so `omp` starts in ~15 ms from any directory without the sources
-(`OMP_BUILD_STAGES=1` skips the image). `OMP_ROOT=omp` makes it load `agent/` from source
-instead (development; `run-tests.sh` loads the sources in file mode). `omp/package.sh [dir]`
-builds a release tarball (binary, README, LICENSE, NOTICE, licenses/) and smoke-tests it from
-a clean `HOME`; the binary needs glibc, libcurl 4, libsqlite3 and zlib at runtime.
+You need Odin (`dev-2026-12`), a static Janet `v1.43.1` library copied to `omp/libjanet.a`,
+and the development libraries for libcurl, zlib, SQLite 3 and tree-sitter (>= 0.25).
 
-Install Odin, libcurl and SQLite 3 (development packages) and a static Janet library copied to `odin-port/libjanet.a`. From the repository root:
+    omp/build.sh [out]                  # default ./omp-bin; OMP_LDFLAGS adds linker flags
+    OMP_BIN=$PWD/omp-bin omp/run-tests.sh [tests/x.janet ...]   # every suite by default
+    omp/package.sh [dir]                # release tarball, smoke-tested from a clean HOME
 
-    odin build odin-port -out:prime-odin -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
-    PRIME_ODIN="$PWD/prime-odin" odin-port/run-tests.sh
+The build has two stages. The first compiles `agent/` into a marshaled image. The second
+embeds that image, so `omp` starts in about 15 ms from any directory without the sources.
+`OMP_ROOT=omp` loads `agent/` from source instead, which is what the tests use.
+`OMP_BUILD_STAGES=1` skips the image. At run time the binary needs glibc, libcurl 4,
+libsqlite3 and zlib.
 
-Run a turn, chat, or serve sessions (the binary finds `agent/` next to itself, or under `$PRIME_ROOT`; state lives under `$PRIME_DATA`, default `~/.local/share/prime`):
+## Run
 
-    PRIME_ROOT=odin-port ./prime-odin run --provider anthropic --model claude-opus-5-5 --session work "summarize this repo"
-    PRIME_ROOT=odin-port ./prime-odin chat --provider openai --model gpt-5 --session work
-    PRIME_ROOT=odin-port ./prime-odin tui --provider openai --model gpt-5 --session work
-    PRIME_ROOT=odin-port ./prime-odin serve &   # user-only Unix socket, JSON lines
-    PRIME_ROOT=odin-port ./prime-odin ask --provider openai --model gpt-5 --session work "what changed?"
-    PRIME_ROOT=odin-port ./prime-odin tui --socket ~/.local/share/prime/daemon.sock --provider openai --model gpt-5
-    PRIME_ROOT=odin-port ./prime-odin models --provider openai
-    PRIME_ROOT=odin-port ./prime-odin import ~/sessions/0197a3c2.jsonl   # a Rust session, with a report of what was not migrated
-    PRIME_ROOT=odin-port ./prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune
+    omp [flags] [@file...] [prompt...]  # OMP's launch: interactive, or -p for one shot
+    omp -c | -r ID                      # continue the newest session or a given one
+    omp models [search] | config list|get KEY|path | sessions-list
+    omp login PROVIDER [--api-key] | logout PROVIDER
+    omp serve | ask | sessions | tui | run | chat     # native daemon and its clients
+    omp generations list|show|approve|activate|rollback|prune
+    omp import RUST-SESSION                          # a Rust prime-agent session
 
-`tui` is a full-screen client of an in-process daemon: streamed answer with basic markdown (headings, lists, fenced code, `**bold**`, `*italic*`, inline code), dimmed thinking, collapsed tool cards (Ctrl-T expands them to the full result), the earlier transcript of a reopened durable session, and a status line (session, model, state, tokens). Enter sends, Ctrl-J or Alt-Enter adds a line, Up/Down move between lines and through history, Page Up/Down scroll, Ctrl-O (or `/sessions`) lists sessions and `/session NAME` switches; Ctrl-C cancels a running turn and exits when idle. Model output is shown with every control character escaped. With `--socket PATH` the TUI attaches to a running `serve` instead (its earlier transcript comes from the daemon's `history` request, a bounded, sanitized summary of the named session only): Ctrl-C sends a `cancel` request for that session's turn.
+`omp --help` lists the flags. Inside a session, `/help` lists the slash commands.
 
-Under `serve` and `tui`, a cell's questions go to the client whose turn runs (`{"type":"question"}`; it replies `{"type":"answer","id":..,"answer":..}` on the same connection): checkpoint restores (`--restore-checkpoints yes` on `ask`/`tui`) and the cell's `ask`, Rust's full form: several `question`s in one call, each text, single or multi choice (`choice` values with labels and descriptions; the user may type their own answer), yes/no or a deck of cards, with recommended answers, notes on options (`# note` after a choice), context and a timeout. The question and every answer are checked natively against the question the cell asked (`question.odin`); a reply that does not fit is refused and the question stays open. The TUI answers inline, question by question (Enter alone takes the recommendation, Esc declines), `ask` reads a line per question from stdin; unanswered questions time out (`serve --question-timeout`, default 300 s). Under `run`/`chat` both go to the terminal (a line per question read in cooked mode, the cell's text shown escaped); elsewhere restores ask on the terminal and `ask` has nobody (`no_user`, with the recommended answers). `run --untrusted SOURCE` (or a daemon prompt's `"untrusted":SOURCE`) runs a turn as outside content: its cells may only read (native trust gate).
+## Layout
 
-The model works through one `eval` tool whose cells run in a sandboxed worker and reach the system through natively enforced functions: `fs-*`, `bash` and background jobs, `web-read`/`web-search`, `rlm-query`/`rlm-spawn` subagents (`:cwd` inside the root or one of the session's worktrees; a task list with `:worktree true` gives each child its own worktree and returns its diff for `worktree-merge`), `todo`, `checkpoint`, `ask`, git worktrees (`worktree-create`, `worktree-merge`, with `:shell`) and `mcp-list`/`mcp-call`/`mcp-reload` plus `server/tool` functions (stdio and Streamable HTTP servers from `$PRIME_DATA/mcp.json`, in the Rust `mcpServers` shape; an HTTP server's token is named by `bearerTokenEnvVar` or a `{"env": NAME}` header and bound natively at startup to that server's origin, so Janet never holds it). `--access none|read|write|shell` (default `shell`) and `--web yes|no` set the reach.
+    main.odin, janet.odin            host entry, the Janet embedding, the native ABI table
+    transport.odin, credentials.odin, oauth.odin, omp_data.odin
+                                     libcurl transport, credential bindings, OAuth, OMP keys
+    capabilities.odin, worker.odin, process.odin, jobs.odin, kernel.odin
+                                     the sandboxed eval worker, its native capabilities,
+                                     processes, background jobs, the Python kernel
+    store.odin, session.odin, checkpoints.odin, sqlite.odin, worktree.odin
+                                     approvals, durable storage, checkpoints, git worktrees
+    terminal.odin, question.odin, image.odin, treesitter.odin, web*.odin, ...
+    agent/MODULES                    the load order of the Janet modules (the one declaration)
+    agent/*.janet                    the agent: loop, protocols, tools, sessions, TUI, daemon
+    agent/cells/                     built-in cells (providers, the model catalog)
+    tests/                           Janet suites run in the host; fixtures in tests/fixtures
+    bench/                           end-to-end benchmarks against OMP and the Rust release
+    examples/cells/                  example extension cells
 
-The model can propose behaviour changes (`propose-improvement`); they are validated in isolation and only an operator at a terminal can approve and activate them.
+## Ownership
 
-Given `.janet` files instead of a command, the host evaluates them in one Janet environment. `run-tests.sh` declares the module load order once and runs each test in a fresh VM. Run only trusted scripts: this prototype is not a sandbox. Progress and decisions are tracked in `LEDGER.md`.
+Odin owns everything that is a security or resource boundary: process lifecycle, transport,
+cancellation, credentials (secrets never reach Janet), durable storage, resource limits,
+permission enforcement for tools, and approval of behavior changes. Janet owns behavior: the
+agent loop, protocol lanes, context and compaction, tools, commands, sessions, the TUI and
+extension cells. A cell, an extension or a generated definition cannot change the native
+boundary.
 
-## Design
+## Data
 
-Odin owns process lifecycle, transport, credentials, resource limits, storage and terminal rendering. Janet owns the mutable agent loop, context selection, extensions and behavioral policies. Replace RLM-specific orchestration rather than reproducing it; retain optional subagents as ordinary capabilities.
+- OMP's data stays where OMP keeps it. `agent/omp-config.janet` `omp-dirs` is the one resolver
+  for it, and the host runs the same code at startup. The config root is `~/.omp`;
+  `$PI_CONFIG_DIR` renames it, still under HOME. A profile (`$OMP_PROFILE`, else `$PI_PROFILE`)
+  lives at `~/.omp/profiles/<name>`. The agent dir is `<root>/agent`, which
+  `$PI_CODING_AGENT_DIR` replaces for the default profile; `~` is not expanded. `sessions/`,
+  `blobs/` and `agent.db` go under `$XDG_DATA_HOME/omp` once that directory exists. The agent
+  dir also holds `config.yml`, `models.yml`, `mcp.json`, `extensions/`, `agents/` and
+  `PERSONALITY.md`. The project's `.omp/` sits over it.
+- Native-only state lives under `$OMP_DATA` (default `~/.omp/native`): daemon sessions,
+  `daemon.sock`, `checkpoints/`, `generations/`, `worktrees/`, `grammars/`, an extra
+  `mcp.json` and `providers.jdn`.
+- The approval key is at `$OMP_APPROVAL_KEY_FILE` (default `~/.config/omp/approval.key`,
+  mode 0600). It is read natively, and Janet cannot open it.
 
-Inspired by Nodecode's live definitions and generations (https://github.com/nodecode-ai/nodecode), but implement independent Janet modules. The native supervisor must retain authority over permissions, budgets, shutdown and activation of changes. Candidate code cannot modify these controls.
+## Migrating from OMP
 
-## Migration gates
+Nothing needs converting. Point `omp` at the same HOME, or set the same `PI_CONFIG_DIR`,
+profile and `PI_CODING_AGENT_DIR`. It then picks up OMP's sessions (`--continue`,
+`--resume`), settings, `models.yml` providers, MCP servers, skills, rules, commands and
+context files, plus the API keys and OAuth logins in `agent.db`. Keys sealed with OMP's OS
+keychain are not used. They are reported as gaps, and `omp login` stores a new key.
+Unsupported surfaces (plugins and marketplaces, browser automation, some discovery sources) are listed in `LEDGER.md`.
 
-1. Compile and test the embedded VM on Linux; verify ABI, GC roots and cleanup. Add Windows support after the ABI is verified.
-2. Port provider streaming and cancellation; preserve request/response fixtures from the Rust version.
-3. Implement the Janet agent loop and one eval tool, with isolated execution and scoped native capabilities.
-4. Add immutable event history, selective context eviction and exact recall.
-5. Implement generation storage: stage candidate definitions, validate in a separate restricted process, atomically activate approved generations, retain prior generation for rollback. Record evidence and regression results. Never treat evaluation success as proof of improvement.
-6. Port daemon, TUI, tools, MCP, settings and import of compatible session history. Scheme source and persisted VM state need explicit migration, not silent conversion.
-7. Benchmark against the original on identical models, tasks and budgets. Keep existing releases until parity and security gates pass.
+The executable was earlier Prime Agent's `odin-port` (history in `PRIME-LEDGER.md`), and some
+Prime-era names are still accepted:
 
-Implemented and tested in CI: shared provider protocols (Chat Completions, Responses, Anthropic Messages, Gemini) with request and decode parity against recorded Rust fixtures, provider cells, native libcurl transport (event-loop driven, concurrent) with native credential bindings, the agent loop, exact-recall context with durable history and a budget, cell lifecycle and hooks, sandboxed eval sessions with native file/shell/job/web capabilities, subagents, an MCP client (stdio and Streamable HTTP, namespaces, per-session cancel), approved versioned generations with rollback, a CLI with chat, import of Rust session files (Scheme kernel state and cell sources are reported, not converted), and a Unix-socket daemon that streams deltas as they arrive. End-to-end task benchmarks against the Rust release on a local scripted model: `bench/RESULTS.md`. Not yet: a full TUI and browser automation. See `LEDGER.md`.
+- Worktree merge branches are now `omp/worktree/<name>`. A worktree that was already merged
+  to `prime-agent/worktree/<name>` keeps that branch.
+- Generation approvals made under the old label still verify, for the same source hash and
+  capabilities. New approvals are signed `omp generation`.
+- The checkpoint sweep removes leftover `.prime-write-*` files as well as `.omp-write-*`.

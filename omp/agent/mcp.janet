@@ -17,7 +17,10 @@
 # $OMP_DATA/mcp.json, the list the host read at startup ((native/mcp-config-files));
 # load-mcp-files merges them, the first file defining a server winning. As OMP does,
 # ${NAME} and ${NAME:-default} in commands, args, env, cwd, URLs and header values are
-# expanded from the environment (variables bound natively are not in it).
+# expanded from the environment (variables bound natively are not in it), but natively,
+# where the helper is started (native/process-open :expand) or the request is sent
+# (native/http-open :expand): the configs here keep the templates, so no variable's
+# value (a token in a server's env, say) is held by Janet.
 #
 # Credentials: Janet never holds an HTTP server's secret. "bearerTokenEnvVar" (sent as
 # "Authorization: Bearer ..."), one header written {"env": NAME, "prefix"?: p}, or one
@@ -37,21 +40,6 @@
 (def- max-pages 25)
 (def- max-sse 16777216)
 (def- cancel-poll-seconds 0.05)
-
-# OMP's expandEnvVars: ${NAME:-default} when NAME is unset or empty; an unset ${NAME}
-# stays as written.
-(def- env-reference
-  (peg/compile ~(% (any (+ (/ (* "${" (<- (some (if-not (set "}:") 1))) (? (* ":-" (<- (any (if-not "}" 1))))) "}")
-                             ,(fn [name &opt fallback]
-                                (def value (os/getenv name))
-                                (cond (and value (or (nil? fallback) (not (empty? value)))) value
-                                      fallback fallback
-                                      (string "${" name "}"))))
-                          (<- 1))))))
-(defn- expand-env [x]
-  (cond (string? x) (first (peg/match env-reference x))
-        (indexed? x) (map expand-env x)
-        x))
 
 # A credential header written "<prefix>${NAME}" (credentials.odin mcp_variable_reference).
 (def- credential-reference
@@ -86,8 +74,9 @@
     (do
       (unless (and (string? (server :command)) (not (empty? (server :command))))
         (errorf "MCP server '%s' needs a command" name))
-      # env values are literals, or {"env": NAME} references to this process's variables
-      # (Rust's form; a credential bound natively is not in the environment to read).
+      # env values are templates, or {"env": NAME} references to this process's variables
+      # (Rust's form; a credential bound natively is not in the environment to read),
+      # both resolved natively when the server starts.
       (def env @{})
       (when-let [declared (server :env)]
         (unless (dictionary? declared) (errorf "MCP server '%s' env must be an object" name))
@@ -95,14 +84,13 @@
           (put env (string k)
                (cond
                  (string? v) v
-                 (and (dictionary? v) (string? (v :env)))
-                 (or (os/getenv (v :env)) (errorf "the MCP stdio environment reference for '%s' is unavailable" k))
+                 (and (dictionary? v) (string? (v :env))) {:env (v :env)}
                  (errorf "MCP server '%s' env values are strings or {\"env\": NAME}" name)))))
-      (merge-into base {:kind :stdio :command (expand-env (server :command)) :args (expand-env (or (server :args) []))
-                        :env (tabseq [[k v] :pairs env] k (expand-env v)) :cwd (expand-env (server :cwd))}))
+      (merge-into base {:kind :stdio :command (server :command) :args (or (server :args) [])
+                        :env (table/to-struct env) :cwd (server :cwd)}))
     "http"
     (do
-      (def url (expand-env (server :url)))
+      (def url (server :url))
       (unless (and (string? url) (not (empty? url))) (errorf "MCP server '%s' requires a URL" name))
       (def headers @{})
       (def credentials @[])
@@ -123,7 +111,7 @@
                                      :prefix ((peg/match credential-reference value) 0)})
             (index-of (string/ascii-lower header) secret-headers)
             (errorf "MCP server '%s' header '%s' carries a secret: name its variable with bearerTokenEnvVar or {\"env\": NAME}" name header)
-            (put headers header (expand-env value)))))
+            (put headers header value))))
       (when (> (length credentials) 1)
         (errorf "MCP server '%s' takes one credential: bearerTokenEnvVar or one {\"env\": NAME} header" name))
       (merge-into base {:kind :http :url url :headers (table/to-struct headers)
@@ -257,15 +245,18 @@
     (string "MCP credentials for '" name "' are not available: set the variable mcp.json names before starting")
     (string "MCP server '" name "': " (first (string/split ":" err)))))
 
+# The configured URL and headers go as templates, expanded natively; the protocol's own
+# headers (the server's session id among them) as they are, winning over configured ones.
 (defn- http-open [conn method body]
   (def config (conn :config))
-  (def headers (merge (config :headers)
-                      {"Accept" "application/json, text/event-stream"}
+  (def headers (merge {"Accept" "application/json, text/event-stream"}
                       (if body {"Content-Type" "application/json"} {})
                       (if (conn :session) {"Mcp-Session-Id" (conn :session)} {})
                       (if (conn :protocol) {"MCP-Protocol-Version" (conn :protocol)} {})))
+  (def templates (tabseq [[k v] :pairs (config :headers) :unless (has-key? headers k)] k v))
   (try
-    (native/http-open (merge {:method method :url (config :url) :headers headers}
+    (native/http-open (merge {:method method :url (config :url) :headers headers
+                              :header-templates templates :expand true}
                              (if body {:body body} {})
                              (if (config :credential) {:credential (config :credential) :auth (config :auth)} {})))
     ([err] (error (refusal (conn :name) err)))))
@@ -416,7 +407,7 @@
 (defn- open-connection [mcp name config seconds cancel]
   (def conn @{:name name :config config :kind (config :kind) :turn (ev/chan 1)})
   (when (= :stdio (config :kind))
-    (put conn :process (native/process-open [(config :command) ;(config :args)] (config :env) (config :cwd))))
+    (put conn :process (native/process-open [(config :command) ;(config :args)] (config :env) (config :cwd) {:expand true})))
   (put (mcp :connections) name conn)
   (try
     (taking-turns conn

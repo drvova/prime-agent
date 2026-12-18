@@ -1,9 +1,10 @@
 # OMP's user data layout and configuration, read as OMP reads it (oh-my-pi
 # packages/utils/src/dirs.ts, coding-agent/src/config/settings.ts, models-config.ts):
 #
-#   config root   ~/.omp ($PI_CONFIG_DIR names it instead of .omp), or
+#   config root   ~/.omp ($PI_CONFIG_DIR names it instead of .omp, still under HOME), or
 #                 ~/.omp/profiles/<name> for $OMP_PROFILE (else $PI_PROFILE)
 #   agent dir     <root>/agent; $PI_CODING_AGENT_DIR replaces it for the default profile
+#                 (omp-dirs is the one resolver; no `~` expansion, as OMP)
 #   data dirs     sessions/, blobs/, agent.db under the agent dir, or under $XDG_DATA_HOME/omp
 #                 (profiles: .../omp/profiles/<name>) when that directory exists and the agent
 #                 dir is the default one; $PI_CODING_AGENT_SESSION_DIR names the session
@@ -21,34 +22,62 @@
 
 (defn- env-reader [env]
   (cond (nil? env) os/getenv
-        (function? env) env
+        (or (function? env) (cfunction? env)) env
         (fn [name] (get env name))))
 
 (def- profile-peg (peg/compile ~(* (range "az" "09") (between 0 63 (+ (range "az" "09") (set "._-"))) -1)))
+# Windows device names (CON, PRN, AUX, NUL, COM0-9, LPT0-9, also with an extension): OMP
+# refuses them as profile names on every platform.
+(def- reserved-profile-peg
+  (peg/compile ~(* (+ "con" "prn" "aux" "nul" (* (+ "com" "lpt") (range "09"))) (+ -1 (* "." (any 1))))))
 
-# The profile OMP_PROFILE (even when empty) or PI_PROFILE selects; nil for the default.
-(defn omp-profile [&opt env]
-  (def getenv (env-reader env))
-  (def raw (let [omp (getenv "OMP_PROFILE")] (if (nil? omp) (getenv "PI_PROFILE") omp)))
+(defn- profile-name [raw]
   (def name (string/trim (or raw "")))
   (cond
     (or (empty? name) (= name "default")) nil
-    (and (peg/match profile-peg name) (not (string/has-suffix? "." name))) name
-    (error (string "invalid OMP profile " (string/format "%j" raw)))))
+    (and (peg/match profile-peg name) (not (string/has-suffix? "." name))
+         (not (peg/match reserved-profile-peg name))) name
+    (error (string "invalid OMP profile " (string/format "%j" raw)
+                   ": profile names must match ^[a-z0-9][a-z0-9._-]{0,63}$, cannot end with \".\""
+                   " and cannot be a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9)"))))
+
+# The profile OMP_PROFILE (even when empty) or PI_PROFILE selects; nil for the default.
+# An invalid name is an error (cli-main reports it before doing anything else).
+(defn omp-profile [&opt env]
+  (def getenv (env-reader env))
+  (profile-name (let [omp (getenv "OMP_PROFILE")] (if (nil? omp) (getenv "PI_PROFILE") omp))))
 
 (defn- join [& parts] (string/join parts "/"))
 
-# Every directory and file OMP's data lives in, for one environment and working directory.
+# Every directory and file OMP's data lives in, for one environment and working directory:
+# the one resolver of OMP's directories (packages/utils/src/dirs.ts DirResolver). The
+# discovery, LSP/DAP, task and session code take their agent dir from here, and so does
+# the host: omp_data.odin evaluates this file at startup for agent.db, models.yml and the
+# MCP files. The rules, as OMP's:
+#   - base root: path.join(HOME, $PI_CONFIG_DIR or ".omp"); PI_CONFIG_DIR is always under
+#     HOME (an absolute value too) and `~` in it is not expanded;
+#   - a profile (omp-profile) roots at <base>/profiles/<name>;
+#   - agent dir: <root>/agent, or $PI_CODING_AGENT_DIR resolved against the process cwd
+#     (no `~` expansion) for the default profile only. A PI_CODING_AGENT_DIR equal to
+#     $PI_PROFILE's agent dir (exported by a parent's profile, bypassed by an empty
+#     OMP_PROFILE) is not an override.
 # env: nil (the process environment), a table of variables, or a lookup function.
 (defn omp-dirs [&named env cwd]
   (def getenv (env-reader env))
-  (def home (or (getenv "HOME") (error "HOME is not set")))
+  (def home (let [h (getenv "HOME")] (if (or (nil? h) (empty? h)) (error "HOME is not set") h)))
   (def cwd (or cwd (os/cwd)))
   (def profile (omp-profile getenv))
-  (def base-root (join home (let [n (getenv "PI_CONFIG_DIR")] (if (or (nil? n) (empty? n)) ".omp" n))))
-  (def config-root (if profile (join base-root "profiles" profile) base-root))
+  (def base-root (normalize-path "/" (join home (let [n (getenv "PI_CONFIG_DIR")] (if (or (nil? n) (empty? n)) ".omp" n)))))
+  (defn profile-root [p] (if p (join base-root "profiles" p) base-root))
+  (def config-root (profile-root profile))
   (def default-agent (join config-root "agent"))
-  (def override (when (nil? profile) (let [d (getenv "PI_CODING_AGENT_DIR")] (when (and d (not (empty? d))) d))))
+  (def override
+    (when (nil? profile)
+      (def d (getenv "PI_CODING_AGENT_DIR"))
+      (def pi-profile (try (profile-name (getenv "PI_PROFILE")) ([_] nil)))
+      (when (and d (not (empty? d))
+                 (not (and pi-profile (= d (join (profile-root pi-profile) "agent")))))
+        (normalize-path (os/cwd) d))))
   (def agent-dir (or override default-agent))
   # XDG: only for the default agent dir, and only once the omp directory exists there.
   (def xdg-data
@@ -65,6 +94,9 @@
     :blobs-dir (join data-dir "blobs") :agent-db (join data-dir "agent.db")
     :history-db (join data-dir "history.db")
     :project-dir (join cwd ".omp") :tmp (or (getenv "TMPDIR") "/tmp")})
+
+# The user agent dir (omp-dirs :agent-dir) for the process environment.
+(defn omp-agent-dir [] ((omp-dirs) :agent-dir))
 
 # --- files ---------------------------------------------------------------------------
 
@@ -139,12 +171,17 @@
 # --- models.yml ----------------------------------------------------------------------
 
 # OMP's custom providers: {:path :providers {id {"baseUrl" "apiKey" "api" "headers" "models" ...}}
-# :errors [...]}. Provider ids are strings, as in the file.
-(defn omp-models [dirs]
+# :errors [...]}. Provider ids are strings, as in the file. The agent never reads the file
+# itself: (native/omp-models path) reads it natively and hands back omp-models-redacted's
+# view, each "apiKey" (a literal key, a variable's name or a "!command") replaced by the
+# credential name its key is bound to natively ("omp:<id>", omp_data.odin). Only the startup
+# reader (omp-startup-credentials, in the host's scratch environment) sees the keys.
+(defn- models-path [dirs]
   (def agent (dirs :agent-dir))
-  (def file (omp-read-config-file (or (first-existing (join agent "models.yml") (join agent "models.yaml")
-                                                      (join agent "models.json"))
-                                      (join agent "models.yml"))))
+  (or (first-existing (join agent "models.yml") (join agent "models.yaml") (join agent "models.json"))
+      (join agent "models.yml")))
+
+(defn- models-of [file]
   (cond
     (nil? file) @{:providers @{} :errors []}
     (file :error) @{:path (file :path) :providers @{} :errors [file]}
@@ -153,6 +190,18 @@
       @{:path (file :path) :providers (if (dictionary? providers) providers @{})
         :errors (if (or (nil? providers) (dictionary? providers)) []
                   [{:path (file :path) :error "providers must be a map"}])})))
+
+# The models.yml text at path as the agent sees it (called natively, in the scratch
+# environment, by native/omp-models): parsed, every apiKey replaced by its credential name.
+(defn omp-models-redacted [path text]
+  (def models (models-of (try {:path path :value (if (string/has-suffix? ".json" path) (json-decode text) (yaml-parse text))}
+                           ([err] {:path path :error (string err)}))))
+  (eachp [id p] (models :providers)
+    (when (and (table? p) (not (nil? (get p "apiKey")))) (put p "apiKey" (string "omp:" id))))
+  models)
+
+(defn omp-models [dirs]
+  (or (native/omp-models (models-path dirs)) (models-of nil)))
 
 # OMP api names -> this runtime's protocols, and the options of an api that is a dialect of
 # one (agent/protocols/openai-responses.janet's Codex dialect).
@@ -165,19 +214,22 @@
 # The credential name a provider's OMP key is bound to natively (omp_data.odin).
 (defn omp-credential-name [provider] (string "omp:" provider))
 
-# What the host needs from models.yml before any agent code runs: the agent.db path and,
-# per provider with a baseUrl, its apiKey reference. A flat list of strings (the host
-# reads it without the agent's vocabulary): [agent-db id base-url api-key ...], "" for none.
+# What the host needs from models.yml before any agent code runs: the agent.db path, the
+# models file and, per provider, its baseUrl and apiKey reference, read here (only here)
+# as written. A flat list of strings (the host reads it without the agent's vocabulary):
+# [agent-db models-path id base-url api-key ...], "" for none.
 (defn omp-startup-credentials []
   (def dirs (try (omp-dirs) ([_] nil)))
   (if (nil? dirs)
-    @[""]
-    (let [out @[(dirs :agent-db)]
-          models (try (omp-models dirs) ([_] {:providers {}}))]
+    @["" ""]
+    (let [path (models-path dirs)
+          out @[(dirs :agent-db) path]
+          models (try (models-of (omp-read-config-file path)) ([_] {:providers {}}))]
       (eachp [id p] (models :providers)
-        (when (and (string? id) (dictionary? p) (string? (get p "baseUrl")))
+        (when (and (string? id) (dictionary? p))
+          (def base (get p "baseUrl"))
           (def key (get p "apiKey"))
-          (array/push out id (p "baseUrl") (if (string? key) key ""))))
+          (array/push out id (if (string? base) base "") (if (string? key) key ""))))
       out)))
 
 # OMP's MCP config files for a working directory, in OMP's precedence (discovery

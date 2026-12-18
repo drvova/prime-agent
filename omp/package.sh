@@ -100,8 +100,10 @@ from the install directory. Runtime libraries: glibc, libcurl 4, libsqlite3, zli
   omp --help                every flag and command
 
 Keys and settings are OMP's: ~/.omp/agent (models.yml, config.yml, agent.db) and the
-providers' environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...). Native state
-(approval key, generations, daemon socket) lives under \$OMP_DATA (default ~/.omp/native).
+providers' environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...); PI_CONFIG_DIR,
+OMP_PROFILE and PI_CODING_AGENT_DIR select them as in OMP. Native state (generations,
+checkpoints, daemon socket) lives under \$OMP_DATA (default ~/.omp/native); the approval key
+under ~/.config/omp (\$OMP_APPROVAL_KEY_FILE).
 OMP_ROOT=DIR loads the agent from the sources in DIR/agent instead (development).
 EOF
 tarball=$out/$name.tar.gz

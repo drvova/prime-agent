@@ -104,12 +104,8 @@ PR_SET_DUMPABLE :: 4
 
 // $OMP_DATA/mcp.json, the native-only MCP config (read after OMP's own files).
 mcp_config_path :: proc() -> string {
-	data := os.get_env("OMP_DATA", context.temp_allocator)
-	if data == "" {
-		home := os.get_env("HOME", context.temp_allocator)
-		if home == "" do return ""
-		data = strings.concatenate({home, "/.omp/native"}, context.temp_allocator)
-	}
+	data := omp_data_dir()
+	if data == "" do return ""
 	return strings.concatenate({data, "/mcp.json"}, context.temp_allocator)
 }
 
@@ -146,28 +142,45 @@ mcp_variable_reference :: proc(value: string) -> (variable, prefix: string, ok: 
 	return name, value[:start], true
 }
 
-// OMP's expandEnvVars: ${NAME} and ${NAME:-default}; an unset ${NAME} stays literal.
+// OMP's expandEnvVars (discovery/helpers.ts, /\$\{([^}:]+)(?::-([^}]*))?\}/g): ${NAME}
+// and ${NAME:-default}; the default applies when NAME is unset or empty; an unset ${NAME}
+// stays as written. Janet never expands these (agent/mcp.janet hands over templates):
+// the startup binding, helper processes (process.odin) and MCP requests (transport.odin)
+// expand them here, so the values never reach Janet.
 expand_env_references :: proc(text: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
-	rest := text
-	for {
-		start := strings.index(rest, "${")
+	i := 0
+	for i < len(text) {
+		start := strings.index(text[i:], "${")
 		if start < 0 do break
-		end := strings.index_byte(rest[start:], '}')
-		if end < 0 do break
-		inner := rest[start + 2:start + end]
-		name, has_default, fallback := strings.partition(inner, ":-")
-		strings.write_string(&b, rest[:start])
+		start += i
+		strings.write_string(&b, text[i:start])
+		// NAME: one or more bytes other than '}' and ':'.
+		j := start + 2
+		for j < len(text) && text[j] != '}' && text[j] != ':' do j += 1
+		name := text[start + 2:j]
+		has_default := false
+		fallback := ""
+		if j + 1 < len(text) && text[j] == ':' && text[j + 1] == '-' {
+			k := j + 2
+			for k < len(text) && text[k] != '}' do k += 1
+			has_default, fallback, j = true, text[j + 2:k], k
+		}
+		if name == "" || j >= len(text) || text[j] != '}' {
+			// Not a reference here: the '$' is literal and the scan goes on after it.
+			strings.write_byte(&b, '$')
+			i = start + 1
+			continue
+		}
 		value, found := os.lookup_env(name, context.temp_allocator)
 		switch {
-		case name == "" || strings.contains(name, ":"): strings.write_string(&b, rest[start:start + end + 1])
-		case found && (has_default == "" || value != ""): strings.write_string(&b, value)
-		case has_default != "": strings.write_string(&b, fallback)
-		case: strings.write_string(&b, rest[start:start + end + 1])
+		case found && (!has_default || value != ""): strings.write_string(&b, value)
+		case has_default: strings.write_string(&b, fallback)
+		case: strings.write_string(&b, text[start:j + 1])
 		}
-		rest = rest[start + end + 1:]
+		i = j + 1
 	}
-	strings.write_string(&b, rest)
+	strings.write_string(&b, text[i:])
 	return strings.to_string(b)
 }
 

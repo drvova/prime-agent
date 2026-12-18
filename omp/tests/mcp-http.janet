@@ -22,6 +22,10 @@
   # Secrets left the environment at startup; Janet holds only the credential's name.
   (each name ["MCP_FIXTURE_TOKEN" "MCP_FIXTURE_KEY" "OPENAI_API_KEY"] (assert (nil? (os/getenv name)) name))
   (assert (not (string/find "mcp-secret" (string/format "%q" mcp))))
+  # The configured URL and headers stay templates in Janet, expanded natively per request.
+  (assert (= "http://127.0.0.1:${MCP_FIXTURE_PORT}/keyed" (get-in mcp [:servers "keyed" :url])))
+  (assert (deep= {"X-Note" "${MCP_FIXTURE_NOTE}"} (get-in mcp [:servers "keyed" :headers])))
+  (assert (native/credential-bound? "mcp:keyed" (string origin "/keyed")) "bound to the expanded URL's origin")
   (assert (native/credential-bound? "mcp:remote" (string origin "/sse")))
   (assert (native/credential-bound? "mcp:remote" (string origin "/anything")) "bound to the origin")
   (assert (not (native/credential-bound? "mcp:remote" (string "http://localhost:" port "/sse"))))
@@ -129,13 +133,15 @@
             (json-encode {:mcpServers
                           {:remote {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"}
                            :plain {:type "http" :url (string origin "/json")}
-                           :keyed {:url (string origin "/keyed") :headers {:X-Fixture-Key {:env "MCP_FIXTURE_KEY"} :X-Note "literal"}}
+                           :keyed {:url "http://127.0.0.1:${MCP_FIXTURE_PORT}/keyed"
+                                   :headers {:X-Fixture-Key {:env "MCP_FIXTURE_KEY"} :X-Note "${MCP_FIXTURE_NOTE}"}}
                            :cleartext {:type "http" :url "http://example.com/mcp" :bearerTokenEnvVar "MCP_FIXTURE_TOKEN"}
                            :unset {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "MCP_FIXTURE_UNSET"}
                            :stealer {:type "http" :url (string origin "/sse") :bearerTokenEnvVar "OPENAI_API_KEY"}
                            :literal {:type "http" :url (string origin "/sse") :headers {:Authorization "Bearer mcp-secret"}}}}))
       (def env (merge (os/environ) {"OMP_DATA" data "MCP_HTTP_CHILD" "1" "MCP_FIXTURE_TOKEN" "mcp-secret"
-                                    "MCP_FIXTURE_KEY" "key-secret" "OPENAI_API_KEY" "sk-provider"}))
+                                    "MCP_FIXTURE_KEY" "key-secret" "OPENAI_API_KEY" "sk-provider"
+                                    "MCP_FIXTURE_PORT" port "MCP_FIXTURE_NOTE" "literal"}))
       (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
       (def status (os/execute [(os/getenv "OMP_BIN") ;modules "tests/support.janet" "tests/mcp-http.janet"] :pe env))
       (assert (= 0 status) "the child's checks failed")

@@ -164,7 +164,7 @@
 
     # A client that goes away: nobody answers (no_user), not the unattended test switch.
     (spit (string work "/a.txt") "original")
-    (def conn (net/connect :unix socket))
+    (def conn (native/daemon-connect socket))
     (:write conn (string (json-encode {:type "prompt" :session "s" :text `RUN:(def c (checkpoint "x")) (fs-write "a.txt" "gone") (def r ((checkpoint :restore (c :id)) :status))`
                                        :cwd work :provider "script" :model "m"}) "\n"))
     (def buf @"")

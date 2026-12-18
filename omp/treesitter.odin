@@ -213,12 +213,7 @@ grammar_dirs :: proc() -> []string {
 	for dir in strings.split(os.get_env("OMP_GRAMMAR_PATH", context.temp_allocator), ":", context.temp_allocator) {
 		if dir != "" do append(&dirs, dir)
 	}
-	data := os.get_env("OMP_DATA", context.temp_allocator)
-	if data == "" {
-		home := os.get_env("HOME", context.temp_allocator)
-		if home != "" do data = strings.concatenate({home, "/.omp/native"}, context.temp_allocator)
-	}
-	if data != "" do append(&dirs, strings.concatenate({data, "/grammars"}, context.temp_allocator))
+	if data := omp_data_dir(); data != "" do append(&dirs, strings.concatenate({data, "/grammars"}, context.temp_allocator))
 	return dirs[:]
 }
 
