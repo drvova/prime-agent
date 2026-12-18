@@ -254,8 +254,14 @@
 
     # A global document that is not strict JSON (a trailing comma, a byte order mark) loads
     # as empty with one warning, and the allowlist fails closed; the project still applies.
+    # The byte order mark is written here: a committed one does not survive every checkout
+    # or commit path (the fixture holds the document without it).
+    (def bom-agent (string scratch "/bom-agent"))
+    (os/mkdir bom-agent)
+    (spit (string bom-agent "/settings.json")
+          (string "\xEF\xBB\xBF" (slurp (string fixtures "/bom/agent/settings.json"))))
     (each case ["malformed" "bom"]
-      (def [r err] (run-child case))
+      (def [r err] (run-child case (when (= case "bom") {"PRIME_AGENT_CODING_AGENT_DIR" bom-agent})))
       (assert (string/find "the global settings are ignored" err) err)
       (assert (not (find true? (values (r :allowed)))) "fails closed")
       (assert (empty? (r :mcp))))
