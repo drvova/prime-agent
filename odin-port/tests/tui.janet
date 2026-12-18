@@ -224,6 +224,26 @@
         (:write (pty :in) "\x03")
         (read-until pty screen "\e[?1049l")
         (assert (string/find "\e[?1049l" screen) "the terminal is restored on exit")
-        (assert (= 0 (os/proc-wait pty)))))
+        (assert (= 0 (os/proc-wait pty)))
+    # A native crash (SIGSEGV, as a fault raises it) restores the terminal before the
+    # process dies of it: the shell after it finds the line discipline cooked again.
+    (let [command (string "'" (os/getenv "PRIME_ODIN") "' tui --provider drip --model m --session crash-restore; "
+                          "echo; stty -a; echo STTY-DONE")
+          pty (os/spawn [(string script "/script") "-q" "-c" command "/dev/null"]
+                        :pe (merge child-env {:in :pipe :out :pipe}))
+          screen @""]
+      (defer (unless (pty :return-code) (os/proc-kill pty) (os/proc-wait pty))
+        (read-until pty screen "│ idle │")
+        (def pid (find |(string/find "--session\0crash-restore"
+                                     (try (string (slurp (string "/proc/" $ "/cmdline"))) ([_] "")))
+                       (filter |(peg/match :d+ $) (os/dir "/proc"))))
+        (assert pid "the tui process is running")
+        (os/execute ["kill" "-SEGV" pid] :p)
+        (read-until pty screen "STTY-DONE")
+        (def after (string/slice screen (string/find "\e[?1049l" screen)))
+        (assert (string/find "\e[?1049l" screen) "the alternate screen is left")
+        (assert (peg/find '(* (+ " " "\n") "icanon") after) after)
+        (assert (peg/find '(* (+ " " "\n") "echo") after) after)
+        (os/proc-wait pty)))))
     (print "tui: no `script` on PATH, pseudo-terminal test skipped"))
   (print "TUI tests passed"))

@@ -1,4 +1,3 @@
-agent/bootstrap.janet
 agent/contracts.janet
 agent/json.janet
 agent/html.janet

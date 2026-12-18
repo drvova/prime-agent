@@ -60,7 +60,8 @@
                                        :source `(do (spit "/tmp/prime-escape" "x") {:id :math :start (fn [s _])})`}))
   (def escaped (validate-generation store escape))
   (assert (= :rejected (escaped :status)))
-  (assert (string/find "forbidden by sandbox" (get-in escaped [:evidence :results 0 :error])))
+  (assert (string/find "unknown symbol spit" (get-in escaped [:evidence :results 0 :error]))
+          "candidates load in their capability environment, in validation as at activation")
   (assert (nil? (os/stat "/tmp/prime-escape")))
   (assert (= :rejected ((validate-generation store (stage-generation store {:cell :math :source "(" :rationale "x" :proposed-by "model"})) :status)))
   # Redefining assertions inside the worker cannot forge a pass: judging happens in the host.
@@ -116,4 +117,81 @@
   (assert (= "rejected" (bad :status)))
   (assert ((run-tool model-tools {:id "p" :name "propose-improvement"
                                   :arguments {:cell "../x" :source "1" :rationale "r" :tests []}}) :error))
+
+  # The capability environment: only the allowed core, contribute-tool and what the declared
+  # capabilities grant; no host environment behind it.
+  (each forbidden ["(curenv)" "(native/confirm \"s\" \"h\")" "(native/approved? \"h\" \"t\")"
+                   "(native/write-atomic \"/tmp/x\" \"x\")" "(os/shell \"true\")" "(file/open \"/etc/passwd\")"
+                   "(slurp \"/etc/passwd\")" "(dyn 'native/confirm)" "(setdyn :x 1)" "(eval '(os/exit 1))"
+                   "(eval-string \"1\")" "(require \"x\")" "(ffi/native)" "(net/connect \"localhost\" 1)"
+                   "(fiber/getenv (fiber/current))" "(table/getproto @{})" "(print 1)" "(yield 1)"
+                   "(ev/sleep 0)" "(marshal 1)" "(compile 1)" "(comptime 1)" "(def t try)" "(def m defmacro)"
+                   "(with-dyns [:out @\"\"] 1)" "(json-encode 1)" "(around nil :tool identity)"
+                   "(contribute-provider nil {})" "(load-cell-source \"1\" [])"]
+    (def err (try (do (load-cell-source forbidden []) nil) ([e] (string e))))
+    (assert (and err (string/find "unknown symbol" err)) (string forbidden " must not compile: " err)))
+  (assert (fails? |(load-cell-source "1" [:os])) "only known capabilities")
+  (assert (= 6 (load-cell-source "(defn f [x] (try (* 2 x) ([e] e))) (let [y (f 3)] y)" [])))
+  (assert (= "[1]" (load-cell-source "(json-encode [1])" ["json"])) "a declared capability grants its functions")
+  (assert (fails? |(native/cell-env false {'json-encode string})) "natives are never extras")
+  (assert (fails? |(native/cell-env false {'map identity})) "extras cannot replace the core")
+
+  # Declared capabilities are reviewed and pinned with the source.
+  (def json-cell (cell-source add-tool "{:name \"enc\" :description \"Encode\" :params [[:a :integer true]] :run (fn [{:a a}] (json-encode {:a a}))}"))
+  (def jt [{:name "enc" :expect "{\"a\":1}" :source `(get-in (run-tool (runtime :tools) {:id "t" :name "enc" :arguments {:a 1}}) [:content 0 :text])`}])
+  (def without (stage-generation store {:cell :math :source json-cell :rationale "json" :proposed-by "model" :tests jt}))
+  (assert (= :rejected ((validate-generation store without) :status)) "undeclared capability fails validation")
+  (def with-json (stage-generation store {:cell :math :source json-cell :rationale "json" :proposed-by "model"
+                                          :tests jt :capabilities ["json"]}))
+  (def vj (validate-generation store with-json))
+  (assert (= :validated (vj :status)) (string/format "%j" vj))
+  (assert (string/find "\n  json: encode and decode JSON" (approval-summary store with-json)) "the reviewer sees the capabilities")
+  (assert (string/find "contribute-tool only" (approval-summary store v1)))
+  (approve-generation store with-json)
+  (def json-file (string root "/" with-json "/manifest.jdn"))
+  (def approved-manifest (slurp json-file))
+  (spit json-file (string/format "%j" (merge (parse approved-manifest) {:capabilities [:hooks :json]})))
+  (assert (fails? |(activate-generation store runtime with-json)) "capabilities added after approval refuse activation")
+  (spit json-file approved-manifest)
+  (activate-generation store runtime with-json)
+  (assert (= `{"a":5}` (run (runtime :tools) "enc" {:a 5})))
+
+  # Quotas: per session (the tool's rate) and for the whole store, with the reason.
+  (def small-root (string root "-quota"))
+  (defer (remove-tree small-root)
+    (def small (open-generations small-root :quota {:pending 2 :per-hour 3 :total 4 :source 200 :tests 2}))
+    (defn stage [&opt source] (stage-generation small {:cell :math :source (or source (cell-source add-tool)) :rationale "r" :proposed-by "m"}))
+    (defn refusal [f] (try (do (f) nil) ([e] (string e))))
+    (assert (string/find "the source is" (refusal |(stage (string/repeat " " 300)))))
+    (assert (string/find "3 tests, at most 2" (refusal |(stage-generation small {:cell :math :source "1" :rationale "r" :proposed-by "m"
+                                                                                 :tests (seq [i :range [0 3]] {:name (string i) :source "1" :expect 1})}))))
+    (def a (stage))
+    (def b (stage))
+    (assert (string/find "already await validation or review" (refusal stage)))
+    (validate-generation small a) # rejected: it has no tests
+    (validate-generation small b)
+    (def c (stage))
+    (assert (string/find "staged in the last hour" (refusal stage)))
+    (validate-generation small c)
+    (assert (deep= (sorted @[a b c]) (sorted (prune-generations small))) "prune removes rejected generations")
+    (assert (empty? (os/dir small-root)))
+    (put-in small [:quota :per-hour] 10)
+    (each _ [1 2] (validate-generation small (stage)))
+    (put-in small [:quota :pending] 10)
+    (stage) (stage)
+    (assert (string/find "the store keeps 4 generations" (refusal stage)))
+    (put-in small [:quota :total] 100)
+    (put-in small [:quota :bytes] 100)
+    (assert (string/find "would exceed 100 bytes" (refusal stage))))
+  (def rated @{})
+  (def turn @{})
+  (define-tool rated (proposal-tool store :rate {:count 2 :window 3600} :turn turn))
+  (defn propose-text [] (def r (run-tool rated {:id "p" :name "propose-improvement"
+                                                :arguments {:cell "math" :source (cell-source add-tool) :rationale "r" :tests []}}))
+    (get-in r [:content 0 :text]))
+  (put turn :untrusted true)
+  (assert (string/find "refused for an untrusted turn" (propose-text)))
+  (put turn :untrusted false)
+  (propose-text) (propose-text)
+  (assert (string/find "this session proposed 2 improvements" (propose-text)) "per-session rate")
   (print "Generation lifecycle fixtures passed"))

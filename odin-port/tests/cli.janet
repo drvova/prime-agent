@@ -146,8 +146,42 @@
     (each name ["pa" "pb"]
       (assert (deep= ["complete" @["met\n"]] (results name)) (string/format "%q" results))))
 
+  # Under run, a cell's ask goes to the terminal: the question shown escaped under a header,
+  # a choice answered by its number, an empty line declining.
+  (if-let [script (find |(os/stat (string $ "/script")) (string/split ":" (or (os/getenv "PATH") "")))]
+    (let [pty (os/spawn [(string script "/script") "-q" "-c" `exec "$PRIME_ODIN" run --provider script --model m --session asked "$ASK_PROMPT"` "/dev/null"]
+                        :pe (merge child-env {"PRIME_ODIN" (os/getenv "PRIME_ODIN") :in :pipe :out :pipe
+                                              "ASK_PROMPT" `RUN:(string ((ask "Name?\e[31m" :choices ["ann" "bob"]) :answer) "/" ((ask "Free?") :status))`}))
+          screen @""]
+      (var seen 0)
+      # Reads until marker appears after what earlier calls consumed.
+      (defn read-until [marker]
+        (def done (ev/chan))
+        (ev/go (fn [] (try (ev/with-deadline 20 (while (and (not (string/find marker screen seen)) (:read (pty :out) 4096 screen))))
+                        ([_] nil))
+                 (ev/give done true)))
+        (ev/take done)
+        (def at (string/find marker screen seen))
+        (assert at (string/format "%q" screen))
+        (set seen (+ at (length marker))))
+      (var finished false)
+      (defer (unless finished (try (os/proc-kill pty true) ([_] nil)))
+        (read-until "Answer (empty declines): ")
+        (assert (string/find "[question from the agent]" screen))
+        (assert (string/find `Name?\x1b[31m` screen) (string/format "the question is shown escaped: %q" screen))
+        (assert (string/find "2) bob" screen))
+        (:write (pty :in) "2\r")
+        (read-until "Free?")
+        (read-until "Answer (empty declines): ")
+        (:write (pty :in) "\r")
+        (read-until "saw: bob/declined")
+        (assert (= 0 (os/proc-wait pty)))
+        (set finished true)))
+    (print "cli: no `script` on PATH, terminal question test skipped"))
+
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))
   (assert (= 0 (listed :exit)) (listed :err))
   (assert (= 1 ((prime "generations" "approve" "math-1-abc") :exit)))
+  (assert (= 0 ((prime "generations" "prune") :exit)))
   (print "Command-line fixtures passed"))

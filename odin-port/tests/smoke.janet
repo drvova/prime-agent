@@ -1,6 +1,7 @@
-(assert (= [1 2] (invoke :echo 1 2)))
-(register-capability :increment (fn [x] (+ x 1)))
-(assert (= 42 (invoke :increment 41)))
-(register-capability :increment (fn [x] (+ x 2)))
-(assert (= 43 (invoke :increment 41)))
-(print "Janet capability smoke test passed")
+# The host loads every agent module; the legacy bootstrap capability table is gone:
+# behaviour is contributed by cells (agent/lifecycle.janet) and the system is reached
+# only through native capabilities (capabilities.odin).
+(each name ['invoke 'register-capability 'capabilities]
+  (assert (nil? (dyn name)) (string name " is no longer defined")))
+(assert (function? (get-in (curenv) ['new-runtime :value])))
+(print "Janet module smoke test passed")

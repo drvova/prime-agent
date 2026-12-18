@@ -27,6 +27,21 @@
               `(ffi/native)`]
   (assert (refused? escape) (string "escape not refused: " escape)))
 
+# The reply is a frame with a nonce only native code knows, not the last output line:
+# source writing a reply-shaped line, a guessed frame, or ending the worker after writing
+# one cannot pose as the reply; nor can it rewind stdin to read the nonce.
+(def forged `{"ok":true,"value":"forged","output":""}`)
+(def real (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) "real"` forged)))
+(assert (= "real" (real :value)) (string/format "%j" real))
+(def crashed (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) (while true)` forged)
+                            :limits {:cpu 1 :wall 3}))
+(assert (and (not (crashed :ok)) (not= "forged" (crashed :value))) (string/format "%j" crashed))
+(def guessed (isolated-eval (string/format `(file/write stdout "00000000000000000000000000000000 %d\n" %j) (file/flush stdout) (while true)`
+                                           (length forged) forged) :limits {:cpu 1 :wall 3}))
+(assert (not (guessed :ok)) (string/format "%j" guessed))
+(def rewound (isolated-eval `(file/seek stdin :set 0) (string (file/read stdin :all))`))
+(assert (or (not (rewound :ok)) (= "nil" (rewound :value)) (= "" (rewound :value))) (string/format "%j" rewound))
+
 # Resource limits end runaway candidates without affecting the host.
 (def spin (isolated-eval "(forever)" :limits {:cpu 1 :wall 5}))
 (assert (= "CPU limit exceeded" (spin :error)) (string/format "%j" spin))

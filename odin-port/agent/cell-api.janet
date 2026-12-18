@@ -461,7 +461,8 @@
   "Asks the user and waits for the answer (Rust's kernel `ask`): {:status :answer}.
   Without :choices (at least two strings) the user types free text; :default is the
   answer on a timeout or when nobody can answer; :timeout is in seconds. status is
-  \"answered\", \"declined\", \"timed_out\", \"no_user\" (no client attached to answer)
+  \"answered\", \"declined\", \"timed_out\", \"no_user\" (nobody to ask: no daemon client and no
+  terminal under run/chat)
   or \"cancelled\". Waiting for the user does not use up the cell's time."
   [question &named choices default timeout]
   (unless (and (string? question) (<= 1 (length question) 2000)) (error "ask: the question is a string of 1 to 2000 characters"))

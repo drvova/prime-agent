@@ -2,6 +2,7 @@ package main
 
 // The native ABI with the embedded Janet VM: only exported functions, no macros.
 import c "core:c"
+import "core:sys/posix"
 
 foreign import janet "libjanet.a"
 
@@ -70,6 +71,12 @@ foreign janet {
 	janet_wrap_integer :: proc(x: i32) -> Janet ---
 	janet_wrap_string :: proc(x: [^]u8) -> Janet ---
 	janet_wrap_keyword :: proc(x: [^]u8) -> Janet ---
+	janet_wrap_symbol :: proc(x: [^]u8) -> Janet ---
+	janet_unwrap_table :: proc(x: Janet) -> ^Janet_Table ---
+	janet_unwrap_cfunction :: proc(x: Janet) -> Janet_CFunction ---
+	janet_unwrap_abstract :: proc(x: Janet) -> rawptr ---
+	janet_unwrapfile :: proc(x: Janet, flags: ^i32) -> ^posix.FILE ---
+	janet_checkfile :: proc(x: Janet) -> c.int ---
 	janet_wrap_table :: proc(x: ^Janet_Table) -> Janet ---
 	janet_wrap_cfunction :: proc(x: Janet_CFunction) -> Janet ---
 

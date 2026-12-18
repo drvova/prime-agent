@@ -13,12 +13,15 @@ import "core:crypto"
 import "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:encoding/hex"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:time"
 import "core:unicode/utf8"
 
 native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -89,12 +92,25 @@ native_append :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 // Approval tokens: HMAC-SHA256 over the approved content hash, keyed by a native
 // secret (PRIME_APPROVAL_KEY_FILE, default ~/.config/prime/approval.key, created 0600).
-// Only native/confirm mints a token, after the human answers; Janet can store and
-// present a token but not produce one without reading the key file.
+// Only native/confirm mints a token, after the human answers. The key is read natively at
+// startup, before any Janet runs, and kept only in this process's memory (the host is
+// non-dumpable); afterwards no Janet path reaches the file: host Janet's file/open,
+// os/open, slurp and spit refuse it (guard_key_files), and so do cells' file capabilities
+// (key_file_fd, capabilities.odin), each by device and inode, so neither a symlink nor a
+// hard link reaches it. What stays possible is documented in LEDGER.md: a process the user
+// runs (a `:shell` cell's command, host Janet's os/spawn) can read it like any user file.
 @(private = "file")
 approval_key: [32]u8
 @(private = "file")
 approval_key_loaded: bool
+@(private = "file")
+Key_Identity :: struct {
+	dev, ino: u64,
+	known:    bool,
+}
+// Set once at startup, read-only afterwards (cell threads compare against it).
+@(private = "file")
+key_identity: Key_Identity
 // Test-only: PRIME_APPROVE_WITHOUT_TTY=yes|no answers confirmations when there is no
 // terminal. Snapshotted at startup, so evaluated code cannot set it.
 @(private = "file")
@@ -105,11 +121,11 @@ asking: sync.Mutex
 load_approval_settings :: proc() {
 	unattended_answer = os.get_env("PRIME_APPROVE_WITHOUT_TTY", context.allocator)
 	posix.unsetenv("PRIME_APPROVE_WITHOUT_TTY")
+	approval_key_loaded = load_approval_key()
 }
 
 @(private = "file")
 load_approval_key :: proc() -> bool {
-	if approval_key_loaded do return true
 	file := os.get_env("PRIME_APPROVAL_KEY_FILE", context.temp_allocator)
 	if file == "" {
 		home := os.get_env("HOME", context.temp_allocator)
@@ -118,18 +134,142 @@ load_approval_key :: proc() -> bool {
 		os.make_directory_all(dir)
 		file = strings.concatenate({dir, "/approval.key"}, context.temp_allocator)
 	}
-	if data, err := os.read_entire_file(file, context.temp_allocator); err == nil && len(data) == len(approval_key) {
-		copy(approval_key[:], data)
-	} else {
-		crypto.rand_bytes(approval_key[:])
-		f, create_err := os.open(file, {.Write, .Create, .Excl}, {.Read_User, .Write_User})
-		if create_err != nil do return false
-		written, write_err := os.write(f, approval_key[:])
-		os.close(f)
-		if write_err != nil || written != len(approval_key) do return false
+	name := strings.clone_to_cstring(file, context.temp_allocator)
+	fd := posix.open(name, {.CLOEXEC})
+	got := -1
+	if fd >= 0 {
+		got = int(posix.read(fd, &approval_key[0], len(approval_key)))
+		extra: [1]u8
+		if got == len(approval_key) && posix.read(fd, &extra[0], 1) != 0 do got = -1
 	}
-	approval_key_loaded = true
-	return true
+	if got != len(approval_key) {
+		if fd >= 0 {
+			posix.close(fd)
+			return false // an existing key file of the wrong size is not replaced
+		}
+		crypto.rand_bytes(approval_key[:])
+		fd = posix.open(name, {.WRONLY, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
+		if fd < 0 do return false
+		if !write_all(fd, approval_key[:]) || posix.fsync(fd) != .OK {
+			posix.close(fd)
+			return false
+		}
+	}
+	st: posix.stat_t
+	if posix.fstat(fd, &st) == .OK do key_identity = {u64(st.st_dev), u64(st.st_ino), true}
+	posix.close(fd)
+	return key_identity.known
+}
+
+// Whether fd is the approval key file (any name or link to it).
+key_file_fd :: proc "contextless" (fd: posix.FD) -> bool {
+	if !key_identity.known do return false
+	st: posix.stat_t
+	return posix.fstat(fd, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+}
+
+@(private = "file")
+key_file_path :: proc(path: string) -> bool {
+	if !key_identity.known do return false
+	st: posix.stat_t
+	name := strings.clone_to_cstring(path, context.temp_allocator)
+	return posix.stat(name, &st) == .OK && u64(st.st_dev) == key_identity.dev && u64(st.st_ino) == key_identity.ino
+}
+
+@(private = "file")
+original: struct {
+	file_open, file_read, file_write, file_close, os_open, stream_close: Janet_CFunction,
+}
+
+@(private = "file")
+KEY_REFUSED :: "the approval key file is not readable from Janet"
+
+// Whether an opened file or stream value is the key file.
+@(private = "file")
+opened_key :: proc(value: Janet) -> bool {
+	if !jis(value, .Abstract) do return false
+	if janet_checkfile(value) != 0 {
+		flags: i32
+		f := janet_unwrapfile(value, &flags)
+		return f != nil && key_file_fd(posix.fileno(f))
+	}
+	// A core/stream (os/open) starts with its handle.
+	return key_file_fd(posix.FD((^i32)(janet_unwrap_abstract(value))^))
+}
+
+// Opens through the original, refusing the key by path first and by descriptor after (a
+// path swapped between the two is caught by the second check, and the file closed).
+@(private = "file")
+open_guarded :: proc(open, close: Janet_CFunction, argc: i32, argv: [^]Janet) -> Janet {
+	refused := false
+	{
+		defer free_all(context.temp_allocator)
+		if path, ok := jbytes(argv[0]); argc >= 1 && ok do refused = key_file_path(path)
+	}
+	if refused do janet_panic(KEY_REFUSED)
+	value := open(argc, argv)
+	if opened_key(value) {
+		close(1, &value)
+		janet_panic(KEY_REFUSED)
+	}
+	return value
+}
+
+@(private = "file")
+guarded_file_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_arity(argc, 1, 3)
+	return open_guarded(original.file_open, original.file_close, argc, argv)
+}
+
+@(private = "file")
+guarded_os_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_arity(argc, 1, 3)
+	return open_guarded(original.os_open, original.stream_close, argc, argv)
+}
+
+// (slurp path) and (spit path contents &opt mode) over the guarded open.
+@(private = "file")
+guarded_slurp :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 1)
+	args := [2]Janet{argv[0], jkeyword("rb")}
+	f := open_guarded(original.file_open, original.file_close, 2, &args[0])
+	if !jis(f, .Abstract) do janet_panic("slurp: cannot open file")
+	read := [2]Janet{f, jkeyword("all")}
+	contents := original.file_read(2, &read[0])
+	original.file_close(1, &f)
+	return contents
+}
+
+@(private = "file")
+guarded_spit :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_arity(argc, 2, 3)
+	args := [2]Janet{argv[0], argv[2] if argc == 3 else jkeyword("wb")}
+	f := open_guarded(original.file_open, original.file_close, 2, &args[0])
+	if !jis(f, .Abstract) do janet_panic("spit: cannot open file")
+	write := [2]Janet{f, argv[1]}
+	original.file_write(2, &write[0])
+	original.file_close(1, &f)
+	return janet_wrap_nil()
+}
+
+// Replaces host Janet's ways of opening a file by name with guarded ones; run before any
+// module is loaded, so every module binds the guarded versions.
+guard_key_files :: proc(env: ^Janet_Table) {
+	core :: proc(env: ^Janet_Table, name: cstring) -> Janet_CFunction {
+		value := jfield(janet_get(janet_wrap_table(env), jsymbol(name)), "value")
+		assert(jis(value, .CFunction), string(name))
+		return janet_unwrap_cfunction(value)
+	}
+	original = {core(env, "file/open"), core(env, "file/read"), core(env, "file/write"),
+		core(env, "file/close"), core(env, "os/open"), core(env, "ev/close")}
+	janet_def(env, "file/open", janet_wrap_cfunction(guarded_file_open), "(file/open path &opt mode buffer-size)\n\nfile/open, refusing the approval key file.")
+	janet_def(env, "os/open", janet_wrap_cfunction(guarded_os_open), "(os/open path &opt flags mode)\n\nos/open, refusing the approval key file.")
+	janet_def(env, "slurp", janet_wrap_cfunction(guarded_slurp), "(slurp path)\n\nReads a whole file (never the approval key file).")
+	janet_def(env, "spit", janet_wrap_cfunction(guarded_spit), "(spit path contents &opt mode)\n\nWrites a file (never the approval key file).")
 }
 
 @(private = "file")
@@ -185,6 +325,12 @@ Asking :: struct {
 	digest:   string,        // in: the digest asked about; out: the digest to ask about
 	kind:     string,        // out: "confirm" (native decides: only "yes" approves) or "ask"
 	question: string,        // out: set when the human must be asked
+	// For a question asked on the terminal (questions_to_terminal): the cell's questions so
+	// far and the asking time it may still be credited (in), what this one used (out).
+	asked:       int,
+	credit_left: time.Duration,
+	credited:    time.Duration,
+	on_terminal: bool,
 }
 
 // How a confirmation's host answer reads: only "yes" approves; "no_user" is nobody to ask;
@@ -197,22 +343,21 @@ host_answer :: proc(text: string) -> Answer {
 	return .No
 }
 
-// Asks the human on the controlling terminal; without one, the test-only answer or nobody.
-ask_human :: proc(summary: string) -> Answer {
-	// Cells run on their own threads: one question at a time.
+// How a question on the terminal ended.
+Line_Status :: enum {
+	No_Terminal, Answered, Timed_Out, Cancelled,
+}
+
+// Shows prompt on the controlling terminal and reads one line typed after it (at most
+// limit bytes, within wait when positive). Keys typed ahead are discarded and the terminal
+// is in line mode with echo even if a full-screen client set it raw; Ctrl-C (SIGINT)
+// cancels. One question at a time: cells run on their own threads.
+terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0) -> (string, Line_Status) {
 	sync.mutex_lock(&asking)
 	defer sync.mutex_unlock(&asking)
 	tty, err := os.open("/dev/tty", {.Read, .Write})
-	if err != nil {
-		switch unattended_answer {
-		case "yes": return .Yes
-		case "no": return .No
-		}
-		return .No_User
-	}
+	if err != nil do return "", .No_Terminal
 	defer os.close(tty)
-	// The answer is a whole line typed after the question: keys typed ahead are discarded
-	// and the terminal is in line mode (with echo) even if a full-screen client set it raw.
 	fd := posix.FD(os.fd(tty))
 	saved: posix.termios
 	cooked := posix.tcgetattr(fd, &saved) == .OK
@@ -223,17 +368,97 @@ ask_human :: proc(summary: string) -> Answer {
 		line.c_lflag += {.ICANON, .ECHO, .ISIG}
 		posix.tcsetattr(fd, .TCSAFLUSH, &line)
 	} else do posix.tcflush(fd, .TCIFLUSH)
-	fmt.fprintf(tty, "\n%s\nType yes to approve: ", printable(summary))
-	answer: [256]u8
-	n := 0
-	for n < len(answer) {
-		got, read_err := os.read(tty, answer[n:])
-		if read_err != nil || got <= 0 do break
-		n += got
-		if strings.contains_rune(string(answer[:n]), '\n') do break
+	defer if cooked do posix.tcsetattr(fd, .TCSANOW, &saved)
+	fmt.fprint(tty, prompt)
+	answer := make([dynamic]u8, 0, 256, context.temp_allocator)
+	chunk: [256]u8
+	started := time.now()
+	for len(answer) < limit {
+		if interrupted() {
+			fmt.fprintln(tty)
+			return "", .Cancelled
+		}
+		if wait > 0 && time.since(started) >= wait {
+			fmt.fprintln(tty, "\n[no answer in time]")
+			return "", .Timed_Out
+		}
+		pfd := posix.pollfd{fd = fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 100) <= 0 do continue
+		got := posix.read(fd, &chunk[0], len(chunk))
+		if got <= 0 do break
+		append(&answer, ..chunk[:got])
+		if strings.contains_rune(string(answer[:]), '\n') do break
 	}
-	if cooked do posix.tcsetattr(fd, .TCSANOW, &saved)
-	return .Yes if strings.trim_space(string(answer[:n])) == "yes" else .No
+	text := string(answer[:min(len(answer), limit)])
+	if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
+	return strings.trim_space(text), .Answered
+}
+
+// Asks the human on the controlling terminal; without one, the test-only answer or nobody.
+ask_human :: proc(summary: string) -> Answer {
+	answer, status := terminal_line(fmt.tprintf("\n%s\nType yes to approve: ", printable(summary)), 256)
+	if status == .No_Terminal {
+		switch unattended_answer {
+		case "yes": return .Yes
+		case "no": return .No
+		}
+		return .No_User
+	}
+	return .Yes if status == .Answered && answer == "yes" else .No
+}
+
+// Set at startup for `run` and `chat`, whose human is this process's terminal: a cell's
+// `ask` is asked there (ask_terminal) instead of answering no_user.
+questions_to_terminal: bool
+
+MIN_ASK_SECONDS :: 5
+MAX_ASK_SECONDS :: 300
+
+// A cell's `ask` (capabilities.odin) on the terminal: {"text","choices"?,"default"?,
+// "timeout"?} in, the JSON reply the cell reads out. The question is the cell's text, shown
+// escaped and indented under a header, so it cannot pass for the host's own prompts; a
+// choice may be answered by its number. An empty line declines.
+ask_terminal :: proc(question: string) -> string {
+	Question :: struct {
+		text:    string,
+		choices: []string,
+		default: Maybe(string),
+		timeout: Maybe(f64),
+	}
+	Reply :: struct {
+		status: string,
+		answer: Maybe(string),
+		error:  Maybe(string),
+	}
+	encode :: proc(r: Reply) -> string {
+		out, _ := json.marshal(r, {}, context.temp_allocator)
+		return string(out)
+	}
+	q: Question
+	valid := json.unmarshal_string(question, &q, allocator = context.temp_allocator) == nil &&
+		1 <= len(q.text) && len(q.text) <= 2000 && (q.choices == nil || 2 <= len(q.choices) && len(q.choices) <= 20)
+	for choice in q.choices do valid = valid && 1 <= len(choice) && len(choice) <= 2000
+	if t, given := q.timeout.?; given do valid = valid && t > 0
+	if !valid do return encode({status = "refused", error = "malformed question"})
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "\n[question from the agent]\n")
+	for line in strings.split_lines(printable(q.text), context.temp_allocator) {
+		fmt.sbprintf(&b, "  | %s\n", line)
+	}
+	for choice, i in q.choices do fmt.sbprintf(&b, "  %d) %s\n", i + 1, one_line(printable(choice)))
+	if d, given := q.default.?; given do fmt.sbprintf(&b, "  (default: %s)\n", one_line(printable(d)))
+	strings.write_string(&b, "Answer (empty declines): ")
+	seconds := clamp(q.timeout.? or_else MAX_ASK_SECONDS, MIN_ASK_SECONDS, MAX_ASK_SECONDS)
+	answer, status := terminal_line(strings.to_string(b), 4096, time.Duration(seconds * f64(time.Second)))
+	switch status {
+	case .No_Terminal: return encode({status = "no_user"})
+	case .Timed_Out: return encode({status = "timed_out"})
+	case .Cancelled: return encode({status = "cancelled"})
+	case .Answered:
+	}
+	if answer == "" do return encode({status = "declined"})
+	if n, ok := strconv.parse_int(answer, 10); ok && 1 <= n && n <= len(q.choices) do answer = q.choices[n - 1]
+	return encode({status = "answered", answer = answer})
 }
 
 // (native/confirm summary content-hash) -> approval token, or nil when declined.
@@ -243,7 +468,7 @@ native_confirm :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 2)
 	summary, summary_ok := jbytes(argv[0])
 	content_hash, hash_ok := jbytes(argv[1])
-	if !summary_ok || !hash_ok || !load_approval_key() || ask_human(summary) != .Yes do return janet_wrap_nil()
+	if !summary_ok || !hash_ok || !approval_key_loaded || ask_human(summary) != .Yes do return janet_wrap_nil()
 	return jstring(approval_token(content_hash))
 }
 
@@ -254,6 +479,6 @@ native_approved :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 2)
 	content_hash, hash_ok := jbytes(argv[0])
 	token, token_ok := jbytes(argv[1])
-	valid := hash_ok && token_ok && load_approval_key() && approval_token(content_hash) == token
+	valid := hash_ok && token_ok && approval_key_loaded && approval_token(content_hash) == token
 	return janet_wrap_boolean(valid ? 1 : 0)
 }

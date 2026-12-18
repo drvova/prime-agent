@@ -2,7 +2,9 @@ package main
 
 // Terminal primitives for the full-screen UI (agent/tui.janet). Janet renders; the host
 // only owns the terminal: raw mode on the alternate screen, restored on every exit path
-// (normal return, SIGINT exit, SIGTERM, SIGHUP), the window size and resize notices.
+// (normal return, SIGINT exit, SIGTERM, SIGHUP, and a native crash: SIGSEGV, SIGBUS,
+// SIGILL, SIGFPE, SIGABRT, SIGTRAP, which an Odin panic or a Janet abort raises), the
+// window size and resize notices.
 //   (native/terminal :raw|:signals|:restore) -> whether stdin and stdout are a terminal.
 //     :raw reads every key, Ctrl-C included, as bytes; :signals (during a turn, when keys
 //     are not read) is raw but Ctrl-C raises SIGINT, which only cancels: the active
@@ -40,6 +42,29 @@ terminal_restore :: proc "contextless" () {
 terminate :: proc "c" (sig: c.int) {
 	terminal_restore()
 	libc._Exit(128 + sig)
+}
+
+// A crash restores the terminal and then dies of the same signal (default action, core
+// dump included): the handler resets on entry, and the signal raised again is not blocked.
+// Only async-signal-safe calls (tcsetattr, write, raise) run, on a stack of their own so a
+// stack overflow is handled too.
+@(private = "file")
+crashed :: proc "c" (sig: posix.Signal) {
+	terminal_restore()
+	posix.raise(sig)
+}
+
+@(private = "file")
+crash_stack: [64 * 1024]u8
+
+install_crash_restore :: proc() {
+	stack := posix.stack_t{ss_sp = &crash_stack[0], ss_size = len(crash_stack)}
+	posix.sigaltstack(&stack, nil)
+	action := posix.sigaction_t{sa_handler = crashed, sa_flags = {.RESETHAND, .SA_NODEFER, .ONSTACK}}
+	posix.sigemptyset(&action.sa_mask)
+	for sig in ([]posix.Signal{.SIGSEGV, .SIGBUS, .SIGILL, .SIGFPE, .SIGABRT, .SIGTRAP}) {
+		posix.sigaction(sig, &action, nil)
+	}
 }
 
 @(private = "file")

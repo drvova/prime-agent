@@ -12,7 +12,8 @@
   (if (bytes? value) (string value) (string/format "%.20q" value)))
 
 # Runs inside the sandboxed worker: evaluates source in a fresh environment
-# whose prototype holds the trusted modules, and prints one JSON reply.
+# whose prototype holds the trusted modules, and returns one JSON reply, which the worker
+# frames natively with the parent's nonce (worker.odin).
 (defn worker-main [source]
   (def output @"")
   (def env (table/setproto @{} (curenv)))
@@ -20,7 +21,7 @@
     (with-dyns [:out output :err output]
       (try {:ok true :value (shown (eval-string source env))}
         ([err] {:ok false :error (shown err)}))))
-  (print (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))}))))
+  (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
 
 (def- signals {6 "aborted (likely out of memory)" 9 "killed" 14 "wall-clock limit exceeded"
                24 "CPU limit exceeded"})
@@ -30,7 +31,7 @@
 (defn isolated-eval [source &named limits modules]
   (def run (native/isolate (or modules (agent-modules)) source (or limits {})))
   (def output (string/trimr (run :output)))
-  (def reply (try (json-decode (last (string/split "\n" output))) ([_] nil)))
+  (def reply (when (run :reply) (try (json-decode (run :reply)) ([_] nil))))
   (cond
     (run :exceeded) {:ok false :error "output limit exceeded"}
     (and (dictionary? reply) (= 0 (run :exit))) (table/to-struct reply)
@@ -93,7 +94,10 @@
 (defn- eval-running [session source timeout]
   (def fresh (nil? (session :id)))
   (when fresh (put session :id (native/session-open (session :modules) (session :limits))))
-  (def run (serve session (native/session-eval (session :id) source (or timeout (session :timeout)))))
+  # The session's :untrusted (the running turn's trust, agent/assembly.janet) is enforced
+  # natively for the cell: only reads and the session's own state.
+  (def run (serve session (native/session-eval (session :id) source (or timeout (session :timeout))
+                                               (truthy? (session :untrusted)))))
   (def reply
     (if (run :reply)
       (table/to-struct (json-decode (run :reply)))

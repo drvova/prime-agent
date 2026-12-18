@@ -5,7 +5,9 @@
 # is written to the client as it arrives. A connection keeps being read while its requests
 # run, so a client can answer questions and cancel. Protocol, one JSON object per line:
 #   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
-#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?}
+#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?,"untrusted":source?}
+#      "untrusted" names the outside source of the text (e.g. a relayed webhook): the turn runs
+#      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
 #      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?}
@@ -145,12 +147,15 @@
       (fn []
         (def agent (agent-for daemon request))
         (def text (assert (request :text) "text is required"))
+        (def untrusted (request :untrusted))
+        (assert (or (nil? untrusted) (and (string? untrusted) (<= 1 (length untrusted) 200)))
+                "untrusted names the outside source, 1 to 200 characters")
         (def asker (agent :asker))
         (put asker :running true)
         (put asker :asked 0)
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
         (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      ((agent :run) text |(when-let [m (event-message $)] (send conn m)))))
+                      ((agent :run) text |(when-let [m (event-message $)] (send conn m)) untrusted)))
         (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
                     :error (get-in result [:failure :message])})))
     "answer"

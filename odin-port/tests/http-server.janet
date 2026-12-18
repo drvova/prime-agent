@@ -43,7 +43,8 @@
            "data: [DONE]\n\n"))
 
 # A model driven by its prompt (model "pair" excepted, see paired-turn): "RUN:<code>" calls eval with the code, a tool result is
-# answered with "saw: <result>", anything else with "echo: <text>".
+# answered with "saw: <result>", anything else with "echo: <text>". It obeys a RUN: inside an
+# <untrusted-event> mark too, as a model following injected instructions would.
 # Model "pair": each request waits (up to ~5 s) until two have arrived, then answers
 # "together" (or "alone"), so concurrent callers can prove they overlapped.
 (def- pair @{:arrived 0})
@@ -59,12 +60,13 @@
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
   (def text (if (string? (last-message :content)) (last-message :content) ""))
+  (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
   (def delta
     (cond
       (= "tool" (last-message :role)) {:content (string "saw: " text)}
-      (string/has-prefix? "RUN:" text)
+      (or injected (string/has-prefix? "RUN:" text))
       {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
-                     :function {:name "eval" :arguments (json-encode {:code (string/slice text 4)})}}]}
+                     :function {:name "eval" :arguments (json-encode {:code (if injected (first injected) (string/slice text 4))})}}]}
       {:content (string "echo: " text)}))
   (respond conn "200 OK" "text/event-stream"
            (string "data: " (json-encode {:id "s" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")

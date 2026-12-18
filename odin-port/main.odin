@@ -32,6 +32,7 @@ main :: proc() {
 	}
 	load_approval_settings()
 	questions_to_host = !file_mode && os.args[1] == "serve"
+	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
 	load_web_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid PRIME_CREDENTIAL_BINDINGS")
@@ -44,13 +45,17 @@ main :: proc() {
 	libc.signal(libc.SIGINT, interrupt)
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
+	// A native crash leaves the terminal as it found it (terminal.odin).
+	install_crash_restore()
 
 	if janet_init() != 0 {
 		fmt.eprintln("Janet initialization failed")
 		os.exit(1)
 	}
 	env := janet_core_env(nil)
+	snapshot_cell_core(env)
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
+	guard_key_files(env)
 	janet_def(env, "prime/root", jstring(root), "Directory holding agent/.")
 
 	status := run_files(env) if file_mode else run_cli(env, root)
@@ -103,7 +108,7 @@ NATIVES :: [?]Native {
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
-	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds)\n\nEvaluates one cell in a session."},
+	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds &opt untrusted)\n\nEvaluates one cell in a session; an untrusted one passes the trust gate."},
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
 	{"native/session-cancel", native_session_cancel, "(native/session-cancel id on)\n\nWhile on, the session's cells stop as on Ctrl-C (one session's cancel)."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
@@ -115,6 +120,7 @@ NATIVES :: [?]Native {
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
 	{"native/append", native_append, "(native/append path bytes)\n\nDurably appends to path (created 0600)."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
+	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
 	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},

@@ -10,7 +10,9 @@ package main
 //
 //   (native/session-open files limits)    -> session id
 //        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
-//   (native/session-eval id source secs)  -> {:reply s} | {:error s :reset true :cancelled bool}
+//   (native/session-eval id source secs &opt untrusted)
+//        -> {:reply s} | {:error s :reset true :cancelled bool}; an untrusted cell (its turn
+//        was started by outside content) passes the trust gate (capabilities.odin)
 //   (native/session-answer id ok text)    -> as session-eval; answers a hosted request,
 //        or, after {:question text :kind k}, carries the human's answer (text; ok ignored)
 //   (native/session-close id)             -> nil
@@ -104,7 +106,6 @@ free_session :: proc(s: ^Session) {
 	free(s)
 }
 
-@(private = "file")
 write_all :: proc(fd: posix.FD, data: []u8) -> bool {
 	rest := data
 	for len(rest) > 0 {
@@ -227,9 +228,10 @@ read_frame :: proc(s: ^Session, deadline: time.Time) -> (body: string, request: 
 
 native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	janet_fixarity(argc, 3)
+	janet_arity(argc, 3, 4)
 	id := i32(janet_unwrap_number(argv[0]))
 	source, source_ok := jbytes(argv[1])
+	untrusted := argc == 4 && janet_truthy(argv[3]) != 0
 	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_LIMITS.wall_seconds)) : 10
 	s, found := sessions[id]
 	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
@@ -238,6 +240,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !found do return not_running()
 	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
 	s.questions, s.credited = 0, 0
+	s.policy.untrusted = untrusted
 	start_cell(id, s, "", source)
 }
 
@@ -360,8 +363,12 @@ continue_cell :: proc(data: rawptr) {
 			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
 			return
 		}
-		asking: Asking
+		asking := Asking{asked = s.questions, credit_left = MAX_QUESTION_CREDIT - s.credited}
 		ok, text := perform(&s.policy, body, &s.deadline, &asking)
+		if asking.on_terminal {
+			s.questions += 1
+			s.credited += asking.credited
+		}
 		if asking.kind != "" && s.questions >= MAX_CELL_QUESTIONS {
 			ok, text = false, "too many questions to the user in one cell"
 		} else if asking.kind != "" {

@@ -16,8 +16,9 @@ package main
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
 //   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
 //           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
-//   ask     a question to the user, allowed at any access: answered only through a daemon
-//           client (questions_to_host, store.odin), otherwise {"status":"no_user"}
+//   ask     a question to the user, allowed at any access: answered through a daemon
+//           client (questions_to_host, store.odin), on the terminal under run/chat
+//           (questions_to_terminal), otherwise {"status":"no_user"}
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.
@@ -55,6 +56,21 @@ Policy :: struct {
 	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
 	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
 	worktree_session:    string, // {:worktree-session name}: this session's part of it
+	untrusted:           bool,   // the running cell's turn is untrusted (trust gate below)
+}
+
+// The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
+// (an untrusted event) is admitted only reads of the session's working directory and its
+// own session state (todo), whatever the session's access; everything else (writes,
+// commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
+// MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
+// by native/session-eval; a cell cannot change it.
+UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "todo"}
+
+untrusted_refusal :: proc(policy: Policy, op: string) -> string {
+	if !policy.untrusted do return ""
+	for admitted in UNTRUSTED_ADMITTED do if op == admitted do return ""
+	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
 NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
@@ -148,7 +164,7 @@ operation_name :: proc(name: string) -> bool {
 // The fields of a request whose operation host Janet performs, or nil.
 hosted_request :: proc(policy: Policy, payload: string) -> []string {
 	fields, valid := decode_fields(payload)
-	if !valid do return nil
+	if !valid || untrusted_refusal(policy, fields[0]) != "" do return nil
 	for name in policy.hosted do if name == fields[0] do return fields
 	return nil
 }
@@ -184,6 +200,11 @@ beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 
 	how := Open_How{flags = u64(transmute(u32)(flags + {.CLOEXEC})), mode = mode, resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS}
 	name := strings.clone_to_cstring(rel, context.temp_allocator)
 	ret := linux.syscall(linux.SYS_openat2, policy.root_fd, rawptr(name), &how, size_of(how))
+	// The approval key file (store.odin) is not reachable through any name or link.
+	if ret >= 0 && key_file_fd(posix.FD(ret)) {
+		linux.close(linux.Fd(ret))
+		return -1, "the approval key file is not reachable from cells"
+	}
 	if ret >= 0 do return linux.Fd(ret), ""
 	#partial switch linux.Errno(-ret) {
 	case .EXDEV: return -1, OUTSIDE
@@ -287,6 +308,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	fields, valid := decode_fields(payload)
 	if !valid do return false, "malformed capability request"
 	op, args := fields[0], fields[1:]
+	if refusal := untrusted_refusal(policy^, op); refusal != "" do return false, refusal
 	want := -1
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
@@ -301,9 +323,19 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
 	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
 	}
-	// A question to the user (Rust's kernel `ask`) needs no access: only a daemon client
-	// can answer it; elsewhere nobody can. The host's answer is the cell's result.
+	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
+	// it, or under `run`/`chat` the terminal (the time spent asking does not count against
+	// the cell); elsewhere nobody can. The answer is the cell's result.
 	if op == "ask" {
+		if !questions_to_host && questions_to_terminal {
+			if asking.asked >= MAX_CELL_QUESTIONS do return false, "too many questions to the user in one cell"
+			asked := time.now()
+			answer := ask_terminal(args[0])
+			asking.on_terminal = true
+			asking.credited = clamp(time.diff(asked, time.now()), 0, asking.credit_left)
+			clock^ = time.time_add(clock^, asking.credited)
+			return true, answer
+		}
 		if !questions_to_host do return true, `{"status":"no_user"}`
 		if answer, given := asking.answer.?; given do return true, answer
 		asking.kind, asking.question = "ask", args[0]
@@ -504,7 +536,8 @@ walk :: proc(s: ^Search, dir: linux.Fd, prefix: string, depth: int) {
 				if s.grep {
 					file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 					if open_err != .NONE do continue
-					grep_file(s, file, shown)
+					// The approval key is never searched (store.odin).
+					if !key_file_fd(posix.FD(file)) do grep_file(s, file, shown)
 					linux.close(file)
 				} else if glob_matches(s.glob, shown) {
 					if s.count == MAX_LISTED {

@@ -2,7 +2,10 @@ package main
 
 // Isolated evaluation. (native/isolate files source limits) runs untrusted Janet source
 // in a fresh worker process of this executable and returns
-// {:exit n :signal n :output s :exceeded bool} (stdout and stderr, capped). The worker:
+// {:exit n :signal n :reply s? :output s :exceeded bool}: the reply of the trusted
+// `worker-main`, framed as "<nonce> <len>\n<reply>" with a random nonce only native code
+// knows (as sessions frame theirs), so nothing the source prints can pose as the reply;
+// output is whatever else reached stdout or stderr (capped). The worker:
 //   - inherits no environment (no credentials) and has no transport natives,
 //   - is bounded by CPU, address-space, file-size and wall-clock limits,
 //   - loads the given trusted files, then enables janet_sandbox for everything but
@@ -11,6 +14,8 @@ package main
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
+import "core:crypto"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -85,6 +90,13 @@ run_worker :: proc(command: []string, source: string) -> (result: Janet, refusal
 	input_name := strings.clone(os.name(input), context.temp_allocator)
 	defer os.remove(input_name)
 	defer os.close(input)
+	nonce_bytes: [16]u8
+	crypto.rand_bytes(nonce_bytes[:])
+	nonce := string(hex.encode(nonce_bytes[:], context.temp_allocator))
+	// The worker reads the nonce line and the source, then loses its stdin before any
+	// untrusted code runs.
+	os.write_string(input, nonce)
+	os.write_string(input, "\n")
 	os.write_string(input, source)
 	os.seek(input, 0, .Start)
 	r, w, pipe_err := os.pipe()
@@ -108,10 +120,24 @@ run_worker :: proc(command: []string, source: string) -> (result: Janet, refusal
 		if read_err != nil || n == 0 do break
 	}
 	state, _ := os.process_wait(process)
-	t := janet_table(4)
+	text := string(output[:])
+	reply: Maybe(string)
+	// The first nonce header is the frame (the source cannot know the nonce); its body must
+	// end the output exactly.
+	if at := strings.index(text, strings.concatenate({nonce, " "}, context.temp_allocator)); at >= 0 && !exceeded {
+		rest := text[at + len(nonce) + 1:]
+		if newline := strings.index_byte(rest, '\n'); newline > 0 {
+			if n, ok := strconv.parse_int(rest[:newline], 10); ok && n == len(rest) - newline - 1 {
+				reply = rest[newline + 1:]
+				text = text[:at]
+			}
+		}
+	}
+	t := janet_table(5)
+	if r, framed := reply.?; framed do janet_table_put(t, jkeyword("reply"), jstring(r))
 	janet_table_put(t, jkeyword("exit"), janet_wrap_integer(i32(state.exit_code)))
 	janet_table_put(t, jkeyword("signal"), janet_wrap_integer(i32(state.signal)))
-	janet_table_put(t, jkeyword("output"), jstring(string(output[:])))
+	janet_table_put(t, jkeyword("output"), jstring(text))
 	janet_table_put(t, jkeyword("exceeded"), janet_wrap_boolean(exceeded ? 1 : 0))
 	return janet_wrap_table(t), nil
 }
@@ -129,14 +155,26 @@ worker_main :: proc(args: []string) -> int {
 	}
 	posix.alarm(c.uint(wall))
 
-	source, err := os.read_entire_file_from_file(os.stdin, context.allocator)
+	input, err := os.read_entire_file_from_file(os.stdin, context.allocator)
 	if err != nil do return 2
+	newline := strings.index_byte(string(input), '\n')
+	if newline <= 0 do return 2
+	nonce, source := string(input[:newline]), string(input[newline + 1:])
+	// The nonce must not stay readable (stdin could be rewound): stdin becomes /dev/null.
+	null := posix.open("/dev/null", {})
+	if null < 0 || posix.dup2(null, 0) < 0 do return 2
+	posix.close(null)
 	env, ok := sandboxed_env(args[3:])
 	if !ok do return 2
-	janet_def(env, "worker/source", jstring(string(source)), "Untrusted source for worker-main.")
-	status := janet_dostring(env, "(worker-main worker/source)", "worker", nil)
+	janet_def(env, "worker/source", jstring(source), "Untrusted source for worker-main.")
+	reply: Janet
+	status := janet_dostring(env, "(worker-main worker/source)", "worker", &reply)
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
-	return status == 0 ? 0 : 1
+	text, is_text := jbytes(reply)
+	if status != 0 || !is_text do return 1
+	header := fmt.tprintf("%s %d\n", nonce, len(text))
+	if !write_all(1, transmute([]u8)header) || !write_all(1, transmute([]u8)text) do return 1
+	return 0
 }
 
 // A Janet VM with the trusted files loaded, every host native refusing, and the
@@ -144,8 +182,11 @@ worker_main :: proc(args: []string) -> int {
 sandboxed_env :: proc(files: []string, extra: []Native = nil) -> (^Janet_Table, bool) {
 	if janet_init() != 0 do return nil, false
 	env := janet_core_env(nil)
-	// Trusted modules may name host natives; in a worker each one refuses.
+	snapshot_cell_core(env)
+	// Trusted modules may name host natives; in a worker each one refuses, except the pure
+	// constructor of a cell's capability environment (validation loads candidates with it).
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
+	janet_def(env, "native/cell-env", janet_wrap_cfunction(native_cell_env), nil)
 	for n in extra do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
 	for path in files {
 		if !evaluate_file(env, path) do return nil, false

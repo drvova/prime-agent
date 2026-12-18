@@ -5,6 +5,8 @@
 #     owner of the Rust release has); the policy is enforced natively. Checkpoints a cell
 #     takes are kept under $PRIME_DATA/checkpoints/<session>; restoring one needs
 #     --restore-checkpoints yes and the user's yes on the terminal.
+#     --untrusted SOURCE runs the turn as outside content from SOURCE (Rust's trust gate:
+#     reads only; agent/assembly.janet), e.g. for a relayed webhook body.
 #   chat (same options as run, no prompt): an interactive session; Ctrl-C stops a turn
 #   serve [--socket path] [--question-timeout seconds]: the daemon (agent/daemon.janet),
 #     default $PRIME_DATA/daemon.sock; a cell's questions (checkpoint restore, ask) go to
@@ -18,7 +20,8 @@
 #   import [--session name] <rust-session.jsonl | session id>: a Rust prime-agent session as
 #     the durable session `name` (default rust-<id>), with a report of what was not migrated
 #     (agent/import.janet); an id is looked up under the Rust agent dir's sessions/
-#   generations list | show <id> | approve <id> | activate <id> | rollback <cell>
+#   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
+#     (prune removes rejected and declined generations no activation history names)
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
 # (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
 # extra provider cells, e.g. a local endpoint, as a JDN list of declarations. Their
@@ -29,17 +32,18 @@
 (def- usage-text
   `usage:
   prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
-                 [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no] PROMPT...
+                 [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]
+                 [--untrusted SOURCE] PROMPT...
   prime-odin chat --provider ID --model M [run's options]
   prime-odin serve [--socket PATH] [--question-timeout SECONDS]
   prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
-                 [--restore-checkpoints yes|no] PROMPT...
+                 [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...
   prime-odin sessions [--socket PATH]
   prime-odin tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
                  [--restore-checkpoints yes|no]
   prime-odin models --provider ID
   prime-odin import [--session NAME] RUST-SESSION-FILE|SESSION-ID
-  prime-odin generations list | show ID | approve ID | activate ID | rollback CELL`)
+  prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune`)
 
 (defn- data-dir [& parts]
   (def base (or (os/getenv "PRIME_DATA")
@@ -154,17 +158,17 @@
   (defer (do ((agent :close)) (mcp-close (base :mcp)))
     (f agent)))
 
-(defn- local-turn [agent prompt]
-  (def result ((agent :run) prompt |(when-let [m (event-message $)] (show m))))
+(defn- local-turn [agent prompt &opt untrusted]
+  (def result ((agent :run) prompt |(when-let [m (event-message $)] (show m)) untrusted))
   (show {:type "done" :status (string (result :status)) :usage (result :usage)
          :error (get-in result [:failure :message])})
   result)
 
 (defn- run-command [args]
-  (def [options words] (parse-options args local-option-names))
+  (def [options words] (parse-options args [;local-option-names :untrusted]))
   (assert (not (empty? words)) "prompt required")
   (with-local-agent options
-    (fn [agent] (if (= :complete ((local-turn agent (string/join words " ")) :status)) 0 1))))
+    (fn [agent] (if (= :complete ((local-turn agent (string/join words " ") (options :untrusted)) :status)) 0 1))))
 
 (defn- chat-command [args]
   (def [options _] (parse-options args local-option-names))
@@ -194,12 +198,13 @@
   0)
 
 (defn- ask-command [args]
-  (def [options words] (parse-options args [:socket ;local-option-names]))
+  (def [options words] (parse-options args [:socket :untrusted ;local-option-names]))
   (assert (not (empty? words)) "prompt required")
   (def turn (turn-config options))
   (def last (daemon-request (socket-path options)
                             (merge (prompt-fields turn options)
-                                   {:type "prompt" :session (turn :session) :text (string/join words " ")})
+                                   {:type "prompt" :session (turn :session) :text (string/join words " ")
+                                    :untrusted (options :untrusted)})
                             show))
   (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
 
@@ -275,6 +280,7 @@
                 (do (print "declined") 1))
     "activate" (do (activate-generation store (runtime) target) (print "active " target) 0)
     "rollback" (do (rollback-generation store (runtime) (keyword target)) (print "rolled back " target) 0)
+    "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
     (do (eprint usage-text) 2)))
 
 (defn cli-main [args]
