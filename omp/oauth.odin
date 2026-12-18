@@ -818,6 +818,7 @@ Oauth_Live :: struct {
 	row:        i64,
 	expires:    i64,
 	refreshing: bool,
+	account:    string, // the row's accountId (Claude Code's metadata.user_id), heap
 }
 
 // By credential name ("omp:<provider>"); main thread only.
@@ -843,10 +844,31 @@ oauth_startup_token :: proc(provider: string, row: i64, data, db_path: string) -
 }
 
 // Startup: the bound credential name now renews itself (native/credential-fresh).
-oauth_register :: proc(name, provider, db_path: string, row, expires: i64) {
+oauth_register :: proc(name, provider, db_path: string, row, expires: i64, data: string) {
 	live := new(Oauth_Live)
-	live^ = {oauth_provider(provider), strings.clone(db_path), row, expires, false}
+	live^ = {oauth_provider(provider), strings.clone(db_path), row, expires, false, ""}
+	if fields, ok := json_fields(data); ok do live.account = strings.clone(field_string(fields[:], "accountId"))
 	oauth_live[strings.clone(name)] = live
+}
+
+// (native/claude-code-user-id name install-id session-id) -> Claude Code's metadata.user_id
+// for an Anthropic OAuth request (OMP anthropic-identity.ts generateClaudeJsonUserId):
+// {"device_id","account_uuid"?,"session_id"} with the device id derived from OMP's install
+// id and the login's account (deriveClaudeDeviceId); the account is the bound login's.
+native_claude_code_user_id :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 3)
+	name, name_ok := jbytes(argv[0])
+	install, install_ok := jbytes(argv[1])
+	session, session_ok := jbytes(argv[2])
+	if !name_ok || !install_ok || !session_ok do janet_panic("native/claude-code-user-id: expected bytes")
+	account := ""
+	if live, found := oauth_live[name]; found do account = live.account
+	seed := strings.concatenate({"omp-claude-device-id-v2\x00", install, "\x00", account}, context.temp_allocator) if account != "" else strings.concatenate({"omp-claude-device-id-v1:", install}, context.temp_allocator)
+	device := string(hex.encode(hash.hash_string(.SHA256, seed, context.temp_allocator), context.temp_allocator))
+	account_field := strings.concatenate({",\"account_uuid\":", json_quote(account)}, context.temp_allocator) if account != "" else ""
+	return jstring(strings.concatenate({"{\"device_id\":", json_quote(device), account_field, ",\"session_id\":", json_quote(session), "}"}, context.temp_allocator))
 }
 
 // The bound login's access-token expiry (epoch ms), if name is an oauth login.
@@ -870,6 +892,12 @@ refresh_done :: proc(data: rawptr, resumed: bool) -> Janet {
 		if job.err == "" {
 			replace_credential_secret(job.name, job.access)
 			live.expires = job.expires
+			if fields, ok := json_fields(job.data); ok {
+				if account := field_string(fields[:], "accountId"); account != "" && account != live.account {
+					delete(live.account)
+					live.account = strings.clone(account)
+				}
+			}
 		} else if job.refused != "" || live.expires <= now_ms() {
 			result = jstring(strings.concatenate({job.name, " could not be refreshed: ", job.err}, context.temp_allocator))
 		}

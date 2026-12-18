@@ -38,6 +38,9 @@
 #   Anthropic: :disable-adaptive-thinking :requires-thinking-enabled
 #     :supports-eager-tool-input-streaming :supports-sampling-params
 #     :supports-between-tools-thinking :disabled-thinking
+#     OAuth (Claude Code's beta profile and cache TTL): :supports-context-management
+#     :supports-per-message-effort :supports-mid-conversation-tool-changes
+#     :supports-turn-scoped-system :supports-thinking-binding-controls :supports-long-cache-retention
 #   Gemini: :supports-function-part-id :multimodal-function-response
 #     :requires-skip-thought-signature :requires-skip-thought-signature-on-first-function-call
 # A model's :compat, else its provider's, reaches the protocol as the request's :compat.
@@ -67,7 +70,11 @@
    [:compat dictionary? false]          # compat flags (the vocabulary above)
    [:protocol keyword? false]           # a model served on another lane of its provider
    [:endpoint string? false]
-   [:wire-id model-id? false]])         # the id sent when it differs from the catalog id
+   [:wire-id model-id? false]           # the id sent when it differs from the catalog id
+   # Hosted web search (agent/omp-web-search.janet): the grounding ("anthropic", "openai")
+   # and the cheaper model of the same provider OMP swaps in for it.
+   [:web-search string? false]
+   [:web-search-model string? false]])
 
 (defn- models? [x]
   (assert (dictionary? x) "models must map model ids to metadata")

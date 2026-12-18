@@ -37,6 +37,11 @@ PROTOCOLS = {
 # Protocol options of an api spoken as a dialect of a protocol (agent/protocols/*.janet).
 API_OPTIONS = {"openai-codex-responses": {"codex": True}}
 
+# Hosted web search groundings (catalog `web-search`) a protocol here runs, by the protocol
+# of the model's lane: Anthropic's server tool on Messages, OpenAI's on Responses (not the
+# Codex dialect, whose `codex` grounding is a separate engine).
+WEB_SEARCH = {"anthropic": "anthropic-messages", "openai": "openai-responses"}
+
 # Providers whose env credential is not an API key the endpoint accepts as is. (openai-codex's
 # OAuth access token is: it goes as a bearer with headers derived natively from its claims.)
 OAUTH_ONLY = {"github-copilot", "gitlab-duo", "xai-oauth", "qwen-portal"}
@@ -61,6 +66,9 @@ RESPONSES_KEYS = [
 ANTHROPIC_KEYS = [
     "disableAdaptiveThinking", "requiresThinkingEnabled", "supportsEagerToolInputStreaming",
     "supportsSamplingParams", "supportsBetweenToolsThinking", "disabledThinking",
+    # Claude Code's OAuth beta profile (OMP buildClaudeCodeBetas) and cache TTL.
+    "supportsContextManagement", "supportsPerMessageEffort", "supportsMidConversationToolChanges",
+    "supportsTurnScopedSystem", "supportsThinkingBindingControls", "supportsLongCacheRetention",
 ]
 GEMINI_KEYS = [
     "supportsFunctionPartId", "multimodalFunctionResponse", "requiresSkipThoughtSignature",
@@ -355,6 +363,15 @@ def main():
             entry[Kw("options")] = kw_map(options[0])
         if extra:
             entry[Kw("lanes")] = [[Kw(p), e] for p, e in extra]
+        # Hosted search: [[grounding swap-model? [model ids]] ...] for groundings spoken here.
+        groups = {}
+        for m in sorted(models, key=lambda m: m["id"]):
+            g = m.get("webSearch")
+            if WEB_SEARCH.get(g) != PROTOCOLS[m["api"]] or m["api"] in API_OPTIONS:
+                continue
+            groups.setdefault((g, m.get("webSearchModel")), []).append(m["id"])
+        if groups:
+            entry[Kw("web-search")] = [[g, swap, ids] for (g, swap), ids in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))]
         entry[Kw("models")] = rows
         providers.append(entry)
         for _, endpoint in ordered:
@@ -367,6 +384,7 @@ def main():
         f.write("# Rows: [id name? context max-output flags(1 reasoning, 2 image) cost? thinking? compat? lane? wire-id?]\n")
         f.write("# cost [input output cache-read cache-write] $/M; thinking and compat index the interned lists;\n")
         f.write("# a row without compat uses its provider's :compat; lane indexes :lanes + 1 (0 = the provider's own).\n")
+        f.write("# :web-search [[grounding swap-model ids] ...]: models with hosted web search (OMP web-search, web-search-model).\n")
         f.write("# Quoted data, loaded as a module (agent/MODULES), so workers and images carry it too.\n")
         f.write("(def omp-catalog-data\n '{:source %s\n" % jdn("oh-my-pi " + rev))
         f.write(" :compat [\n")

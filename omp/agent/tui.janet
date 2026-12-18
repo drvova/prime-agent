@@ -122,7 +122,11 @@
     :thinking-max (on-status (if (c :thinkingMax) :thinkingMax :thinkingXhigh))})
 
 # Uses styles (tui-theme-styles) from now on; nil restores the defaults.
+# Rendered lines are cached per entry with the styles' version, so a theme switched while
+# running (/theme) restyles what is already on screen.
+(var- styles-version 0)
 (defn tui-set-styles [new-styles]
+  (++ styles-version)
   (table/clear styles)
   (merge-into styles default-styles (or new-styles {})))
 
@@ -201,6 +205,26 @@
       (var end 0)
       (while (<= (+ w ((gs end) 1)) (- width 1)) (+= w ((gs end) 1)) (++ end))
       (string (join-glyphs gs 0 end) "…"))))
+
+# The keys this client reads (tui-keys, tui-key), as /hotkeys lists them.
+(def tui-hotkeys
+  [["Enter" "send (an empty line answers an open question)"] ["Ctrl-J" "new line"]
+   ["Up / Down" "move between lines, recall earlier prompts"] ["Tab" "complete a /command"]
+   ["Esc" "close the menu or picker, decline a question"] ["Shift+Tab" "cycle the thinking level"]
+   ["Alt+M" "pick a model"] ["Ctrl-O" "sessions"] ["Ctrl-T" "expand or fold tool results"]
+   ["PgUp / PgDn" "scroll the transcript"] ["Ctrl-A / Ctrl-E" "start / end of the line"]
+   ["Ctrl-B / Ctrl-F" "left / right"] ["Ctrl-K / Ctrl-U" "delete to the end / start of the line"]
+   ["Ctrl-W" "delete the word before the cursor"]
+   ["Ctrl-C" "cancel a turn; clear the input; exit on an empty line"] ["Ctrl-D" "exit on an empty line"]])
+
+# The terminal's clipboard (OSC 52) set to text.
+(defn tui-osc52 [text] (string "\e]52;c;" (omp-base64 text) "\a"))
+
+# The themes /theme offers: the bundled ones and dir's <name>.json.
+(defn tui-theme-names [&opt dir]
+  (def files (or (and dir (try (os/dir dir) ([_] nil))) []))
+  (sorted (distinct [;(keys bundled-themes)
+                     ;(seq [f :in files :when (string/has-suffix? ".json" f)] (string/slice f 0 -6))])))
 
 # --- State ---
 
@@ -354,6 +378,8 @@
                                         :filter "" :index (or (find-index |($ :current) items) 0)}))
         "editor" (do (put state :input (string (a :text))) (put state :cursor (length (state :input))))
         "clear" (array/clear (state :entries))
+        "hotkeys" (tui-add state :info (string "Keyboard shortcuts:"
+                                               ;(seq [[k what] :in tui-hotkeys] (string/format "\n  %-16s %s" k what))))
         (array/push (state :actions) a)))
     nil)
   state)
@@ -502,6 +528,9 @@
     "/sessions" [:sessions]
     "/session" (cond
                  (nil? arg) [:submit text]
+                 # The registry's subcommands of /session (info, delete) are the daemon's.
+                 (has-value? (or (get (find |(= "session" ($ :name)) (state :commands)) :subcommands) []) arg)
+                 [:submit text]
                  (peg/match session-peg arg) [:switch arg]
                  (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes); /session alone shows its info") nil))
     "/clear" (if (state :omp) [:submit text] (do (array/clear (state :entries)) nil))
@@ -722,7 +751,7 @@
 # Wrapped lines are cached per entry while its text and width are unchanged.
 (defn- cached-lines [entry width expanded]
   (def expanded (and expanded (= :tool (entry :kind))))
-  (def key [width (length (entry :text)) (entry :state) expanded])
+  (def key [width (length (entry :text)) (entry :state) expanded styles-version])
   (unless (= key (entry :cache-key))
     (put entry :cache-key key)
     (put entry :lines (entry-lines entry width expanded)))
@@ -936,6 +965,13 @@
       (put state :cost 0)
       (put state :scroll 0)
       (tui-add state :info (string "switched to session " name))))
+  (defn set-styles [theme]
+    (put state :theme (theme :name))
+    (tui-set-styles (tui-theme-styles theme (if (index-of (os/getenv "COLORTERM") ["truecolor" "24bit"]) :truecolor :256))))
+  # /theme NAME: for this run (settings theme.dark / theme.light choose the one at start).
+  (defn use-theme [name]
+    (try (do (set-styles (tui-theme name (get-in options [:theme :dir]))) (tui-add state :info (string "Theme: " name)))
+      ([err] (tui-add state :error (string err)))))
   # Command actions (agent/daemon.janet run-command) the loop carries out.
   (var running true)
   (defn act []
@@ -946,6 +982,13 @@
         "exit" (set running false)
         "switch" (when (string? (a :session)) (switch (a :session) (a :fresh)))
         "reload" (do (put state :entries @[]) (history (state :session)))
+        "copy" (when terminal (file/write stdout (tui-osc52 (string (a :text)))))
+        "theme" (if-let [name (a :name)]
+                  (use-theme name)
+                  (let [names (tui-theme-names (get-in options [:theme :dir]))]
+                    (put state :picker @{:kind "themes" :title "Theme" :command "/theme" :filter ""
+                                         :items (map |@{:value $ :label $ :current (= $ (state :theme))} names)
+                                         :index (or (index-of (state :theme) names) 0)})))
         nil)))
   (defn sessions []
     (def names @{})
@@ -987,7 +1030,7 @@
                  (do (ev/give events [:input input]) (when (nil? input) (break))))))))
   (when-let [theme (options :theme)]
     (def [chosen warning] (tui-pick-theme theme))
-    (tui-set-styles (tui-theme-styles chosen (if (index-of (os/getenv "COLORTERM") ["truecolor" "24bit"]) :truecolor :256)))
+    (set-styles chosen)
     (when warning (tui-add state :error warning)))
   (defer (do (try (ev/cancel reader "exit") ([_] nil)) (native/terminal :restore) (tui-set-styles nil))
     (history (state :session))

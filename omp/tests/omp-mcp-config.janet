@@ -21,12 +21,14 @@
   (spit (string home "/.omp/agent/mcp.json")
         (json-encode {:mcpServers {:shared {:url "https://user.example.com/mcp"
                                             :headers {:Authorization "Bearer ${USER_TOKEN}"}}
-                                   :user-only {:command "${TOOL_BIN:-/bin/tool}" :args ["--root" "${HOME}"]}}}))
+                                   :user-only {:command "${TOOL_BIN:-/bin/tool}" :args ["--root" "${HOME}"]}}
+                      # OMP's user-level lists: the denylist wins, the allowlist re-enables.
+                      :disabledServers ["native" "absent"] :enabledServers ["standalone" "native"]}))
   (spit (string project "/.omp/mcp.json")
         (json-encode {:mcpServers {:shared {:type "http" :url "https://${PROJECT_HOST}/mcp"
                                             :headers {:Authorization "Bearer ${PROJECT_TOKEN}" :X-Team "${TEAM}"}}}}))
   (spit (string project "/.mcp.json")
-        (json-encode {:mcpServers {:standalone {:url "https://standalone.example.com/mcp"
+        (json-encode {:mcpServers {:standalone {:url "https://standalone.example.com/mcp" :enabled false
                                                 :headers {:X-Api-Key "${STANDALONE_KEY}"}}
                                    :shared {:url "https://standalone.example.com/shared"}}}))
   (spit (string project "/mcp.json") "{ not json")
@@ -40,7 +42,7 @@
 (defn check [ok what] (unless ok (array/push fail what)))
 (def files (native/mcp-config-files))
 (check (deep= @[%j %j %j %j %j %j %j] files) (string/format "files %%j" files))
-(def mcp (load-mcp-files files))
+(def mcp (load-mcp-files files :user %j))
 (def servers (mcp :servers))
 (check (deep= @["native" "shared" "standalone" "user-only"] (mcp-server-names mcp)) (string/format "servers %%j" (mcp-server-names mcp)))
 (def shared (servers "shared"))
@@ -59,11 +61,15 @@
 (check (and (= "/bin/tool" (tool :command)) (deep= @["--root" %j] (tool :args))) (string/format "stdio %%j" tool))
 (each name ["PROJECT_TOKEN" "STANDALONE_KEY" "NATIVE_TOKEN"] (check (nil? (os/getenv name)) (string name " scrubbed")))
 (check (not (string/find "secret" (string/format "%%q" mcp))) "no secret in Janet")
+(check ((servers "standalone") :enabled) "enabledServers re-enables an entry's enabled: false")
+(check (not ((servers "native") :enabled)) "disabledServers wins")
+(check (and ((servers "shared") :enabled) (nil? (servers "absent"))) "others untouched")
 (unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
 ``
     (string project "/.omp/mcp.json") (string project "/.omp/.mcp.json")
     (string home "/.omp/agent/mcp.json") (string home "/.omp/agent/.mcp.json")
-    (string project "/mcp.json") (string project "/.mcp.json") (string data "/mcp.json") home))
+    (string project "/mcp.json") (string project "/.mcp.json") (string data "/mcp.json")
+    (string home "/.omp/agent/mcp.json") home))
   (def env {"PATH" (os/getenv "PATH") "HOME" home "TMPDIR" base "OMP_DATA" data "OMP_ROOT" root
             "USER_TOKEN" "u-secret" "PROJECT_TOKEN" "p-secret" "PROJECT_HOST" "project.example.com"
             "TEAM" "core" "STANDALONE_KEY" "s-secret" "NATIVE_TOKEN" "n-secret"})

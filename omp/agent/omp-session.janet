@@ -427,7 +427,8 @@
 # One OMP message as zero or more [message meta] of this runtime (convertToLlm; the
 # developer role, which this vocabulary lacks, is sent as user text).
 (defn- convert-message [m opts report]
-  (defn user [blocks] (if (empty? blocks) [] [[{:role :user :content blocks} nil]]))
+  (defn user [blocks] (if (empty? blocks) [] [[{:role :user :content blocks}
+                                                (when (number? (m :timestamp)) {:timestamp (m :timestamp)})]]))
   (case (m :role)
     "user" (user (content-blocks (m :content) opts report "user"))
     "developer" (user (content-blocks (m :content) opts report "developer"))
@@ -436,7 +437,7 @@
       (if (empty? content) []
         [[{:role :assistant :content content}
           {:usage (usage-from (m :usage)) :stop (get stop-reasons (m :stopReason) :stop) :model (m :model)
-           :provider (m :provider) :api (m :api)}]]))
+           :provider (m :provider) :api (m :api) :response-id (m :responseId) :request-id (m :requestId)}]]))
     "toolResult" [[(merge {:role :tool-result :id (string (m :toolCallId)) :name (string (or (m :toolName) ""))
                            :content (content-blocks (m :content) opts report "tool result")}
                           (if (m :isError) {:error true} {}))
@@ -516,7 +517,7 @@
 (defn omp-message [message &opt meta model ms]
   (def meta (or meta {}))
   (def model (or model {}))
-  (def ms (or ms (now-ms)))
+  (def ms (or ms (meta :timestamp) (now-ms)))
   (case (message :role)
     :user (let [content (message :content)]
             {:role "user"
@@ -541,6 +542,8 @@
      :usage (omp-usage (meta :usage))
      :stopReason (get stop-names (meta :stop) "stop")
      :errorMessage (meta :error-message)
+     :responseId (meta :response-id)
+     :requestId (meta :request-id)
      :timestamp ms}
     :tool-result {:role "toolResult" :toolCallId (message :id) :toolName (message :name)
                   :content (omp-blocks (message :content)) :isError (truthy? (message :error)) :timestamp ms}))
@@ -680,6 +683,139 @@
         :let [c (get-in e [:message :content])
               text (if (string? c) c (string/join (seq [b :in (or c []) :when (= "text" (get b :type))] (b :text)) "\n"))]]
     {:id (e :id) :parent (e :parentId) :text text :on-branch (truthy? (branch (e :id)))}))
+
+(defn- content-text [c]
+  (if (bytes? c) c (string/join (seq [b :in (or c []) :when (and (dictionary? b) (= "text" (b :type)))] (b :text)))))
+
+# Entry kinds OMP's tree selector hides in its default filter (tree-selector.tsx SETTINGS_ENTRIES).
+(def- tree-settings-entries
+  {"label" true "custom" true "model_change" true "model_usage" true "thinking_level_change" true
+   "service_tier_change" true "model_preset" true "sampling_change" true "title_change" true
+   "credential_pin" true "session_init" true "ttsr_injection" true "mode_change" true "reset_boundary" true})
+
+# An entry's row text as OMP's tree selector words it (entryParts), on one line.
+(defn- tree-entry-text [e]
+  (def m (e :message))
+  (defn one-line [s] (string/trim (string/replace-all "\t" " " (string/replace-all "\n" " " (or s "")))))
+  (if (and (= "message" (e :type)) m)
+    (case (m :role)
+      "user" (string "user: " (one-line (content-text (m :content))))
+      "developer" (string "developer: " (one-line (content-text (m :content))))
+      "assistant" (let [t (one-line (content-text (m :content)))]
+                    (string "assistant: " (cond (not (empty? t)) t (= "aborted" (m :stopReason)) "(aborted)"
+                                                (m :errorMessage) (one-line (m :errorMessage)) "(no content)")))
+      "toolResult" (string "[" (or (m :toolName) "tool") "]")
+      "bashExecution" (string "[bash]: " (one-line (m :command)))
+      (string "[" (m :role) "]"))
+    (case (e :type)
+      "compaction" (string "[compaction: " (math/round (/ (or (e :tokensBefore) 0) 1000)) "k tokens]")
+      "branch_summary" (string "[branch summary]: " (one-line (e :summary)))
+      "custom_message" (string "[" (e :customType) "]: " (one-line (content-text (e :content))))
+      "label" (string "[label: " (or (e :label) "(cleared)") "]")
+      (string "[" (string/replace-all "_" " " (e :type)) "]"))))
+
+# The whole session tree as OMP's /tree selector lists it in its default filter, depth
+# first in file order: [{:id :depth :text :user :on-branch :leaf}]. A line of entries
+# stays at its depth; the branches of a fork go one deeper. Entries the filter hides
+# (settings, empty assistant turns other than the leaf) pass their children up.
+(defn omp-tree-rows [session]
+  (def by-id (session :by-id))
+  (def children @{})
+  (def roots @[])
+  (each e (session :entries)
+    (when (string? (e :id))
+      (if (and (e :parentId) (by-id (e :parentId)))
+        (array/push (or (children (e :parentId)) (let [a @[]] (put children (e :parentId) a) a)) e)
+        (array/push roots e))))
+  (def leaf (omp-leaf-id session))
+  (def branch (tabseq [e :in (omp-branch session)] (e :id) true))
+  (defn shown? [e]
+    (def m (e :message))
+    (cond
+      (tree-settings-entries (e :type)) false
+      (and m (= "assistant" (m :role)) (not= leaf (e :id))
+           (empty? (string/trim (content-text (m :content))))
+           (index-of (m :stopReason) [nil "stop" "toolUse"])) false
+      true))
+  # The shown entries under a list of entries, hidden ones replaced by theirs (iterative:
+  # a long session nests thousands deep).
+  (defn shown-under [entries]
+    (def out @[])
+    (def stack (reverse entries))
+    (while (not (empty? stack))
+      (def e (array/pop stack))
+      (if (shown? e) (array/push out e) (array/concat stack (reverse (or (children (e :id)) [])))))
+    out)
+  (def rows @[])
+  (def stack (map |[$ 0] (reverse (shown-under roots))))
+  (while (not (empty? stack))
+    (def [e depth] (array/pop stack))
+    (def m (e :message))
+    (array/push rows {:id (e :id) :depth depth :text (tree-entry-text e)
+                      :user (and m (= "message" (e :type)) (= "user" (m :role)) (content-text (m :content)))
+                      :on-branch (truthy? (branch (e :id))) :leaf (= leaf (e :id))})
+    (def kids (shown-under (or (children (e :id)) [])))
+    (def next-depth (if (> (length kids) 1) (+ depth 1) depth))
+    (each k (reverse kids) (array/push stack [k next-depth])))
+  rows)
+
+# --- export: the active branch as one self-contained HTML page (OMP's /export) --------
+
+(defn- html-escape [s]
+  (->> (string s) (string/replace-all "&" "&amp;") (string/replace-all "<" "&lt;")
+       (string/replace-all ">" "&gt;") (string/replace-all "\"" "&quot;")))
+
+(def- export-css
+  `body{font:14px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;background:#fff;color:#222}
+@media(prefers-color-scheme:dark){body{background:#16181d;color:#ddd}.m{border-color:#333}pre{background:#0f1115}}
+h1{font-size:1.3rem}.meta{color:#888;font-size:12px}.m{border-left:3px solid #ccc;margin:1rem 0;padding:.3rem .8rem}
+.user{border-color:#febc38}.assistant{border-color:#4ca1ff}.tool{border-color:#89d281}.error{border-color:#ff5c61}
+.note{border-color:#b281d6}.role{font-weight:600;font-size:12px;text-transform:uppercase;color:#888}
+pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;border-radius:4px}
+.text{white-space:pre-wrap}details{color:#888}`)
+
+# The page for a session's active branch: user, assistant (text, thinking, tool calls),
+# tool results, bash runs, compaction and branch summaries and custom messages; every
+# text escaped.
+(defn omp-session-html [session]
+  (def h (session :header))
+  (def out @"")
+  (defn put-block [class role & parts]
+    (buffer/push out "<div class=\"m " class "\"><div class=\"role\">" (html-escape role) "</div>" ;parts "</div>\n"))
+  (defn text-div [t] (string "<div class=\"text\">" (html-escape t) "</div>"))
+  (buffer/push out "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>"
+               (html-escape (or (h :title) (h :id))) "</title><style>" export-css "</style></head><body>\n"
+               "<h1>" (html-escape (or (h :title) "Session")) "</h1>\n<div class=\"meta\">session "
+               (html-escape (h :id)) " · " (html-escape (or (h :cwd) "")) " · " (html-escape (or (h :timestamp) ""))
+               "</div>\n")
+  (each e (omp-branch session)
+    (def m (e :message))
+    (if (and (= "message" (e :type)) m)
+      (case (m :role)
+        "user" (put-block "user" "user" (text-div (content-text (m :content))))
+        "developer" (put-block "note" "developer" (text-div (content-text (m :content))))
+        "assistant"
+        (put-block (if (m :errorMessage) "assistant error" "assistant")
+                   (string "assistant" (if (m :model) (string " · " (m :provider) "/" (m :model)) ""))
+                   ;(seq [b :in (if (indexed? (m :content)) (m :content) []) :when (dictionary? b)]
+                      (case (b :type)
+                        "text" (text-div (b :text))
+                        "thinking" (string "<details><summary>thinking</summary>" (text-div (b :thinking)) "</details>")
+                        "toolCall" (string "<div>tool call <b>" (html-escape (b :name)) "</b></div><pre>"
+                                           (html-escape (json-encode (or (b :arguments) {}))) "</pre>")
+                        ""))
+                   (if (m :errorMessage) (text-div (m :errorMessage)) ""))
+        "toolResult" (put-block (if (m :isError) "tool error" "tool") (string "result · " (or (m :toolName) "tool"))
+                                "<pre>" (html-escape (content-text (m :content))) "</pre>")
+        "bashExecution" (put-block "tool" "bash" "<pre>$ " (html-escape (m :command)) "\n" (html-escape (or (m :output) "")) "</pre>")
+        (put-block "note" (string (m :role)) (text-div (content-text (m :content)))))
+      (case (e :type)
+        "compaction" (put-block "note" (string "compaction · " (or (e :tokensBefore) 0) " tokens before") (text-div (e :summary)))
+        "branch_summary" (put-block "note" "branch summary" (text-div (e :summary)))
+        "custom_message" (put-block "note" (string (e :customType)) (text-div (content-text (e :content))))
+        nil)))
+  (buffer/push out "</body></html>\n")
+  (string out))
 
 # --- the runtime's context, persisted as the OMP session -----------------------------
 

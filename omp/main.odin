@@ -148,6 +148,7 @@ NATIVES :: [?]Native {
 	{"native/http-close", native_http_close, "(native/http-close id)\n\nAborts and releases a transfer."},
 	{"native/omp-credentials", native_omp_credentials, "(native/omp-credentials)\n\nWhich OMP providers have a natively bound key (agent.db, models.yml) and what could not be used; never a secret."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
+	{"native/claude-code-user-id", native_claude_code_user_id, "(native/claude-code-user-id name install-id session-id)\n\nClaude Code's metadata.user_id JSON for an Anthropic OAuth request; the account is the bound login's (oauth.odin)."},
 	{"native/credential-fresh", native_credential_fresh, "(native/credential-fresh name &opt refused)\n\nRenews an OAuth login's token natively when it is due (oauth.odin): nil, or why an expired one could not be renewed. refused: the provider answered 401, renew now (nil: retry)."},
 	{"native/oauth-login-start", native_oauth_login_start, "(native/oauth-login-start provider)\n\nStarts OMP's PKCE login: {:provider :name :url :redirect-uri :listening :instructions}."},
 	{"native/oauth-login-finish", native_oauth_login_finish, "(native/oauth-login-finish)\n\nWaits for the code (loopback callback or stdin), exchanges and stores it in agent.db: {:provider :row :expires :email? ...}."},

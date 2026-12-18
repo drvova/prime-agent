@@ -14,6 +14,83 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 25 — Python eval (`kernel.odin`, `python_runner.py`, `capabilities.odin`, `agent/omp-eval.janet`,
+  `loop.janet` `eval-tool`, `cell-api.janet` `py`, `assembly.janet`; test `eval-python.janet`): OMP's
+  eval contract (`language`, `code`, `title`, `timeout`, `reset`) on the one eval tool; Janet stays the
+  default language, `py` is offered to `:shell` sessions with a Python (`python.interpreter`, else
+  `python3` from the project venv or PATH via the LSP resolver; `eval.py: false`/`PI_PY=0` off). The
+  kernel is OMP's `runner.py` verbatim (magics, `!cmd`, top-level await, trailing-expression echo,
+  tracebacks without runner frames, matplotlib/`_repr_png_` images) on the user's Python, owned
+  natively by the session policy like its jobs: started by the first py cell through the one
+  `spawn_grouped` (bash and jobs use it too; own process group, user env, root cwd), state kept
+  between cells, killed with the session; capability op `py-run` needs `:shell` and is refused on
+  untrusted turns; the interpreter is fixed at session open (`{:python path}`, absolute). Timeouts
+  as OMP (default 30 s, clamp 1–3600 with OMP's clamp notice, 0 the ceiling) under the 300 s cell
+  cap (ceiling 290 s); a timeout or cancel sends the runner's interrupt, a kernel not settling in
+  5 s is killed. Result text as OMP's `#runCell`/kernel sink (timeout annotations, restart notice,
+  `[exit code 1]`, `[aborted]`, `(no output)`, image counts); images return as session attachments.
+  Bash's head/tail capture is now one `Capture` shared with the kernel.
+
+- Slice 24 — hosted web search, Claude Code OAuth attribution, MCP server lists
+  (`agent/omp-web-search.janet`, `assembly.janet`, `cell-api.janet`, `model.janet`,
+  `protocols/anthropic.janet`, `protocols/openai-responses.janet`, `transport.janet`,
+  `loop.janet`, `omp-session.janet`, `omp-catalog.janet`, `mcp.janet`, `json.janet`,
+  `tools/gen-catalog.py`, `transport.odin`, `oauth.odin`; tests `web-search-hosted.janet`,
+  `omp-oauth.janet`, `omp-mcp-config.janet`): the catalog carries OMP's `web-search`
+  grounding and `web-search-model` swap for Anthropic-on-Messages and OpenAI-on-Responses
+  models (provider-level groups). `web/hosted` expands as OMP's expandHostedCandidate (swap,
+  then the session model, grounded ones; an explicit placeholder fails "no web search
+  grounding"), `provider/model` chain entries resolve to that model; both run as two more
+  engine declarations (`:hosted`) whose request goes through the session's one model path:
+  the worker asks the host (`web-hosted` handler, registered only for `:web` sessions;
+  untrusted turns refused natively) and the host calls `provider-call` with the new request
+  field `:hosted-search` — Anthropic's `web_search_20250305` server tool (site: →
+  allowed_domains, else -site: → blocked_domains, no thinking, 4096 default cap) or
+  Responses' `web_search` tool (required, filters, `providers.openaiExternalWebAccess`,
+  sources included, system prompt as instructions). Protocols stream server blocks as new
+  `:hosted` events (server_tool_use input, web_search_tool_result, web_search_call,
+  annotated message items, a refusal's classifier verdict) and `citations_delta` onto text;
+  OMP's parseResponse/readResponse map them (page ages, refusal answers, url_citation
+  slices, consulted sources, dedupe), then OMP's no-sources rejection and "synthesized
+  answer" note. Anthropic OAuth requests now carry Claude Code's full shaping: the beta
+  profile by request class (agent loop vs side query) and compat flags (five new projected
+  Anthropic flags), the billing system block (cc_version fingerprint, cc_prev_req,
+  cc_prompt_id/origin/index; `cch` patched natively with XXH64 at send, `:attest`), the
+  identity block per applyHeadCaching, 1-hour breakpoints with the extended-TTL beta,
+  `_`-prefixed custom tool names (stripped on decode via the request's `:decode` state),
+  `X-Claude-Code-Session-Id`, `x-claude-1p-request-class`, `x-claude-code-prompt-id`,
+  `x-claude-code-request-class`, `x-claude-code-sandy-plover`, `x-client-request-id`,
+  `metadata.user_id` (`native/claude-code-user-id`: device id from OMP's install id and the
+  login's account, kept natively), `diagnostics` on api.anthropic.com. The attribution
+  comes from the new `:turn` request field (prompts, prompt time, previous `req_`/`msg_`
+  ids): prompts record their time, answers their response id and Anthropic's `request-id`
+  response header (now readable), written to OMP's session as `timestamp`, `responseId`,
+  `requestId` and restored on resume. MCP: OMP's user `mcp.json` `disabledServers` (wins)
+  and `enabledServers` (re-enables `enabled: false`). Refresh-on-401 for a token variable:
+  OMP has no refresh token for one either, so nothing to port.
+- Slice 23 — remaining slash commands and generations on OMP sessions (`agent/daemon.janet`,
+  `tui.janet`, `omp-session.janet`, `generations.janet`, `loop.janet` `agent-tools`; tests
+  `commands.janet`, `tui.janet`): every command is still one registry entry (now with optional
+  `:subcommands`, served in `command-list`) dispatched for every client. New: `/tree` is OMP's
+  tree selector (whole tree, default filter hiding settings entries and empty replies, a
+  fork's branches one deeper, leaf marked; an assistant entry becomes the leaf, a user message
+  rewinds before it) and `/branch` (`/rewind`) the user-message selector; `/session
+  [info|delete]` and `/delete` (closes the agent, removes the file, starts fresh); `/export
+  [path]` (active branch as one escaped HTML page, OMP's default `omp-session-<file>.html`);
+  `/dump` (OMP's formatSessionAsText headings over the model's view) and `/copy
+  [code|cmd|link]` — text without a TUI, a `copy` action (OSC 52) in it; `/tools`; `/mcp
+  [list]`; `/settings [key [value]]` (effective settings; a value overrides it for the daemon
+  session, layered by `omp-settings` overrides and applied by reopening; files untouched);
+  `/theme [name]` (TUI picker over bundled and `themes/*.json`, applied live — cached rows now
+  carry the styles' version) and `/hotkeys` (the TUI's declared key table). The TUI keeps
+  `/session NAME` for daemon sessions except the registry's subcommands. Self-improvement:
+  `/generations` (`/gen`) `list` (picker), `show`, `diff` (line diff against the active or
+  parent generation, `generation-diff` on `omp-diff-runs`), `evaluate` (validates a staged
+  candidate in the worker, else shows its evidence), `propose REQUEST` (a model turn through
+  its `propose-improvement` tool), `approve` (unchanged `approve-generation`: native/confirm
+  on this process's terminal; refused for socket clients, which carry no `:local`),
+  `activate`/`rollback` on the daemon's live runtime (native token and hash checks as
+  before), `prune`; `omp generations list` shares `list-generations`.
 - Slice 22 — compaction methods (`agent/compaction.janet`, `assembly.janet`, `daemon.janet`;
   tests `compaction.janet`, `commands.janet`): `compaction.methodOrder` (OMP's ids, default
   order, first-occurrence filtering) drives every pass: automatic passes walk it (unported
@@ -302,9 +379,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. Hosted web search; remaining OMP slash commands; eval for py/js kernels (eval here is Janet).
+1. JS eval (Janet and Python are ported); Python eval prelude and tool bridge.
 2. Live verification against real providers (the sandbox gateway was rate-limited).
-3. Self-improvement surface on OMP sessions (generations exist; propose/approve from the TUI).
+3. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
 
 ## Compatibility gaps (known)
 
@@ -355,9 +432,21 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 - Image/packaging: stack traces from the embedded image name functions without line numbers
   (`OMP_ROOT` restores them); release binaries link libcurl, libsqlite3, zlib and
   libtree-sitter dynamically; Nix builds are not portable (release from CI's Ubuntu).
-- TUI/commands: subagents keep the opening model after `/model`; tree moves, `/clear` and
-  reopen restart the eval worker (definitions lost); `/tree` is a flat list without summaries
-  or labels; OMP's other commands and its default `titanium` palette are not ported.
+- TUI/commands: subagents keep the opening model after `/model`; tree moves, `/clear`,
+  `/settings KEY VALUE` and reopen restart the eval worker (definitions lost); `/tree` has no
+  filter tabs, search, labels or branch summaries; `/export` is a static page (not OMP's
+  template/`--themes`), `/dump all|anon`, `/copy` picker/`local` and `/rename` title generation
+  are missing; `/settings` and `/theme` do not write config.yml; `/mcp` lists only. Not ported
+  (their subsystems are not): advisor, trace, share, collab/join/leave, browser, open, commit,
+  force, live, record, pause, forget-approvals, ssh, fresh, shake, pin/unpin, btw, tan, omfg,
+  cleanse, retry, debug, memory, move/cd, wt, add-dir/remove-dir/dirs, restart, marketplace,
+  plugins, fast/ultrafast, sampling, security, setup, plan/plan-review, vibe, precise,
+  goal/guided-goal, loop, queue, switch, slow, skillful, extended-context, computer, ratchet,
+  prewalk, modelpreset, skills, secrets, schedule, jobs, wrapped, stats, perf, changelog,
+  agents, git, local, hub, login/logout (use `omp login`); OMP's `titanium` palette.
+- Generations on sessions: approval is only from an in-process client (the launch TUI or
+  `omp -p`); a `serve` daemon's clients approve with `omp generations approve` on its host;
+  `evaluate` does not re-run an already judged generation against newer regressions.
 - DAP/tasks: socket/TCP adapters (dlv, js-debug server) refused; no child debug sessions,
   disassembly or memory ops. Interactive turns stay open while background tasks run (OMP
   ends the turn and follows up later); notices are plain user messages, not OMP's custom entry.
@@ -368,15 +457,32 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   `~/.omp/agent`; an agent.db `-wal` created after startup is unguarded; session appends check
   file size only (small race with a concurrent OMP writer); a single huge line with a costly
   regex cannot be interrupted.
-- OAuth/MCP: Anthropic OAuth shaping lacks the billing header, tool-name prefix and per-turn
-  headers; refresh-on-401 retries once and only for agent.db logins (not a token variable);
-  no other OAuth providers or device-code logins; MCP `disabledServers`, `sse`, `auth` blocks and
-  Claude/Cursor imports are not read.
+- OAuth/MCP: Anthropic OAuth shaping omits `Accept-Encoding: gzip, deflate, br, zstd`
+  (libcurl advertises what it decodes), cache keepalive, session-learned demotions and
+  Claude Code version adoption from `claude_code_version_too_old`; prompts are counted
+  from the request's user messages (no steering/synthetic/peer origins; compaction
+  summaries are user messages here); `ANTHROPIC_OAUTH_TOKEN` is not read. No other OAuth
+  providers or device-code logins; MCP's legacy `sse` transport, `auth` blocks (stored MCP
+  OAuth logins) and Claude/Cursor imports are not read.
 - Cells: no `ctx.ui`, renderers, shortcuts, flags, `appendEntry` or timers; the system prompt's
   tool list is fixed at session open; host-run hooks have no CPU budget; cells load on the
   launch path only (not `serve`/`tui`/`run`).
-- web_search: no hosted (Anthropic/OpenAI server-tool) search, keyless Parallel/Exa, scraped
-  engines or per-provider timeouts.
+- web_search: hosted search covers the `anthropic` and `openai` groundings only (no `codex`,
+  `gemini`, `xai`, `openrouter` engines, Copilot hosts or extension-owned search); its
+  token usage is not journaled; no `ANTHROPIC_SEARCH_API_KEY`, server-side refusal
+  fallback (`fallbacks: "default"`), OAuth's extra "web search capabilities" instruction
+  or OpenAI error `type/code/param` details; the system instructions travel as one block;
+  family names of `provider/model` entries are the provider, not the model's grounding.
+  No keyless Parallel/Exa, scraped engines or per-provider timeouts.
+- Python eval: no OMP prelude (`read`/`write`/`sh`/`tool.*`/`agent`/`workpool`/`log`/`phase`
+  helpers and the tool bridge), no auto-backgrounding or live streaming (output arrives with the
+  result), no venv provisioning/`%environment`, `python.kernelMode` per-call, memory guard or
+  env-passthrough filtering (the kernel gets a command's environment); `%load` is the runner's
+  (no internal URLs); views and status frames are dropped; images on a failed cell are dropped and
+  images are not resized; a timeout is capped at 290 s (the native cell cap) and `timeout: 0`
+  means that ceiling; Janet cells take no `reset`. JS eval is not ported: OMP's JS kernel is Bun
+  (Bun.file/Bun.$, `%bun add`, its JS prelude), so an embedded QuickJS would be a different
+  runtime behind the same contract; deferred until Python's prelude exists to share its helpers.
 - Codex: SSE only (no WebSocket transport, Responses Lite, `x-codex-turn-state`/models-etag
   sticky routing — response headers are not exposed — or attestation); the client version is
   the pin or the variable (no npm/disk record); no `/models?client_version=` discovery, so

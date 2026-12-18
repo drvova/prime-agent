@@ -147,6 +147,18 @@
 
 (def- model-name-peg (peg/compile ~(* (<- (to "/")) "/" (<- (some 1)))))
 
+# Session settings overrides ({"a.b" value}) as the nested settings they stand for.
+(defn- settings-tree [overrides]
+  (def tree @{})
+  (eachp [key value] (or overrides {})
+    (def parts (string/split "." key))
+    (var at tree)
+    (each p (slice parts 0 -2)
+      (unless (table? (at p)) (put at p @{}))
+      (set at (at p)))
+    (put at (last parts) value))
+  tree)
+
 # The session's agent, opened on first use. An OMP session reopened continues with the
 # model and thinking level its branch recorded (unless the request pins them, as an explicit
 # --model does); /model and /effort choices of this daemon session win over both.
@@ -165,11 +177,12 @@
         # OMP sessions (config :omp): the session's durable history is its OMP file under
         # the cwd's session directory (agent/omp-session.janet), found by its id, else new.
         (def dirs (when (config :omp) (omp-dirs :cwd cwd)))
-        (def settings (if dirs (omp-settings dirs) @{}))
+        (def override (get-in daemon [:overrides name] {}))
+        # /settings KEY VALUE of this daemon session sit over the files' settings.
+        (def settings (if dirs (omp-settings dirs (settings-tree (override :settings))) @{}))
         (def ctx (when dirs
                    (open-omp-context (omp-session-file dirs name) :dirs dirs
                                      :model {:provider (request :provider) :model (request :model)})))
-        (def override (get-in daemon [:overrides name] {}))
         (def pinned (= true (request :pin-model)))
         (def recorded (unless pinned
                         (when-let [m (get-in ctx [:omp :models "default"])] (peg/match model-name-peg m))))
@@ -242,11 +255,17 @@
 # and the TUI run the same code. Any other /name is a file command, template or skill
 # (expand-input) or goes to the model as typed, as OMP does.
 #
-# A command runs with cmd = @{:daemon :name :agent :request :arg :interactive :out :actions}:
+# An entry may list :subcommands (its first argument words; a client completes them and
+# the TUI knows `/session info` from `/session NAME`).
+# A command runs with cmd = @{:daemon :name :agent :request :arg :interactive :local :out
+# :actions} (:local: the client is in this process, so its human is at this terminal):
 # it writes its report to :out (sent as text) and may ask the client for :actions:
 #   {"action":"exit"}                      leave (/exit, /quit)
-#   {"action":"switch","session":name}     continue on another daemon session (/new, /resume, /fork)
-#   {"action":"reload"}                    the session's transcript changed (/tree, /clear)
+#   {"action":"switch","session":name}     continue on another daemon session (/new, /resume, /fork, /delete)
+#   {"action":"reload"}                    the session's transcript changed (/tree, /branch, /clear)
+#   {"action":"copy","text":t}             put t on the clipboard (/copy, /dump)
+#   {"action":"theme","name":n?}           use the TUI theme n, or let the human pick one (/theme)
+#   {"action":"hotkeys"}                   show the client's keyboard shortcuts (/hotkeys)
 #   {"action":"clear"}                     clear the screen (/clear)
 #   {"action":"editor","text":t}           put t in the input line (/tree onto a user message)
 #   {"action":"picker","kind":k,"title":t,"command":"/model","items":[{value,label,detail?,current?}]}
@@ -412,30 +431,53 @@
   (put (daemon :agents) (cmd :name) nil)
   (put cmd :agent (agent-for daemon (old :request))))
 
-(defn- cmd-tree [cmd]
+# Moves the leaf to an entry of the session tree (OMP's navigateTree): onto a user message
+# the leaf goes before it and its text returns to the editor; onto any other entry the
+# leaf is that entry. The next message branches from there; the old path stays.
+(defn- move-to [cmd session id]
+  (def entry (or (get-in session [:by-id id]) (errorf "no entry %s in this session" id)))
+  (def m (entry :message))
+  (def user (when (and (= "message" (entry :type)) (= "user" (get m :role)))
+              (find |(= id ($ :id)) (omp-user-messages session))))
+  (omp-move-leaf (writer-of cmd) (if user (entry :parentId) id))
+  (reopen cmd)
+  (out cmd "Moved to " (if user (string "before \"" (first-line (user :text) 60) "\"") id)
+       "; the next message branches from there.")
+  (action cmd {:action "reload"})
+  (when user (action cmd {:action "editor" :text (user :text)})))
+
+# /branch: the user messages of the whole tree (OMP's user message selector).
+(defn- cmd-branch [cmd]
   (need-omp cmd)
   (def session (session-file cmd))
   (def rows (if session (omp-user-messages session) []))
   (cond
-    (empty? (cmd :arg))
-    (if (cmd :interactive)
-      (action cmd {:action "picker" :kind "tree" :title "Branch from a message (the old path stays as a branch)"
-                   :command "/tree"
-                   :items (seq [r :in rows] {:value (r :id) :label (first-line (r :text) 200)
-                                             :detail (if (r :on-branch) "on branch" "") :current (r :on-branch)})})
-      (out cmd (if (empty? rows) "No user messages yet."
-                 (string/join (seq [r :in rows] (string (r :id) (if (r :on-branch) " * " "   ") (first-line (r :text) 100))) "\n"))))
-    (let [id (cmd :arg)
-          entry (or (get-in session [:by-id id]) (errorf "no entry %s in this session" id))
-          user (when (and (= "message" (entry :type)) (= "user" (get-in entry [:message :role])))
-                 (find |(= id ($ :id)) rows))
-          leaf (if user (entry :parentId) id)]
-      (omp-move-leaf (writer-of cmd) leaf)
-      (reopen cmd)
-      (out cmd "Moved to " (if user (string "before \"" (first-line (user :text) 60) "\"") id)
-           "; the next message branches from there.")
-      (action cmd {:action "reload"})
-      (when user (action cmd {:action "editor" :text (user :text)})))))
+    (not (empty? (cmd :arg))) (move-to cmd session (cmd :arg))
+    (cmd :interactive)
+    (action cmd {:action "picker" :kind "tree" :title "Branch from a message (the old path stays as a branch)"
+                 :command "/branch"
+                 :items (seq [r :in rows] {:value (r :id) :label (first-line (r :text) 200)
+                                           :detail (if (r :on-branch) "on branch" "") :current (r :on-branch)})})
+    (out cmd (if (empty? rows) "No user messages yet."
+               (string/join (seq [r :in rows] (string (r :id) (if (r :on-branch) " * " "   ") (first-line (r :text) 100))) "\n")))))
+
+# /tree: the whole session tree (omp-tree-rows, OMP's tree selector in its default filter);
+# a fork's branches are indented, the active path marked and the leaf named.
+(defn- cmd-tree [cmd]
+  (need-omp cmd)
+  (def session (session-file cmd))
+  (def rows (if session (omp-tree-rows session) []))
+  (defn row-label [r] (string (string/repeat "  " (r :depth)) (first-line (r :text) 200)))
+  (cond
+    (not (empty? (cmd :arg))) (move-to cmd session (cmd :arg))
+    (cmd :interactive)
+    (action cmd {:action "picker" :kind "tree" :title "Session tree (Enter switches there; the old path stays)"
+                 :command "/tree"
+                 :items (seq [r :in rows] {:value (r :id) :label (row-label r)
+                                           :detail (cond (r :leaf) "← leaf" (r :on-branch) "on branch" "")
+                                           :current (r :leaf)})})
+    (out cmd (if (empty? rows) "No entries yet."
+               (string/join (seq [r :in rows] (string (r :id) (cond (r :leaf) " @ " (r :on-branch) " * " "   ") (row-label r))) "\n")))))
 
 (defn- cmd-rename [cmd]
   (need-omp cmd)
@@ -485,7 +527,7 @@
 
 (defn- money [x] (string/format "$%.4f" (or x 0)))
 
-(defn- cmd-session [cmd]
+(defn- session-info [cmd]
   (def agent (cmd :agent))
   (def info (omp-ctx cmd))
   (def w (writer-of cmd))
@@ -543,6 +585,245 @@
 (defn- cmd-exit [cmd] (action cmd {:action "exit"}))
 
 (defn- runtime-of [cmd] (get-in cmd [:daemon :config :runtime]))
+
+# /delete (and /session delete): the session file goes and a new session starts (OMP's
+# drop): the agent is closed first, so nothing appends to the file again.
+(defn- cmd-delete [cmd]
+  (need-omp cmd)
+  (def w (writer-of cmd))
+  (def path (when (and w (nil? (w :pending))) (w :path)))
+  (assert (and path (os/stat path)) "nothing to delete yet (the session has no file)")
+  (def daemon (cmd :daemon))
+  ((get-in cmd [:agent :close]))
+  (put (daemon :agents) (cmd :name) nil)
+  (put (daemon :overrides) (cmd :name) nil)
+  (os/rm path)
+  (out cmd "Session deleted: " path)
+  (action cmd {:action "switch" :session (fresh-name) :fresh true}))
+
+(defn- cmd-session [cmd]
+  (case (cmd :arg)
+    "delete" (cmd-delete cmd)
+    "" (session-info cmd)
+    "info" (session-info cmd)
+    (error "usage: /session [info|delete]")))
+
+# /export [path]: the active branch as one HTML page (omp-session-html), by default
+# omp-session-<file name>.html in the session's directory, as OMP names it.
+(defn- cmd-export [cmd]
+  (need-omp cmd)
+  (def session (or (session-file cmd) (error "nothing to export yet")))
+  (def cwd (get-in cmd [:agent :cwd]))
+  (def base (last (string/split "/" (session :path))))
+  (def name (if (empty? (cmd :arg))
+              (string "omp-session-" (string/slice base 0 (- (length base) (length ".jsonl"))) ".html")
+              (cmd :arg)))
+  (def path (if (string/has-prefix? "/" name) name (string cwd "/" name)))
+  (spit path (omp-session-html session))
+  (out cmd "Session exported to: " path))
+
+(defn- message-text [m] (let [c (m :content)] (if (bytes? c) (string c) (text-of (or c [])))))
+
+# The session as plain text (OMP's formatSessionAsText for /dump): system prompt,
+# configuration, tool inventory and the model's view of the conversation with markdown
+# role headings.
+(defn- dump-text [cmd]
+  (def agent (cmd :agent))
+  (def inner (agent :agent))
+  (def lines @[])
+  (when-let [system (inner :system)]
+    (unless (empty? system) (array/push lines "## System Prompt\n" system "\n")))
+  (array/push lines "## Configuration\n" (string "Model: " (model-name agent))
+              (string "Thinking Level: " (or (inner :reasoning) "")) "\n")
+  (def tools (agent-tools inner))
+  (unless (empty? tools)
+    (array/push lines "## Available Tools\n")
+    (each name (sort (keys tools)) (array/push lines (string "- " name ": " (first-line (get-in tools [name :description]) 200))))
+    (array/push lines "\n"))
+  (each m (visible-messages (agent :context))
+    (case (m :role)
+      :user (array/push lines "## User\n" (message-text m) "\n")
+      :assistant
+      (do
+        (array/push lines "## Assistant\n")
+        (each b (if (indexed? (m :content)) (m :content) [])
+          (case (b :type)
+            :text (array/push lines (b :text))
+            :thinking (unless (empty? (or (b :text) "")) (array/push lines (string "<thinking>\n" (b :text) "\n</thinking>\n")))
+            :tool-call (array/push lines (string "### Tool Call: " (b :name)) "```json"
+                                   (json-encode (or (b :arguments) {})) "```\n")
+            nil))
+        (array/push lines ""))
+      :tool-result (array/push lines (string "### Tool Result: " (m :name)) ;(if (m :error) ["(error)"] [])
+                               "```" (message-text m) "```" "")
+      nil))
+  (string/trim (string/join lines "\n")))
+
+# A client that shows a clipboard gets the text there with a status; otherwise the text.
+(defn- give-text [cmd text status]
+  (if (cmd :interactive)
+    (do (action cmd {:action "copy" :text text}) (out cmd status))
+    (out cmd text)))
+
+(defn- cmd-dump [cmd]
+  (def text (dump-text cmd))
+  (give-text cmd text (string "Copied the session transcript to the clipboard (" (length text) " bytes).")))
+
+(def- url-peg (peg/compile ~(any (+ (<- (* "http" (? "s") "://" (some (if-not (set " \t\r\n<>()[]{}\"'`") 1)))) 1))))
+
+# What /copy takes from the conversation (OMP's copyTarget): the last assistant text, its
+# last fenced code block, the last bash command or eval code, or the last link.
+(defn- copy-target [cmd what]
+  (def messages (reverse (visible-messages (get-in cmd [:agent :context]))))
+  (def texts (seq [m :in messages :when (= :assistant (m :role))
+                   :let [t (string/trim (message-text m))] :when (not (empty? t))] t))
+  (defn blocks [text]
+    (def found @[])
+    (var open nil)
+    (each line (string/split "\n" text)
+      (if (string/has-prefix? "```" (string/trim line))
+        (if open (do (array/push found (string/join open "\n")) (set open nil)) (set open @[]))
+        (when open (array/push open line))))
+    found)
+  (case what
+    "" (when-let [t (first texts)] [t "Copied the last assistant message to the clipboard."])
+    "code" (when-let [b (some |(last (blocks $)) texts)] [b "Copied the code block to the clipboard."])
+    "cmd" (some (fn [m]
+                  (some (fn [b] (def args (or (b :arguments) {}))
+                          (when (= :tool-call (b :type))
+                            (case (string (b :name))
+                              "bash" (when-let [c (get args :command)] [c "Copied the bash command to the clipboard."])
+                              "eval" (when-let [c (get args :code)] [c "Copied the eval code to the clipboard."]))))
+                        (reverse (if (indexed? (m :content)) (m :content) []))))
+                (filter |(= :assistant ($ :role)) messages))
+    "link" (when-let [u (some |(last (peg/match url-peg $)) texts)]
+             (def u (string/trimr u ".,;:!?"))
+             [u "Copied the link to the clipboard."])
+    (error "usage: /copy [code|cmd|link]")))
+
+(defn- cmd-copy [cmd]
+  (def what (case (cmd :arg) "command" "cmd" "url" "link" (cmd :arg)))
+  (if-let [[text status] (copy-target cmd what)]
+    (give-text cmd text status)
+    (out cmd (case what "" "No assistant message to copy." "code" "No code block to copy."
+                        "cmd" "No command to copy." "No link to copy."))))
+
+(defn- cmd-tools [cmd]
+  (def tools (agent-tools (get-in cmd [:agent :agent])))
+  (out cmd (if (empty? tools) "No tools are available."
+             (string/join (map |(string "* " $) (sort (keys tools))) "\n"))))
+
+(defn- cmd-mcp [cmd]
+  (unless (index-of (cmd :arg) ["" "list"])
+    (error "only /mcp list is available here; MCP servers are configured in mcp.json"))
+  (def servers (get-in cmd [:daemon :config :mcp :servers] {}))
+  (out cmd (if (empty? servers) "No MCP servers configured."
+             (string/join (seq [name :in (sort (keys servers)) :let [c (servers name)]]
+                            (if (c :invalid)
+                              (string name "  invalid: " (c :invalid))
+                              (string name "  " (c :kind) "  " (or (c :url) (c :command))
+                                      (if (c :enabled) "" "  (disabled)"))))
+                          "\n"))))
+
+# Settings as dotted keys and their values, sorted.
+(defn- flat-settings [value &opt prefix out]
+  (def out (or out @[]))
+  (if (and (dictionary? value) (not (empty? value)))
+    (each k (sort (keys value))
+      (flat-settings (value k) (if prefix (string prefix "." k) (string k)) out))
+    (when prefix (array/push out [prefix value])))
+  out)
+
+# /settings: the effective settings (files, then this session's overrides); /settings KEY
+# one; /settings KEY VALUE (JSON, else text) overrides it for this session, which reopens
+# so every part reads it (the eval session restarts). Nothing is written to the files.
+(defn- cmd-settings [cmd]
+  (need-omp cmd)
+  (def [key raw] (let [parts (string/split " " (cmd :arg) 0 2)] [(parts 0) (get parts 1)]))
+  (def overrides (or ((override-of (cmd :daemon) (cmd :name)) :settings) {}))
+  (def settings (omp-settings (get-in cmd [:agent :dirs]) (settings-tree overrides)))
+  (defn show [k v] (string k " = " (json-encode v) (if (has-key? overrides k) "  (this session)" "")))
+  (cond
+    (empty? key)
+    (let [rows (flat-settings (settings :merged))]
+      (out cmd (if (empty? rows) "No settings." (string/join (map |(show ;$) rows) "\n"))
+           "\nFrom: " (string/join (or (settings :sources) []) ", ")))
+    (nil? raw) (let [v (setting settings key)] (out cmd (if (nil? v) (string key " is not set") (show key v))))
+    (let [value (try (json-decode raw) ([_] raw))
+          o (override-of (cmd :daemon) (cmd :name))]
+      (put o :settings (merge (or (o :settings) {}) {key value}))
+      (reopen cmd)
+      (out cmd key " = " (json-encode value) " for this session (not saved; the eval session restarted)."))))
+
+(defn- cmd-theme [cmd]
+  (if (cmd :interactive)
+    (action cmd {:action "theme" :name (unless (empty? (cmd :arg)) (cmd :arg))})
+    (out cmd "Themes apply to the TUI (settings theme.dark and theme.light choose them at start).")))
+
+(defn- cmd-hotkeys [cmd]
+  (if (cmd :interactive)
+    (action cmd {:action "hotkeys"})
+    (out cmd "Keyboard shortcuts belong to the TUI.")))
+
+# --- /generations: versioned behaviour (agent/generations.janet) on the session ----------
+# list, show, diff and evaluate read and validate; propose asks the model to stage one
+# (its propose-improvement tool, validated in isolation); approve asks the human on this
+# process's terminal (native/confirm mints the token only for a typed "yes"; a client on
+# the daemon socket cannot approve); activate and rollback switch the live cells, each
+# checked natively against the approved hash and capabilities.
+
+(def- generations-usage
+  "usage: /generations [list] | show ID | diff ID | evaluate ID | propose REQUEST | approve ID | activate ID | rollback CELL | prune")
+
+(defn- evidence-text [m]
+  (def results (get-in m [:evidence :results] []))
+  (string (m :id) ": " (m :status) " (" (length (filter |($ :ok) results)) "/" (length results) " passed)"
+          ;(seq [r :in results] (string "\n  " (if (r :ok) "ok   " "FAIL ") (r :name) (if (r :ok) "" (string ": " (r :error)))))))
+
+(defn- cmd-generations [cmd]
+  (def store (assert (get-in cmd [:daemon :config :store]) "this daemon has no generations store"))
+  (def [verb target] (let [parts (string/split " " (cmd :arg) 0 2)] [(parts 0) (string/trim (get parts 1 ""))]))
+  (defn need-target [] (assert (not (empty? target)) generations-usage) target)
+  (case verb
+    "" (if (cmd :interactive)
+         (action cmd {:action "picker" :kind "generations" :title "Generations (Enter shows one)" :command "/generations show"
+                      :items (seq [m :in (reverse (list-generations store))]
+                               {:value (m :id) :label (string (m :id) "  " (m :status)) :detail (first-line (m :rationale) 80)
+                                :current (= (m :id) (active-generation store (m :cell)))})})
+         (cmd-generations (put cmd :arg "list")))
+    "list" (let [all (list-generations store)
+                 waiting (count |(= :validated ($ :status)) all)]
+             (out cmd (if (empty? all) "No generations."
+                        (string/join (seq [m :in all] (string (m :id) "  " (m :status) "  " (m :cell) "  " (first-line (m :rationale) 80))) "\n")))
+             (eachp [cell stack] (active-history store) (out cmd "\nactive " cell ": " (or (last stack) "none")))
+             (when (pos? waiting) (out cmd "\n" waiting " validated, awaiting approval (/generations approve ID).")))
+    "show" (let [m (read-generation store (need-target))]
+             (out cmd (approval-summary store target) "\n" (evidence-text m)))
+    "diff" (out cmd (generation-diff store (need-target)))
+    "evaluate" (let [m (read-generation store (need-target))]
+                 (out cmd (evidence-text (if (= :staged (m :status)) (validate-generation store target) m))))
+    "propose" (do
+                (assert (get (agent-tools (get-in cmd [:agent :agent])) "propose-improvement")
+                        "this session has no propose-improvement tool")
+                (assert (not (empty? target)) "usage: /generations propose REQUEST")
+                (put cmd :prompt (string "Propose an improvement to a behaviour cell with the propose-improvement tool "
+                                         "(it is staged and validated in isolation; I review and approve it myself). "
+                                         "Request: " target)))
+    "approve" (do
+                (assert (cmd :local) "approval is asked on the terminal running omp: approve there (/generations approve, or omp generations approve ID)")
+                (def m (approve-generation store (need-target) :by (or (os/getenv "USER") "operator")))
+                (out cmd (if (= :approved (m :status))
+                           (string "Approved " target "; /generations activate " target " runs it.")
+                           (string "Declined " target "."))))
+    "activate" (let [runtime (assert (runtime-of cmd) "this daemon has no cell runtime")]
+                 (activate-generation store runtime (need-target))
+                 (out cmd "Active: " target " (/generations rollback " ((read-generation store target) :cell) " restores the previous one)."))
+    "rollback" (let [runtime (assert (runtime-of cmd) "this daemon has no cell runtime")]
+                 (out cmd "Rolled back " (need-target) " to " (rollback-generation store runtime (keyword target)) "."))
+    "prune" (let [removed (prune-generations store)]
+              (out cmd (if (empty? removed) "Nothing to prune." (string "Removed " (string/join removed ", ")))))
+    (error generations-usage)))
+
 
 # Cells (agent/user-cells.janet): /extensions lists them or shows one's contract; /reload
 # loads them again from disk, unwinding the old registrations.
@@ -608,9 +889,22 @@
    {:name "new" :aliases [] :description "Start a new session" :run cmd-new}
    {:name "resume" :aliases [] :args "[session id]" :description "Resume a different session" :run cmd-resume}
    {:name "fork" :aliases [] :description "Fork this session into a new session file" :run cmd-fork}
-   {:name "tree" :aliases ["branch" "rewind"] :args "[entry id]" :description "Branch from an earlier message (the old path stays)" :run cmd-tree}
+   {:name "tree" :aliases [] :args "[entry id]" :description "Navigate the session tree (switch branches)" :run cmd-tree}
+   {:name "branch" :aliases ["rewind"] :args "[entry id]" :description "Rewind to a previous message, keeping the old path as a branch" :run cmd-branch}
    {:name "rename" :aliases [] :args "<title>" :description "Rename the current session" :run cmd-rename}
-   {:name "session" :aliases [] :description "Show session info and stats" :run cmd-session}
+   {:name "session" :aliases [] :args "[info|delete]" :subcommands ["info" "delete"] :description "Show session info and stats, or delete the session" :run cmd-session}
+   {:name "delete" :aliases [] :description "Delete the current session and start a new one" :run cmd-delete}
+   {:name "export" :aliases [] :args "[path]" :description "Export the session to an HTML file" :run cmd-export}
+   {:name "dump" :aliases [] :description "Copy the session transcript to the clipboard (as text without a TUI)" :run cmd-dump}
+   {:name "copy" :aliases [] :args "[code|cmd|link]" :subcommands ["code" "cmd" "link"] :description "Copy the last reply, code block, command or link" :run cmd-copy}
+   {:name "tools" :aliases [] :description "Show tools currently visible to the agent" :run cmd-tools}
+   {:name "mcp" :aliases [] :args "[list]" :subcommands ["list"] :description "List the configured MCP servers" :run cmd-mcp}
+   {:name "settings" :aliases [] :args "[key [value]]" :description "Show settings, or set one for this session" :run cmd-settings}
+   {:name "theme" :aliases [] :args "[name]" :description "Switch the TUI theme (a picker without a name)" :run cmd-theme}
+   {:name "hotkeys" :aliases [] :description "Show all keyboard shortcuts" :run cmd-hotkeys}
+   {:name "generations" :aliases ["gen"] :args "[list|show|diff|evaluate|propose|approve|activate|rollback|prune] ..."
+    :subcommands ["list" "show" "diff" "evaluate" "propose" "approve" "activate" "rollback" "prune"]
+    :description "Versioned behaviour cells: review, evaluate, approve, activate, roll back" :run cmd-generations}
    {:name "usage" :aliases [] :description "Show token usage and cost of this session" :run cmd-usage}
    {:name "todo" :aliases [] :description "Show the agent's todo list" :run cmd-todo}
    {:name "context" :aliases [] :description "Show context usage" :run cmd-context}
@@ -626,7 +920,7 @@
 # The registry (and the runtime's cell commands) as clients read it (help, completion menus).
 (defn command-list [&opt runtime]
   (seq [c :in (all-commands runtime)]
-    {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description)
+    {:name (c :name) :aliases (c :aliases) :args (c :args) :subcommands (c :subcommands) :description (c :description)
      :cell (when (c :cell) (string (c :cell)))}))
 
 # The registered command a prompt names, with its argument text: [command arg] or nil.
@@ -637,8 +931,8 @@
 
 # Runs a registered command for the session: the turn result; its report goes out as
 # text and its actions as one "command" message.
-(defn- run-command [daemon name agent request command arg send]
-  (def cmd @{:daemon daemon :name name :agent agent :request request :arg arg
+(defn- run-command [daemon name agent request command arg send local]
+  (def cmd @{:daemon daemon :name name :agent agent :request request :arg arg :local local
              :interactive (= true (request :interactive)) :out @"" :actions @[]})
   (def failure (try (do ((command :run) cmd) nil) ([err] (string err))))
   (unless (empty? (cmd :out)) (send {:type "text" :delta (string (cmd :out))}))
@@ -705,7 +999,7 @@
         (defn dispatch [text]
           (def command (when (not untrusted) (find-command text runtime)))
           (def result (if command
-                        (run-command daemon (session-name request) agent request (command 0) (command 1) |(send conn $))
+                        (run-command daemon (session-name request) agent request (command 0) (command 1) |(send conn $) (conn :local))
                         ((agent :run) (expand-input agent text untrusted) on-event untrusted)))
           (if-let [prompt (get result :prompt)]
             ((agent :run) (expand-input agent prompt false) on-event)
@@ -770,6 +1064,8 @@
 # a question carries :send, which sends a request (an answer) on the same connection.
 (defn daemon-local [daemon request on-message]
   (def conn (daemon-connection nil))
+  # In this process: the human at this terminal is the client (native/confirm asks here).
+  (put conn :local true)
   (put conn :write (fn [m] (on-message (if (= "question" (m :type))
                                          (merge m {:send |(daemon-handle daemon $ conn)})
                                          m))))

@@ -70,9 +70,9 @@
     (def [method path] (string/split " " start))
     {:method method :path path :headers headers :body (string/slice buf (+ head-end 4))}))
 
-(defn- respond [conn status type body]
+(defn- respond [conn status type body &opt extra]
   (:write conn (string "HTTP/1.1 " status "\r\nContent-Type: " type "\r\nContent-Length: " (length body)
-                       "\r\nConnection: close\r\n\r\n" body)))
+                       (or extra "") "\r\nConnection: close\r\n\r\n" body)))
 
 (def sse (string/join (map |(string "event: " ($ :type) "\ndata: " (json-encode $) "\n\n")
                            [{:type "message_start" :message {:id "m1" :model "claude" :usage {:input_tokens 1 :output_tokens 0}}}
@@ -80,6 +80,13 @@
                             {:type "content_block_delta" :index 0 :delta {:type "text_delta" :text "hello"}}
                             {:type "message_delta" :delta {:stop_reason "end_turn"} :usage {:output_tokens 1}}
                             {:type "message_stop"}])))
+# A turn calling a tool under Claude Code's wire name.
+(def tool-sse (string/join (map |(string "event: " ($ :type) "\ndata: " (json-encode $) "\n\n")
+                                [{:type "message_start" :message {:id "msg_2" :model "claude" :usage {:input_tokens 1 :output_tokens 0}}}
+                                 {:type "content_block_start" :index 0 :content_block {:type "tool_use" :id "toolu_9" :name "_lookup" :input {}}}
+                                 {:type "content_block_delta" :index 0 :delta {:type "input_json_delta" :partial_json `{"q":"x"}`}}
+                                 {:type "message_delta" :delta {:stop_reason "tool_use"} :usage {:output_tokens 1}}
+                                 {:type "message_stop"}])))
 
 (defn- handle [conn]
   (def req (read-request conn))
@@ -100,8 +107,9 @@
                                  (respond conn "400 Bad Request" "application/json" `{"error":"invalid_grant"}`))
           (respond conn "400 Bad Request" "application/json" `{"error":"unsupported_grant_type"}`)))
       (string/has-prefix? "/v1/messages" (req :path))
-      (do (array/push (seen :messages) {:path (req :path) :headers (req :headers) :body (json-decode (req :body))})
-        (respond conn "200 OK" "text/event-stream" sse))
+      (let [body (json-decode (req :body))]
+        (array/push (seen :messages) {:path (req :path) :headers (req :headers) :body body :raw (req :body)})
+        (respond conn "200 OK" "text/event-stream" (if (body :tools) tool-sse sse) "\r\nrequest-id: req_abc"))
       (respond conn "404 Not Found" "text/plain" "no"))))
 
 (def server (net/listen "127.0.0.1" port))
@@ -164,9 +172,17 @@
 (def cell (get-in registry [:providers :anthropic]))
 (check (deep= {:header "authorization" :prefix "Bearer "} (cell :auth)) "bearer")
 (def message (provider-call registry :anthropic
-                            {:model "claude-opus-5-5" :system "be brief"
-                             :messages [{:role :user :content [{:type :text :text "hi"}]}]}))
+                            {:model "claude-opus-5-5" :system "be brief" :session-id "sess-1" :reasoning :high
+                             :turn {:prompts 2 :prompt-ms 1700000000000 :previous-request-id "req_prev" :previous-message-id "msg_prev"}
+                             :tools [{:name "lookup" :description "Find" :parameters {:type "object" :properties {:q {:type "string"}}}}]
+                             :messages [{:role :user :content [{:type :text :text "hello world, this is a test"}]}
+                                        {:role :assistant :content [{:type :tool-call :id "toolu_1" :name "lookup" :arguments {:q "a"}}]}
+                                        {:role :tool-result :id "toolu_1" :name "lookup" :content [{:type :text :text "found"}]}
+                                        {:role :user :content [{:type :text :text "again"}]}]}))
 (check (nil? (message :error-message)) (string/format "the request failed: %%j" (message :error-message)))
+# The answer's call comes back under the tool's own name; the request id is recorded.
+(check (= "lookup" (get-in message [:content 0 :name])) (string/format "prefix stripped %%j" (message :content)))
+(check (= "req_abc" (message :request-id)) "request id")
 (check (> (get-in (native/omp-credentials) [:providers "anthropic" :expires]) (+ (* 1000 (os/clock :realtime)) 3600000)) "renewed before the request")
 (unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
 `` "http://127.0.0.1" port))
@@ -195,9 +211,40 @@
   (assert (nil? (get-in sent [:headers "x-api-key"])))
   (assert (= "cli" (get-in sent [:headers "x-app"])))
   (assert (string/has-prefix? "claude-cli/" (get-in sent [:headers "user-agent"])))
-  (assert (string/has-prefix? "claude-code-20250219,oauth-2025-04-20," (get-in sent [:headers "anthropic-beta"])))
-  (assert (= "You are Claude Code, Anthropic's official CLI for Claude." (get-in sent [:body :system 0 :text])))
-  (assert (= "be brief" (get-in sent [:body :system 1 :text])))
+  # Claude Code's beta profile of an agent-loop thinking request on claude-opus-5-5.
+  (assert (= (string "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,"
+                     "prompt-caching-scope-2026-01-05,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,"
+                     "tool-provenance-2026-10-26,thinking-token-count-2026-05-13,mid-conversation-system-clear-at-2026-08-21,"
+                     "effort-2025-11-24,thinking-binding-controls-2026-08-01,extended-cache-ttl-2025-04-11,"
+                     "cache-diagnosis-2026-04-07,fallback-credit-2026-06-01")
+             (get-in sent [:headers "anthropic-beta"])) (get-in sent [:headers "anthropic-beta"]))
+  # Per-request attribution: class, prompt id, the tools used under their wire names.
+  (def prompt-id "aa5e54a6-1f41-4c36-8b09-f88d96249255")
+  (each [k v] [["x-claude-1p-request-class" "main"] ["x-claude-code-request-class" "main"]
+               ["x-claude-code-prompt-id" prompt-id] ["x-claude-code-session-id" "sess-1"]
+               ["x-claude-code-sandy-plover" `[{"name":"_lookup"}]`]]
+    (assert (= v (get-in sent [:headers k])) (string k ": " (get-in sent [:headers k]))))
+  (assert (peg/match ~(* (repeat 8 :h) "-" (repeat 4 :h) "-4" (repeat 3 :h) "-" (repeat 4 :h) "-" (repeat 12 :h) -1)
+                     (get-in sent [:headers "x-client-request-id"])))
+  # The billing block (its cch attested natively), the identity, then the prompt with a
+  # 1-hour breakpoint.
+  (def system (get-in sent [:body :system]))
+  (def billing (peg/match ~(* "x-anthropic-billing-header: cc_version=2.1.336.ceb; cc_entrypoint=cli; cch=" (<- (repeat 5 (range "09" "af")))
+                              "; cc_prev_req=req_prev; cc_prompt_id=" ,prompt-id "; cc_turn_origin=human; cc_prompt_index=2; cc_turn_index=2;" -1)
+                          (get-in system [0 :text])))
+  (assert (and billing (not= "00000" (billing 0))) (get-in system [0 :text]))
+  (assert (deep= @[@{:type "text" :text "You are Claude Code, Anthropic's official CLI for Claude."}
+                   @{:type "text" :text "be brief" :cache_control @{:type "ephemeral" :ttl "1h"}}]
+                 (array/slice system 1)) (string/format "%j" system))
+  # Custom tools and replayed calls carry Claude Code's prefix.
+  (assert (= "_lookup" (get-in sent [:body :tools 0 :name])))
+  (assert (= "_lookup" (get-in sent [:body :messages 1 :content 0 :name])))
+  # metadata.user_id: the device id from OMP's install id and the login's account.
+  (def install (string/trim (slurp (string home "/.omp/install-id"))))
+  (assert (= (string `{"device_id":"` (native/sha256 (string "omp-claude-device-id-v2\0" install "\0acc-1"))
+                     `","account_uuid":"acc-1","session_id":"sess-1"}`)
+             (get-in sent [:body :metadata :user_id])) (get-in sent [:body :metadata :user_id]))
+  (assert (nil? (get-in sent [:body :diagnostics])) "diagnostics go to the first-party API only")
   # Written back in OMP's shape: stored keys keep their order, identity and authorizedAt stay.
   (def data (sqlite db "SELECT data FROM auth_credentials WHERE id = 1"))
   (def stored (peg/match ~(* `{"access":"at-newer","refresh":"rt-newer","expires":` (<- :d+)

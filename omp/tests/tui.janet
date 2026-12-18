@@ -241,7 +241,7 @@
 (tui-key cm "/zz")
 (assert (nil? (tui-completions cm)))
 (set-input-text cm "/")
-(assert (= 20 (length (tui-completions cm))) "every command and file command")
+(assert (= (+ 1 (length (command-list))) (length (tui-completions cm))) "every command and file command")
 (assert (string/has-prefix? " /help" ((texts cm) 6)) "at most 8 rows above the status line")
 (assert (= "\e[7m" ((((tui-render cm) :lines) 6) 0)))
 (tui-key cm :down)
@@ -252,6 +252,11 @@
 (assert (nil? (tui-completions cm)) "Esc closes the menu")
 (set-input-text cm "")
 (assert (deep= [:submit "/session"] (do (tui-key cm "/session") (tui-key cm :enter))) "/session alone is the daemon's")
+(set-input-text cm "/session delete")
+(assert (deep= [:submit "/session delete"] (tui-key cm :enter)) "the registry's /session subcommands are the daemon's")
+(set-input-text cm "/session other")
+(assert (deep= [:switch "other"] (tui-key cm :enter)) "any other name switches daemon sessions")
+(set-input-text cm "")
 (assert (deep= [:exit] (do (tui-key cm "/quit") (tui-key cm :enter))))
 
 # A command's picker (agent/daemon.janet "command" actions), the status line from its
@@ -280,6 +285,15 @@
 (tui-message cm {:type "command" :name "tree" :actions [{:action "reload"} {:action "editor" :text "again"}]})
 (assert (= "again" (cm :input)))
 (assert (deep= @[{:action "reload"}] (cm :actions)) "the loop reloads the transcript")
+(array/clear (cm :actions))
+# /hotkeys lists this client's keys; copy and theme are the loop's (clipboard, styles).
+(tui-message cm {:type "command" :name "hotkeys" :actions [{:action "hotkeys"}]})
+(def keys-shown (string ((last (cm :entries)) :text)))
+(each [k what] tui-hotkeys (assert (string/find (string k) keys-shown) k))
+(tui-message cm {:type "command" :name "copy" :actions [{:action "copy" :text "hi"} {:action "theme" :name "light"}]})
+(assert (deep= @[{:action "copy" :text "hi"} {:action "theme" :name "light"}] (cm :actions)))
+(array/clear (cm :actions))
+(assert (= "\e]52;c;aGk=\a" (tui-osc52 "hi")))
 
 # OMP themes: the bundled dark and light, custom files with vars; tokens become styles
 # (truecolor or 256 colors) and the status line is colored by segment.
@@ -305,6 +319,7 @@
   (assert (string/find "missing colors" (try (tui-theme "broken" theme-dir) ([e] e))))
   (assert (string/find "circular" (try (tui-theme "loop" theme-dir) ([e] e))))
   (assert (string/find "Theme not found" (try (tui-theme "nope" theme-dir) ([e] e))))
+  (assert (deep= @["broken" "dark" "light" "loop" "mine"] (tui-theme-names theme-dir)) "/theme offers bundled and dir themes")
   (def [picked-light] (tui-pick-theme {:dir theme-dir} :colorfgbg "0;15"))
   (assert (= "light" (picked-light :name)) "a light background takes the light slot")
   (def [picked-mine] (tui-pick-theme {:dark "mine" :dir theme-dir} :colorfgbg "15;0"))

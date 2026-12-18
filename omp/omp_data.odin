@@ -193,7 +193,7 @@ bind_oauth_row :: proc(path, provider: string, row: i64, data: string, providers
 	}
 	if warning != "" do omp_gap(provider, row, warning)
 	if !bind_omp(provider, "agent.db", row, access, providers, "oauth", oauth_origins(provider)) do return false
-	oauth_register(strings.concatenate({"omp:", provider}, context.temp_allocator), provider, path, row, expires)
+	oauth_register(strings.concatenate({"omp:", provider}, context.temp_allocator), provider, path, row, expires, data)
 	return true
 }
 

@@ -92,7 +92,8 @@
                                 (string value))))
     :string (encode-string out value)
     :buffer (encode-string out value)
-    :keyword (encode-string out value)
+    # :null stands for JSON null where a nil value would drop its key.
+    :keyword (if (= value :null) (buffer/push-string out "null") (encode-string out value))
     :symbol (encode-string out value)
     :array (do (buffer/push-string out "[")
              (eachp [i v] value (when (> i 0) (buffer/push-string out ",")) (encode-value out v))

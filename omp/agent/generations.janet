@@ -127,6 +127,11 @@
   (filter |(and (peg/match id-peg $) (os/stat (path store $ "manifest.jdn")))
           (or (os/dir (store :root)) [])))
 
+# Every generation's manifest, oldest first (by staging time, then id).
+(defn list-generations [store]
+  (sort-by |[(or ($ :staged-at) 0) ($ :id)]
+           (seq [id :in (generation-ids store) :let [m (try (read-generation store id) ([_] nil))] :when m] m)))
+
 # Refuses a proposal that would exceed the store's quota, with the reason.
 (defn- check-quota [store p]
   (def quota (store :quota))
@@ -226,6 +231,40 @@
   (assert (capabilities? capabilities) "unknown capability")
   (native/sha256 (string "prime generation\nsource " (manifest :hash)
                          "\ncapabilities " (string/join (map string capabilities) " "))))
+
+# The candidate's source against the generation it would replace (the cell's active one,
+# else the one active when it was staged): a line diff ("-", "+", " " rows, 2 lines of
+# context, "…" where unchanged lines are skipped) after a header naming both.
+(defn generation-diff [store id]
+  (def manifest (read-generation store id))
+  (def active (active-generation store (manifest :cell)))
+  (def base-id (if (and active (not= active id)) active (manifest :parent)))
+  (def old (if base-id (verified-source store (read-generation store base-id)) ""))
+  (def new (verified-source store manifest))
+  (defn lines [text]
+    (def rows (string/split "\n" text))
+    (if (and (not (empty? rows)) (empty? (last rows))) (array/slice rows 0 -2) rows))
+  (def a (lines old))
+  (def b (lines new))
+  (def runs (or (omp-diff-runs a b 250000)
+                [{:count (length a) :removed true} {:count (length b) :added true}]))
+  (def out @[(string "--- " (or base-id "(no earlier generation)")) (string "+++ " id)])
+  (unless (some |(or ($ :added) ($ :removed)) runs)
+    (break (string/join [;out "(identical sources)"] "\n")))
+  (var i 0) (var j 0)
+  (eachp [k run] runs
+    (def n (run :count))
+    (cond
+      (run :removed) (do (for x i (+ i n) (array/push out (string "-" (a x)))) (+= i n))
+      (run :added) (do (for x j (+ j n) (array/push out (string "+" (b x)))) (+= j n))
+      (let [first-run (zero? k) last-run (= k (- (length runs) 1))
+            head (if first-run 0 (min n 2))
+            tail (if last-run 0 (min (- n head) 2))]
+        (for x i (+ i head) (array/push out (string " " (a x))))
+        (when (> n (+ head tail)) (array/push out "…"))
+        (for x (- (+ i n) tail) (+ i n) (array/push out (string " " (a x))))
+        (+= i n) (+= j n))))
+  (string/join out "\n"))
 
 (defn approval-summary [store id]
   (def manifest (read-generation store id))

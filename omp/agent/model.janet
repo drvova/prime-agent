@@ -56,7 +56,14 @@
    # protocol sends one (Codex).
    [:session-id string? false]
    # :none offers the tools but forbids calling one (OMP's handoff request).
-   [:tool-choice |(= :none $) false]])
+   [:tool-choice |(= :none $) false]
+   # The provider's hosted web search (Anthropic's server tool, OpenAI's Responses tool)
+   # for this request only, as OMP's web_search runs it (agent/omp-web-search.janet):
+   # {:allowed-domains [host] :blocked-domains [host] :external-web-access false?}.
+   [:hosted-search dictionary? false]
+   # Claude Code's request attribution (agent/loop.janet agent-request; read by the
+   # Anthropic OAuth shaping): {:prompts n :turns n :prompt-ms ms :previous-message-id id}.
+   [:turn dictionary? false]])
 
 (defn model-request [input] (contract-decode request-fields input))
 
@@ -184,6 +191,9 @@
 #   {:type :usage :usage partial-usage}      fields present overwrite earlier values
 #   {:type :stop :reason :stop|:length|:tool-use|:error :message s?}
 #   {:type :error :message s}
+#   {:type :hosted :block k? :item dict? :delta s?}   a hosted (server) tool's block: its
+#     provider item, and the raw JSON of its input as it streams (finished as :input)
+#   {:type :text ... :citation dict}          a citation the provider attached to the text
 # :block is the protocol's own key for a content block. Without it, text and
 # thinking deltas extend the newest block of the same type and tool calls open a new one.
 
@@ -199,7 +209,8 @@
     (let [block (case kind
                   :text @{:type :text :text ""}
                   :thinking @{:type :thinking :text ""}
-                  :tool-call @{:type :tool-call :id "" :name "" :arguments @{}})]
+                  :tool-call @{:type :tool-call :id "" :name "" :arguments @{}}
+                  :hosted @{:type :hosted :item @{}})]
       (array/push (acc :content) block)
       (unless (nil? key) (put (acc :blocks) key block))
       block)))
@@ -211,7 +222,14 @@
             (put acc :model (or (acc :model) (event :model))))
     :text (let [block (open-block acc :text (event :block))]
             (put block :text (string (block :text) (event :delta)))
-            (when (event :signature) (put block :signature (event :signature))))
+            (when (event :signature) (put block :signature (event :signature)))
+            (when-let [c (event :citation)] (put block :citations [;(or (block :citations) []) c])))
+    :hosted (let [block (open-block acc :hosted (event :block))]
+              (when (event :item) (merge-into (block :item) (event :item)))
+              (when (event :delta)
+                (def args (or (get (acc :arguments) block) @""))
+                (buffer/push-string args (event :delta))
+                (put (acc :arguments) block args)))
     :thinking (let [block (open-block acc :thinking (event :block))]
                 (put block :text (string (block :text) (or (event :delta) "")))
                 (when (event :signature)
@@ -252,6 +270,9 @@
   (each block (acc :content)
     (def out (table/clone block))
     (when (= :tool-call (block :type)) (put out :arguments (finish-arguments acc block)))
+    (when (and (= :hosted (block :type)) (get (acc :arguments) block))
+      (def input (try (json-decode (string ((acc :arguments) block))) ([_] nil)))
+      (put out :item (merge (block :item) (if (dictionary? input) {:input input} {}))))
     (unless (and (= :text (block :type)) (= "" (block :text)))
       (array/push content (table/to-struct out))))
   (var stop (acc :stop))

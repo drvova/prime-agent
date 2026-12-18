@@ -107,7 +107,7 @@
   replaces it)."
   "0.172.0")
 
-(defn- uuid-v4 []
+(defn uuid-v4 []
   (def b (os/cryptorand 16))
   (put b 6 (bor 0x40 (band (b 6) 0x0f)))
   (put b 8 (bor 0x80 (band (b 8) 0x3f)))
@@ -119,7 +119,7 @@
 
 # OMP's install id (utils dirs.ts getInstallId): <config base>/install-id, created once.
 (var- install-id nil)
-(defn- codex-install-id []
+(defn omp-install-id []
   (unless install-id
     (def path (try (string ((omp-dirs) :base-root) "/install-id") ([_] nil)))
     (def existing (when path (try (string/trim (slurp path)) ([_] nil))))
@@ -163,7 +163,7 @@
   # OMP's prompt-cache key: the session id (normalizeOpenAIPromptCacheKey keeps <= 64).
   (def cache-key (when (and session-id (<= (length session-id) 64)) session-id))
   (def state (codex-session cache-key (request :messages)))
-  (def install (codex-install-id))
+  (def install (omp-install-id))
   # toAsciiJsonString of the turn metadata, in OMP's key order.
   (def turn-metadata
     (string "{" (string/join (seq [[k v] :in [["installation_id" install] ["session_id" (state :id)]
@@ -215,7 +215,8 @@
   (def flags (request :compat))
   (def codex (get-in request [:options :codex]))
   (def reasons (get info :reasoning (truthy? (request :reasoning))))
-  (when (and (request :system) (not codex))
+  (def search (request :hosted-search))
+  (when (and (request :system) (not codex) (not search))
     (array/push input {:role (if (and reasons (if flags (flags :supports-developer-role) true))
                                "developer" "system")
                        :content (request :system)}))
@@ -236,6 +237,17 @@
   (when (request :max-tokens) (put body :max_output_tokens (request :max-tokens)))
   (when (and (request :temperature) (not (and flags (= false (flags :supports-sampling-params)))))
     (put body :temperature (request :temperature)))
+  # Hosted web search (OMP web/search/providers/openai.ts): the web_search tool, required,
+  # site: hosts as its allowed_domains, the consulted sources included, the system prompt
+  # as instructions.
+  (when search
+    (put body :instructions (request :system))
+    (put body :tools [;(or (body :tools) [])
+                      (merge {:type "web_search"}
+                             (if (= false (search :external-web-access)) {:external_web_access false} {})
+                             (if (empty? (or (search :allowed-domains) [])) {}
+                               {:filters {:allowed_domains (search :allowed-domains)}}))])
+    (put body :tool_choice {:type "web_search"}))
   (def level (request :reasoning))
   (cond
     flags (catalog-reasoning body info flags level)
@@ -246,6 +258,7 @@
       (put body :include ["reasoning.encrypted_content"]))
     (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
     (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))
+  (when search (put body :include [;(or (body :include) []) "web_search_call.action.sources"]))
   (if codex (codex-dialect request body) {:path "/responses" :body body}))
 
 # OpenAI counts cached tokens inside input_tokens; normalized input excludes them.
@@ -322,8 +335,13 @@
           rest (if (string/has-prefix? prior final) (string/slice final (length prior)) "")]
       (case (item :type)
         "reasoning" (emit :thinking rest {:signature (json-encode item)})
-        "message" (emit :text rest (when (item :id) {:signature (item :id)}))
-        "function_call" (emit :tool-call rest {:id (call-item-id item) :name (item :name)})))
+        "message" (do (emit :text rest (when (item :id) {:signature (item :id)}))
+                    # Cited sources of a hosted search's answer, with the text they cite.
+                    (when (some |(some (fn [a] (= "url_citation" (get a :type))) (or (get $ :annotations) []))
+                                (or (item :content) []))
+                      (array/push out {:type :hosted :block [:annotations index] :item item})))
+        "function_call" (emit :tool-call rest {:id (call-item-id item) :name (item :name)})
+        "web_search_call" (array/push out {:type :hosted :block block :item item})))
     "response.completed" (finish out response "completed")
     "response.incomplete" (finish out response "incomplete")
     "response.failed"

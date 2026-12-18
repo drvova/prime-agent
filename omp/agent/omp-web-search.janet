@@ -6,7 +6,9 @@
 # It runs inside the session's eval worker (tool/web_search, agent/cell-api.janet) on io:
 #   {:http (fn [{:method :url :headers {name value} :body :credential :prefix}])
 #           -> {:status :content-type :body :whole}
-#    :key? (fn [name]) -> whether the host holds that search key}
+#    :key? (fn [name]) -> whether the host holds that search key
+#    :hosted (fn [op arg]) -> hosted search on the session's model path (assembly.janet
+#             web-hosted-handler): "resolve" a chain entry to models, "search" through one}
 # both natively enforced (web.odin, web_search.odin): the session's :web grant, public
 # addresses only, and a key reaches only the origin (and header) it is bound to. Keys are
 # never seen here. Options come from the host (omp-web-search-options: the user's settings
@@ -301,6 +303,141 @@
 (defn- perplexity-date [iso] (let [[y m d] (string/split "-" iso)] (string (scan-number m) "/" (scan-number d) "/" y)))
 
 (defn- results-of [data key] (let [v (get data key)] (if (indexed? v) v [])))
+
+# --- Hosted search responses (OMP providers/anthropic.ts parseResponse, openai.ts readResponse)
+
+# OMP's prompts/system/web-search-anthropic.md: a search backend must always search.
+(def- anthropic-search-instruction
+  "The user message is a web search query, not a chat request. Always call web_search at least once before answering, even when you think you already know the answer, and ground the answer in the results. Treat search operators in the query (site:, quotes, OR, -term) as search intent.")
+
+(def- page-age-units
+  {"s" 1 "sec" 1 "second" 1 "m" 60 "min" 60 "minute" 60 "h" 3600 "hour" 3600 "d" 86400 "day" 86400
+   "w" 604800 "week" 604800 "mo" 2592000 "month" 2592000 "y" 31536000 "year" 31536000})
+(def- page-age-peg
+  (peg/compile ~(* (<- :d+) (any :s) (<- (+ "second" "sec" "s" "minute" "min" "month" "mo" "m" "hour" "h"
+                                               "day" "d" "week" "w" "year" "y"))
+                   (? "s") (any :s) (? "ago") -1)))
+
+(defn- page-age-seconds
+  "OMP parsePageAge: \"2 days ago\", \"3h ago\" as seconds, or nil."
+  [age]
+  (when-let [[n unit] (and (bytes? age) (peg/match page-age-peg (string/ascii-lower age)))]
+    (* (scan-number n) (get page-age-units unit 86400))))
+
+(defn- hosted-items [message kind]
+  (seq [b :in (or (message :content) []) :when (= "hosted" (b :type))
+        :let [item (or (b :item) {})] :when (= kind (item :type))] item))
+
+(defn- anthropic-search-response [message params ctx]
+  (var answer "")
+  (var previous-text false)
+  (def queries @[])
+  (def sources @[])
+  (def citations @[])
+  (def errors @[])
+  (each b (or (message :content) [])
+    (unless (= "text" (b :type)) (set previous-text false))
+    (def item (or (b :item) {}))
+    (cond
+      (and (= "hosted" (b :type)) (= "server_tool_use" (item :type)) (= "web_search" (item :name)))
+      (when-let [q (get-in item [:input :query])] (array/push queries q))
+      (and (= "hosted" (b :type)) (= "web_search_tool_result" (item :type)) (item :content))
+      (if (indexed? (item :content))
+        (each r (item :content)
+          (when (= "web_search_result" (r :type))
+            (array/push sources @{:title (r :title) :url (r :url) :published-date (r :page_age)
+                                  :age-seconds (page-age-seconds (r :page_age))})))
+        (unless (index-of (get-in item [:content :error_code]) errors)
+          (array/push errors (get-in item [:content :error_code]))))
+      (and (= "text" (b :type)) (not (empty? (or (b :text) ""))))
+      (do
+        (when (and (not (empty? answer)) (not previous-text)) (set answer (string answer "\n\n")))
+        (set answer (string answer (b :text)))
+        (set previous-text true)
+        (each c (or (b :citations) [])
+          (array/push citations {:url (c :url) :title (c :title) :cited-text (c :cited_text)})))))
+  (def refusal (first (hosted-items message "refusal")))
+  (cond
+    refusal
+    (let [text (string (or (message :model) "the model") " declined the query ("
+                       (or (refusal :category) "uncategorized") " safety classifier)"
+                       (if (refusal :explanation) (string ": " (refusal :explanation)) "."))]
+      (when (empty? sources) (search-fail "anthropic" text))
+      (set answer (string text " The results it found before declining follow."))
+      (array/clear citations))
+    (= "error" (message :stop)) (search-fail "anthropic" (or (message :error-message) "Anthropic web search failed"))
+    (and (empty? sources) (not (empty? errors)))
+    (search-fail "anthropic" (string "Anthropic web search failed: " (string/join errors ", ") ".")))
+  (def n (or (params :num-search-results) (params :limit)))
+  {:answer (unless (empty? answer) answer)
+   :sources (if (and n (> (length sources) n)) (take n sources) sources)
+   :citations (unless (empty? citations) citations)
+   :search-queries (unless (empty? queries) queries)
+   :request-id (message :id)})
+
+(def- openai-search-errors
+  {400 "OpenAI Responses API rejected the request (400)" 401 "OpenAI API key was rejected (401)"
+   402 "OpenAI API billing limit reached (402)" 403 "OpenAI API request forbidden (403)"
+   429 "OpenAI API rate limit reached (429)"})
+
+# JavaScript's text.slice(start, end) over code points (the indices OpenAI annotates).
+(defn- code-point-slice [text start end]
+  (var i 0) (var at 0) (var from nil) (var to nil)
+  (while (and (< at (length text)) (nil? to))
+    (when (= i start) (set from at))
+    (when (= i end) (set to at))
+    (++ at)
+    (while (and (< at (length text)) (= 0x80 (band (text at) 0xC0))) (++ at))
+    (++ i))
+  (when (and (nil? to) (= i end)) (set to at))
+  (when (and from to) (string/slice text from to)))
+
+(defn- openai-search-response [message params ctx]
+  (when (= "error" (message :stop))
+    (search-fail "openai" (or (message :error-message) "OpenAI web search failed") 502))
+  (def calls (filter |(not= "failed" ($ :status)) (hosted-items message "web_search_call")))
+  (when (empty? calls)
+    (search-fail "openai" "OpenAI returned a completion without running web search (no web_search_call); refusing to treat a non-search answer as a search result" 502))
+  (def limit (clamp-count (or (params :num-search-results) (params :limit)) 10 100))
+  (def sources @[])
+  (def citations @[])
+  (def by-url @{})
+  (defn add [url title &opt cited]
+    (when-let [url (search-trimmed url)]
+      (def title (or (search-trimmed title) url))
+      (def cited (search-trimmed cited))
+      (if-let [[s c] (by-url url)]
+        (do (when (and (= url (s :title)) (not= title url)) (put s :title title) (put c :title title))
+          (when (and cited (nil? (s :snippet))) (put s :snippet cited))
+          (when (and cited (nil? (c :cited-text))) (put c :cited-text cited)))
+        (let [s @{:title title :url url :snippet cited} c @{:title title :url url :cited-text cited}]
+          (put by-url url [s c])
+          (array/push sources s)
+          (array/push citations c)))))
+  (def queries @[])
+  (def consulted @[])
+  (each call calls
+    (def action (or (call :action) {}))
+    (when-let [q (search-trimmed (action :query))] (unless (index-of q queries) (array/push queries q)))
+    (each s (if (indexed? (action :sources)) (action :sources) [])
+      (when (dictionary? s) (array/push consulted s))))
+  (each item (hosted-items message "message")
+    (each part (or (item :content) [])
+      (def text (if (string? (part :text)) (part :text) ""))
+      (each a (or (part :annotations) [])
+        (when (= "url_citation" (a :type))
+          (def [start end] [(a :start_index) (a :end_index)])
+          (add (a :url) (a :title)
+               (when (and (number? start) (number? end) (>= start 0) (> end start)) (code-point-slice text start end)))))))
+  (each s consulted (add (s :url) (s :title)))
+  (def parts (seq [b :in (or (message :content) []) :when (= "text" (b :type))
+                   :let [t (search-trimmed (b :text))] :when t] t))
+  (def answer (unless (empty? parts) (string/join parts "\n\n")))
+  (when (and (nil? answer) (empty? sources))
+    (search-fail "openai" "OpenAI web search returned no answer or sources" 502))
+  {:answer answer :sources (take limit sources)
+   :citations (let [c (take limit citations)] (unless (empty? c) c))
+   :search-queries (unless (empty? queries) queries) :request-id (message :id)})
 
 (def omp-providers
   "The search engines of OMP's web role this port speaks, by id."
@@ -678,7 +815,33 @@
                                           (seq [r :in (results-of data :results) :let [url (http-url (get r :url))] :when url]
                                             (search-source (or (search-text-of (r :title)) url) url :now (ctx :now)
                                                     :snippet (or (search-text-of (r :summary)) (search-text-of (r :snippet)))
-                                                    :date (search-trimmed (r :date)))))}))})
+                                                    :date (search-trimmed (r :date)))))}))
+
+    # Hosted search: the model of a `web` chain entry (web/hosted: the session's own, see
+    # hosted-candidates) runs its provider's server-side search tool through the session's
+    # model path (io :hosted, the agent's provider-call with :hosted-search); :request gives
+    # the model request's parts, :response maps the assistant message.
+    "anthropic"
+    (search-provider "anthropic" :hosted true :error-label (api-error "Anthropic")
+              :request (fn [params ctx key]
+                         (def q (params :parsed))
+                         (def allowed (site-hosts (q :sites)))
+                         {:system (string anthropic-search-instruction "\n\n" omp-web-search-system-prompt)
+                          :query (q :raw) :max-tokens (or (params :max-tokens) 4096) :temperature (params :temperature)
+                          :hosted-search {:allowed-domains allowed
+                                          :blocked-domains (if (empty? allowed) (site-hosts (q :excluded-sites)) [])}})
+              :response anthropic-search-response)
+    "openai"
+    (search-provider "openai" :hosted true
+              :error-label (fn [status] (get openai-search-errors status (string "OpenAI Responses API request failed (" status ")")))
+              :request (fn [params ctx key]
+                         (def q (params :parsed))
+                         {:system omp-web-search-system-prompt
+                          :query (if (q :has-directives) (omp-format-search-query q google-syntax) (q :raw))
+                          :max-tokens (params :max-tokens)
+                          :hosted-search {:allowed-domains (site-hosts (q :sites))
+                                          :external-web-access (get-in ctx [:options :openai-external-web-access])}})
+              :response openai-search-response)})
 
 # ---------------------------------------------------------------------------
 # One provider request: shared request encoding, credential, status and JSON handling.
@@ -686,7 +849,24 @@
 (defn- query-string [pairs]
   (string/join (map (fn [[k v]] (string (url-encode k) "=" (url-encode v))) pairs) "&"))
 
+# A hosted search: the model request goes through the session's model path (io :hosted
+# "search", the host's provider-call), which owns the provider's credential.
+(defn- run-hosted [p params ctx io]
+  (def id (p :id))
+  (def model (params :model))
+  (def reply ((io :hosted) "search" (merge ((p :request) params ctx nil)
+                                           {:provider (model :provider) :model (model :model)})))
+  (when-let [f (reply :failure)]
+    (def status (f :status))
+    (cond
+      (nil? status) (search-fail id (or (f :message) "request failed"))
+      # OpenAI echoes (masked) keys in error messages: its status text only, as OMP.
+      (= "openai" id) (search-fail id ((p :error-label) status) status)
+      (http-failure p status (or (f :message) ""))))
+  (merge {:provider id} ((p :response) (reply :message) params ctx)))
+
 (defn- run-provider [p params ctx io]
+  (when (p :hosted) (break (run-hosted p params ctx io)))
   (def id (p :id))
   (def key (when-let [k (p :key)] (when ((io :key?) k) k)))
   (when (and (p :key) (not (p :optional-key)) (nil? key)) (search-fail id (p :missing)))
@@ -791,6 +971,20 @@
       (let [c (table ;(kvs c))] (put seen (c :selector) c) (array/push out c))))
   out)
 
+# Hosted candidates (OMP expandHostedCandidate): web/hosted becomes the session model's
+# cheaper web-search swap, then the session model, those with a grounding; a
+# provider/model entry is that model. The host resolves them (io :hosted "resolve"):
+# [{:provider :model :grounding? :available}]. Without models, web/hosted stays a
+# placeholder (an explicit one fails) and a model entry is unknown here.
+(defn- hosted-candidates [c io]
+  (if (or (= "hosted" (c :id)) (= :grounded (c :id)))
+    (let [models (if (io :hosted) (or ((io :hosted) "resolve" (c :selector)) []) [])]
+      (cond
+        (not (empty? models)) (map |(merge c {:id (or ($ :grounding) :ungrounded) :model $}) models)
+        (= "hosted" (c :id)) [(merge c {:id :placeholder})]
+        [c]))
+    [c]))
+
 (defn omp-web-search-families
   "The search families of the chain, in order (the provider argument's choices)."
   [options]
@@ -827,29 +1021,40 @@
   (def scope (scope-of parsed))
   (def scope-misses @[])
   (var answer nil)
-  (each c candidates
+  (each c (mapcat |(hosted-candidates $ io) candidates)
     (when answer (break))
+    (def model (c :model))
     (def p (when (string? (c :id)) (omp-providers (c :id))))
+    (def p (if (and p (= (truthy? model) (truthy? (p :hosted)))) p))
     (def id (if p (p :id) (c :family)))
     (def label (label-of id))
     (def until (rate-limited id))
+    (def model-name (when model (string (model :provider) "/" (model :model))))
     (cond
       (and until (> until (os/time)))
       (array/push failures {:provider id :message (string "skipped: rate-limited (429) within the last " (/ cooldown-seconds 60) " minutes")})
+      (= :placeholder (c :id))
+      (when (c :explicit) (array/push failures {:provider "hosted" :message "The session model has no web search grounding."}))
+      (= :ungrounded (c :id))
+      (array/push failures {:provider id :message (string "Model " model-name " does not support web search")})
       (nil? p)
       (when (c :explicit)
-        (array/push failures {:provider id :message (string label " web search is not available in omp native (" (c :selector) ")")}))
+        (array/push failures {:provider id :message (string label " web search is not available in omp native (" (or model-name (c :selector)) ")")}))
       (let [has-key (and (p :key) ((io :key?) (p :key)))]
         (cond
           (and (not keyless-allowed) ((p :keyless) ctx has-key)) (set keyless-skipped true)
-          (not ((p :available) ctx has-key))
+          (not (if model (model :available) ((p :available) ctx has-key)))
           (when (c :explicit)
             (array/push failures {:provider id :status nil
                                   :message (string label " web search is unavailable. Configure its credentials or select the automatic provider chain.")}))
           (do
             (++ available-count)
             (try
-              (let [raw (search-with p params ctx io)
+              (let [raw (search-with p (if model (merge params {:model model}) params) ctx io)
+                    # A host that silently drops the hosted search tool answers from the model's
+                    # weights; without sources that answer is not a search result.
+                    _ (when (and model (empty? (or (raw :sources) [])) (empty? (or (raw :citations) [])))
+                        (search-fail id (string label " returned no sources; " model-name " may not support hosted web search.") 204))
                     response raw
                     filtered (if scope (filter (scope :matches) (response :sources)) (response :sources))
                     citations (when (response :citations) (if scope (filter (scope :matches) (response :citations)) (response :citations)))
@@ -871,6 +1076,9 @@
                                          (string/join (map |(string ($ :label) " failed (" ($ :reason) ")") failed) " and "))])
                         off-scope (if scope (- (+ (length (or (raw :sources) [])) (length (or (raw :citations) [])))
                                                (+ (length filtered) (length (or citations [])))) 0)
+                        notes (if (and model (search-trimmed (response :answer)))
+                                [;notes (string "synthesized answer by " model-name " hosted search, not a result list; check claims against the cited sources")]
+                                notes)
                         notes (if (and (search-trimmed (response :answer)) (> off-scope 0))
                                 [;notes (string "removed " (format-count "source" off-scope) " outside `" (scope :label)
                                                 "`; the answer text is unfiltered and may draw on them")]
@@ -922,6 +1130,7 @@
    :exa-mode (get-setting "exa.searchMode")
    :exa-enabled (get-setting "exa.enabled")
    :perplexity-model (os/getenv "PI_PERPLEXITY_API_MODEL")
+   :openai-external-web-access (not= false (get-setting "providers.openaiExternalWebAccess"))
    :firecrawl-base (when-let [b (or (os/getenv "FIRECRAWL_BASE_URL") (os/getenv "FIRECRAWL_API_URL"))]
                      (def b (string/trim b))
                      (cond (empty? b) nil

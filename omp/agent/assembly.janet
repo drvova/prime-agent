@@ -60,6 +60,8 @@ cell these functions reach the system (paths are relative to the working directo
   (rlm-spawn prompt :name n :cwd dir) or (rlm-spawn [{:name n :prompt p} ...] :worktree true)
   -> subagents' results; with :worktree each child works in its own worktree, its row
   carries :worktree and :diff, and (worktree-merge (row :worktree)) brings it home
+  (py code :timeout s :reset b) -> a cell of the session's Python kernel (shell sessions with a
+  Python; the eval tool's language "py" runs the same kernel)
   (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
   (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
   server's tools are functions too: (server/tool :arg value); (mcp-reload server)
@@ -147,6 +149,53 @@ you may only read files.`)
     (def reply (provider-call (config :registry) (config :provider) request :cancel (config :cancel)))
     (when (reply :failure) (error (string "rlm-query: " (get-in reply [:failure :message]))))
     (text-of (reply :content))))
+
+# Hosted web search (agent/omp-web-search.janet hosted-candidates, run-hosted) for the
+# session's web_search: its chain entries resolve to models of this registry, and a search
+# goes through provider-call with the request's :hosted-search, the one model path (the
+# provider's credential stays native). current: the session's {:provider :model}.
+(defn- hosted-model [registry provider model]
+  (def info (provider-model registry provider model))
+  (def cell (get-in registry [:providers provider]))
+  (when (and info cell)
+    {:provider (string provider) :model model :grounding (info :web-search)
+     :available (credential-available? (cell :credential))}))
+
+# OMP resolveConfiguredModelTarget for a swap of the same provider: the id, or the id
+# under the provider's own namespace (gateways list "anthropic/claude-...").
+(defn- swap-model [registry provider swap]
+  (def models (get-in registry [:models provider] {}))
+  (cond (nil? swap) nil
+        (models swap) swap
+        (find |(string/has-suffix? (string "/" swap) $) (sort (keys models)))))
+
+(defn- web-hosted-handler [config current]
+  (def registry (config :registry))
+  (fn [[op arg] seconds]
+    (case op
+      "resolve"
+      (json-encode
+        (if (= arg "web/hosted")
+          (let [provider (current :provider) model (current :model)
+                session (hosted-model registry provider model)
+                swap (swap-model registry provider (get (provider-model registry provider model) :web-search-model))]
+            (filter |(and $ ($ :grounding))
+                    [(when (and swap (not= swap model)) (hosted-model registry provider swap)) session]))
+          (let [[provider model] (string/split "/" arg 0 2)
+                found (and model (hosted-model registry (keyword provider) model))]
+            (if found [found] []))))
+      "search"
+      (let [req (json-decode arg)
+            provider (keyword (req :provider))
+            request @{:model (req :model) :system (req :system) :hosted-search (req :hosted-search)
+                      :messages [{:role :user :content [{:type :text :text (req :query)}]}]}]
+        (each k [:max-tokens :temperature] (when (req k) (put request k (req k))))
+        (when-let [id (get-in config [:context :omp :session-id])] (put request :session-id id))
+        (def reply (provider-call registry provider request :cancel (config :cancel)))
+        (json-encode (if (and (reply :failure) (empty? (reply :content)))
+                       {:failure (reply :failure)}
+                       {:message reply})))
+      (error "web-hosted: unknown operation"))))
 
 (def- spawn-parallelism 4)
 
@@ -279,6 +328,9 @@ you may only read files.`)
     (unless (config :agents) (put config :agents (try (omp-discover-agents (config :root)) ([_] @[]))))
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
+    # The session's current model, for hosted web search (set-model below keeps it).
+    (def current @{:provider (config :provider) :model (config :model)})
+    (when (config :web) (put handlers "web-hosted" (web-hosted-handler (merge config {:context ctx}) current)))
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
     # The task tool's background jobs (OMP's async task), unless :task-async false.
     (def jobs (when (and (handlers "rlm-spawn") (< depth (or (config :task-depth) 1)) (not= false (config :task-async))
@@ -293,12 +345,16 @@ you may only read files.`)
     (def own-dap (when (and (= :shell (config :access)) (nil? (config :dap))) (new-dap)))
     (when own-dap (put config :dap own-dap))
     (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
+    # OMP's Python eval (agent/omp-eval.janet): a kernel per session, natively owned, for
+    # sessions that may run commands (it has a command's authority) and have a Python.
+    (def python (when (= :shell (config :access)) (omp-eval-python (config :root) (or (config :settings) @{}))))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)
-                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
+                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)
+                                             :python python}))
     (put (cancel :sessions) session true)
     # Background task results: an isolated job's worktree comes home through a cell (the
     # session's native worktree policy); the notice is OMP's async-result.
@@ -322,7 +378,11 @@ you may only read files.`)
     (def tools @{})
     (define-tool tools (eval-tool (if (handlers "mcp-call")
                                     (mcp-evaluator (config :mcp) session (session-evaluator session))
-                                    (session-evaluator session))))
+                                    (session-evaluator session))
+                                  :languages (when python
+                                               [["py" "Python" omp-eval-py-description
+                                                 (omp-eval-py-runner (session-evaluator session)
+                                                                     |(native/session-attachment (session :id) $))]])))
     (define-tool tools (recall-tool ctx))
     (when (= :omp (or (config :tools) :omp))
       # A read's images come back as the session's attachments (agent/omp-tools.janet).
@@ -384,6 +444,8 @@ you may only read files.`)
     # compaction's), the thinking level, the window compaction measures, and the model the
     # session's assistant entries are recorded under. Subagents keep the model they opened with.
     (defn set-model [provider model reasoning]
+      (put current :provider provider)
+      (put current :model model)
       (put agent :model model)
       (put agent :reasoning reasoning)
       (put agent :caller (fn [c] (fn [request on-event] (provider-call (config :registry) provider request

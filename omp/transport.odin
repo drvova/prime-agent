@@ -26,6 +26,7 @@ package main
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
+import "core:hash/xxhash"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -53,8 +54,8 @@ MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
 RESERVED_HEADERS :: [?]string{"host", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
 METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
-// The response headers Janet may read (MCP's content type and session id); nothing else.
-RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id"}
+// The response headers Janet may read (MCP's content type and session id, Anthropic's request id); nothing else.
+RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id", "request-id"}
 MAX_RESPONSE_HEADER :: 1024
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
@@ -294,6 +295,28 @@ transfer_arg :: proc(argv: [^]Janet, name: cstring) -> i32 {
 	return i32(janet_unwrap_number(argv[0]))
 }
 
+// Claude Code's billing attestation (OMP anthropic.ts patchCch): the `cch=00000`
+// placeholder of the billing system block becomes the low 20 bits of XXH64 over the body
+// with the placeholder in place, as 5 hex digits. A body whose placeholder is not within
+// 150 bytes of the billing header's opening goes unattested, as OMP's does. Temporary.
+@(private = "file")
+CCH_SEED :: 0x4d659218e32a3268
+
+@(private = "file")
+attest_cch :: proc(body: string) -> string {
+	marker := strings.index(body, "x-anthropic-billing-header:")
+	if marker < 0 do return body
+	from := marker + len("x-anthropic-billing-header:")
+	at := strings.index(body[from:], "cch=00000")
+	if at < 0 || at > 150 do return body
+	patched := strings.clone(body, context.temp_allocator)
+	digest := xxhash.XXH64(transmute([]u8)patched, CCH_SEED) & 0xfffff
+	digits := "0123456789abcdef"
+	place := from + at + 4
+	for i in 0 ..< 5 do (transmute([]u8)patched)[place + i] = digits[(digest >> uint(4 * (4 - i))) & 0xf]
+	return patched
+}
+
 native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 1)
@@ -307,6 +330,7 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		url, url_ok := jbytes(jfield(request, "url"))
 		method, _ := jbytes(jfield(request, "method"))
 		body, has_body := jbytes(jfield(request, "body"))
+		if attest, _ := jbytes(jfield(request, "attest")); has_body && attest == "cch" do body = attest_cch(body)
 		origin, origin_ok := url_origin(url)
 		if !url_ok || !origin_ok || !origin_allowed(origin) {
 			refusal = refuse("URL not allowed", url)

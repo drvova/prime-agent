@@ -120,13 +120,13 @@
   (daemon-close daemon)
   (set daemon (new-daemon {:registry registry :omp true}))
 
-  # /tree: the session's user messages; choosing one moves the leaf before it (its text back
+  # /branch: the session's user messages; choosing one moves the leaf before it (its text back
   # in the editor), durably (activeLeafId), and the next message branches from there.
-  (def tree (first (actions (ok (send id "/tree" {:interactive true})))))
+  (def tree (first (actions (ok (send id "/branch" {:interactive true})))))
   (assert (deep= @["hello" "/nonsense x" "Say hello to Bob" "after switch"] (map |($ :label) (tree :items))) (string/format "%q" tree))
   (def target ((tree :items) 1))
   (def target-entry (get-in (omp-read-session path) [:by-id (target :value)]))
-  (def moved (ok (send id (string "/tree " (target :value)))))
+  (def moved (ok (send id (string "/rewind " (target :value)))))
   (assert (deep= @[{:action "reload"} {:action "editor" :text "/nonsense x"}] (actions moved)) (string/format "%q" (actions moved)))
   (def moved-file (omp-read-session path))
   (assert (= (target-entry :parentId) (omp-leaf-id moved-file)) "the leaf is the chosen message's parent, on disk")
@@ -138,8 +138,28 @@
   (assert (= (target-entry :parentId) (new-user :parentId)) "the new message branches from the moved leaf")
   (assert (deep= @["hello" "echo: hello" "branched" "echo: branched"] (texts path)))
   (assert (= 5 (length (omp-user-messages branched))) "the old path stays in the tree")
-  (assert (string/find "No user messages" (said (ok (send "fresh-one" "/tree")))))
-  (assert (= "error" ((find |(= "done" ($ :type)) (send id "/tree ffffffff")) :status)))
+  (assert (string/find "No user messages" (said (ok (send "fresh-one" "/branch")))))
+  (assert (= "error" ((find |(= "done" ($ :type)) (send id "/branch ffffffff")) :status)))
+
+  # /tree: the whole tree as OMP's selector shows it (settings entries hidden): a line stays
+  # at its depth, the branches of the fork go one deeper, the leaf is the current item;
+  # choosing an assistant reply makes it the leaf.
+  (def whole (first (actions (ok (send id "/tree" {:interactive true})))))
+  (def labels (map |($ :label) (whole :items)))
+  (assert (deep= @["user: hello" "assistant: echo: hello" "  user: /nonsense x" "  assistant: echo: /nonsense x"]
+                 (array/slice labels 0 4)) (string/format "%q" labels))
+  (assert (has-value? labels "  user: branched") (string/format "%q" labels))
+  (def leaf-item (find |($ :current) (whole :items)))
+  (assert (= "  assistant: echo: branched" (leaf-item :label)) (string/format "%q" leaf-item))
+  (assert (= (omp-leaf-id branched) (leaf-item :value)))
+  (def reply-row ((whole :items) 1))
+  (assert (deep= @[{:action "reload"}] (actions (ok (send id (string "/tree " (reply-row :value)))))))
+  (assert (= (reply-row :value) (omp-leaf-id (omp-read-session path))) "an assistant entry becomes the leaf")
+  (assert (deep= @["hello" "echo: hello"] (texts path)))
+  (def listed-tree (said (ok (send id "/tree"))))
+  (assert (string/find (string (reply-row :value) " @ assistant: echo: hello") listed-tree) listed-tree)
+  (ok (send id (string "/tree " (leaf-item :value))))
+  (assert (deep= @["hello" "echo: hello" "branched" "echo: branched"] (texts path)) "and back")
 
   # /fork: a new session file with the root-to-leaf path, naming its parent as OMP does.
   (def forked (actions (ok (send id "/fork"))))
@@ -176,6 +196,51 @@
   (assert (deep= @["fresh start" "echo: fresh start"] (texts path)))
   (assert (> (length ((omp-read-session path) :entries)) 10))
 
+  # /export: the active branch as one HTML page, every text escaped.
+  (ok (send id "/rename <b>Title</b>"))
+  (def exported (said (ok (send id "/export"))))
+  (def html-path (string project "/omp-session-" (string/slice (last (string/split "/" path)) 0 -7) ".html"))
+  (assert (= (string "Session exported to: " html-path) exported) exported)
+  (def html (slurp html-path))
+  (each part ["<title>&lt;b&gt;Title&lt;/b&gt;</title>" "echo: fresh start" "<div class=\"m user\">"]
+    (assert (string/find part html) part))
+  (assert (not (string/find "<b>Title" html)))
+  (ok (send id (string "/export " data "/out.html")))
+  (assert (os/stat (string data "/out.html")))
+
+  # /dump and /copy: text without a clipboard, a copy action for an interactive client.
+  (def dumped (said (ok (send id "/dump"))))
+  (each part ["## Configuration\n\nModel: script" "## User\n\nfresh start" "## Assistant\n\necho: fresh start"]
+    (assert (string/find part dumped) dumped))
+  (def dump-actions (actions (ok (send id "/dump" {:interactive true}))))
+  (assert (= dumped ((first dump-actions) :text)))
+  (assert (= "echo: fresh start" (said (ok (send id "/copy")))))
+  (assert (deep= @[{:action "copy" :text "echo: fresh start"}] (actions (ok (send id "/copy" {:interactive true})))))
+  (assert (= "No code block to copy." (said (ok (send id "/copy code")))))
+  (ok (send id "see https://example.com/docs.\n```\nmake test\n```"))
+  (ok (send id "RUN:(+ 1 2)"))
+  (assert (= "(+ 1 2)" (said (ok (send id "/copy cmd")))))
+  (assert (= "https://example.com/docs" (said (ok (send id "/copy link")))))
+  (assert (= "make test" (said (ok (send id "/copy code")))))
+  (assert (= "error" ((find |(= "done" ($ :type)) (send id "/copy everything")) :status)))
+
+  # /tools, /mcp, /hotkeys, /theme.
+  (assert (string/find "* eval" (said (ok (send id "/tools")))))
+  (assert (= "No MCP servers configured." (said (ok (send id "/mcp")))))
+  (assert (deep= @[{:action "hotkeys"}] (actions (ok (send id "/hotkeys" {:interactive true})))))
+  (assert (deep= @[{:action "theme" :name "light"}] (actions (ok (send id "/theme light" {:interactive true})))))
+  (assert (deep= @[{:action "theme"}] (actions (ok (send id "/theme" {:interactive true})))))
+
+  # /settings: the effective settings; KEY VALUE overrides one for this daemon session (the
+  # agent reopens on it), the files stay as they are.
+  (spit (string project "/.omp/config.yml") "compaction:\n  enabled: true\n")
+  (assert (= "compaction.enabled = true" (said (ok (send id "/settings compaction.enabled")))))
+  (assert (string/find "compaction.enabled = true" (said (ok (send id "/settings")))))
+  (ok (send id "/settings compaction.enabled false"))
+  (assert (= "compaction.enabled = false  (this session)" (said (ok (send id "/settings compaction.enabled")))))
+  (assert (= true (setting (omp-settings dirs) "compaction.enabled")) "nothing written")
+  (assert (= "compaction.thresholdTokens is not set" (said (ok (send id "/settings compaction.thresholdTokens")))))
+
   # /resume, /new, /exit: actions for the client.
   (assert (string/find id (said (ok (send id "/resume")))))
   (assert (deep= @[{:action "switch" :session fork-id}] (actions (ok (send id (string "/resume " fork-id))))))
@@ -183,6 +248,17 @@
   (def made (first (actions (ok (send id "/new")))))
   (assert (and (= "switch" (made :action)) (made :fresh) (string/has-prefix? "new-" (made :session))))
   (assert (deep= @[{:action "exit"}] (actions (ok (send id "/quit")))))
+
+  # /session info, /session delete (and /delete): the file goes, a new session follows.
+  (assert (string/find (string "id:     " fork-id) (said (ok (send fork-id "/session info")))))
+  (def fork-file (omp-session-file dirs fork-id))
+  (def deleted (ok (send fork-id "/session delete")))
+  (assert (= (string "Session deleted: " fork-file) (said deleted)))
+  (assert (and (= "switch" ((first (actions deleted)) :action)) ((first (actions deleted)) :fresh)))
+  (assert (nil? (os/stat fork-file)))
+  (assert (nil? (get-in daemon [:agents fork-id])) "its agent is closed")
+  (assert (= "error" ((find |(= "done" ($ :type)) (send "never-written" "/delete")) :status)))
+  (assert (= "error" ((find |(= "done" ($ :type)) (send id "/session nope")) :status)))
 
   # Compaction methods (agent/compaction.janet): over the threshold (this model's window is
   # 2000) the default order runs a handoff, before the request or armed in the background;
@@ -202,6 +278,58 @@
   (assert (or (string/has-prefix? "Compacted (handoff): " handed) (= "Nothing to compact." handed)) handed)
   (def soft (said (ok (send "hand" "/compact soft"))))
   (assert (or (string/has-prefix? "Compacted (soft): " soft) (= "Nothing to compact." soft)) soft)
+
+  # /generations: a staged candidate is listed, diffed and evaluated here; approval asks
+  # the human natively (answered by the test-only OMP_APPROVE_WITHOUT_TTY) and only for a
+  # client in this process; activation and rollback switch the live cells.
+  (def store (open-generations (string data "/generation-store")))
+  (def runtime (new-runtime registry))
+  (daemon-close daemon)
+  (set daemon (new-daemon {:registry registry :omp true :store store :runtime runtime}))
+  (defn cell-source [& tools]
+    (string "{:id :math :start (fn [scope _] "
+            (string/join (map |(string "(contribute-tool scope " $ ")") tools) " ") ")}"))
+  (def add-tool "{:name \"add\" :description \"Add\" :params [[:a :integer true] [:b :integer true]] :run (fn [{:a a :b b}] (+ a b))}")
+  (def mul-tool "{:name \"mul\" :description \"Multiply\" :params [[:a :integer true] [:b :integer true]] :run (fn [{:a a :b b}] (* a b))}")
+  (def check {:name "adds" :expect "3" :source `(get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])`})
+  (assert (= "No generations." (said (ok (send id "/generations")))))
+  (def g1 (stage-generation store {:cell :math :source (cell-source add-tool) :rationale "arithmetic"
+                                   :proposed-by "test" :tests [check]}))
+  (assert (string/find (string g1 "  staged  math  arithmetic") (said (ok (send id "/gen list")))))
+  (def gen-picker (first (actions (ok (send id "/generations" {:interactive true})))))
+  (assert (= "/generations show" (gen-picker :command)))
+  (assert (deep= @[g1] (map |($ :value) (gen-picker :items))))
+  (assert (= "error" ((find |(= "done" ($ :type)) (send id (string "/generations approve " g1))) :status))
+          "only a validated generation is approved")
+  (assert (= (string g1 ": validated (1/1 passed)\n  ok   adds") (said (ok (send id (string "/generations evaluate " g1))))))
+  (def first-diff (said (ok (send id (string "/generations diff " g1)))))
+  (assert (string/has-prefix? (string "--- (no earlier generation)\n+++ " g1 "\n+{:id :math") first-diff) first-diff)
+  # A client on the daemon socket cannot approve; the generation stays validated.
+  (def remote @[])
+  (daemon-handle daemon {:type "prompt" :session id :text (string "/generations approve " g1) :cwd project
+                         :provider "script" :model "m"}
+                 (daemon-connection |(array/push remote $)))
+  (assert (string/find "terminal running omp" ((find |(= "done" ($ :type)) remote) :error)) (string/format "%q" remote))
+  (assert (= :validated ((read-generation store g1) :status)))
+  (assert (= (string "Approved " g1 "; /generations activate " g1 " runs it.")
+             (said (ok (send id (string "/generations approve " g1))))))
+  (ok (send id (string "/generations activate " g1)))
+  (assert (get-in runtime [:tools "add"]) "the cell runs")
+  (def g2 (stage-generation store {:cell :math :source (cell-source add-tool mul-tool) :rationale "multiply"
+                                   :proposed-by "test" :tests [check]}))
+  (def second-diff (said (ok (send id (string "/generations diff " g2)))))
+  (assert (string/find (string "--- " g1 "\n+++ " g2 "\n-{:id :math") second-diff) second-diff)
+  (assert (string/find "+{:id :math" second-diff))
+  (ok (send id (string "/generations evaluate " g2)))
+  (ok (send id (string "/generations approve " g2)))
+  (ok (send id (string "/generations activate " g2)))
+  (assert (get-in runtime [:tools "mul"]))
+  (assert (string/find (string "active math: " g2) (said (ok (send id "/generations")))))
+  (assert (= (string "Rolled back math to " g1 ".") (said (ok (send id "/generations rollback math")))))
+  (assert (nil? (get-in runtime [:tools "mul"])) "rollback restores the previous cell")
+  (assert (= "echo: Propose an improvement" (string/slice (said (ok (send id "/generations propose add subtraction"))) 0 28))
+          "propose asks the model, which stages through its tool")
+  (assert (= "error" ((find |(= "done" ($ :type)) (send id "/generations frobnicate")) :status)))
 
   # Print mode runs the same registry (`omp -p "/cmd"`).
   (spit (string data "/providers.jdn")

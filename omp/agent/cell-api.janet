@@ -98,7 +98,8 @@
         (error err)))))
 
 # :fetch is added below, where fetch is defined.
-(def- tool-io @{:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
+(def- tool-io @{:py (fn [code timeout-ms reset] (request "py-run" code timeout-ms (if reset "true" "false")))
+                :lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
                 :bash run-command :tags shown-tags :registers registers
                 :syntax (fn [path text query] (request "syntax" path text query))
                 :image (fn [path] (request "image" path))
@@ -120,6 +121,13 @@
   [& args] (tool-call "edit" args))
 (defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
 (defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
+(defn py
+  "OMP's eval of Python: runs code in the session's persistent Python kernel (sessions with
+  shell access and a Python) -> OMP's result text, or {:content blocks} with its images; a
+  failed cell raises. :timeout seconds (default 30, 0 the ceiling), :reset true restarts the
+  kernel first."
+  [code &named timeout reset]
+  (omp-eval-py {:code code :timeout timeout :reset reset} tool-io))
 (defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
 (defn tool/ast_grep
   "OMP's ast_grep: (tool/ast_grep \"foo($A)\" :path \"src\" :lang \"typescript\" :skip n) -> text."
@@ -404,7 +412,15 @@
   {:status (scan-number status) :content-type content-type :whole (= cut "whole")
    :body (string/slice reply (+ 4 (length status) (length content-type) (length final-url) (length cut)))})
 
-(def- search-io {:http web-api :key? (fn [name] (= "yes" (request "web-key" name)))})
+# Hosted search runs on the session's model path in the host (agent/assembly.janet
+# web-hosted-handler): "resolve" a chain entry to models, "search" through one.
+# A session whose host offers none (no model path) resolves no hosted models.
+(defn- web-hosted [op arg]
+  (def reply (try (request "web-hosted" op (if (string? arg) arg (json-encode arg)))
+               ([err] (if (and (= op "resolve") (= err "unknown capability request")) "[]" (error err)))))
+  (json-decode reply))
+
+(def- search-io {:http web-api :key? (fn [name] (= "yes" (request "web-key" name))) :hosted web-hosted})
 
 (defn tool/web_search
   "OMP's web_search: (tool/web_search query :recency \"week\" :limit n) -> OMP's text: the

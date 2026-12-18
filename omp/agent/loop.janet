@@ -19,14 +19,38 @@
 # model is asked again; nil lets the turn end.
 
 # The model-facing evaluator; isolation is the injected evaluate function's job.
-(defn eval-tool [evaluate]
-  {:name "eval" :description "Evaluate Janet source and return the result."
-   :params [[:code :string true "Janet source to evaluate"]
-            [:timeout :integer false "seconds this cell may run (1-600)"]]
-   :run (fn [args]
-          (if-let [t (args :timeout)]
-            (evaluate (args :code) (min 600 (max 1 t)))
-            (evaluate (args :code))))})
+# languages adds OMP's other eval runtimes beside Janet: [[token label description run] ...], run
+# (fn [args] result) taking the call's {:code :timeout :reset :title} (agent/omp-eval.janet's
+# py). With them the contract is OMP's eval (language, code, title, timeout, reset), the
+# language defaulting to Janet.
+(defn eval-tool [evaluate &named languages]
+  (defn run-janet [args]
+    (if-let [t (args :timeout)]
+      (evaluate (args :code) (min 600 (max 1 t)))
+      (evaluate (args :code))))
+  (if (empty? (or languages []))
+    {:name "eval" :description "Evaluate Janet source and return the result."
+     :params [[:code :string true "Janet source to evaluate"]
+              [:timeout :integer false "seconds this cell may run (1-600)"]]
+     :run run-janet}
+    (let [tokens ["janet" ;(map first languages)]]
+      {:name "eval"
+       :description (string/join ["Evaluate a cell and return its output. Janet (language \"janet\", the default): the session's sandboxed Janet runtime; definitions persist between cells."
+                                  ;(map |($ 2) languages)] "\n")
+       :params [[:language |(index-of $ tokens) false
+                 (string/join (map |(string/format "%j: %s" ($ 0) ($ 1)) [["janet" "Janet (default)"] ;languages]) "; ")
+                 {:type "string" :enum tokens}]
+                [:code :string true "Code or standalone % command."]
+                [:title :string false "Short transcript label."]
+                [:timeout :number false "Cell deadline in seconds (py: default 30; nonzero values clamp to 1–3600, 0 means the ceiling; cells stop at 300 natively)."]
+                [:reset :boolean false "Wipe only this kernel (py)."]]
+       :run (fn [args]
+              (def language (or (args :language) "janet"))
+              (if (= language "janet")
+                (do
+                  (when (args :reset) (error "reset applies to the py kernel; the Janet session keeps its definitions"))
+                  (run-janet (if-let [t (args :timeout)] (merge args {:timeout (math/ceil t)}) args)))
+                ((get (find |(= language ($ 0)) languages) 3) args)))})))
 
 (defn tool-specs [tools]
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]
@@ -72,13 +96,28 @@
 
 # An agent's :cell-tools (agent/assembly.janet: its runtime's cell tools bound to its
 # session) join its own tools at each use; its own win a name.
-(defn- tools-of [agent]
+(defn agent-tools [agent]
   (def own (or (agent :tools) (get-in agent [:runtime :tools])))
   (if-let [cells (agent :cell-tools)] (merge (cells) own) own))
 
 (defn- extended [agent key base & args]
   (def own (wrap-hooks (or (get-in agent [:hooks key]) []) base))
   (if-let [runtime (agent :runtime)] (run-hook runtime key own ;args) (own ;args)))
+
+# Where the request sits in the conversation (OMP resolveClaudeCodeTurn, for Claude
+# Code's attribution): the prompts so far, the newest one's time, and the request and
+# response ids of the newest answered request (failed ones skipped).
+(defn- request-turn [ctx]
+  (var prompts 0)
+  (def turn @{})
+  (each e (visible-entries ctx)
+    (case (get-in e [:message :role])
+      :user (do (++ prompts) (put turn :prompt-ms (get-in e [:meta :timestamp])))
+      :assistant (unless (= :error (get-in e [:meta :stop]))
+                   (when-let [id (get-in e [:meta :request-id])] (put turn :previous-request-id id))
+                   (when-let [id (get-in e [:meta :response-id])] (put turn :previous-message-id id)))))
+  (put turn :prompts prompts)
+  (table/to-struct turn))
 
 # The request the agent's next step sends (before its hooks): the context's visible
 # messages under its system prompt, tools and settings.
@@ -88,7 +127,8 @@
   (each key [:system :max-tokens :temperature :reasoning]
     (when (agent key) (put request key (agent key))))
   (when-let [id (get-in agent [:context :omp :session-id])] (put request :session-id id))
-  (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
+  (unless (empty? (agent-tools agent)) (put request :tools (tool-specs (agent-tools agent))))
+  (put request :turn (request-turn (agent :context)))
   request)
 
 # on-event receives the model's stream events and {:type :tool-result :name :result}
@@ -102,7 +142,8 @@
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
   # A subagent's turn is part of its parent's: it must not forget the parent's interrupt.
   (unless (agent :nested) (native/turn-start))
-  (record-entry ctx {:role :user :content [{:type :text :text prompt}]})
+  (record-entry ctx {:role :user :content [{:type :text :text prompt}]}
+                {:timestamp (math/floor (* 1000 (os/clock :realtime)))})
   (var result nil)
   (var total nil)
   (var step 0)
@@ -122,11 +163,12 @@
       (do
         (unless (empty? (message :content))
           (record-entry ctx {:role :assistant :content (message :content)}
-                        {:usage (message :usage) :stop (message :stop) :model (message :model)}))
+                        {:usage (message :usage) :stop (message :stop) :model (message :model)
+                         :response-id (message :id) :request-id (message :request-id)}))
         (case (message :stop)
           :tool-use (each block (message :content)
                       (when (= :tool-call (block :type))
-                        (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
+                        (def result (extended agent :tool (partial run-tool (agent-tools agent)) block))
                         (record-entry ctx result)
                         (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
           :stop (if-let [held (when-let [hold (agent :hold)] (hold))]

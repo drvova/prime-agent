@@ -16,6 +16,9 @@ package main
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
+//   python  {:python interpreter}: the session's persistent Python kernel runs that absolute
+//           path (kernel.odin, OMP's eval py); it needs :shell, as a command does, and has the
+//           same authority. Without it py cells are refused.
 //   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
 //           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
 //   ask     a question or form for the user (question.odin), allowed at any access: answered through a daemon
@@ -51,6 +54,8 @@ Policy :: struct {
 	access:  Access,
 	hosted:  [dynamic]string,
 	jobs:    [dynamic]^Job, // background commands (jobs.odin)
+	kernel:  Kernel,        // the Python kernel (kernel.odin)
+	python:  string,        // {:python path}: its interpreter, or "" (no kernel)
 	web:     bool,          // {:web true}: public web reads (web.odin)
 	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
 	no_checkpoints:      string, // why checkpoint requests are refused, when there is no store
@@ -77,7 +82,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "py-run", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -104,6 +109,10 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 			for native in NATIVE_OPS do if name == native do return policy, "a native operation cannot be hosted"
 			append(&policy.hosted, strings.clone(name))
 		}
+	}
+	if python, has_python := jbytes(jfield(limits, "python")); has_python && python != "" {
+		if !strings.has_prefix(python, "/") || strings.index_byte(python, 0) >= 0 do return policy, "the Python interpreter must be an absolute path"
+		policy.python = strings.clone(python)
 	}
 	root, has_root := jbytes(jfield(limits, "root"))
 	access := jfield(limits, "access")
@@ -151,6 +160,7 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 release_policy :: proc(policy: Policy) {
 	end_jobs(policy.jobs)
 	attached := policy
+	kernel_end(&attached.kernel, false)
 	clear_attachments(&attached)
 	delete(attached.attachments)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
@@ -158,6 +168,7 @@ release_policy :: proc(policy: Policy) {
 	delete(policy.checkpoints)
 	delete(policy.worktrees)
 	delete(policy.worktree_session)
+	delete(policy.python)
 	for name in policy.hosted do delete(name)
 	delete(policy.hosted)
 }
@@ -323,6 +334,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image", "web-key": want = 1
 	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines", "syntax": want = 3
+	case "py-run": want = 3
 	case "walk", "search": want = 6
 	case "ast", "web-api": want = 7
 	}
@@ -330,7 +342,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	level: Access = .Read
 	switch op {
 	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
-	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
+	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "py-run": level = .Shell
 	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
 	}
 	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
@@ -385,6 +397,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
 	case "job-cancel": return job_cancel(policy, args[0])
 	case "job-list": return job_list(policy)
+	case "py-run": return kernel_run(policy, args[0], args[1], args[2] == "true", deadline)
 	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
 	case "checkpoint-list": return checkpoint_list(policy^)
 	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
@@ -638,7 +651,20 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 	fds: [2]posix.FD
 	if !cloexec_pipe(&fds) do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
-	dir := strings.clone_to_cstring(policy.root, context.temp_allocator)
+	pid := spawn_grouped("/bin/sh", raw_data(argv[:]), posix.environ, policy.root, -1, fds[1], fds[1])
+	posix.close(fds[1])
+	if pid < 0 {
+		posix.close(fds[0])
+		return -1, -1
+	}
+	return pid, fds[0]
+}
+
+// The one way the host starts a command with the user's authority (commands, jobs, the
+// Python kernel): path with argv and envp as the leader of a new session (process group)
+// in dir, the given stdin (-1: /dev/null), stdout and stderr (-1: /dev/null), no other
+// descriptor. The pid, or -1.
+spawn_grouped :: proc(path: cstring, argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD) -> posix.pid_t {
 	actions: Spawn_Actions
 	attributes: Spawn_Attributes
 	posix_spawn_file_actions_init(&actions)
@@ -648,19 +674,14 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 		posix_spawnattr_destroy(&attributes)
 	}
 	ready := posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0 &&
-		posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 1) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(fds[1]), 2) == 0 &&
+		(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 if stdin < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0) &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
+		(posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", c.int(1) /* O_WRONLY */, 0) == 0 if stderr < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0) &&
 		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
-		posix_spawn_file_actions_addchdir_np(&actions, dir) == 0
+		posix_spawn_file_actions_addchdir_np(&actions, strings.clone_to_cstring(dir, context.temp_allocator)) == 0
 	pid: posix.pid_t
-	started := ready && posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, raw_data(argv[:]), posix.environ) == .NONE
-	posix.close(fds[1])
-	if !started {
-		posix.close(fds[0])
-		return -1, -1
-	}
-	return pid, fds[0]
+	if !ready || posix.posix_spawn(&pid, path, &actions, &attributes, argv, envp) != .NONE do return -1
+	return pid
 }
 
 // Starts this executable as a worker (or image builder) the same way: posix_spawn, so a
@@ -721,10 +742,56 @@ foreign spawn_libc {
 	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
 }
 
+// Command output as a reply keeps it: the first and the last MAX_CAP_OUTPUT/2 bytes, and what
+// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash,
+// and the Python kernel's cell output, kernel.odin). Temporary memory.
+Capture :: struct {
+	head:         strings.Builder,
+	tail:         [dynamic]u8,
+	elided_bytes: int,
+	elided_lines: int,
+}
+
+capture_make :: proc() -> Capture {
+	return {head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
+}
+
+capture_add :: proc(capture: ^Capture, data: []u8) {
+	take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(capture.head))
+	if take > 0 do strings.write_bytes(&capture.head, data[:take])
+	append(&capture.tail, ..data[max(take, 0):])
+	if len(capture.tail) > MAX_CAP_OUTPUT do capture_trim(capture)
+}
+
+// Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
+@(private = "file")
+capture_trim :: proc(capture: ^Capture) {
+	keep := MAX_CAP_OUTPUT / 2
+	if len(capture.tail) <= keep do return
+	drop := len(capture.tail) - keep
+	capture.elided_bytes += drop
+	capture.elided_lines += strings.count(string(capture.tail[:drop]), "\n")
+	remove_range(&capture.tail, 0, drop)
+}
+
+capture_text :: proc(capture: ^Capture) -> string {
+	capture_trim(capture)
+	out := strings.builder_make(context.temp_allocator)
+	strings.write_string(&out, strings.to_string(capture.head))
+	if capture.elided_bytes > 0 {
+		strings.write_string(&out, "\n[output truncated: ")
+		strings.write_int(&out, capture.elided_bytes)
+		strings.write_string(&out, " bytes in ")
+		strings.write_int(&out, capture.elided_lines)
+		strings.write_string(&out, " lines elided]\n")
+	}
+	strings.write_bytes(&out, capture.tail[:])
+	return strings.to_string(out)
+}
+
 // /bin/sh -c command in root, in its own process group, stdin from /dev/null and
-// stdout+stderr captured: the first and the last MAX_CAP_OUTPUT/2 bytes are kept, and what
-// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n". The group
-// is killed when the shell exits, at the timeout, the cell's deadline, or on cancellation.
+// stdout+stderr captured (Capture). The group is killed when the shell exits, at the timeout,
+// the cell's deadline, or on cancellation.
 // Reply: "<exit status or -signal> <elapsed ms>\n<output>".
 @(private = "file")
 run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {
@@ -734,18 +801,7 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	if time.diff(deadline, stop) > 0 do stop = deadline
 	pid, output := spawn_shell(policy, command)
 	if pid < 0 do return false, "cannot start shell"
-	fds := [2]posix.FD{output, -1}
-	head := strings.builder_make(context.temp_allocator)
-	tail := make([dynamic]u8, context.temp_allocator)
-	elided_bytes, elided_lines := 0, 0
-	// Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
-	trim_tail :: proc(tail: ^[dynamic]u8, keep: int, bytes, lines: ^int) {
-		if len(tail) <= keep do return
-		drop := len(tail) - keep
-		bytes^ += drop
-		lines^ += strings.count(string(tail[:drop]), "\n")
-		remove_range(tail, 0, drop)
-	}
+	capture := capture_make()
 	status: c.int
 	exited := false
 	reason := ""
@@ -758,45 +814,31 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 		if interrupted() do reason = "cancelled"
 		else if time.diff(time.now(), stop) <= 0 do reason = "timed out"
 		if reason != "" do break
-		pfd := posix.pollfd{fd = fds[0], events = {.IN}}
+		pfd := posix.pollfd{fd = output, events = {.IN}}
 		if posix.poll(&pfd, 1, 50) <= 0 {
 			if exited do break // a writer that left the group keeps the pipe open
 			continue
 		}
-		n := posix.read(fds[0], &chunk[0], len(chunk))
+		n := posix.read(output, &chunk[0], len(chunk))
 		if n <= 0 {
 			if exited do break
 			continue
 		}
-		data := chunk[:n]
-		take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(head))
-		if take > 0 do strings.write_bytes(&head, data[:take])
-		append(&tail, ..data[take:])
-		if len(tail) > MAX_CAP_OUTPUT do trim_tail(&tail, MAX_CAP_OUTPUT / 2, &elided_bytes, &elided_lines)
+		capture_add(&capture, chunk[:n])
 	}
-	trim_tail(&tail, MAX_CAP_OUTPUT / 2, &elided_bytes, &elided_lines)
-	posix.close(fds[0])
+	posix.close(output)
 	if !exited {
 		posix.kill(-pid, .SIGKILL)
 		posix.waitpid(pid, &status, {})
 	}
-	out := strings.builder_make(context.temp_allocator)
-	strings.write_string(&out, strings.to_string(head))
-	if elided_bytes > 0 {
-		strings.write_string(&out, "\n[output truncated: ")
-		strings.write_int(&out, elided_bytes)
-		strings.write_string(&out, " bytes in ")
-		strings.write_int(&out, elided_lines)
-		strings.write_string(&out, " lines elided]\n")
-	}
-	strings.write_bytes(&out, tail[:])
-	if reason != "" do return false, strings.concatenate({"command ", reason, ":\n", strings.to_string(out)}, context.temp_allocator)
+	text := capture_text(&capture)
+	if reason != "" do return false, strings.concatenate({"command ", reason, ":\n", text}, context.temp_allocator)
 	code := int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status))
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_int(&b, code)
 	strings.write_byte(&b, ' ')
 	strings.write_i64(&b, i64(time.duration_milliseconds(time.diff(started, time.now()))))
 	strings.write_byte(&b, '\n')
-	strings.write_string(&b, strings.to_string(out))
+	strings.write_string(&b, text)
 	return true, strings.to_string(b)
 }

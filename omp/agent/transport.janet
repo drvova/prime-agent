@@ -18,14 +18,17 @@
   (def id (native/http-open request))
   (defer (native/http-close id)
     (var outcome nil)
+    # The response headers Janet may read (transport.odin RESPONSE_HEADERS).
+    (var headers nil)
     (while (nil? outcome)
       (def r (native/http-read id))
       (def data (r :data))
+      (when (r :headers) (set headers (r :headers)))
       (if (or (and cancel (cancel :cancelled))
               (and (not (empty? data)) (= :cancel (on-chunk (r :status) data))))
-        (set outcome {:status (r :status) :error "cancelled" :cancelled true})
+        (set outcome {:status (r :status) :error "cancelled" :cancelled true :headers headers})
         (if (r :done)
-          (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled)})
+          (set outcome {:status (r :status) :error (r :error) :cancelled (r :cancelled) :headers headers})
           (if (empty? data) (native/http-wait id) (ev/sleep 0)))))
     outcome))
 
@@ -56,6 +59,8 @@
     (set stream (provider-stream registry id))
     (set error-body @"")
     (def http (provider-request registry id request))
+    # What the request's shaping tells the decoder (Claude Code's tool-name prefix).
+    (merge-into (stream :state) (or (http :decode) {}))
     (def on-chunk
       (fn [status chunk]
         (if (< status 300)
@@ -74,8 +79,10 @@
       first-outcome))
   (def message (stream-finish stream))
   (def cost (usage-cost (provider-model registry id (request :model)) (message :usage)))
-  (settle (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message)
-          outcome error-body))
+  # The provider's request id (Anthropic's request-id header), OMP's requestId.
+  (def request-id (get-in outcome [:headers "request-id"]))
+  (def message (if cost (merge message {:usage (merge (message :usage) {:cost cost})}) message))
+  (settle (if request-id (merge message {:request-id request-id}) message) outcome error-body))
 
 # Model discovery: {:models [...]} or {:failure classified-error}.
 (defn provider-list-models [registry id &named transport]

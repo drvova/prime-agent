@@ -3,6 +3,9 @@
 #   stdio: {"command": c, "args": [...], "env": {...}, "cwd": dir?}  (type "stdio")
 #   http:  {"type": "http", "url": u, "headers": {...}, "bearerTokenEnvVar": NAME}
 #   both:  "enabled", "enabledTools", "disabledTools", "startupTimeoutMs", "callTimeoutMs"
+#   OMP's user mcp.json: "disabledServers", "enabledServers" (load-mcp-files)
+#   Not here: the legacy "sse" transport (an error when used); OAuth "auth" blocks are
+#   ignored (no stored MCP login is sent).
 # A connection opens on first use: initialize, notifications/initialized, then its tools
 # are listed (paged). Stdio servers are native helpers (process.odin) that end with the
 # client; their exchanges take turns. HTTP servers speak Streamable HTTP through the
@@ -141,8 +144,11 @@
 
 # The merged servers of config files in precedence order (the first defining a server
 # wins, as OMP's discovery dedupes); absent files are skipped, malformed ones skipped
-# with a warning (OMP's behaviour).
-(defn load-mcp-files [paths]
+# with a warning (OMP's behaviour). user: OMP's user config (<agent dir>/mcp.json), whose
+# disabledServers and enabledServers lists apply to every file's servers (OMP
+# isMcpServerEnabled: the denylist always wins; the allowlist overrides an entry's
+# "enabled": false). A disabled server still owns its name.
+(defn load-mcp-files [paths &named user]
   (def servers @{})
   (each path paths
     (when (= :file (os/stat path :mode))
@@ -151,7 +157,14 @@
         (eachp [name server] (or (get parsed :mcpServers) {})
           (unless (has-key? servers (string name)) (put servers (string name) server)))
         (eprint "warning: ignoring the malformed MCP config " path))))
-  (new-mcp servers))
+  (def lists (when (and user (= :file (os/stat user :mode))) (try (json-decode (slurp user)) ([_] nil))))
+  (defn names [key] (let [v (and (dictionary? lists) (lists key))] (if (indexed? v) (filter string? v) [])))
+  (def mcp (new-mcp servers))
+  (each name (names :enabledServers)
+    (when-let [config (get-in mcp [:servers name])] (when (table? config) (put config :enabled true))))
+  (each name (names :disabledServers)
+    (when-let [config (get-in mcp [:servers name])] (when (table? config) (put config :enabled false))))
+  mcp)
 
 (defn mcp-server-names [mcp] (sort (keys (mcp :servers))))
 

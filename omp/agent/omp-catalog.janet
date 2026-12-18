@@ -13,9 +13,13 @@
   []
   omp-catalog-data)
 
-(defn- row-info [data provider row]
-  (def [_ name context max-output flags cost thinking compat lane wire] row)
+(defn- row-info [data provider row web-search]
+  (def [id name context max-output flags cost thinking compat lane wire] row)
   (def info @{:reasoning (odd? flags) :input (if (pos? (band flags 2)) [:text :image] [:text])})
+  # Hosted web search (OMP's catalog webSearch, webSearchModel): the grounding and its swap.
+  (when-let [[grounding swap] (web-search id)]
+    (put info :web-search grounding)
+    (when swap (put info :web-search-model swap)))
   (when name (put info :name name))
   (when context (put info :context context))
   (when max-output (put info :max-output max-output))
@@ -39,8 +43,9 @@
     (def data (omp-catalog))
     (set expanded @{})
     (each p (data :providers)
+      (def web-search (tabseq [[grounding swap ids] :in (or (p :web-search) []) id :in ids] id [grounding swap]))
       (put expanded (keyword (p :id))
-           (tabseq [row :in (p :models)] (row 0) (row-info data p row)))))
+           (tabseq [row :in (p :models)] (row 0) (row-info data p row web-search)))))
   (get expanded (keyword id)))
 
 (defn credential-available?

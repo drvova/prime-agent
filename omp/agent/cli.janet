@@ -74,7 +74,8 @@
   (def store (open-store))
   (def runtime (new-runtime registry))
   (restore-active store runtime)
-  {:registry registry :store store :runtime runtime :mcp (load-mcp-files (mcp-config-files))
+  {:registry registry :store store :runtime runtime
+   :mcp (load-mcp-files (mcp-config-files) :user (try (string ((omp-dirs) :agent-dir) "/mcp.json") ([_] nil)))
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
@@ -182,10 +183,8 @@
   (defn runtime [] (def rt (new-runtime (load-registry))) (restore-active store rt) rt)
   (case action
     "list" (do
-             (each id (sort (filter |(peg/match '(* (some (+ (range "az" "09") "-")) -1) $)
-                                    (os/dir (store :root))))
-               (def m (read-generation store id))
-               (print id "  " (m :status) "  " (m :cell) "  " (m :rationale)))
+             (each m (list-generations store)
+               (print (m :id) "  " (m :status) "  " (m :cell) "  " (m :rationale)))
              (each [cell stack] (pairs (active-history store))
                (print "active " cell ": " (or (last stack) "none")))
              0)
