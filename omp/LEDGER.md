@@ -14,6 +14,96 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 38 — one file API, one command runner, one terminal mode owner (audit R2, R9).
+  - Files: `fs-read`/`fs-find`/`fs-grep`/`fs-edit` (agent/cell-api.janet) are Janet over the
+    coding tools' capabilities (`lines`, `walk`, `search`, `write`). The native `read`,
+    `find`, `grep` and `edit` ops are gone, and so are their code (`Search`, `grep_file`,
+    `search_entry`, `read_lines`, `edit_file`, the os.match globs) and their `OPS` rows.
+    `fs-*` stay the worker's public names: the eval guide (system prompt bytes), CELLS.md,
+    the example cell and the Rust-parity bench all document them; `tool/*` remain OMP's tools.
+    Checked against the previous binary on a fixture tree (ranges, CRLF, a 300 KB line,
+    the 256 KB read cap, the 1000-match and 2000-file caps with their notes, hidden files,
+    the 500-byte row cut, edit errors, overlapping text): identical replies except as
+    listed. Changes: a glob with "/" matches the path under `:path` (was: under the root;
+    the same when `:path` is the root), as `tool/grep`/`tool/glob` do; a file named
+    directly as `fs-grep`'s path is searched even if binary; `fs-edit` reads at most 32 MB
+    (was 64), and its refusals name `write` (an untrusted turn: "refused for an untrusted
+    turn: write"; a read-only session reports a missing text before the refusal).
+  - Processes: process.odin owns the host's processes. `run_command` is the one "spawn,
+    wait, capture" loop, used by a cell's `bash` (run_shell), `git` (worktree.odin) and
+    models.yml `!command`s (omp_data.odin), each with its own loop before. `spawn_grouped`,
+    `spawn_shell`, `spawn_worker`, `cloexec_pipe` and `Capture` moved there from
+    capabilities.odin; `spawn_grouped` always runs /bin/sh (every caller did). Behavior
+    notes: a `!command` now stops on Ctrl-C like the others, and returns once the command
+    exits even if a descendant keeps its stdout open; git's exit status for a signal is
+    `-signal` (was -1; callers test only 0 and 127).
+  - Terminal: `terminal_mode` (terminal.odin) is the one place termios modes are made
+    (the TUI's raw and raw-with-signals, a line, a quiet line), and `read_line` the one
+    line reader, used by `terminal_line` (approvals and questions on /dev/tty) and the
+    API-key login (`read_secret_line` is gone). The key prompt now also sets line mode
+    (canonical, Ctrl-C), not only echo off.
+  - `native/ast-syntax` is gone; tests/ast.janet asks a session cell's `syntax` op.
+  - Tests: capability matrix without read/find/grep/edit, every other row unchanged;
+    `tests/capabilities.janet` adds walk order, name-at-any-depth and path-under-:path
+    globs, a grep with a glob and CR stripping; trust test expects `write` for `fs-edit`.
+  - QA: full suite green; bench `--only tasks,edits --reps 2`: all correct (replace 28/28,
+    hashline 26/28, `block-op` unchanged as before), system 11468 and tools 20861 bytes;
+    `rust` suite (the fs-* eval cells: read, grep, edit, multi, concurrency): all correct.
+  - Measured: Odin 11815 → 11626 lines (+328 −517); Janet agent +69 −19 (fs-* moved from
+    four native requests to Janet), tests +13 −10. Concepts removed: 4 native ops and the
+    second walker visitor with its glob dialect, 2 command loops, 2 termios setups, 1
+    native. Added: `run_command` (with `Piped`/`Run_End`), `terminal_mode`, `read_line`.
+- Slice 37 — the Prime-era stack retired: migrate once, then remove (user decision).
+  - `omp migrate [--apply] [RUST-SESSION ...]` (`agent/migrate.janet`, one deletable module;
+    `agent/import.janet` folded into it): a dry run by default (each source checked and
+    counted by replaying it into memory, nothing written), `--apply` writes. Native JDN logs
+    (`$OMP_DATA/sessions/*.jdn`) become new OMP sessions of the directory it runs in; Rust
+    sessions named on the command line (file or id, as `import` took them; not searched for,
+    since Rust's JSONL is OMP's v3 shape and its default dir is OMP's own) become sessions of
+    their recorded cwd when it exists here. Every record is replayed through the context API
+    into `open-omp-context`, so the OMP session writer is the only serializer. Originals are
+    untouched; `$OMP_DATA/migrated.json` records source → session, and a recorded source
+    whose session still exists is skipped. `providers.jdn` becomes `models.yml` only when
+    every entry maps without loss (protocol, endpoint, credential as `apiKey: NAME`, headers,
+    reasoning/context/max-output/cost) and no models file exists; otherwise it prints the
+    YAML that converts and why each other entry does not.
+  - Removed: `run`/`chat` and their parsers, `import`, `providers.jdn` loading, the JDN
+    context log (`context.janet` persist/replay/`open-context`, `assembly` `:log`, the daemon's
+    `.jdn` branches and `:sessions-dir`), `agent/catalog.janet` and the `prime-inference` cell
+    with its three shapes, `LOCAL_BINDINGS`/`PRIME_API_KEY`, and the native terminal question
+    path only run/chat used (`questions_to_terminal`, `ask_terminal`, the `Asking`
+    on-terminal fields, `:can-ask` in assembly).
+  - One base: `cli.janet` `with-daemon` builds every daemon (launch, `serve`, `tui`,
+    `generations`) from OMP's registry (catalog + models.yml), OMP sessions and the user's
+    extension cells. So `serve`/`tui` now get models.yml providers and user cells (they had
+    neither), and `--no-session` keeps settings (it used to drop config.yml). A daemon
+    session named by an OMP session id (exact, not a prefix) continues it; any other name
+    starts a new OMP session of the request's cwd. The guard for file-only commands is
+    `need-saved-session` (only `--no-session` lacks a file); `/settings` no longer needs one.
+  - One verb table: `cli.janet` `verbs` (name, kind, usage, run) drives dispatch and
+    `--help`; main.odin `VERB_KINDS` restates only the client and plain verbs the host needs
+    before Janet loads (replacing CLIENT_COMMANDS and NON_SESSION_COMMANDS), and
+    `tests/cli.janet` checks the two agree.
+  - Tests: run/chat/providers.jdn users moved to the launch path (`-p`, `-c`, `--tools eval`)
+    and models.yml (`tests/support.janet` `write-models-yml`); JDN-log assertions now hold on
+    the OMP session file (history, compaction, subagents, todo, tui, questions). Deleted with
+    their features: the chat loop and the two terminal-question (pty) tests. New
+    `tests/migrate.janet`: Rust → OMP and JDN → OMP (same model context after the OMP round
+    trip; every JDN record kind; torn last line; corrupt logs refused), providers.jdn
+    lossless/lossy, dry run writes nothing, apply, originals byte-identical, re-run skips and
+    writes nothing, and `omp -r <migrated id> -p` continues the migrated session. `serve`
+    now loads a user cell (`tests/cli.janet`).
+  - QA: full suite green; bench `omp --only startup,oneshot,tasks` all correct (system 11468,
+    tools 20861 bytes, as in slice 35); `bench rust --port` (now `--tools eval` on the launch
+    path and `ask` on `serve`) all correct; package.sh smoke passes on models.yml; manual
+    migrate of a JDN log, a Rust fixture and providers.jdn: dry run, apply, re-run (all
+    skipped), originals unchanged, both sessions resumed with `omp -r ID -p hi`.
+  - Measured (`git diff HEAD`): agent/ without migrate.janet +236 −438 (−202); Odin +26 −138
+    (−112); migrate.janet 555 lines (import.janet was 365); tests +385 −339. Concepts
+    removed: 2 commands, 2 persistence formats (JDN log, providers.jdn), 1 provider, 2
+    host-side verb lists, the terminal question path, `:sessions-dir`, `:can-ask` in
+    assembly, the separate import command; added: `migrate` (deletable) and `with-daemon`.
+
 - Slice 36 — one cell loader, one replace-with-fallback, one command registry.
   - Loader (`user-cells.janet` `load-cells`/`unload-cells`/`reload-cells`, state
     `(runtime :loaded)`): approved generations (`generations.janet` `generation-sources`) are
@@ -613,6 +703,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 1. Live verification against real providers (the sandbox gateway was rate-limited).
 2. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
+3. Delete `agent/migrate.janet` (with its MODULES line, verb, `tests/migrate.janet` and the
+   Rust fixtures `tests/compat.janet` reads through `rust-messages`) once Prime-era data is
+   gone.
 
 ## Compatibility gaps (known)
 
@@ -701,8 +794,8 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   providers or device-code logins; MCP's legacy `sse` transport, `auth` blocks (stored MCP
   OAuth logins) and Claude/Cursor imports are not read.
 - Cells: no `ctx.ui`, renderers, shortcuts, flags, `appendEntry` or timers; the system prompt's
-  tool list is fixed at session open; host-run hooks have no CPU budget; cells load on the
-  launch path only (not `serve`/`tui`/`run`).
+  tool list is fixed at session open; host-run hooks have no CPU budget. `serve` loads the
+  cells (and models.yml) of the directory it starts in, not of each client's cwd.
 - web_search: hosted search covers the `anthropic` and `openai` groundings only (no `codex`,
   `gemini`, `xai`, `openrouter` engines, Copilot hosts or extension-owned search); its
   token usage is not journaled; no `ANTHROPIC_SEARCH_API_KEY`, server-side refusal
@@ -711,6 +804,13 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   family names of `provider/model` entries are the provider, not the model's grounding.
   No keyless Parallel/Exa, scraped engines or per-provider timeouts.
 - eval: Janet only — OMP's Python and JS kernels are intentionally not ported (slice 30).
+- Migration (slice 37): Rust sessions are migrated only when named; JDN logs recorded no
+  cwd, so they become sessions of the directory `omp migrate` runs in; the old daemon
+  sessions' checkpoints are not attached to the new sessions; `ask --session NAME` no
+  longer continues NAME across daemon restarts (use the OMP session id); the TUI's session
+  list shows an open daemon session's name beside its id; `omp models --provider ID`
+  (asks the endpoint) remains beside `omp models`. `agent/cell-api.janet`'s `ask` docstring
+  still mentions run/chat (left for the agent editing that file).
 - Codex: SSE only (no WebSocket transport, Responses Lite, `x-codex-turn-state`/models-etag
   sticky routing — response headers are not exposed — or attestation); the client version is
   the pin or the variable (no npm/disk record); no `/models?client_version=` discovery, so

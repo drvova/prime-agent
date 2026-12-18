@@ -303,47 +303,17 @@ CONFIG_COMMAND_OUTPUT :: 64 * 1024
 @(private = "file")
 run_config_command :: proc(command: string) -> (output: string, ok: bool) {
 	if strings.index_byte(command, 0) >= 0 do return
-	fds: [2]posix.FD
-	if !cloexec_pipe(&fds) do return
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
-	pid := spawn_grouped("/bin/sh", raw_data(argv[:]), posix.environ, launch_cwd(), -1, fds[1], -1)
-	posix.close(fds[1])
-	if pid < 0 {
-		posix.close(fds[0])
-		return
-	}
 	buf := make([dynamic]u8, context.temp_allocator)
-	deadline := time.time_add(time.now(), CONFIG_COMMAND_TIMEOUT)
-	timed_out := false
-	chunk: [4096]u8
-	for {
-		left := time.diff(time.now(), deadline)
-		if left <= 0 {
-			timed_out = true
-			break
-		}
-		poll := posix.pollfd{fd = fds[0], events = {.IN}}
-		ready := posix.poll(&poll, 1, i32(time.duration_milliseconds(left)) + 1)
-		if ready < 0 && posix.errno() == .EINTR do continue
-		if ready <= 0 do continue
-		got := posix.read(fds[0], &chunk[0], len(chunk))
-		if got < 0 && posix.errno() == .EINTR do continue
-		if got <= 0 do break
-		if len(buf) < CONFIG_COMMAND_OUTPUT do append(&buf, ..chunk[:min(int(got), CONFIG_COMMAND_OUTPUT - len(buf))])
+	keep :: proc(data: rawptr, bytes: []u8) {
+		buf := (^[dynamic]u8)(data)
+		append(buf, ..bytes[:min(len(bytes), CONFIG_COMMAND_OUTPUT - len(buf))])
 	}
-	posix.close(fds[0])
-	if timed_out do posix.kill(-pid, .SIGKILL)
-	status: i32
-	for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
-	if !timed_out do posix.kill(-pid, .SIGKILL) // descendants left behind do not outlive it
+	code, end := run_command(raw_data(argv[:]), posix.environ, launch_cwd(), -1, -1, -1, .Stdout, time.time_add(time.now(), CONFIG_COMMAND_TIMEOUT), keep, &buf)
+	defer mem.zero_slice(buf[:])
 	trimmed := strings.trim_space(string(buf[:]))
-	if timed_out || !posix.WIFEXITED(status) || posix.WEXITSTATUS(status) != 0 || trimmed == "" {
-		mem.zero_slice(buf[:])
-		return
-	}
-	output = strings.clone(trimmed, context.temp_allocator)
-	mem.zero_slice(buf[:])
-	return output, true
+	if end != .Exited || code != 0 || trimmed == "" do return
+	return strings.clone(trimmed, context.temp_allocator), true
 }
 
 // Startup: reads OMP's agent.db and models.yml keys (see the top of this file), then the

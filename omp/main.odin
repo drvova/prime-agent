@@ -10,7 +10,6 @@ package main
 import libc "core:c/libc"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 
 // Switches for the tests only (run-tests.sh sets them), compiled in only with
@@ -58,21 +57,18 @@ main :: proc() {
 		dir, dir_err := os.get_executable_directory(context.allocator)
 		root = "." if file_mode || dir_err != nil else dir
 	}
-	// Everything but the listed commands opens sessions: run and chat on the terminal, the
-	// rest (serve, tui and OMP's launch, `omp [flags] [prompt]`) through the daemon.
-	session := !file_mode && !slice.contains(NON_SESSION_COMMANDS, command) && !is_client_command(command)
-	if session && !from_image do prebuild_session_image(root)
+	kind := verb_kind(command) if !file_mode else .Plain
+	if kind == .Session && !from_image do prebuild_session_image(root)
 	load_test_switches()
 	load_approval_settings()
-	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
-	questions_to_terminal = session && (command == "run" || command == "chat")
-	questions_to_host = session && !questions_to_terminal
+	// Sessions run under a daemon (serve, tui, OMP's launch), whose clients answer questions.
+	questions_to_host = kind == .Session
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid OMP_CREDENTIAL_BINDINGS")
 		os.exit(2)
 	}
 	// libcurl is initialized by the first transfer (curl_init); a daemon client makes none.
-	client := !file_mode && is_client_command(command)
+	client := kind == .Client
 	libc.signal(libc.SIGINT, interrupt)
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
@@ -106,15 +102,25 @@ run_files :: proc(env: ^Janet_Table) -> int {
 	return 0
 }
 
-// Commands that only relay one request to a running daemon: they load just the client
-// (agent/client.janet), not the agent.
-CLIENT_COMMANDS :: [?]string{"ask", "sessions"}
+// What the host must know of a CLI verb before Janet loads. agent/cli.janet `verbs`
+// declares every verb and its kind; this restates the client and plain ones
+// (tests/cli.janet checks that the two agree). A client verb relays one request to a
+// running daemon: only the client (CLIENT_FILES) loads. A plain verb runs no session.
+// Anything else (serve, tui, OMP's launch `omp [flags] [prompt]`) runs sessions, whose
+// worker image (image.odin) is built while the host loads the agent, for the files
+// agent/isolation.janet gives session workers (any other list just misses).
+Verb_Kind :: enum {Session, Client, Plain}
+VERB_KINDS :: [?]struct {name: string, kind: Verb_Kind} {
+	{"ask", .Client}, {"sessions", .Client},
+	{"models", .Plain}, {"config", .Plain}, {"sessions-list", .Plain}, {"login", .Plain},
+	{"logout", .Plain}, {"generations", .Plain}, {"migrate", .Plain},
+}
 CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
 
-// Commands that run no session. Every other command's turns run cells in a session worker,
-// whose image (image.odin) is built while the host loads the agent, for the files
-// agent/isolation.janet gives session workers (any other list just misses).
-NON_SESSION_COMMANDS := []string{"models", "import", "generations", "config", "sessions-list", "login", "logout", "--version", "-v", "--help", "-h"}
+verb_kind :: proc(command: string) -> Verb_Kind {
+	for v in VERB_KINDS do if v.name == command do return v.kind
+	return .Session
+}
 
 prebuild_session_image :: proc(root: string) {
 	modules, err := os.read_entire_file(strings.concatenate({root, "/agent/MODULES"}, context.temp_allocator), context.temp_allocator)
@@ -127,13 +133,8 @@ prebuild_session_image :: proc(root: string) {
 	worker_image("session", files[:])
 }
 
-is_client_command :: proc(command: string) -> bool {
-	for c in CLIENT_COMMANDS do if c == command do return true
-	return false
-}
-
 run_cli :: proc(env: ^Janet_Table, root: string, from_image: bool) -> int {
-	client := len(os.args) > 1 && is_client_command(os.args[1])
+	client := len(os.args) > 1 && verb_kind(os.args[1]) == .Client
 	entry: cstring = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (cli-main omp/args))))"
 	if client do entry = "(def omp/status @[1]) (ev/call (fn [] (put omp/status 0 (client-main omp/args))))"
 	if from_image {
@@ -198,7 +199,6 @@ NATIVES :: [?]Native {
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
 	{"native/session-attachment", native_session_attachment, "(native/session-attachment id n)\n\nImage n the session's last cell read, {:mime :data base64}, or nil (tools.odin)."},
 	{"native/ast-languages", native_ast_languages, "(native/ast-languages)\n\nThe languages whose tree-sitter grammar is available (treesitter.odin)."},
-	{"native/ast-syntax", native_ast_syntax, "(native/ast-syntax path text request)\n\nThe \"syntax\" capability's answer (block spans, block boundaries) in the host (treesitter.odin)."},
 	{"native/process-open", native_process_open, "(native/process-open argv env cwd)\n\nStarts a helper process (e.g. an MCP server) with piped stdin and stdout."},
 	{"native/process-send", native_process_send, "(native/process-send id bytes)"},
 	{"native/process-line", native_process_line, "(native/process-line id seconds)\n\nNext output line, or :timeout, :closed or :cancelled."},

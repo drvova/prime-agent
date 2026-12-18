@@ -154,6 +154,11 @@
     (put at (last parts) value))
   tree)
 
+# The OMP session of dirs' working directory whose id is exactly name (a daemon session
+# named otherwise is new), or nil.
+(defn- exact-session-file [dirs name]
+  (get (find |(= name ($ :id)) (omp-list-sessions dirs)) :path))
+
 # The session's agent, opened on first use. An OMP session reopened continues with the
 # model and thinking level its branch recorded (unless the request pins them, as an explicit
 # --model does); /model and /effort choices of this daemon session win over both.
@@ -169,14 +174,15 @@
         (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
         (assert (and (string? (request :provider)) (string? (request :model))) "provider and model are required")
-        # OMP sessions (config :omp): the session's durable history is its OMP file under
-        # the cwd's session directory (agent/omp-session.janet), found by its id, else new.
-        (def dirs (when (config :omp) (omp-dirs :cwd cwd)))
+        # The session's durable history is its OMP file under the cwd's session directory
+        # (agent/omp-session.janet): the one whose id is the name, else a new one; with
+        # config :no-session it lives in memory.
+        (def dirs (omp-dirs :cwd cwd))
         (def override (get-in daemon [:overrides name] {}))
         # /settings KEY VALUE of this daemon session sit over the files' settings.
-        (def settings (if dirs (omp-settings dirs (settings-tree (override :settings))) @{}))
-        (def ctx (when dirs
-                   (open-omp-context (omp-session-file dirs name) :dirs dirs
+        (def settings (omp-settings dirs (settings-tree (override :settings))))
+        (def ctx (unless (config :no-session)
+                   (open-omp-context (exact-session-file dirs name) :dirs dirs
                                      :model {:provider (request :provider) :model (request :model)})))
         (def pinned (= true (request :pin-model)))
         (def recorded (unless pinned
@@ -197,7 +203,6 @@
                                        :settings settings
                                        :edit-mode (when (= "hashline" (setting settings "edit.mode")) :hashline)
                                        :context ctx
-                                       :log (when (and (nil? dirs) (config :sessions-dir)) (string (config :sessions-dir) "/" name ".jdn"))
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
@@ -229,13 +234,9 @@
 (defn- session-history [daemon name &opt cwd]
   (def ctx (if-let [agent (get-in daemon [:agents name])]
              (agent :context)
-             (if (get-in daemon [:config :omp])
-               (let [dirs (omp-dirs :cwd (or cwd (os/cwd)))]
-                 (when-let [path (omp-session-file dirs name)]
-                   (try (open-omp-context path :dirs dirs) ([_] nil))))
-               (let [dir (get-in daemon [:config :sessions-dir])
-                     log (when dir (string dir "/" name ".jdn"))]
-                 (when (and log (os/stat log)) (try (open-context log) ([_] nil)))))))
+             (let [dirs (omp-dirs :cwd (or cwd (os/cwd)))]
+               (when-let [path (exact-session-file dirs name)]
+                 (try (open-omp-context path :dirs dirs) ([_] nil))))))
   (def summary (if ctx (history-summary ctx) {:rows [] :total 0}))
   {:session name :total (summary :total)
    :entries (map (fn [row] (merge row {:text (tui-sanitize (row :text))
@@ -278,8 +279,8 @@
 
 (defn- omp-ctx [cmd] (get-in cmd [:agent :context :omp]))
 (defn- writer-of [cmd] (get-in (omp-ctx cmd) [:writer]))
-(defn- need-omp [cmd]
-  (assert (and (omp-ctx cmd) (get-in cmd [:agent :dirs])) "this command needs an OMP session (omp, not a named daemon session)"))
+(defn- need-saved-session [cmd]
+  (assert (omp-ctx cmd) "this command needs a saved session (not --no-session)"))
 
 # The session file as written so far (nil before anything was written).
 (defn- session-file [cmd]
@@ -386,7 +387,7 @@
   (or (find |(= id (get-in daemon [:agents $ :context :omp :session-id])) (keys (daemon :agents))) id))
 
 (defn- cmd-resume [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def dirs (get-in cmd [:agent :dirs]))
   (def current (get (omp-ctx cmd) :session-id))
   (if (empty? (cmd :arg))
@@ -404,7 +405,7 @@
       (action cmd {:action "switch" :session (session-name-for (cmd :daemon) id)}))))
 
 (defn- cmd-fork [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def session (or (session-file cmd) (error "nothing to fork yet")))
   (def path (session :path))
   (def w (omp-fork-session session (get (writer-of cmd) :leaf)
@@ -443,7 +444,7 @@
 
 # /branch: the user messages of the whole tree (OMP's user message selector).
 (defn- cmd-branch [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def session (session-file cmd))
   (def rows (if session (omp-user-messages session) []))
   (cond
@@ -459,7 +460,7 @@
 # /tree: the whole session tree (omp-tree-rows, OMP's tree selector in its default filter);
 # a fork's branches are indented, the active path marked and the leaf named.
 (defn- cmd-tree [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def session (session-file cmd))
   (def rows (if session (omp-tree-rows session) []))
   (defn row-label [r] (string (string/repeat "  " (r :depth)) (first-line (r :text) 200)))
@@ -475,7 +476,7 @@
                (string/join (seq [r :in rows] (string (r :id) (cond (r :leaf) " @ " (r :on-branch) " * " "   ") (row-label r))) "\n")))))
 
 (defn- cmd-rename [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def title (string/trim (cmd :arg)))
   (assert (not (empty? title)) "usage: /rename <title>")
   (def w (writer-of cmd))
@@ -485,7 +486,7 @@
   (out cmd "Session renamed: " title))
 
 (defn- cmd-clear [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (record cmd "reset_boundary" {})
   (reopen cmd)
   (out cmd "Context cleared (the history stays in the session file).")
@@ -584,7 +585,7 @@
 # /delete (and /session delete): the session file goes and a new session starts (OMP's
 # drop): the agent is closed first, so nothing appends to the file again.
 (defn- cmd-delete [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def w (writer-of cmd))
   (def path (when (and w (nil? (w :pending))) (w :path)))
   (assert (and path (os/stat path)) "nothing to delete yet (the session has no file)")
@@ -606,7 +607,7 @@
 # /export [path]: the active branch as one HTML page (omp-session-html), by default
 # omp-session-<file name>.html in the session's directory, as OMP names it.
 (defn- cmd-export [cmd]
-  (need-omp cmd)
+  (need-saved-session cmd)
   (def session (or (session-file cmd) (error "nothing to export yet")))
   (def cwd (get-in cmd [:agent :cwd]))
   (def base (last (string/split "/" (session :path))))
@@ -733,7 +734,6 @@
 # one; /settings KEY VALUE (JSON, else text) overrides it for this session, which reopens
 # so every part reads it (the eval session restarts). Nothing is written to the files.
 (defn- cmd-settings [cmd]
-  (need-omp cmd)
   (def [key raw] (let [parts (string/split " " (cmd :arg) 0 2)] [(parts 0) (get parts 1)]))
   (def overrides (or ((override-of (cmd :daemon) (cmd :name)) :settings) {}))
   (def settings (omp-settings (get-in cmd [:agent :dirs]) (settings-tree overrides)))
@@ -900,7 +900,7 @@
           {:name "quit" :aliases ["q"] :description "Quit the application" :run cmd-exit}]]
      (merge c {:run (host (c :run))}))})
 
-# config: {:registry :store :runtime? :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
+# config: {:registry :store :runtime? :mcp :checkpoints-dir :worktrees? :question-timeout? :no-session?}
 # shared by every session. :turns holds one token channel per session name while a turn
 # or close of it runs. The runtime (a new one without :runtime) gets the core cell: one
 # daemon per runtime; cells load into it after (agent/user-cells.janet load-cells).

@@ -3,11 +3,11 @@
 # operations its cells may ask for (todo, rlm-query, rlm-spawn). The CLI and subagents both
 # use it, so a child is built exactly like its parent, one level deeper.
 #
-# config: {:registry r :provider id :model m :context ctx? :log path? :root dir
+# config: {:registry r :provider id :model m :context ctx? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
 #          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
-#          :tools :omp|:eval :edit-mode :replace|:hashline :can-ask bool :agents defs :task-depth n
+#          :tools :omp|:eval :edit-mode :replace|:hashline :agents defs :task-depth n
 #          :task-async bool :task-seconds n :lsp lsp? :dap dap?}
 # :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash, todo, ask and task beside eval; they
 # run as cells of the same session (agent/omp-tools.janet), :eval offers eval alone.
@@ -20,8 +20,7 @@
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
 # :worktree-session; subagents get none.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
-# nobody to ask. The model's ask tool is offered with :ask, or with :can-ask true where the
-# native side asks on the terminal (run/chat).
+# nobody to ask. The model's ask tool is offered with :ask.
 # :agents are OMP's agent definitions for the task tool (omp-discover-agents of :root by
 # default); the task tool is offered while :depth < :task-depth (default 1, OMP's
 # task.maxRecursionDepth). The model's task tool spawns in the background (OMP's async task,
@@ -233,7 +232,7 @@ you may only read files.`)
   (def child-config (if definition
                       (omp-task-child-config base-config definition task (or (config :system) default-system-prompt))
                       base-config))
-  (each key [:context :log :checkpoints :ask :can-ask :worktrees] (put child-config key nil))
+  (each key [:context :checkpoints :ask :worktrees] (put child-config key nil))
   (def started (os/clock :monotonic))
   (def child (open-agent child-config))
   (when definition (omp-task-prepare-child child definition))
@@ -331,7 +330,7 @@ you may only read files.`)
        :worker |(omp-tool name (omp-ast-tool-specs name) ($ :edit-mode))})
    {:when omp? :worker (fn [_] omp-todo-tool)}
    # ask only when someone can answer.
-   {:when |(and (omp? $) (or (get-in $ [:config :ask]) (get-in $ [:config :can-ask])))
+   {:when |(and (omp? $) (get-in $ [:config :ask]))
     :worker (fn [_] omp-ask-tool)}
    # task while depth < :task-depth.
    {:when |(and (omp? $) (get-in $ [:handlers "rlm-spawn"]) (< ($ :depth) (or (get-in $ [:config :task-depth]) 1)))
@@ -382,7 +381,7 @@ you may only read files.`)
     (put config :cancel cancel)
     # OMP's agent definitions for the task tool, found once per root agent.
     (unless (config :agents) (put config :agents (try (omp-discover-agents (config :root)) ([_] @[]))))
-    (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
+    (def ctx (or (config :context) (new-context)))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     # The session's current model, for hosted web search (set-model below keeps it).
     (def current @{:provider (config :provider) :model (config :model)})

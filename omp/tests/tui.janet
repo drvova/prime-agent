@@ -368,11 +368,7 @@
       (unless ready (os/sleep 0.025))))
   (assert ready "fixture server did not start")
   (os/mkdir data)
-  (spit (string data "/providers.jdn")
-        (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script")
-                              :credential "OMP_TEST_KEY"}
-                             {:id :drip :protocol :openai-chat :endpoint (string origin "/drip")
-                              :credential "OMP_TEST_KEY"}]))
+  (write-models-yml data origin {"script" "/script" "drip" "/drip"})
 
   # Headless (no terminal): the same loop reads keys from stdin and draws to stdout.
   (def headless (os/spawn [(os/getenv "OMP_BIN") "tui" "--provider" "script" "--model" "m"]
@@ -391,12 +387,15 @@
   (:read (headless :out) :all out)
   (def err (string (:read (headless :err) :all)))
   (assert (= 0 (os/proc-wait headless)) err)
-  (assert (= 8 (length ((open-context (string data "/sessions/default.jdn")) :history))))
-  (assert (= 2 (length ((open-context (string data "/sessions/other.jdn")) :history))))
+  # Each daemon session is an OMP session of the cwd.
+  (def saved (seq [s :in (omp-list-sessions (omp-dirs :cwd (os/cwd) :env {"HOME" data}))]
+               [(length ((omp-session-context (omp-read-session (s :path))) :entries)) (s :id)]))
+  (assert (deep= @[2 8] (sorted (map first saved))) (string/format "%q" saved))
+  (def default-id ((find |(= 8 ($ 0)) saved) 1))
 
-  # Reopened in process: the durable session's earlier transcript is shown, and a cell's
-  # question is answered in the TUI (the in-process daemon asks it, not the terminal).
-  (def again (os/spawn [(os/getenv "OMP_BIN") "tui" "--provider" "script" "--model" "m"]
+  # Reopened in process on its id: the durable session's earlier transcript is shown, and a
+  # cell's question is answered in the TUI (the in-process daemon asks it, not the terminal).
+  (def again (os/spawn [(os/getenv "OMP_BIN") "tui" "--provider" "script" "--model" "m" "--session" default-id]
                        :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
   (def again-out @"")
   (assert (read-until again again-out "[end of earlier history]") again-out)
@@ -432,31 +431,6 @@
         (read-until pty screen "\e[?1049l")
         (assert (string/find "\e[?1049l" screen) "the terminal is restored on exit")
         (assert (= 0 (os/proc-wait pty)))
-    # `run` asks a cell's form on its terminal, question by question; a line that does not
-    # fit is asked again, agent text is escaped, Enter alone takes the recommendation.
-    (let [cell `RUN:(let [r (ask [(question :db "Store\e[2J?" :choices ["sqlite" (choice "pg" "Postgres")] :recommended "sqlite")
-                                  (question :keep "Keep?" :kind :deck :cards ["a" "b"])
-                                  (question :go "Go?" :kind :yes-no)] :context "Setup")]
-                      (string/format "%s|%s|%j|%j|%j" (r :status) (get-in r [:answers :db]) (get-in r [:answers :keep]) (get-in r [:answers :go])
-                                     (map |[($ :choice) ($ :note)] (r :notes))))`
-          command (string "exec '" (os/getenv "OMP_BIN") "' run --provider script --model m --session asked '"
-                          (string/replace-all "'" "'\\''" cell) "'")
-          pty (os/spawn [(string script "/script") "-q" "-c" command "/dev/null"]
-                        :pe (merge child-env {:in :pipe :out :pipe}))
-          screen @""]
-      (defer (unless (pty :return-code) (os/proc-kill pty) (os/proc-wait pty))
-        (assert (read-until pty screen "Answer with a number") screen)
-        (assert (and (string/find "  | Setup" screen) (string/find "2) Postgres" screen) (string/find "(recommended: sqlite)" screen)) screen)
-        (assert (and (string/find "Store\\x1b[2J?" screen) (not (string/find "\e[2J" screen))) "the agent's text is escaped")
-        (:write (pty :in) "2 # managed\n")
-        (assert (read-until pty screen "card 2: b") screen)
-        (:write (pty :in) "y\n")
-        (assert (read-until pty screen "for each of the 2 cards") screen)
-        (:write (pty :in) "y s\n")
-        (assert (read-until pty screen "Answer yes or no") screen)
-        (:write (pty :in) "no\n")
-        (assert (read-until pty screen `saw: answered|pg|@[true :skip]|false|@[("pg" "managed")]`) screen)
-        (os/proc-wait pty)))
     # A native crash (SIGSEGV, as a fault raises it) restores the terminal before the
     # process dies of it: the shell after it finds the line discipline cooked again.
     (let [command (string "'" (os/getenv "OMP_BIN") "' tui --provider drip --model m --session crash-restore; "

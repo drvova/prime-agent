@@ -2,12 +2,6 @@
 # prices give each usage a cost (Rust calculate_cost) and turns sum it.
 (def registry (standard-registry))
 
-# Every local catalog provider is a standard cell and every entry satisfies the contract
-# (OMP's catalog: tests/omp-catalog.janet).
-(eachp [id models] model-catalog
-  (assert (get-in registry [:providers id]) (string "catalog names unknown provider " id))
-  (eachp [model info] models (contract-decode model-fields info)))
-
 (defn body-for [id input]
   (json-decode ((provider-request registry id input) :body)))
 (def hello [{:role :user :content [{:type :text :text "hi"}]}])
@@ -39,7 +33,6 @@
 (assert (= "system" (get-in deepseek [:messages 0 :role])) "a non-standard endpoint")
 (assert (nil? (deepseek :store)))
 (assert (= 32000 (deepseek :max_tokens)))
-(assert (= 32000 ((body-for :prime-inference {:model "openai/gpt-5.5" :messages hello}) :max_tokens)))
 
 # Gemini: the catalog limit becomes maxOutputTokens.
 (assert (= 32000 (get-in (body-for :google {:model "gemini-2.5-pro" :messages hello})

@@ -218,7 +218,7 @@ providers:
 (check (= 200 (result :status)) (string/format "status %%j" result))
 (check (deep= @["authorization: Bearer sk-local"] seen) (string/format "header %%j" seen))
 # The stored keys never reach Janet: neither host Janet nor a cell (even one whose root holds
-# the OMP data, e.g. omp run in ~) reads agent.db itself.
+# the OMP data, e.g. omp in ~) reads agent.db itself.
 (check (not ((protect (slurp (c :agent-db))) 0)) "host Janet reads agent.db")
 # models.yml holds literal keys: Janet reads it only through native/omp-models, redacted.
 (def models-file (string/slice (c :agent-db) 0 -10))

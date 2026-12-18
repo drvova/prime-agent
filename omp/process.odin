@@ -1,5 +1,10 @@
 package main
 
+// Processes the host starts. Commands with the user's authority (spawn_grouped) and the
+// one loop that runs one to its end and captures its output (run_command: a cell's bash,
+// git, models.yml commands); eval workers (spawn_worker); command output kept within a
+// reply's budget (Capture).
+//
 // Long-lived helper processes for host Janet (MCP and LSP stdio servers): started in their own
 // process group with the host environment (provider secrets were removed at startup)
 // plus the given variables, stdin and stdout piped, stderr discarded. Sends and reads
@@ -23,8 +28,228 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:time"
+
+// A pipe whose ends no other child inherits (dup2 onto 0-2 clears the flag in a child).
+cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
+	raw: [2]linux.Fd
+	if linux.pipe2(&raw, {.CLOEXEC}) != .NONE do return false
+	fds^ = {posix.FD(raw[0]), posix.FD(raw[1])}
+	return true
+}
+
+// The one way the host starts a command with the user's authority (a cell's commands and
+// jobs, helper processes, git, models.yml commands): /bin/sh with argv and envp as the
+// leader of a new session (process group) in dir, the given stdin (-1: /dev/null), stdout
+// and stderr (-1: /dev/null), no other descriptor; dir "" keeps the host's working
+// directory. The pid, or -1.
+// Spawned with posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork: the
+// host's memory is not copied or made copy-on-write, so a large host (the daemon, with
+// many sessions) spawns as cheaply as a small one, and concurrent cells do not
+// serialize on copying its page tables.
+spawn_grouped :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD) -> posix.pid_t {
+	actions: Spawn_Actions
+	attributes: Spawn_Attributes
+	posix_spawn_file_actions_init(&actions)
+	posix_spawnattr_init(&attributes)
+	defer {
+		posix_spawn_file_actions_destroy(&actions)
+		posix_spawnattr_destroy(&attributes)
+	}
+	ready := posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0 &&
+		(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 if stdin < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0) &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
+		(posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", c.int(1) /* O_WRONLY */, 0) == 0 if stderr < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0) &&
+		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
+		(dir == "" || posix_spawn_file_actions_addchdir_np(&actions, strings.clone_to_cstring(dir, context.temp_allocator)) == 0)
+	pid: posix.pid_t
+	if !ready || posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, envp) != .NONE do return -1
+	return pid
+}
+
+// A cell's background job (jobs.odin): /bin/sh -c command in root, stdin from /dev/null,
+// stdout and stderr into the returned pipe.
+spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
+	fds: [2]posix.FD
+	if !cloexec_pipe(&fds) do return -1, -1
+	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
+	pid := spawn_grouped(raw_data(argv[:]), posix.environ, policy.root, -1, fds[1], fds[1])
+	posix.close(fds[1])
+	if pid < 0 {
+		posix.close(fds[0])
+		return -1, -1
+	}
+	return pid, fds[0]
+}
+
+// Which of a command's streams run_command reads (into its sink) through a pipe.
+Piped :: enum {
+	None, Stdout, Both,
+}
+
+Run_End :: enum {
+	Exited, Not_Started, Cancelled, Timed_Out,
+}
+
+// The one "start, wait, capture" loop (a cell's bash, git, models.yml "!command"): argv
+// started by spawn_grouped, with what piped names handed to sink as it arrives (the
+// other streams as given). It ends once the command has exited and its output is drained
+// (a writer that left the group and keeps the pipe open is not waited for), or on
+// cancellation (SIGINT) or at deadline, when the group is killed. Whatever the command
+// left in its group ends with it. code: the exit status, or -signal.
+run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD, piped: Piped, deadline: time.Time, sink: proc(data: rawptr, bytes: []u8) = nil, data: rawptr = nil) -> (code: int, end: Run_End) {
+	stdout, stderr := stdout, stderr
+	output: posix.FD = -1
+	if piped != .None {
+		fds: [2]posix.FD
+		if !cloexec_pipe(&fds) do return 0, .Not_Started
+		output, stdout = fds[0], fds[1]
+		if piped == .Both do stderr = fds[1]
+	}
+	pid := spawn_grouped(argv, envp, dir, stdin, stdout, stderr)
+	if piped != .None do posix.close(stdout)
+	defer if output >= 0 do posix.close(output)
+	if pid < 0 do return 0, .Not_Started
+	status: c.int
+	exited := false
+	chunk: [16 * 1024]u8
+	for {
+		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
+			exited = true
+			posix.kill(-pid, .SIGKILL)
+		}
+		if exited && output < 0 do break
+		if interrupted() do end = .Cancelled
+		else if time.diff(time.now(), deadline) <= 0 do end = .Timed_Out
+		if end != .Exited do break
+		if output < 0 {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
+		pfd := posix.pollfd{fd = output, events = {.IN}}
+		if posix.poll(&pfd, 1, 50) <= 0 {
+			if exited do break
+			continue
+		}
+		n := posix.read(output, &chunk[0], len(chunk))
+		if n > 0 do sink(data, chunk[:n])
+		else if n == 0 || posix.errno() != .EINTR {
+			posix.close(output)
+			output = -1
+		}
+	}
+	if !exited {
+		posix.kill(-pid, .SIGKILL)
+		for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	}
+	return int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status)), end
+}
+
+// Starts this executable as a worker (or image builder) the same way: posix_spawn, so a
+// large host does not copy its page tables; the given stdin, stdout and stderr, the
+// image's sealed memfd as descriptor 3 when given, no other descriptor, and only
+// OMP_WORKER=1 in the environment (no credentials).
+spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: ^Worker_Image = nil) -> (os.Process, bool) {
+	argv := make([]cstring, len(command) + 1, context.temp_allocator)
+	for arg, i in command do argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)
+	env := [?]cstring{"OMP_WORKER=1", nil}
+	// An embedded image (agent_image.odin) is not handed over: the worker has its own copy.
+	image_fd := image != nil && image.memfd >= 0
+	actions: Spawn_Actions
+	attributes: Spawn_Attributes
+	posix_spawn_file_actions_init(&actions)
+	posix_spawnattr_init(&attributes)
+	defer {
+		posix_spawn_file_actions_destroy(&actions)
+		posix_spawnattr_destroy(&attributes)
+	}
+	ready := posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
+		posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0 &&
+		(!image_fd || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
+		posix_spawn_file_actions_addclosefrom_np(&actions, 4 if image_fd else 3) == 0
+	pid: posix.pid_t
+	if !ready || posix.posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, raw_data(argv), raw_data(env[:])) != .NONE {
+		return {}, false
+	}
+	process, _ := os.process_open(int(pid))
+	return process, true
+}
+
+// glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
+@(private = "file")
+Spawn_Actions :: struct {
+	_: [32]u64,
+}
+@(private = "file")
+Spawn_Attributes :: struct {
+	_: [64]u64,
+}
+@(private = "file")
+POSIX_SPAWN_SETSID :: c.short(0x80)
+
+foreign import spawn_libc "system:c"
+
+@(private = "file", default_calling_convention = "c")
+foreign spawn_libc {
+	posix_spawn_file_actions_init :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_destroy :: proc(actions: ^Spawn_Actions) -> c.int ---
+	posix_spawn_file_actions_addopen :: proc(actions: ^Spawn_Actions, fd: c.int, path: cstring, flags: c.int, mode: c.uint) -> c.int ---
+	posix_spawn_file_actions_adddup2 :: proc(actions: ^Spawn_Actions, fd, new_fd: c.int) -> c.int ---
+	posix_spawn_file_actions_addclosefrom_np :: proc(actions: ^Spawn_Actions, from: c.int) -> c.int ---
+	posix_spawn_file_actions_addchdir_np :: proc(actions: ^Spawn_Actions, path: cstring) -> c.int ---
+	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
+	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
+}
+
+// Command output as a reply keeps it: the first and the last MAX_CAP_OUTPUT/2 bytes, and what
+// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash). Temporary memory.
+Capture :: struct {
+	head:         strings.Builder,
+	tail:         [dynamic]u8,
+	elided_bytes: int,
+	elided_lines: int,
+}
+
+capture_make :: proc() -> Capture {
+	return {head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
+}
+
+capture_add :: proc(capture: ^Capture, data: []u8) {
+	take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(capture.head))
+	if take > 0 do strings.write_bytes(&capture.head, data[:take])
+	append(&capture.tail, ..data[max(take, 0):])
+	if len(capture.tail) > MAX_CAP_OUTPUT do capture_trim(capture)
+}
+
+// Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
+@(private = "file")
+capture_trim :: proc(capture: ^Capture) {
+	keep := MAX_CAP_OUTPUT / 2
+	if len(capture.tail) <= keep do return
+	drop := len(capture.tail) - keep
+	capture.elided_bytes += drop
+	capture.elided_lines += strings.count(string(capture.tail[:drop]), "\n")
+	remove_range(&capture.tail, 0, drop)
+}
+
+capture_text :: proc(capture: ^Capture) -> string {
+	capture_trim(capture)
+	out := strings.builder_make(context.temp_allocator)
+	strings.write_string(&out, strings.to_string(capture.head))
+	if capture.elided_bytes > 0 {
+		strings.write_string(&out, "\n[output truncated: ")
+		strings.write_int(&out, capture.elided_bytes)
+		strings.write_string(&out, " bytes in ")
+		strings.write_int(&out, capture.elided_lines)
+		strings.write_string(&out, " lines elided]\n")
+	}
+	strings.write_bytes(&out, capture.tail[:])
+	return strings.to_string(out)
+}
 
 MAX_PROCESS_LINE :: 16 * 1024 * 1024
 MAX_PROCESSES :: 64
@@ -121,7 +346,7 @@ start_helper :: proc(argv, envp: [^]cstring, dir: string) -> (i32, cstring) {
 		posix.close(input[1])
 		return 0, "native/process-open: cannot create pipes"
 	}
-	pid := spawn_grouped("/bin/sh", argv, envp, dir, input[0], output[1], -1)
+	pid := spawn_grouped(argv, envp, dir, input[0], output[1], -1)
 	posix.close(input[0])
 	posix.close(output[1])
 	if pid < 0 {

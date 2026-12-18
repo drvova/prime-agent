@@ -5,8 +5,10 @@
 (def root (string (or (os/getenv "TMPDIR") "/tmp") "/prime-sub-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
 
 (def server (os/spawn [(os/getenv "OMP_BIN") "agent/json.janet" "tests/http-server.janet"] :p))
-(defer (do (os/proc-kill server) (os/proc-wait server)
-         (each f (or (os/dir root) []) (os/rm (string root "/" f))) (os/rmdir root))
+(defn remove-tree [p]
+  (when (= :directory (os/stat p :mode)) (each n (os/dir p) (remove-tree (string p "/" n))) (os/rmdir p))
+  (when (os/stat p) (os/rm p)))
+(defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree root))
   (var ready false)
   (for attempt 0 200
     (unless ready
@@ -60,12 +62,13 @@
   (def [_ deep] (answer {:max-depth 1} `RUN:((rlm-spawn "RUN:(rlm-spawn \"x\" :name \"g\")" :name "c") :answer)`))
   (assert (string/find "unknown capability request" deep) deep)
 
-  # A child keeps neither the parent's durable log nor its checkpoint store.
-  (def log (string root "/parent.jdn"))
-  (def [_ own] (answer {:log log :checkpoints (string root "-store")}
+  # A child keeps neither the parent's durable session nor its checkpoint store.
+  (def parent-dirs (merge (omp-dirs :env {"HOME" root} :cwd root) {:session-dir-override (string root "/sessions")}))
+  (def parent-ctx (open-omp-context nil :dirs parent-dirs))
+  (def [_ own] (answer {:context parent-ctx :checkpoints (string root "-store")}
                        `RUN:((rlm-spawn "RUN:(checkpoint)" :name "c") :answer)`))
   (assert (string/find "need a saved session" own) own)
-  (assert (= 4 (length ((open-context log) :history))) "only the parent's turn is in its log")
+  (assert (= 4 (length ((open-omp-context (omp-context-path parent-ctx) :dirs parent-dirs) :history))) "only the parent's turn is in its session")
 
   # A child stops at the cell's deadline instead of outliving it.
   (def a (agent))

@@ -1,6 +1,6 @@
 # Context compaction (agent/compaction.janet) with scripted model calls: threshold math, cut
 # points, the summary request, the OMP `compaction` entry as OMP reads it back, overflow
-# recovery, the threshold hook, manual compaction with instructions, split turns, JDN logs.
+# recovery, the threshold hook, manual compaction with instructions, split turns, session files.
 (def dir (string (or (os/getenv "TMPDIR") "/tmp") "/omp-compaction-" (os/time) "-"
                  (math/floor (* 1e9 (math/random)))))
 (defn remove-tree [p]
@@ -246,11 +246,10 @@
              (json-encode (visible-messages (open-omp-context path :dirs dirs)))))
   (assert (nil? (compact-context again :settings settings)) "nothing left to summarize")
 
-  # --- manual compaction with instructions, on a JDN-logged context ------------------
-  (def log (string dir "/history.jdn"))
-  (def jdn (open-context log))
+  # --- manual compaction with instructions, on a new session's context --------------
+  (def manual-ctx (open-omp-context nil :dirs dirs))
   (def manual-model (new-model))
-  (def manual (new-agent jdn manual-model))
+  (def manual (new-agent manual-ctx manual-model))
   (script manual-model (reply :stop small {:type :text :text (pad "one")}) (reply :stop small {:type :text :text "two"}))
   (agent-turn manual (pad "first"))
   (agent-turn manual "second")
@@ -260,14 +259,14 @@
   (assert (string/has-suffix? "\n\nAdditional focus: Focus on the parser"
                               (first-text (get-in (manual-model :summary) [0 :messages 0]))))
   (assert (= "FIRST SUMMARY 1" (manual-result :summary)) "no files, no <files> block")
-  (assert (= (json-encode (visible-messages jdn)) (json-encode (visible-messages (open-context log))))
-          "the JDN log replays the compaction")
+  (assert (= (json-encode (visible-messages manual-ctx)) (json-encode (visible-messages (open-omp-context (omp-context-path manual-ctx) :dirs dirs))))
+          "the session file replays the compaction")
   (script manual-model (reply :stop small {:type :text :text "three"}))
   (agent-turn manual (pad "third"))
   # Keep exactly the last turn.
-  (def last-turn (+ ;(map |(estimate-tokens [($ :message)]) (array/slice (jdn :history) -3))))
+  (def last-turn (+ ;(map |(estimate-tokens [($ :message)]) (array/slice (manual-ctx :history) -3))))
   (compact-context manual :settings {:keep-recent-tokens last-turn :short-summary false})
-  (assert (= 4 (get-in jdn [:compaction :first-kept])))
+  (assert (= 4 (get-in manual-ctx [:compaction :first-kept])))
   (assert (has? (first-text (get-in (manual-model :summary) [1 :messages 0])) "<previous-summary>\nFIRST SUMMARY 1\n</previous-summary>")
           "in memory, the previous summary is the context's own")
 

@@ -12,7 +12,6 @@ agent/protocols/openai-chat.janet
 agent/protocols/openai-responses.janet
 agent/protocols/anthropic.janet
 agent/protocols/gemini.janet
-agent/catalog.janet
 agent/cells/omp-catalog.janet
 agent/omp-catalog.janet
 agent/cells/providers.janet
@@ -29,7 +28,7 @@ agent/dap.janet
 agent/context.janet
 agent/omp-session.janet
 agent/todo.janet
-agent/import.janet
+agent/migrate.janet
 agent/loop.janet
 agent/frontmatter.janet
 agent/discovery.janet

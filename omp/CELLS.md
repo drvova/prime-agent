@@ -61,8 +61,8 @@ daemon.janet); there is no second event pipeline. Native authorization is not a 
 ## Where cells come from
 
 One loader (`agent/user-cells.janet` `load-cells`) takes every origin, first id wins: the
-active approved generations, then, on the `omp` launch path, the extension directories. In
-order, first path wins: `<cwd>/.omp/extensions/`, `~/.omp/agent/extensions/` (each
+active approved generations, then the extension directories, for every command that runs
+a daemon (the launch, `serve`, `tui`, `generations`). In order, first path wins: `<cwd>/.omp/extensions/`, `~/.omp/agent/extensions/` (each
 `*.janet`, and each directory with a `cell.janet`), the `extensions:` setting (files or
 directories, `~` and cwd-relative), then `-e/--extension PATH` (repeatable).
 `--no-extensions` keeps only `-e`. `disabledExtensions: [extension-module:<name>]` drops a
@@ -109,5 +109,4 @@ background work; no events beyond the table above (compaction, branch/tree, shut
 request, but the system prompt's tool list is the session's at open; a subagent whose agent
 definition lists its tools gets no cell tools; host-run cell code (`:run`, hooks)
 has no CPU budget (an endless loop stalls the process); `:worker` code shares the model's
-eval session (its definitions are visible to the model); extension cells load on the `omp`
-launch path, not in `omp serve`/`tui`/`run` (those load only the active generations).
+eval session (its definitions are visible to the model).

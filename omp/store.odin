@@ -459,12 +459,6 @@ Asking :: struct {
 	digest:   string,        // in: the digest asked about; out: the digest to ask about
 	kind:     string,        // out: "confirm" (native decides: only "yes" approves) or "ask"
 	question: string,        // out: set when the human must be asked
-	// For a question asked on the terminal (questions_to_terminal): the cell's questions so
-	// far and the asking time it may still be credited (in), what this one used (out).
-	asked:       int,
-	credit_left: time.Duration,
-	credited:    time.Duration,
-	on_terminal: bool,
 }
 
 // How a confirmation's host answer reads: only "yes" approves; "no_user" is nobody to ask;
@@ -477,55 +471,22 @@ host_answer :: proc(text: string) -> Answer {
 	return .No
 }
 
-// How a question on the terminal ended.
-Line_Status :: enum {
-	No_Terminal, Answered, Timed_Out, Cancelled,
-}
-
-// Shows prompt on the controlling terminal and reads one line typed after it (at most
-// limit bytes, within wait when positive). Keys typed ahead are discarded and the terminal
-// is in line mode with echo even if a full-screen client set it raw; Ctrl-C (SIGINT)
-// cancels. One question at a time: cells run on their own threads.
+// Shows prompt on the controlling terminal and reads one line typed after it (read_line,
+// terminal.odin: at most limit bytes, within wait when positive). Keys typed ahead are
+// discarded. One question at a time: cells run on their own threads.
 terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0) -> (string, Line_Status) {
 	sync.mutex_lock(&asking)
 	defer sync.mutex_unlock(&asking)
 	tty, err := os.open("/dev/tty", {.Read, .Write})
 	if err != nil do return "", .No_Terminal
 	defer os.close(tty)
-	fd := posix.FD(os.fd(tty))
-	saved: posix.termios
-	cooked := posix.tcgetattr(fd, &saved) == .OK
-	if cooked {
-		line := saved
-		line.c_iflag += {.ICRNL}
-		line.c_oflag += {.OPOST}
-		line.c_lflag += {.ICANON, .ECHO, .ISIG}
-		posix.tcsetattr(fd, .TCSAFLUSH, &line)
-	} else do posix.tcflush(fd, .TCIFLUSH)
-	defer if cooked do posix.tcsetattr(fd, .TCSANOW, &saved)
 	fmt.fprint(tty, prompt)
-	answer := make([dynamic]u8, 0, 256, context.temp_allocator)
-	chunk: [256]u8
-	started := time.now()
-	for len(answer) < limit {
-		if interrupted() {
-			fmt.fprintln(tty)
-			return "", .Cancelled
-		}
-		if wait > 0 && time.since(started) >= wait {
-			fmt.fprintln(tty, "\n[no answer in time]")
-			return "", .Timed_Out
-		}
-		pfd := posix.pollfd{fd = fd, events = {.IN}}
-		if posix.poll(&pfd, 1, 100) <= 0 do continue
-		got := posix.read(fd, &chunk[0], len(chunk))
-		if got <= 0 do break
-		append(&answer, ..chunk[:got])
-		if strings.contains_rune(string(answer[:]), '\n') do break
+	text, status := read_line(posix.FD(os.fd(tty)), limit, wait, .Line, true)
+	#partial switch status {
+	case .Cancelled: fmt.fprintln(tty)
+	case .Timed_Out: fmt.fprintln(tty, "\n[no answer in time]")
 	}
-	text := string(answer[:min(len(answer), limit)])
-	if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
-	return strings.trim_space(text), .Answered
+	return text, status
 }
 
 // Asks the human on the controlling terminal; without one, nobody (or a test's answer:

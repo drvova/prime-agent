@@ -2,7 +2,7 @@ package main
 
 // Credential bindings are a native security boundary: a secret is only sent to
 // the origins it is bound to, whatever URL Janet asks for. Bindings come from the
-// provider keys (CATALOG_BINDINGS, LOCAL_BINDINGS) and OMP_CREDENTIAL_BINDINGS
+// provider keys (CATALOG_BINDINGS) and OMP_CREDENTIAL_BINDINGS
 // ("NAME=origin,origin;NAME=origin"), read once at startup so evaluated code cannot widen
 // them.
 // MCP servers add bindings from the same startup read, of OMP's MCP config files in
@@ -30,11 +30,6 @@ import "core:sys/linux"
 import "core:sys/posix"
 import curl "vendor:curl"
 
-// The key of the provider cell OMP's catalog lacks (agent/cells/providers.janet
-// local-provider-cells); every other provider key is the catalog's (CATALOG_BINDINGS).
-@(private = "file")
-LOCAL_BINDINGS := [?][2]string{{"PRIME_API_KEY", "https://api.pinference.ai"}}
-
 // Header names a credential may be injected into, and those whose value in an MCP config
 // may name a variable as "<prefix>${NAME}" (agent/mcp.janet's secret headers).
 AUTH_HEADERS :: [?]string{"authorization", "x-api-key", "x-goog-api-key", "api-key"}
@@ -60,7 +55,6 @@ bind :: proc(name, url: string) -> bool {
 load_credential_bindings :: proc() -> bool {
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
-	for b in LOCAL_BINDINGS do bind(b[0], b[1])
 	// OMP's web search providers' keys (web_search.odin).
 	load_search_bindings()
 	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):

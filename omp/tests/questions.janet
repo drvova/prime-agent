@@ -113,11 +113,7 @@
     (def got (native/ask-check q (json-encode reply)))
     (assert (and got (string/find why got)) (string/format "%q: %q" reply got)))
   (close-eval-session plain)
-  (spit (string data "/providers.jdn")
-        (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script")
-                              :credential "OMP_TEST_KEY"}
-                             {:id :gate :protocol :openai-chat :endpoint (string origin "/gate")
-                              :credential "OMP_TEST_KEY"}]))
+  (write-models-yml data origin {"script" "/script" "gate" "/gate"})
   (def socket (string data "/d.sock"))
   (def daemon (start-daemon socket))
   (defer (do (os/proc-kill daemon) (os/proc-wait daemon))
@@ -350,8 +346,11 @@
     (assert (= "error" ((daemon-request socket {:type "history" :session "../d"} (fn [_] nil)) :type)))
     (def none (daemon-request socket {:type "history" :session "never-used"} (fn [_] nil)))
     (assert (and (empty? (none :entries)) (= 0 (none :total))))
-    (spit (string data "/sessions/offline.jdn") (string/format "%j\n" [:entry 0 {:role :user :content [{:type :text :text "from the \e[2Jlog"}]} nil]))
-    (assert (= "from the ^[[2Jlog" (get-in (daemon-request socket {:type "history" :session "offline"} (fn [_] nil)) [:entries 0 :text])))
+    # A session the daemon has not opened: read from its OMP session file (of the daemon's cwd).
+    (def offline (open-omp-context nil :dirs (omp-dirs :cwd (os/cwd) :env {"HOME" data})))
+    (record-entry offline {:role :user :content [{:type :text :text "from the \e[2Jlog"}]})
+    (sync-context offline)
+    (assert (= "from the ^[[2Jlog" (get-in (daemon-request socket {:type "history" :session (get-in offline [:omp :session-id])} (fn [_] nil)) [:entries 0 :text])))
     (def reattached (os/spawn [(os/getenv "OMP_BIN") "tui" "--socket" socket "--provider" "script" "--model" "m" "--session" "t"]
                               :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
     (def reattached-out @"")

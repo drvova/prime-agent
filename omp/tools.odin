@@ -145,8 +145,8 @@ read_snapshot :: proc(policy: Policy, path, start_text, count_text: string) -> (
 	return true, strings.to_string(out)
 }
 
-// The one directory walk, for walk, search and the ast capability's files here, find and
-// grep (capabilities.odin) and checkpoint captures (checkpoints.odin). Beneath an open
+// The one directory walk, for walk, search and the ast capability's files here and
+// checkpoint captures (checkpoints.odin). Beneath an open
 // directory, in name order: never ".", ".." or .git, no symlink followed, only directories
 // and regular files, directories at most MAX_WALK_DEPTH deep. Every entry the walk or a
 // visitor opens goes through open_entry, so the approval key and OMP's credential stores

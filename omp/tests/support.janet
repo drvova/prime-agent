@@ -13,3 +13,14 @@
 (defn coding-tools [evaluate &named edit-mode attachment]
   (session-tools {:omp true :edit-mode (or edit-mode :replace) :evaluate evaluate :attachment attachment
                   :config {:allow-tools ["read" "write" "edit" "grep" "glob" "bash" "ast_grep" "ast_edit"]}}))
+
+# OMP's models.yml under home (HOME of a spawned omp) declaring each provider of paths
+# ({id path}) at origin+path, keyed by OMP_TEST_KEY (bound natively to that baseUrl).
+# models: {id yaml-lines} for a provider's models (default none).
+(defn write-models-yml [home origin paths &opt models]
+  (each d [home (string home "/.omp") (string home "/.omp/agent")] (os/mkdir d))
+  (spit (string home "/.omp/agent/models.yml")
+        (string "providers:\n"
+                ;(seq [[id path] :in (sort (pairs paths))]
+                   (string "  " id ":\n    baseUrl: " origin path "\n    apiKey: OMP_TEST_KEY\n    api: openai-completions\n"
+                           "    models:" (get (or models {}) id " []") "\n")))))

@@ -33,7 +33,7 @@
   (assert (string/find "seed.txt" ((cell `(fs-find)`) :value)))
   (assert (string/find "seed" ((cell `(fs-grep "seed")`) :value)))
   (assert ((cell `(todo)`) :ok) "the session's own todo list")
-  (each [code call] [[`(fs-write "x.txt" "x")` "write"] [`(fs-edit "seed.txt" "seed" "x")` "edit"]
+  (each [code call] [[`(fs-write "x.txt" "x")` "write"] [`(fs-edit "seed.txt" "seed" "x")` "write"]
                      [`(bash "touch y.txt")` "bash"] [`(bash "true" :background true)` "job-start"]
                      [`(job-list)` "job-list"] [`(web-read "https://example.com")` "fetch"]
                      [`(checkpoint "c")` "checkpoint-create"] [`(checkpoint :list true)` "checkpoint-list"]

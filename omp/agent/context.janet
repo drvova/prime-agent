@@ -2,17 +2,11 @@
 # Visibility is separate: the model sees a projection that keeps every visible
 # tool call paired with a result, replacing hidden results with a recall stub.
 #
-# A context opened with a log path is durable: every change is one JDN record per
-# line ([:entry id message meta], [:hide id], [:show id], [:todos list]) appended
-# natively before it takes effect, and open-context rebuilds the context by
-# replaying the log. A torn final line (crash mid-append) is ignored; any other
-# malformed record refuses the log. The append's fsync overlaps the work that follows
-# it: it completes before the next record is appended and at sync-context (the end of
-# every turn), so at most the last record is ever unsynced (store.odin, Log_Sync).
-#
-# A context may instead persist through a backend, (ctx :backend) = {:append (fn [record])
-# :sync (fn [])}, given the same records: agent/omp-session.janet open-omp-context makes the
-# OMP session file itself the durable history this way. The interface is the same.
+# A context is durable through a backend, (ctx :backend) = {:append (fn [record])
+# :sync (fn [])}: every change is one record ([:entry id message meta], [:hide id],
+# [:show id], [:todos list], [:compaction ...]) appended before it takes effect.
+# agent/omp-session.janet open-omp-context makes the OMP session file that history; a
+# context without a backend lives in memory.
 #
 # Compaction (agent/compaction.janet) is one more record, [:compaction first-kept message
 # fields]: the projection then starts with message (the rendered summary) followed by the
@@ -20,31 +14,22 @@
 # (exact recall is unchanged); fields are the OMP compaction entry's own fields, which the
 # OMP backend writes as a `compaction` entry naming first-kept's OMP id.
 
-(defn new-context [&opt log]
-  @{:history @[] :hidden @{} :log log :todos {:phases []}})
+(defn new-context []
+  @{:history @[] :hidden @{} :todos {:phases []}})
 
 (defn- persist [ctx record]
-  (cond
-    (ctx :backend) ((get-in ctx [:backend :append]) record)
-    (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
+  (when-let [backend (ctx :backend)] ((backend :append) record)))
 
-# Returns once every record so far is fsynced.
+# Returns once every record so far is durable.
 (defn sync-context [ctx]
-  (cond
-    (ctx :backend) ((get-in ctx [:backend :sync]))
-    (ctx :log) (native/sync (ctx :log))))
-
-(defn- push-entry [ctx id message meta]
-  (contract-decode (get message-contracts (message :role)) message)
-  (assert (= id (length (ctx :history))) "history ids must be consecutive")
-  (array/push (ctx :history) {:id id :message message :meta meta})
-  id)
+  (when-let [backend (ctx :backend)] ((backend :sync))))
 
 (defn record-entry [ctx message &opt meta]
   (def id (length (ctx :history)))
   (contract-decode (get message-contracts (message :role)) message)
   (persist ctx [:entry id message meta])
-  (push-entry ctx id message meta))
+  (array/push (ctx :history) {:id id :message message :meta meta})
+  id)
 
 (defn recall-entry [ctx id]
   (assert (and (int? id) (<= 0 id) (< id (length (ctx :history)))) "invalid history id")
@@ -71,30 +56,6 @@
   (persist ctx [:todos list])
   (put ctx :todos list)
   list)
-
-(defn- replay [ctx record]
-  (assert (indexed? record) "malformed history record")
-  (match (tuple ;record)
-    [:entry id message meta] (push-entry ctx id message meta)
-    [:hide id] (do (recall-entry ctx id) (put (ctx :hidden) id true))
-    [:show id] (do (recall-entry ctx id) (put (ctx :hidden) id nil))
-    # agent/todo.janet reads either recorded shape ({:phases ...}, or the older {:items ...}).
-    [:todos list] (do (assert (dictionary? list) "malformed history record") (put ctx :todos list))
-    [:compaction first-kept message fields] (do (recall-entry ctx first-kept)
-                                              (put ctx :compaction {:first-kept first-kept :message message
-                                                                    :fields fields :at (length (ctx :history))}))
-    _ (error "malformed history record")))
-
-(defn open-context [log]
-  (def ctx (new-context))
-  (when (os/stat log)
-    (def lines (string/split "\n" (slurp log)))
-    # The text after the final newline is a torn append, or empty.
-    (each line (array/slice lines 0 -2)
-      (def values (try (parse-all line) ([_] nil)))
-      (assert (= 1 (length (or values []))) "malformed history record")
-      (replay ctx (values 0))))
-  (put ctx :log log))
 
 # Replaces the projection of the entries before first-kept by message (a compaction
 # summary), persisted before it takes effect. :at is the history length at that moment:

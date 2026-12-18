@@ -1,14 +1,20 @@
-# Durable history (append-only log, replay) and the context budget policy.
-(def log (string (or (os/getenv "TMPDIR") "/tmp") "/prime-history-" (os/time) "-"
-                 (math/floor (* 1e9 (math/random))) ".jdn"))
+# Durable history (every change recorded through the context's OMP session backend and
+# replayed on reopening) and the context budget policy.
+(def base (string (or (os/getenv "TMPDIR") "/tmp") "/omp-history-" (os/time) "-"
+                  (math/floor (* 1e9 (math/random)))))
 (defn user [text] {:role :user :content [{:type :text :text text}]})
 (defn call [id] {:type :tool-call :id id :name "eval" :arguments {:code "1"}})
 (defn result [id text] {:role :tool-result :id id :name "eval" :content [{:type :text :text text}]})
 (defn same? [a b] (= (json-encode a) (json-encode b)))
+(defn remove-tree [p]
+  (when (= :directory (os/stat p :mode)) (each n (os/dir p) (remove-tree (string p "/" n))) (os/rmdir p))
+  (when (os/stat p) (os/rm p)))
 
-(defer (when (os/stat log) (os/rm log))
+(os/mkdir base)
+(defer (remove-tree base)
+  (def dirs (merge (omp-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
   # Every change is durable and replays to the same context.
-  (def ctx (open-context log))
+  (def ctx (open-omp-context nil :dirs dirs))
   (record-entry ctx (user "exact bytes: \"quoted\"\nnewline \x00 nul"))
   (record-entry ctx {:role :assistant :content [(call "c1")]} {:stop :tool-use :usage (usage :input 3)})
   (record-entry ctx (result "c1" "big result"))
@@ -16,39 +22,23 @@
   (record-entry ctx (user "second"))
   (evict-entry ctx 3)
   (restore-entry ctx 3)
-  (def again (open-context log))
-  (assert (same? (ctx :history) (again :history)))
+  (def path (omp-context-path ctx))
+  (def again (open-omp-context path :dirs dirs))
+  (assert (same? (map |($ :message) (ctx :history)) (map |($ :message) (again :history))))
   (assert (same? (visible-messages ctx) (visible-messages again)))
   (assert (= "exact bytes: \"quoted\"\nnewline \x00 nul" (get-in (recall-entry again 0) [:message :content 0 :text])))
   (assert (= 3 (get-in (recall-entry again 1) [:meta :usage :input])))
 
-  # A reopened context keeps appending to the same log.
+  # A reopened context keeps appending to the same file.
   (record-entry again (user "third"))
-  (assert (= 5 (length ((open-context log) :history))))
-  # A record is in the file as soon as it is recorded (its fsync completes in the
-  # background, before the next append); sync-context waits for it.
+  (assert (= 5 (length ((open-omp-context path :dirs dirs) :history))))
   (assert (sync-context again))
-  (assert (sync-context again) "nothing pending")
 
   # Invalid messages are refused before anything is written.
-  (def size (os/stat log :size))
+  (def size (os/stat path :size))
   (assert (fails? |(record-entry again {:role :user :content "not blocks"})))
   (assert (fails? |(record-entry again {:role :user :content [{:type :text :text "x" :f print}]})))
-  (assert (= size (os/stat log :size)))
-
-  # A torn final append (crash mid-write) is ignored; corruption elsewhere refuses the log.
-  (spit log "[:entry 5 {:role :user :con" :ab)
-  (assert (= 5 (length ((open-context log) :history))))
-  (spit log (string (slurp log) "\n"))
-  (assert (fails? |(open-context log)))
-  (os/rm log)
-  (spit log "[:entry 1 {:role :user :content [{:type :text :text \"skipped id\"}]}]\n")
-  (assert (fails? |(open-context log)))
-  (spit log "[:hide 0]\n")
-  (assert (fails? |(open-context log)))
-  (spit log "(os/exit 3)\n")
-  (assert (fails? |(open-context log)))
-  (os/rm log))
+  (assert (= size (os/stat path :size))))
 
 # Budget: oldest tool results are hidden first, the step in progress never is,
 # and the recall tool returns the exact hidden message.

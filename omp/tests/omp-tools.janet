@@ -410,7 +410,7 @@
   (def bundled (filter |(= "bundled" ($ :source)) (omp-discover-agents root)))
   (def schemas
     (seq [config :in [{:access :write}
-                      {:access :shell :web true :can-ask true :worktrees (string root "/wt") :edit-mode :hashline
+                      {:access :shell :web true :ask (fn [_ _] nil) :worktrees (string root "/wt") :edit-mode :hashline
                        :store (open-generations (string root "/generations"))}
                       {:access :shell :web true :task-async false :settings @{"web_search.enabled" true}}]]
       (tool-specs (agent-tools (merge {:agents bundled} config)))))

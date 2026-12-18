@@ -31,11 +31,15 @@ libsqlite3 and zlib.
     omp -c | -r ID                      # continue the newest session or a given one
     omp models [search] | config list|get KEY|path | sessions-list
     omp login PROVIDER [--api-key] | logout PROVIDER
-    omp serve | ask | sessions | tui | run | chat     # native daemon and its clients
+    omp serve | ask | sessions | tui                 # native daemon and its clients
     omp generations [list]|show|diff|evaluate|approve|activate|rollback|prune   # = /generations
-    omp import RUST-SESSION                          # a Rust prime-agent session
+    omp migrate [--apply] [RUST-SESSION ...]         # Prime-era data into OMP's formats, once
 
-`omp --help` lists the flags. Inside a session, `/help` lists the slash commands.
+`omp --help` lists the flags and verbs (one table, `agent/cli.janet` `verbs`). Inside a
+session, `/help` lists the slash commands. Every command runs on the same base: OMP's
+sessions, `models.yml` and the user's extension cells apply to `serve` and `tui` as to the
+launch. A daemon session named by an OMP session id continues it; any other name starts a
+new OMP session in the client's directory.
 
 ## Layout
 
@@ -75,9 +79,9 @@ boundary.
   `blobs/` and `agent.db` go under `$XDG_DATA_HOME/omp` once that directory exists. The agent
   dir also holds `config.yml`, `models.yml`, `mcp.json`, `extensions/`, `agents/` and
   `PERSONALITY.md`. The project's `.omp/` sits over it.
-- Native-only state lives under `$OMP_DATA` (default `~/.omp/native`): daemon sessions,
-  `daemon.sock`, `checkpoints/`, `generations/`, `worktrees/`, `grammars/`, an extra
-  `mcp.json` and `providers.jdn`.
+- Native-only state lives under `$OMP_DATA` (default `~/.omp/native`): `daemon.sock`,
+  `checkpoints/`, `generations/`, `worktrees/`, `grammars/`, an extra `mcp.json`, and
+  `migrated.json` (what `omp migrate` converted). Sessions are OMP's.
 - The approval key is at `$OMP_APPROVAL_KEY_FILE` (default `~/.config/omp/approval.key`,
   mode 0600). It is read natively, and Janet cannot open it.
 
@@ -90,8 +94,20 @@ context files, plus the API keys and OAuth logins in `agent.db`. Keys sealed wit
 keychain are not used. They are reported as gaps, and `omp login` stores a new key.
 Unsupported surfaces (plugins and marketplaces, browser automation, some discovery sources) are listed in `LEDGER.md`.
 
-The executable was earlier Prime Agent's `odin-port` (history in `PRIME-LEDGER.md`), and some
-Prime-era names are still accepted:
+The executable was earlier Prime Agent's `odin-port` (history in `PRIME-LEDGER.md`). Its own
+formats are gone: `run`/`chat` (use `omp -p` and the TUI), the daemon's JDN session logs
+under `$OMP_DATA/sessions`, `omp import` and `$OMP_DATA/providers.jdn` (and the
+`prime-inference` provider with `PRIME_API_KEY`). Convert such data once with
+`omp migrate`: it lists what it would convert, and `omp migrate --apply` writes it. Each
+JDN log becomes a new OMP session of the directory you run it in; each Rust session named
+on the command line (a file, or an id under `$PRIME_AGENT_CODING_AGENT_DIR`) becomes one of
+its recorded directory when that exists here; `providers.jdn` becomes `models.yml` when
+that is lossless and no models file exists, else it prints what to add. Originals are not
+touched, a re-run skips what was migrated, and `omp -r ID` resumes a migrated session.
+Checkpoints of the old daemon sessions stay under `$OMP_DATA/checkpoints/<name>` and are
+not attached to the new sessions. A `prime-inference` user can declare it in `models.yml`
+(`baseUrl: https://api.pinference.ai/api/v1`, `api: openai-completions`,
+`apiKey: PRIME_API_KEY`). Some Prime-era names are still accepted:
 
 - Worktree merge branches are now `omp/worktree/<name>`. A worktree that was already merged
   to `prime-agent/worktree/<name>` keeps that branch.

@@ -409,12 +409,8 @@ continue_cell :: proc(data: rawptr) {
 			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
 			return
 		}
-		asking := Asking{asked = s.questions, credit_left = MAX_QUESTION_CREDIT - s.credited}
+		asking: Asking
 		ok, text := perform(&s.policy, body, &s.deadline, &asking)
-		if asking.on_terminal {
-			s.questions += 1
-			s.credited += asking.credited
-		}
 		if asking.kind != "" && s.questions >= MAX_CELL_QUESTIONS {
 			ok, text = false, "too many questions to the user in one cell"
 		} else if asking.kind != "" {

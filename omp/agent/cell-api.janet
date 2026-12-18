@@ -4,25 +4,6 @@
 
 (defn- request [& fields] (cap/call ;(map |(if (nil? $) "" (string $)) fields)))
 
-(defn fs-read
-  "Text of a file, optionally lines start..end (1-based, inclusive)."
-  [path &named start end]
-  (request "read" path start end))
-
-(defn fs-write "Replaces or creates a file; returns its path." [path text]
-  (request "write" path text))
-
-(defn fs-edit "Replaces the single occurrence of old with new; returns the path." [path old new]
-  (request "edit" path old new))
-
-(defn- lines [text] (filter |(not (empty? $)) (string/split "\n" text)))
-
-(defn fs-find "Files under path (default the root) whose name or path matches glob." [&named path glob]
-  (lines (request "find" path glob)))
-
-(defn fs-grep "Lines matching a regular expression, as \"path:line:text\"." [pattern &named path glob]
-  (lines (request "grep" pattern path glob)))
-
 (defn bash
   "Runs a shell command in the session root: {:exit status :output text}. A negative
   status is the signal that ended it. timeout is in milliseconds (default 120000).
@@ -83,6 +64,75 @@
       (let [colon (string/find ":" row)]
         (array/push ((last (result :files)) :rows) [(scan-number (string/slice row 0 colon)) (string/slice row (+ 1 colon))]))))
   result)
+
+# The documented file API (the eval guide, CELLS.md), over the same capabilities as the
+# coding tools: lines, walk, search, write. A glob without "/" matches a file's name at
+# any depth; one with "/" its path under :path.
+(def- fs-output 262144)
+
+(defn- fs-globs [glob]
+  (cond (or (nil? glob) (empty? glob)) ""
+        (string/find "/" glob) glob
+        (string "**/" glob)))
+
+(defn fs-read
+  "Text of a file, optionally lines start..end (1-based, inclusive)."
+  [path &named start end]
+  (def from (max 1 (or start 1)))
+  (def count (if end (max 0 (+ 1 (- end from))) (math/exp2 40)))
+  (def file (snapshot path from count))
+  (when (file :dir) (error "not a regular file"))
+  (def out @"")
+  (def shown (file :lines))
+  (var cut nil)
+  (loop [[i line] :pairs shown :until cut]
+    (def line (if (string/has-suffix? "\r" line) (string/slice line 0 -2) line))
+    (if (> (+ (length out) (length line) 1) fs-output)
+      (set cut (+ from i))
+      (buffer/push out line "\n")))
+  # The capability stops short of a range over its own limit; that line was not shown.
+  (when (and (nil? cut) (< (length shown) (min count (- (file :total) from -1))))
+    (set cut (+ from (length shown))))
+  (when cut (buffer/push out "[truncated; read from line " (string cut) "]\n"))
+  (string out))
+
+(defn fs-write "Replaces or creates a file; returns its path." [path text]
+  (request "write" path text))
+
+(defn fs-edit "Replaces the single occurrence of old with new; returns the path." [path old new]
+  (when (empty? old) (error "the text to replace is empty"))
+  (def file (snapshot path 1 nil))
+  (when (file :dir) (error "path is a directory"))
+  (def text (file :text))
+  (def at (string/find old text))
+  (unless at (error "the text to replace was not found"))
+  (when (string/find old text (+ at (length old))) (error "the text to replace must occur exactly once"))
+  (request "write" path (string (string/slice text 0 at) new (string/slice text (+ at (length old))))))
+
+(defn- stop-note [result more]
+  (cond more (string "[more " more "; narrow the search]")
+        (result :stopped) (string "[stopped: " (result :stopped) "]")))
+
+(defn fs-find "Files under path (default the root) whose name or path matches glob." [&named path glob]
+  (def found (walk path (fs-globs glob) "" "h" 0 100000))
+  (def paths (sort-by |(tuple ;(string/split "/" $)) (map |($ :path) (found :entries))))
+  (def more (> (length paths) 2000))
+  (def shown (if more (array/slice paths 0 2000) paths))
+  (if-let [note (stop-note found (when more "results"))] (array/push shown note) shown))
+
+(defn fs-grep "Lines matching a regular expression, as \"path:line:text\"." [pattern &named path glob]
+  (def found (search pattern path (fs-globs glob) "" "" 1000))
+  (def rows @[])
+  (var size 0)
+  (var more (found :capped))
+  (each file (found :files)
+    (when (> (file :count) (length (file :rows))) (set more true))
+    (each [line text] (file :rows)
+      (when (or (= (length rows) 1000) (> size fs-output)) (set more true) (break))
+      (def row (string (file :path) ":" line ":" (string/slice text 0 (min 500 (length text)))))
+      (+= size (+ 1 (length row)))
+      (array/push rows row)))
+  (if-let [note (stop-note found (when more "matches"))] (array/push rows note) rows))
 
 (defn- run-command [command timeout-ms]
   (try

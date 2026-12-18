@@ -26,16 +26,12 @@ package main
 // (walk_tree, tools.odin) never follow symlinks and stop at the cell's deadline or on
 // cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
-import "base:runtime"
-import c "core:c"
-import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/linux"
 import "core:sys/posix"
-import "core:text/regex"
 import "core:time"
 
 Access :: enum u8 {
@@ -87,9 +83,6 @@ Perform :: #type proc(policy: ^Policy, args: []string, clock: ^time.Time, asking
 
 @(rodata)
 OPS := [?]Op {
-	{"read", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return read_lines(p^, a[0], a[1], a[2])}},
-	{"find", 2, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return find_files(p^, a[0], a[1], t^)}},
-	{"grep", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return grep_files(p^, a[0], a[1], a[2], t^)}},
 	{"lines", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return read_snapshot(p^, a[0], a[1], a[2])}},
 	{"walk", 6, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return walk_paths(p^, a[0], a[1], a[2], a[3], a[4], a[5], t^)}},
 	{"search", 6, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return search_files(p^, a[0], a[1], a[2], a[3], a[4], a[5], t^)}},
@@ -98,7 +91,6 @@ OPS := [?]Op {
 	// Parses the given text; reads no file.
 	{"syntax", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return ast_syntax(a[0], a[1], a[2], t^)}},
 	{"write", 2, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return write_file(p^, a[0], a[1])}},
-	{"edit", 3, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return edit_file(p^, a[0], a[1], a[2])}},
 	{"checkpoint-create", 1, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_create(p^, a[0], t^)}},
 	{"checkpoint-list", 0, .Read, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_list(p^)}},
 	{"checkpoint-restore", 1, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, q: ^Asking) -> (bool, string) {return checkpoint_restore(p^, a[0], t, q)}},
@@ -137,8 +129,6 @@ untrusted_refusal :: proc(policy: Policy, name: string) -> string {
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
 MAX_CAP_OUTPUT :: 256 * 1024
-MAX_LISTED :: 2000
-MAX_MATCHES :: 1000
 MAX_VISITED :: 200_000
 MAX_WALK_DEPTH :: 32
 
@@ -395,37 +385,6 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	return op.perform(policy, args, clock, asking)
 }
 
-@(private = "file")
-read_lines :: proc(policy: Policy, path, start_text, end_text: string) -> (bool, string) {
-	rel, err := relative(policy, path)
-	if err != "" do return false, err
-	fd, open_err := beneath(policy, rel, {.NONBLOCK})
-	if open_err != "" do return false, open_err
-	defer linux.close(fd)
-	data, read_err := read_regular(fd, MAX_READ_FILE)
-	if read_err != "" do return false, read_err
-	start := max(strconv.parse_int(start_text, 10) or_else 1, 1)
-	end := strconv.parse_int(end_text, 10) or_else max(int)
-	out := strings.builder_make(context.temp_allocator)
-	line := 1
-	text := string(data)
-	for piece in strings.split_lines_iterator(&text) {
-		if line > end do break
-		if line >= start {
-			if strings.builder_len(out) + len(piece) + 1 > MAX_CAP_OUTPUT {
-				strings.write_string(&out, "[truncated; read from line ")
-				strings.write_int(&out, line)
-				strings.write_string(&out, "]\n")
-				break
-			}
-			strings.write_string(&out, piece)
-			strings.write_byte(&out, '\n')
-		}
-		line += 1
-	}
-	return true, strings.to_string(out)
-}
-
 // Creates the missing directories of rel's parent, each beneath root.
 make_parents :: proc(policy: Policy, rel: string) -> string {
 	parts := strings.split(rel, "/", context.temp_allocator)
@@ -459,298 +418,9 @@ write_file :: proc(policy: Policy, path, text: string) -> (bool, string) {
 	return true, rel
 }
 
-@(private = "file")
-edit_file :: proc(policy: Policy, path, old, new: string) -> (bool, string) {
-	if old == "" do return false, "the text to replace is empty"
-	rel, err := relative(policy, path)
-	if err != "" do return false, err
-	fd, open_err := beneath(policy, rel, {.RDWR, .NONBLOCK})
-	if open_err != "" do return false, open_err
-	defer linux.close(fd)
-	data, read_err := read_regular(fd, MAX_READ_FILE)
-	if read_err != "" do return false, read_err
-	count := strings.count(string(data), old)
-	if count != 1 do return false, "the text to replace must occur exactly once" if count > 1 else "the text to replace was not found"
-	edited, _ := strings.replace(string(data), old, new, 1, context.temp_allocator)
-	// Rewritten in place, so the file keeps its mode and identity.
-	if !replace_content(fd, edited) do return false, "cannot write file"
-	return true, rel
-}
-
-@(private = "file")
-Search :: struct {
-	using tree: Tree_Walk,
-	glob:    string,
-	pattern: regex.Regular_Expression,
-	grep:    bool,
-	out:     strings.Builder,
-	count:   int,
-	more:    string, // the note ending a reply cut short by its own limits
-}
-
-@(private = "file")
-glob_matches :: proc(glob, path: string) -> bool {
-	if glob == "" do return true
-	matched, _ := os.match(glob, filepath.base(path))
-	if matched do return true
-	matched, _ = os.match(glob, path)
-	return matched
-}
-
-@(private = "file")
-grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
-	context.allocator = context.temp_allocator
-	// Released after the file (the temporary allocator cannot free one allocation).
-	data, err := read_regular(fd, MAX_GREP_FILE, runtime.heap_allocator())
-	if err != "" do return
-	defer delete(data, runtime.heap_allocator())
-	if strings.index_byte(string(data[:min(len(data), 8192)]), 0) >= 0 do return
-	text := string(data)
-	line := 0
-	for piece in strings.split_lines_iterator(&text) {
-		line += 1
-		_, matched := regex.match(s.pattern, piece, context.temp_allocator, context.temp_allocator)
-		if !matched do continue
-		if s.count == MAX_MATCHES || strings.builder_len(s.out) > MAX_CAP_OUTPUT {
-			s.more = "[more matches; narrow the search]\n"
-			s.stopped = s.more
-			return
-		}
-		strings.write_string(&s.out, shown)
-		strings.write_byte(&s.out, ':')
-		strings.write_int(&s.out, line)
-		strings.write_byte(&s.out, ':')
-		strings.write_string(&s.out, piece[:min(len(piece), 500)])
-		strings.write_byte(&s.out, '\n')
-		s.count += 1
-	}
-}
-
-// A file of the walk (walk_tree, tools.odin), listed or searched when its name or path
-// matches the glob.
-@(private = "file")
-search_entry :: proc(tree: ^Tree_Walk, dir: linux.Fd, e: ^Tree_Entry) -> bool {
-	s := (^Search)(tree)
-	if e.is_dir do return true
-	if !glob_matches(s.glob, e.path) do return false
-	if s.grep {
-		file := open_entry(dir, e.cname)
-		if file < 0 do return false
-		grep_file(s, file, e.path)
-		linux.close(file)
-	} else if s.count == MAX_LISTED {
-		s.more = "[more results; narrow the search]\n"
-		s.stopped = s.more
-	} else {
-		strings.write_string(&s.out, e.path)
-		strings.write_byte(&s.out, '\n')
-		s.count += 1
-	}
-	return false
-}
-
-// Walks or greps the path; a single regular file is searched directly.
-@(private = "file")
-search :: proc(policy: Policy, s: ^Search, path: string, deadline: time.Time) -> (bool, string) {
-	rel, err := relative(policy, path if path != "" else ".")
-	if err != "" do return false, err
-	fd, open_err := beneath(policy, rel, {.NONBLOCK})
-	if open_err != "" do return false, open_err
-	defer linux.close(fd)
-	st, ok := file_stat(fd)
-	if !ok do return false, "cannot open path"
-	s.visit, s.deadline, s.hidden = search_entry, deadline, true
-	s.out = strings.builder_make(context.temp_allocator)
-	prefix := "" if rel == "." else rel
-	switch {
-	case linux.S_ISDIR(st.mode):
-		walk_begin(s, policy, prefix)
-		walk_tree(s, fd, prefix, 0)
-	case !linux.S_ISREG(st.mode) || !glob_matches(s.glob, prefix):
-	case s.grep: grep_file(s, fd, prefix)
-	case:
-		strings.write_string(&s.out, prefix)
-		strings.write_byte(&s.out, '\n')
-	}
-	if s.more != "" do strings.write_string(&s.out, s.more)
-	else if s.stopped != "" do strings.write_string(&s.out, strings.concatenate({"[stopped: ", s.stopped, "]\n"}, context.temp_allocator))
-	return true, strings.to_string(s.out)
-}
-
-@(private = "file")
-find_files :: proc(policy: Policy, path, glob: string, deadline: time.Time) -> (bool, string) {
-	s := Search{glob = glob}
-	return search(policy, &s, path, deadline)
-}
-
-@(private = "file")
-grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.Time) -> (bool, string) {
-	compiled, regex_ok := regex_compile(pattern, {})
-	if !regex_ok do return false, "invalid pattern"
-	s := Search{glob = glob, pattern = compiled, grep = true}
-	return search(policy, &s, path, deadline)
-}
-
-// Starts /bin/sh -c command in root as the leader of a new process group, stdin from
-// /dev/null, stdout and stderr into the returned pipe, no host descriptors.
-// A pipe whose ends no other child inherits (dup2 onto 0-2 clears the flag in a child).
-cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
-	raw: [2]linux.Fd
-	if linux.pipe2(&raw, {.CLOEXEC}) != .NONE do return false
-	fds^ = {posix.FD(raw[0]), posix.FD(raw[1])}
-	return true
-}
-
-// Spawned with posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork: the
-// host's memory is not copied or made copy-on-write, so a large host (the daemon, with
-// many sessions) spawns as cheaply as a small one, and concurrent cells do not
-// serialize on copying its page tables. The child's setup is the same as before: a new
-// session (process group), stdin from /dev/null, stdout and stderr into the pipe, no
-// descriptor above 2, the root as working directory.
-spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
-	fds: [2]posix.FD
-	if !cloexec_pipe(&fds) do return -1, -1
-	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
-	pid := spawn_grouped("/bin/sh", raw_data(argv[:]), posix.environ, policy.root, -1, fds[1], fds[1])
-	posix.close(fds[1])
-	if pid < 0 {
-		posix.close(fds[0])
-		return -1, -1
-	}
-	return pid, fds[0]
-}
-
-// The one way the host starts a command with the user's authority (commands, jobs,
-// helper processes, git): path with argv and envp as the leader of a new session (process group)
-// in dir, the given stdin (-1: /dev/null), stdout and stderr (-1: /dev/null), no other
-// descriptor; dir "" keeps the host's working directory. The pid, or -1.
-spawn_grouped :: proc(path: cstring, argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD) -> posix.pid_t {
-	actions: Spawn_Actions
-	attributes: Spawn_Attributes
-	posix_spawn_file_actions_init(&actions)
-	posix_spawnattr_init(&attributes)
-	defer {
-		posix_spawn_file_actions_destroy(&actions)
-		posix_spawnattr_destroy(&attributes)
-	}
-	ready := posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0 &&
-		(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", c.int(0) /* O_RDONLY */, 0) == 0 if stdin < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0) &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
-		(posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", c.int(1) /* O_WRONLY */, 0) == 0 if stderr < 0 else posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0) &&
-		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
-		(dir == "" || posix_spawn_file_actions_addchdir_np(&actions, strings.clone_to_cstring(dir, context.temp_allocator)) == 0)
-	pid: posix.pid_t
-	if !ready || posix.posix_spawn(&pid, path, &actions, &attributes, argv, envp) != .NONE do return -1
-	return pid
-}
-
-// Starts this executable as a worker (or image builder) the same way: posix_spawn, so a
-// large host does not copy its page tables; the given stdin, stdout and stderr, the
-// image's sealed memfd as descriptor 3 when given, no other descriptor, and only
-// OMP_WORKER=1 in the environment (no credentials).
-spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: ^Worker_Image = nil) -> (os.Process, bool) {
-	argv := make([]cstring, len(command) + 1, context.temp_allocator)
-	for arg, i in command do argv[i] = strings.clone_to_cstring(arg, context.temp_allocator)
-	env := [?]cstring{"OMP_WORKER=1", nil}
-	// An embedded image (agent_image.odin) is not handed over: the worker has its own copy.
-	image_fd := image != nil && image.memfd >= 0
-	actions: Spawn_Actions
-	attributes: Spawn_Attributes
-	posix_spawn_file_actions_init(&actions)
-	posix_spawnattr_init(&attributes)
-	defer {
-		posix_spawn_file_actions_destroy(&actions)
-		posix_spawnattr_destroy(&attributes)
-	}
-	ready := posix_spawn_file_actions_adddup2(&actions, c.int(stdin), 0) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(stdout), 1) == 0 &&
-		posix_spawn_file_actions_adddup2(&actions, c.int(stderr), 2) == 0 &&
-		(!image_fd || posix_spawn_file_actions_adddup2(&actions, c.int(image.memfd), 3) == 0) &&
-		posix_spawn_file_actions_addclosefrom_np(&actions, 4 if image_fd else 3) == 0
-	pid: posix.pid_t
-	if !ready || posix.posix_spawn(&pid, "/proc/self/exe", &actions, &attributes, raw_data(argv), raw_data(env[:])) != .NONE {
-		return {}, false
-	}
-	process, _ := os.process_open(int(pid))
-	return process, true
-}
-
-// glibc's opaque spawn types (80 and 336 bytes on x86-64 and arm64), with room to spare.
-@(private = "file")
-Spawn_Actions :: struct {
-	_: [32]u64,
-}
-@(private = "file")
-Spawn_Attributes :: struct {
-	_: [64]u64,
-}
-@(private = "file")
-POSIX_SPAWN_SETSID :: c.short(0x80)
-
-foreign import spawn_libc "system:c"
-
-@(private = "file", default_calling_convention = "c")
-foreign spawn_libc {
-	posix_spawn_file_actions_init :: proc(actions: ^Spawn_Actions) -> c.int ---
-	posix_spawn_file_actions_destroy :: proc(actions: ^Spawn_Actions) -> c.int ---
-	posix_spawn_file_actions_addopen :: proc(actions: ^Spawn_Actions, fd: c.int, path: cstring, flags: c.int, mode: c.uint) -> c.int ---
-	posix_spawn_file_actions_adddup2 :: proc(actions: ^Spawn_Actions, fd, new_fd: c.int) -> c.int ---
-	posix_spawn_file_actions_addclosefrom_np :: proc(actions: ^Spawn_Actions, from: c.int) -> c.int ---
-	posix_spawn_file_actions_addchdir_np :: proc(actions: ^Spawn_Actions, path: cstring) -> c.int ---
-	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
-	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
-	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
-}
-
-// Command output as a reply keeps it: the first and the last MAX_CAP_OUTPUT/2 bytes, and what
-// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash). Temporary memory.
-Capture :: struct {
-	head:         strings.Builder,
-	tail:         [dynamic]u8,
-	elided_bytes: int,
-	elided_lines: int,
-}
-
-capture_make :: proc() -> Capture {
-	return {head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
-}
-
-capture_add :: proc(capture: ^Capture, data: []u8) {
-	take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(capture.head))
-	if take > 0 do strings.write_bytes(&capture.head, data[:take])
-	append(&capture.tail, ..data[max(take, 0):])
-	if len(capture.tail) > MAX_CAP_OUTPUT do capture_trim(capture)
-}
-
-// Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
-@(private = "file")
-capture_trim :: proc(capture: ^Capture) {
-	keep := MAX_CAP_OUTPUT / 2
-	if len(capture.tail) <= keep do return
-	drop := len(capture.tail) - keep
-	capture.elided_bytes += drop
-	capture.elided_lines += strings.count(string(capture.tail[:drop]), "\n")
-	remove_range(&capture.tail, 0, drop)
-}
-
-capture_text :: proc(capture: ^Capture) -> string {
-	capture_trim(capture)
-	out := strings.builder_make(context.temp_allocator)
-	strings.write_string(&out, strings.to_string(capture.head))
-	if capture.elided_bytes > 0 {
-		strings.write_string(&out, "\n[output truncated: ")
-		strings.write_int(&out, capture.elided_bytes)
-		strings.write_string(&out, " bytes in ")
-		strings.write_int(&out, capture.elided_lines)
-		strings.write_string(&out, " lines elided]\n")
-	}
-	strings.write_bytes(&out, capture.tail[:])
-	return strings.to_string(out)
-}
-
-// /bin/sh -c command in root, in its own process group, stdin from /dev/null and
-// stdout+stderr captured (Capture). The group is killed when the shell exits, at the timeout,
-// the cell's deadline, or on cancellation.
+// /bin/sh -c command in root (run_command, process.odin), stdin from /dev/null and
+// stdout+stderr captured (Capture), until it exits, at the timeout, the cell's deadline,
+// or on cancellation.
 // Reply: "<exit status or -signal> <elapsed ms>\n<output>".
 @(private = "file")
 run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {
@@ -758,41 +428,13 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	started := time.now()
 	stop := time.time_add(started, time.Duration(timeout_ms) * time.Millisecond)
 	if time.diff(deadline, stop) > 0 do stop = deadline
-	pid, output := spawn_shell(policy, command)
-	if pid < 0 do return false, "cannot start shell"
+	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	capture := capture_make()
-	status: c.int
-	exited := false
-	reason := ""
-	chunk: [16 * 1024]u8
-	for {
-		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
-			exited = true
-			posix.kill(-pid, .SIGKILL) // background jobs end with their command
-		}
-		if interrupted() do reason = "cancelled"
-		else if time.diff(time.now(), stop) <= 0 do reason = "timed out"
-		if reason != "" do break
-		pfd := posix.pollfd{fd = output, events = {.IN}}
-		if posix.poll(&pfd, 1, 50) <= 0 {
-			if exited do break // a writer that left the group keeps the pipe open
-			continue
-		}
-		n := posix.read(output, &chunk[0], len(chunk))
-		if n <= 0 {
-			if exited do break
-			continue
-		}
-		capture_add(&capture, chunk[:n])
-	}
-	posix.close(output)
-	if !exited {
-		posix.kill(-pid, .SIGKILL)
-		posix.waitpid(pid, &status, {})
-	}
+	add :: proc(data: rawptr, bytes: []u8) {capture_add((^Capture)(data), bytes)}
+	code, end := run_command(raw_data(argv[:]), posix.environ, policy.root, -1, -1, -1, .Both, stop, add, &capture)
+	if end == .Not_Started do return false, "cannot start shell"
 	text := capture_text(&capture)
-	if reason != "" do return false, strings.concatenate({"command ", reason, ":\n", text}, context.temp_allocator)
-	code := int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status))
+	if end != .Exited do return false, strings.concatenate({"command ", "cancelled" if end == .Cancelled else "timed out", ":\n", text}, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_int(&b, code)
 	strings.write_byte(&b, ' ')

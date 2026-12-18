@@ -75,19 +75,12 @@ Remaining items (1):` missing) missing)
 (assert (has? (fails fresh {:task "a"}) "Invalid todo arguments"))
 (assert (= "Todo list cleared." (ok fresh {:op "rm" :task ["a" "b"]})))
 
-# Persistence: a JDN log and an OMP session both reopen with the list; an OMP session
-# written by OMP itself restores from its todo tool results; older records read as phases.
+# Persistence: an OMP session reopens with the list; an OMP session written by OMP itself
+# restores from its todo tool results; the older {:items} shape reads as phases.
 (os/mkdir base)
-(def log (string base "/todo.jdn"))
-(def logged (open-context log))
-(ok logged {:op "init" :list [{:phase "P" :items ["one" "two"]}]})
-(ok logged {:op "done" :task "one"})
-(assert (deep= (omp-todo-phases ((open-context log) :todos)) (omp-todo-phases (logged :todos))))
-(assert (= "completed" (get-in (omp-todo-phases ((open-context log) :todos)) [0 :tasks 0 :status])))
-(spit (string base "/legacy.jdn") (string/format "%j\n" [:todos {:items [{:id "1" :text "old" :status "done" :phase "Q"}
-                                                                          {:id "2" :text "new" :status "pending"}]}]))
-(assert (string/has-prefix? "Remaining items (1):\n  - new [pending] (Tasks)\nOverall: 1/2 done"
-                           (ok (open-context (string base "/legacy.jdn")) {:op "view"})))
+(def legacy (new-context))
+(put legacy :todos {:items [{:id "1" :text "old" :status "done" :phase "Q"} {:id "2" :text "new" :status "pending"}]})
+(assert (string/has-prefix? "Remaining items (1):\n  - new [pending] (Tasks)\nOverall: 1/2 done" (ok legacy {:op "view"})))
 (def dirs (merge (omp-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
 (def session-ctx (open-omp-context nil :dirs dirs))
 (ok session-ctx {:op "init" :items ["kept"]})
@@ -261,11 +254,10 @@ Option notes:
   # reach the client, as tests/questions.janet does) the form is asked natively and the
   # client's answer comes back as OMP's result text.
   (assert (nil? (get-in (agent) [:agent :tools "ask"])) "no ask tool without anyone to ask")
-  (assert (get-in (agent {:can-ask true}) [:agent :tools "ask"]) "run/chat ask on the terminal")
+  (assert (get-in (agent {:ask (fn [_ _] nil)}) [:agent :tools "ask"]) "a client answers")
   (def data (string base "/data"))
   (os/mkdir data)
-  (spit (string data "/providers.jdn")
-        (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script") :credential "OMP_TEST_KEY"}]))
+  (write-models-yml data origin {"script" "/script"})
   (def socket (string data "/d.sock"))
   (def daemon (os/spawn [(os/getenv "OMP_BIN") "serve" "--socket" socket] :pe
                         {"OMP_ROOT" (os/cwd) "OMP_DATA" data "OMP_TEST_KEY" "test-secret" "HOME" data

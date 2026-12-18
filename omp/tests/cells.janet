@@ -23,8 +23,6 @@
 (assert (= ((get-in registry [:protocols :openai-chat]) :decode) (openai-chat :decode)))
 
 (def body-of |(json-decode ((provider-request registry $ request) :body)))
-(assert (= 32 ((body-of :prime-inference) :max_tokens)))
-(assert (nil? ((body-of :prime-inference) :max_completion_tokens)))
 (assert (= 32 ((body-of :groq) :max_completion_tokens)))
 # OMP's compat flags (the provider's, for a model outside its catalog): max_tokens field,
 # store and strict.
@@ -34,11 +32,10 @@
 (def tool-body-of |(json-decode ((provider-request registry $ tool-request) :body)))
 (assert (= false ((tool-body-of :groq) :store)))
 (assert (nil? (get-in (tool-body-of :groq) [:tools 0 :function :strict])))
-(each id [:deepseek :cerebras :moonshot :mistral :prime-inference]
+(each id [:deepseek :cerebras :moonshot :mistral]
   (assert (nil? ((tool-body-of id) :store)) (string id)))
 (assert (= false (get-in (tool-body-of :deepseek) [:tools 0 :function :strict])))
-(each id [:moonshot :prime-inference]
-  (assert (nil? (get-in (tool-body-of id) [:tools 0 :function :strict])) (string id)))
+(assert (nil? (get-in (tool-body-of :moonshot) [:tools 0 :function :strict])))
 # Cerebras does not report usage in the stream.
 (assert (nil? ((body-of :cerebras) :stream_options)))
 (assert (deep= @{:include_usage true} ((body-of :groq) :stream_options)))

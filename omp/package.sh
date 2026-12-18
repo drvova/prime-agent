@@ -28,7 +28,7 @@ smoke() {
   port=$((20000 + RANDOM % 20000))
   # Nothing of the caller's environment: no OMP_ROOT, keys or settings.
   run() { (cd "$dir/work" && env -i PATH=/usr/bin:/bin HOME="$dir/home" TMPDIR="$dir" OMP_DATA="$dir/home/data" \
-            SMOKE_KEY=smoke OMP_CREDENTIAL_BINDINGS="SMOKE_KEY=http://127.0.0.1:$port" "$omp" "$@") }
+            SMOKE_KEY=smoke "$omp" "$@") }
   run --version | grep -q '^omp ' || { echo "smoke: --version failed" >&2; return 1; }
   run models anthropic > "$dir/models.txt"
   head -3 "$dir/models.txt"
@@ -37,8 +37,9 @@ smoke() {
   command -v "$janet" > /dev/null || { echo "smoke: no Janet CLI ($janet); set JANET" >&2; return 1; }
   "$janet" "$here/bench/bench.janet" --serve "$port" "$dir/server.jsonl" & server=$!
   for _ in $(seq 100); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.05; done
-  printf '[{:id :smoke :protocol :openai-chat :endpoint "http://127.0.0.1:%s/v1" :credential "SMOKE_KEY" :models {"bench" {:context 131072 :max-output 8192}}}]\n' \
-    "$port" > "$dir/home/data/providers.jdn"
+  mkdir -p "$dir/home/.omp/agent"
+  printf 'providers:\n  smoke:\n    baseUrl: http://127.0.0.1:%s/v1\n    apiKey: SMOKE_KEY\n    api: openai-completions\n    models:\n      - id: bench\n        contextWindow: 131072\n        maxTokens: 8192\n' \
+    "$port" > "$dir/home/.omp/agent/models.yml"
   local out
   out=$(run -p --model smoke/bench "[bench:hello:smoke-1] hi" 2>&1) || { echo "$out" >&2; return 1; }
   grep -q "Hello from the bench model." <<<"$out" || { echo "smoke: -p: $out" >&2; return 1; }

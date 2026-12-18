@@ -1389,36 +1389,11 @@ Key_Read :: struct {
 	err:               string,
 }
 
-// Reads one line from stdin without echo on a terminal.
-@(private = "file")
-read_secret_line :: proc() -> string {
-	saved: posix.termios
-	tty := posix.isatty(0) && posix.tcgetattr(0, &saved) == .OK
-	if tty {
-		quiet := saved
-		quiet.c_lflag -= {.ECHO}
-		posix.tcsetattr(0, .TCSANOW, &quiet)
-	}
-	defer if tty {
-		posix.tcsetattr(0, .TCSANOW, &saved)
-		posix.write(2, raw_data(string("\n")), 1)
-	}
-	line := make([dynamic]u8, context.temp_allocator)
-	chunk: [1]u8
-	// Polled, so Ctrl-C (counted as busy work: it cancels instead of exiting) restores echo.
-	for len(line) < 16384 && !interrupted() {
-		pfd := posix.pollfd{fd = 0, events = {.IN}}
-		if posix.poll(&pfd, 1, 100) <= 0 do continue
-		if posix.read(0, &chunk[0], 1) <= 0 || chunk[0] == '\n' do break
-		append(&line, chunk[0])
-	}
-	return "" if interrupted() else strings.trim_space(string(line[:]))
-}
-
 @(private = "file")
 key_work :: proc(data: rawptr) {
 	job := (^Key_Read)(data)
-	key := read_secret_line()
+	// Polled, so Ctrl-C (counted as busy work: it cancels instead of exiting) restores echo.
+	key, _ := read_line(0, 16384, 0, .Line_Quiet, false)
 	if key == "" {
 		job.err = strings.clone("cancelled" if interrupted() else "no API key was given")
 		return

@@ -172,8 +172,9 @@
   (close-eval-session tool-session)
   # Syntax queries for the edit tool, cases from crates/ast block.rs: the block a hashline
   # `N*` locator names, and the boundary lines an edit preview adds.
-  (defn spans [path code & lines] (native/ast-syntax path code (string "block " (string/join (map string lines) " "))))
-  (defn bounds [path code & ranges] (native/ast-syntax path code (string "bounds " (string/join ranges " "))))
+  (defn syntax [path code request] (value s (string/format "(cap/call \"syntax\" %j %j %j)" path code request)))
+  (defn spans [path code & lines] (syntax path code (string "block " (string/join (map string lines) " "))))
+  (defn bounds [path code & ranges] (syntax path code (string "bounds " (string/join ranges " "))))
   (assert (= "none" (spans "x.unknownext" "function x() {\n}\n" 1)))
   (when (have? "typescript")
     (def ts "function x() {\n  if (y) {\n  }\n}\n")

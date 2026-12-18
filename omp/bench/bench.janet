@@ -9,7 +9,7 @@
 #   janet omp/bench/bench.janet --serve PORT LOG [LATENCY_MS]     # the model server alone
 #
 # `omp`: original OMP (TypeScript/Bun) against the native omp (bench/RESULTS-omp.md).
-# `rust`: the Rust prime-agent against the native `run` command with eval cells
+# `rust`: the Rust prime-agent against the native omp offering eval alone (`--tools eval`)
 # (bench/RESULTS.md); the port's budgets derive from the Rust runs (without --rust, only
 # correctness is judged).
 #
@@ -89,18 +89,6 @@
   (when root (put env "OMP_ROOT" root))
   env)
 
-(defn- native-run-setup
-  "The native `run` command: providers.jdn and a credential binding (the first OMP round,
-  and the port in the Rust suite)."
-  [home port &]
-  (def data (string home "/omp-data"))
-  (mkdirs data)
-  (spit (string data "/providers.jdn")
-        (string/format `[{:id :bench :protocol :openai-chat :endpoint "http://127.0.0.1:%d/v1" :credential "BENCH_KEY" :models {"%s" {:context 131072 :max-output 8192 :reasoning false}}}]`
-                       port model))
-  (merge (base-env home) {"OMP_DATA" data "OMP_CREDENTIAL_BINDINGS" (string "BENCH_KEY=http://127.0.0.1:" port)
-                          "OMP_ROOT" native-root}))
-
 (defn- rust-setup [home port &]
   (def dir (string home "/agent"))
   (mkdirs dir)
@@ -141,12 +129,14 @@
                                       :resume ["-c" "-p" "--model" "bench/{model}" ;six "{prompt}"]})
    "omp-native-keyfix" (merge native {:prepare beside-sources})
    "omp-native-src" (merge native {:setup (fn [h p m c] (native-setup h p m c native-root))})
-   # The native `run` command (first OMP round; the port in the Rust suite).
-   "omp-native-run" {:setup native-run-setup :version ["--version"] :help ["--help"]
-                     :prompt ["run" "--provider" "bench" "--model" model "--session" "{session}" "--steps" "{steps}" "{prompt}"]
-                     :ask ["ask" "--socket" "{socket}" "--provider" "bench" "--model" model "--session" "{session}"
-                           "--steps" "{steps}" "{prompt}"]
-                     :serve ["serve" "--socket" "{socket}"]}
+   # The programmable runtime alone (`--tools eval`, from source): the port in the Rust
+   # suite, one-shot or as clients of one `serve` daemon.
+   "omp-native-eval" {:setup (fn [home port &] (native-setup home port "replace" nil native-root))
+                      :version ["--version"] :help ["--help"]
+                      :prompt ["-p" "--model" "bench/{model}" "--tools" "eval" "--steps" "{steps}" "{prompt}"]
+                      :ask ["ask" "--socket" "{socket}" "--provider" "bench" "--model" model "--session" "{session}"
+                            "--steps" "{steps}" "{prompt}"]
+                      :serve ["serve" "--socket" "{socket}"]}
    # The Rust prime-agent (`pa-cli`), in JSON print mode.
    "rust" {:setup rust-setup :version ["--version"] :help ["--help"]
            :prompt ["--mode" "json" "--provider" "bench" "--model" model "--no-session" "--offline" "--no-skills"
@@ -564,7 +554,7 @@
   (mkdirs base)
   (def home (string base "/home"))
   (mkdirs (string home "/tmp"))
-  (def kind (if (= mode "rust") "rust" "omp-native-run"))
+  (def kind (if (= mode "rust") "rust" "omp-native-eval"))
   (def env ((get-in agents [kind :setup]) home (server :port)))
   (def sock (string home "/d.sock"))
   (def daemon
@@ -692,7 +682,7 @@
       (each [lbl binary] ports
         (for rep 0 (ctx :reps)
           (def b (budget-of t))
-          (def r (rust-run lbl "omp-native-run" binary t rep (when b (b :steps))))
+          (def r (rust-run lbl "omp-native-eval" binary t rep (when b (b :steps))))
           (put r :over_budget (if b (over-budget r b) @[]))
           (array/push runs r)
           (log-line (string/format "%s %s #%d: %.3fs ok=%j over=%j %j" lbl t rep (r :wall_s) (r :ok) (r :over_budget) (r :problems))))))

@@ -333,8 +333,7 @@
   (assert (= "error" ((find |(= "done" ($ :type)) (send id "/generations frobnicate")) :status)))
 
   # Print mode runs the same registry (`omp -p "/cmd"`).
-  (spit (string data "/providers.jdn")
-        (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string origin "/script") :credential "OMP_TEST_KEY"}]))
+  (write-models-yml data origin {"script" "/script"})
   (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` project (os/getenv "OMP_BIN") "-p" "-r" id "--model" "script/m" "/session"]
                       :pe {"OMP_ROOT" (os/cwd) "OMP_DATA" data "OMP_TEST_KEY" "test-secret" "HOME" data
                            "OMP_CREDENTIAL_BINDINGS" (string "OMP_TEST_KEY=" origin) "PATH" (os/getenv "PATH")

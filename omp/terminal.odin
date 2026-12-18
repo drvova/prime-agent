@@ -17,6 +17,7 @@ package main
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
+import "core:strings"
 import "core:sync"
 import "core:sys/linux"
 import "core:sys/posix"
@@ -138,20 +139,8 @@ native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		sync.atomic_store(&terminal_entered, true)
 		linux.write(1, transmute([]u8)string(TERMINAL_ENTER))
 	}
-	raw := saved_termios
-	raw.c_iflag -= {.BRKINT, .ICRNL, .INPCK, .ISTRIP, .IXON}
-	raw.c_oflag -= {.OPOST}
-	raw.c_cflag += {.CS8}
-	raw.c_lflag -= {.ECHO, .ICANON, .IEXTEN, .ISIG}
-	if signals {
-		// Only Ctrl-C signals; suspending or quitting would strand the terminal raw.
-		raw.c_lflag += {.ISIG}
-		raw.c_cc[.VQUIT] = 0
-		raw.c_cc[.VSUSP] = 0
-	}
+	raw := terminal_mode(saved_termios, .Raw_Signals if signals else .Raw)
 	libc.signal(libc.SIGINT, signals ? cancel_turn : interrupt)
-	raw.c_cc[.VMIN] = 1
-	raw.c_cc[.VTIME] = 0
 	// TCSANOW keeps keys typed ahead of the switch.
 	return janet_wrap_boolean(posix.tcsetattr(0, .TCSANOW, &raw) == .OK ? 1 : 0)
 }
@@ -194,4 +183,71 @@ native_terminal_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		if err != .NONE || n == 0 do return janet_wrap_nil()
 		return jstring(string(buffer[:n]))
 	}
+}
+
+// The one place terminal modes are made, from the terminal's own settings (saved): Raw
+// reads every key as bytes; Raw_Signals is raw but Ctrl-C raises SIGINT; Line reads a
+// line as typed, with echo and Ctrl-C; Line_Quiet without echo (a secret).
+Terminal_Mode :: enum {
+	Raw, Raw_Signals, Line, Line_Quiet,
+}
+
+terminal_mode :: proc(saved: posix.termios, mode: Terminal_Mode) -> posix.termios {
+	t := saved
+	switch mode {
+	case .Raw, .Raw_Signals:
+		t.c_iflag -= {.BRKINT, .ICRNL, .INPCK, .ISTRIP, .IXON}
+		t.c_oflag -= {.OPOST}
+		t.c_cflag += {.CS8}
+		t.c_lflag -= {.ECHO, .ICANON, .IEXTEN, .ISIG}
+		if mode == .Raw_Signals {
+			// Only Ctrl-C signals; suspending or quitting would strand the terminal raw.
+			t.c_lflag += {.ISIG}
+			t.c_cc[.VQUIT] = 0
+			t.c_cc[.VSUSP] = 0
+		}
+		t.c_cc[.VMIN] = 1
+		t.c_cc[.VTIME] = 0
+	case .Line, .Line_Quiet:
+		t.c_iflag += {.ICRNL}
+		t.c_oflag += {.OPOST}
+		t.c_lflag += {.ICANON, .ECHO, .ISIG}
+		if mode == .Line_Quiet do t.c_lflag -= {.ECHO}
+	}
+	return t
+}
+
+// How reading a line ended.
+Line_Status :: enum {
+	No_Terminal, Answered, Timed_Out, Cancelled,
+}
+
+// One line read from fd (at most limit bytes, within wait when positive), trimmed. A
+// terminal is put in mode (Line or Line_Quiet) until then, even if a full-screen client
+// set it raw; with discard, keys typed ahead are dropped. Ctrl-C (SIGINT) cancels. Read a
+// byte at a time, so input past the line stays unread.
+read_line :: proc(fd: posix.FD, limit: int, wait: time.Duration, mode: Terminal_Mode, discard: bool) -> (string, Line_Status) {
+	saved: posix.termios
+	terminal := posix.tcgetattr(fd, &saved) == .OK
+	if terminal {
+		line := terminal_mode(saved, mode)
+		posix.tcsetattr(fd, .TCSAFLUSH if discard else .TCSANOW, &line)
+	}
+	defer if terminal {
+		posix.tcsetattr(fd, .TCSANOW, &saved)
+		// The newline typed was not echoed.
+		if mode == .Line_Quiet do posix.write(2, raw_data(string("\n")), 1)
+	}
+	line := make([dynamic]u8, 0, 256, context.temp_allocator)
+	started := time.now()
+	for len(line) < limit {
+		if interrupted() do return "", .Cancelled
+		if wait > 0 && time.since(started) >= wait do return "", .Timed_Out
+		pfd := posix.pollfd{fd = fd, events = {.IN}}
+		if posix.poll(&pfd, 1, 100) <= 0 do continue
+		ch: u8
+		if posix.read(fd, &ch, 1) <= 0 || ch == '\n' do break
+		append(&line, ch)
+	}
+	return strings.trim_space(string(line[:])), .Answered
 }

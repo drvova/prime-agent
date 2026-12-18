@@ -34,7 +34,7 @@
           :moonshot :minimax :zai :mistral :fireworks]
   (assert (get-in registry [:providers id :env]) (string id)))
 (assert (= :openai-responses (get-in registry [:providers :xai :protocol])) "xAI speaks Responses, as in OMP")
-(assert (get-in registry [:providers :prime-inference]))
+(assert (get-in registry [:providers :ollama]))
 # Every provider's key, catalog or local, is bound natively to its endpoint's origin.
 (each cell (provider-cells)
   (when (cell :credential)

@@ -6,8 +6,8 @@
 # and OMP's model-facing summary text. A batch with any error changes nothing.
 #
 # The list lives in the agent's context (set-todos) as {:phases [{:name :tasks [{:content
-# :status}]}]} and is persisted with it: the JDN log's [:todos list] record, or in an OMP
-# session a `user_todo_edit` custom entry (OMP itself restores its list from those, and the
+# :status}]}]} and is persisted with it: in the OMP session, a `user_todo_edit` custom
+# entry (OMP itself restores its list from those, and the
 # reopen here restores from them and from OMP's own todo tool results). Lists recorded in
 # the older {:items [{:id :text :status :phase}]} shape are read as phases.
 #

@@ -60,7 +60,13 @@
   (assert (string/find "not found" (refusal writer `(fs-edit "src/a.txt" "two" "2")`)))
   (spit (string root "/src/dup.txt") "x x")
   (assert (string/find "exactly once" (refusal writer `(fs-edit "src/dup.txt" "x" "y")`)))
-  (each escape [`(fs-write "../outside.txt" "x")` `(fs-write "escape/new.txt" "x")`
+  # fs-find and fs-grep in walk order; a glob without "/" matches names at any depth, one
+  # with "/" the path under :path. fs-read gives lines without their CR.
+  (value writer `(each [p t] [["tree/a/x.janet" "x\r\n"] ["tree/a.janet" "a"] ["tree/b/c/y.janet" "y"]] (fs-write p t))`)
+  (assert (= `@["tree/a/x.janet" "tree/a.janet" "tree/b/c/y.janet"]` (value writer `(fs-find :path "tree" :glob "*.janet")`)))
+  (assert (= `@["tree/b/c/y.janet"]` (value writer `(fs-find :path "tree" :glob "b/*/*.janet")`)))
+  (assert (= `@["tree/a/x.janet:1:x" "tree/a.janet:1:a"]` (value writer `(fs-grep "^[ax]$" :path "tree" :glob "*.janet")`)))
+  (assert (= "x\n" (value writer `(fs-read "tree/a/x.janet")`)))  (each escape [`(fs-write "../outside.txt" "x")` `(fs-write "escape/new.txt" "x")`
                 `(fs-write "linked.txt" "x")` `(fs-write "/tmp/prime-cap-escape" "x")`]
     (assert (string/find "outside the session root" (refusal writer escape)) escape))
   (assert (= "secret" (string (slurp (string outside "/secret.txt")))))
@@ -132,7 +138,7 @@
   (defn peak-mb [] (/ (scan-number (get (peg/match '(* (thru "VmHWM:") :s* (<- :d+)) (slurp "/proc/self/status")) 0)) 1024))
   (def flood (session nil))
   (def peak (peak-mb))
-  (refusal flood `(def big (string/repeat "x" 7000000)) (for i 0 60 (try (cap/call "read" big "" "") ([e] e))) (error "done")`)
+  (refusal flood `(def big (string/repeat "x" 7000000)) (for i 0 60 (try (cap/call "lines" big "" "") ([e] e))) (error "done")`)
   (assert (< (- (peak-mb) peak) 100) (string "host peak grew by " (- (peak-mb) peak) " MB"))
   (close-eval-session flood)
 

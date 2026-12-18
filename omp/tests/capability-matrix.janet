@@ -18,17 +18,13 @@
 # grants them; only todo is admitted for an untrusted turn), "mcp-list" is a hosted name
 # this session did not grant, and "chmod" no operation at all.
 (def expected
-  {"read" [3 "rr++++++" "rr++++++"]
-   "find" [2 "rr++++++" "rr++++++"]
-   "grep" [3 "rr++++++" "rr++++++"]
-   "lines" [3 "rr++++++" "rr++++++"]
+  {"lines" [3 "rr++++++" "rr++++++"]
    "walk" [6 "rr++++++" "rr++++++"]
    "search" [6 "rr++++++" "rr++++++"]
    "image" [1 "rr++++++" "rr++++++"]
    "ast" [7 "rr++++++" "rr++++++"]
    "syntax" [3 "rr++++++" "rr++++++"]
    "write" [2 "wwww++++" "uuuuuuuu"]
-   "edit" [3 "wwww++++" "uuuuuuuu"]
    "checkpoint-create" [1 "wwww++++" "uuuuuuuu"]
    "checkpoint-restore" [1 "wwww++++" "uuuuuuuu"]
    "checkpoint-list" [0 "rr++++++" "uuuuuuuu"]

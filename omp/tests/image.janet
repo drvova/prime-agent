@@ -13,8 +13,7 @@
 (os/mkdir base)
 (def project (string base "/project"))
 (os/mkdir project)
-(def env {"PATH" (os/getenv "PATH") "HOME" base "OMP_DATA" (string base "/data") "OMP_IMAGE_KEY" "k"
-          "OMP_CREDENTIAL_BINDINGS" (string "OMP_IMAGE_KEY=" origin)})
+(def env {"PATH" (os/getenv "PATH") "HOME" base "OMP_DATA" (string base "/data") "OMP_TEST_KEY" "k"})
 (defn omp [& args]
   (def proc (os/spawn [(os/getenv "OMP_BIN") ;args] :pe (merge env {:cd project :out :pipe :err :pipe})))
   (def out (:read (proc :out) :all))
@@ -51,8 +50,7 @@
       (assert (= 0 (version :exit)) (version :err))
       (assert (string/has-prefix? "omp " (version :out)) (version :out))
       (os/mkdir (env "OMP_DATA"))
-      (spit (string (env "OMP_DATA") "/providers.jdn")
-            (string/format "%j" [{:id :image :protocol :openai-chat :endpoint (string origin "/v1") :credential "OMP_IMAGE_KEY"}]))
+      (write-models-yml base origin {"image" "/v1"})
       (def models (omp "models" "image"))
       (assert (= 0 (models :exit)) (models :err))
       (def turn (omp "-p" "--no-session" "--tools" "eval" "--model" "image/m" "go"))

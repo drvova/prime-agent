@@ -1118,17 +1118,3 @@ ast_syntax :: proc(path, text, request: string, deadline: time.Time) -> (bool, s
 	return true, strings.to_string(out)
 }
 
-// (native/ast-syntax path text request): the "syntax" capability's answer, for the host.
-native_ast_syntax :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	janet_fixarity(argc, 3)
-	path, a := jbytes(argv[0])
-	text, b := jbytes(argv[1])
-	request, c := jbytes(argv[2])
-	if !a || !b || !c do janet_panic("native/ast-syntax: expected strings")
-	ok, reply := ast_syntax(path, text, request, time.time_add(time.now(), 30 * time.Second))
-	result := jstring(reply)
-	free_all(context.temp_allocator)
-	if !ok do janet_panicv(result)
-	return result
-}

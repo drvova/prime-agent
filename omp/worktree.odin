@@ -21,7 +21,6 @@ package main
 // process group, ended with the cell (deadline or cancellation). It runs the repository's
 // own hooks and configuration, so every operation needs :shell access, as Rust refuses
 // them to read-only workers and untrusted turns.
-import c "core:c"
 import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -105,25 +104,17 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 		}
 	}
 	defer for fd in fds do linux.close(fd)
-	pid := spawn_grouped("/bin/sh", raw_data(argv[:]), raw_data(env[:]), dir, posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2]))
-	if pid < 0 do return run, strings.concatenate({"could not start ", shown}, context.temp_allocator)
-	status: c.int
-	for {
-		if posix.waitpid(pid, &status, {.NOHANG}) == pid do break
-		stopped := interrupted() || time.diff(time.now(), deadline) <= 0
-		if stopped {
-			posix.kill(-pid, .SIGKILL)
-			posix.waitpid(pid, &status, {})
-			return run, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
-		}
-		time.sleep(2 * time.Millisecond)
+	code, end := run_command(raw_data(argv[:]), raw_data(env[:]), dir, posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2]), .None, deadline)
+	switch end {
+	case .Exited:
+	case .Not_Started: return run, strings.concatenate({"could not start ", shown}, context.temp_allocator)
+	case .Cancelled, .Timed_Out: return run, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
 	}
-	posix.kill(-pid, .SIGKILL) // whatever it left behind ends with it
 	out_ok, err_ok: bool
 	run.out, out_ok = memfd_text(fds[1])
 	run.err, err_ok = memfd_text(fds[2])
 	if !out_ok || !err_ok do return run, strings.concatenate({shown, ": output too large"}, context.temp_allocator)
-	run.code = int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -1
+	run.code = code
 	if run.code == 127 && strings.contains(run.err, "not found") do return run, "git is not installed"
 	return run, ""
 }

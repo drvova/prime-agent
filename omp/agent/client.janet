@@ -1,7 +1,7 @@
 # The daemon's line client (`omp ask`, `omp sessions`) and what it shares
 # with the rest of the CLI: option parsing, the turn options, showing protocol messages
 # and sanitizing them for the terminal. It needs only agent/json.janet, so the host
-# starts a client with just these two files (main.odin CLIENT_COMMANDS) instead of the
+# starts a client with just these two files (main.odin CLIENT_FILES) instead of the
 # whole agent: a client only relays one request and its replies.
 
 (defn- data-dir [& parts]
