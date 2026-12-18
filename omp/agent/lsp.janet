@@ -1427,11 +1427,8 @@ Default: whole call 20s; project-aware diagnostics wait 20s. `timeout` sets both
       (string (reply :before) "\n" (string/join rows "\n") (or (reply :after) "")))
     (reply :text)))
 
-(defn lsp-tool
-  "The model's lsp tool: runs (tool/lsp ...) in the session through evaluate
-  (fn [source timeout-seconds] text), like the coding tools."
-  [evaluate]
-  {:name "lsp" :description lsp-description :params lsp-params
-   :run (fn [args]
-          (evaluate (string "(tool/lsp" (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) ")")
-                    (+ 10 (or (args :timeout) lsp-default-timeout))))})
+# The model's lsp tool: (tool/lsp ...) in the session, a worker tool
+# (agent/worker-tool.janet) like the coding tools.
+(def lsp-tool
+  {:name "lsp" :fn "tool/lsp" :description lsp-description :params lsp-params
+   :timeout |(+ 10 (or ($ :timeout) lsp-default-timeout))})

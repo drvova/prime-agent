@@ -383,5 +383,6 @@ After successful mutation: no active means earliest pending starts (phase order)
       "apply" (omp-todo-run ctx (json-decode data))
       (error "unknown todo request"))))
 
-(defn omp-todo-tool "The model's todo tool, running tool/todo in the session." [evaluate]
-  (omp-cell-tool evaluate "todo" "tool/todo" omp-todo-description omp-todo-params 30))
+# The model's todo tool, running tool/todo in the session (a worker tool, agent/worker-tool.janet).
+(def omp-todo-tool
+  {:name "todo" :fn "tool/todo" :description omp-todo-description :params omp-todo-params :timeout 30})

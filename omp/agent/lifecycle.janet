@@ -38,7 +38,7 @@
 # A tool is {:name s :description s :params contract-fields :run (fn [args] text)};
 # its JSON schema and argument validation both derive from :params. A cell's tool may
 # give :worker, Janet source run in the calling session's sandboxed worker with `args`
-# bound, instead of :run (agent/assembly.janet binds it to the session).
+# bound, instead of :run (agent/assembly.janet binds it to the session, agent/worker-tool.janet).
 (def tool-fields [[:name string? true] [:description string? true]
                   [:params indexed? true] [:run function? true] [:worker string? false]])
 
@@ -58,13 +58,11 @@
 # Native authorization is deliberately not a hook point.
 (def hook-points [:model-request :tool :turn :input :session-start])
 
-# Command names the daemon's own registry holds (agent/daemon.janet fills it): a cell
-# cannot take one.
-(def reserved-commands @{})
-
+# A runtime's :settings-of (fn [id] raw-settings), when set (agent/user-cells.janet sets
+# it from `cells.<id>` in config.yml), gives every cell it starts its configured settings.
 (defn new-runtime [registry]
   @{:registry registry :tools @{} :commands @{} :hooks (tabseq [key :in hook-points] key @[])
-    :cells @{} :active @{}})
+    :cells @{} :active @{} :serial 0})
 
 (defn declare-cell [runtime declaration]
   (def cell (contract-decode cell-fields declaration))
@@ -102,14 +100,19 @@
   (def id (define-provider registry declaration))
   (record scope (fn [] (put (registry :providers) id nil) (put (registry :models) id nil))))
 
-# A command is {:name s :description s :args hint? :aliases [s]? :run (fn [arg info] reply)}
-# or :worker source (run in the session's worker with `arg` bound) instead of :run. info is
-# {:session :cwd :provider :model}; a reply is text, or {:text report? :prompt p?} where
-# :prompt is then sent to the model as the user's message (OMP's sendUserMessage).
+# The one command registry: the daemon's own commands (its core cell, agent/daemon.janet)
+# and every cell's. A command is {:name s :description s :args hint? :aliases [s]?
+# :subcommands [s]? :run (fn [arg info] reply)} or :worker source (run in the session's
+# worker with `arg` bound) instead of :run. info is {:session :cwd :provider :model
+# :interactive :local}; a reply is text, or {:text report? :prompt p? :actions [a]?} where
+# :prompt is then sent to the model as the user's message (OMP's sendUserMessage) and
+# :actions are client requests (a picker, a session switch). Help, completion and
+# dispatch all read the registry; a name or alias is taken once.
 (def- command-name-peg (peg/compile ~(* (range "az" "09") (any (+ (range "az" "09") (set "-_:"))) -1)))
 (defn- command-name? [x] (and (string? x) (truthy? (peg/match command-name-peg x))))
 (def command-fields [[:name command-name? true] [:description string? true] [:args string? false]
                      [:aliases |(and (indexed? $) (all command-name? $)) false]
+                     [:subcommands |(and (indexed? $) (all string? $)) false]
                      [:run function? false] [:worker string? false]])
 
 (defn contribute-command [scope declaration]
@@ -120,8 +123,10 @@
           (string "command " name ": one of :run or :worker"))
   (def taken (tabseq [[n c] :pairs (runtime :commands) a :in [n ;(or (c :aliases) [])]] a true))
   (each n [name ;(or (command :aliases) [])]
-    (assert (not (or (reserved-commands n) (taken n))) (string "duplicate command /" n)))
-  (put (runtime :commands) name (merge command {:aliases (or (command :aliases) []) :cell (scope :id)}))
+    (assert (not (taken n)) (string "duplicate command /" n)))
+  # :serial keeps registration order for help and completion.
+  (put (runtime :commands) name (merge command {:aliases (or (command :aliases) []) :cell (scope :id)
+                                                :serial (++ (runtime :serial))}))
   (record scope |(put (runtime :commands) name nil)))
 
 (defn around [scope key wrapper]
@@ -146,14 +151,19 @@
   (assert wrappers (string "unknown hook point " key))
   ((wrap-hooks wrappers base) ;args))
 
-# The program a session's worker runs for a :worker tool or command: source as the body
-# of a function of name, applied to value (passed as JSON).
-(defn worker-program [source name value]
-  (string/format "((fn [%s]\n%s\n) (json-decode %j))" name source (json-encode value)))
+# The registered commands in registration order.
+(defn commands-of [runtime] (sort-by |($ :serial) (values (runtime :commands))))
 
-# Inactive cells needed to start id, dependencies first; a versioned requirement must
-# find at least that version declared.
-(defn- start-order [runtime id order visiting]
+# The command a name or alias names, or nil.
+(defn command-named [runtime name]
+  (find |(or (= name ($ :name)) (has-value? ($ :aliases) name)) (values (runtime :commands))))
+
+# Inactive cells needed to start id, dependencies first, appended to order (the one
+# dependency ordering: start-cell and the loader, agent/user-cells.janet, use it); a
+# versioned requirement must find at least that version declared.
+(defn start-order [runtime id &opt order visiting]
+  (default order @[])
+  (default visiting @{})
   (unless (or (get-in runtime [:active id]) (has-value? order id))
     (assert (get-in runtime [:cells id]) (string "unknown cell " id))
     (assert (not (visiting id)) (string "dependency cycle through " id))
@@ -185,16 +195,20 @@
     ([err] (unwind scope) (error (string id " failed to start: " err))))
   (put (runtime :active) id scope))
 
-# Starting an active cell is a no-op. Dependencies start with empty settings;
-# every settings contract is checked before anything starts.
+(defn- configured [runtime id]
+  (if-let [settings-of (runtime :settings-of)] (or (settings-of id) {}) {}))
+
+# Starting an active cell is a no-op. settings (else the configured ones) are id's;
+# dependencies start with their configured settings. Every settings contract is checked
+# before anything starts.
 (defn start-cell [runtime id &opt settings]
   (try
     (do
-      (def order (start-order runtime id @[] @{}))
+      (def order (start-order runtime id))
       (def decoded
         (tabseq [cell-id :in order]
           cell-id (try (contract-decode (or (get-in runtime [:cells cell-id :settings]) [])
-                                        (if (= cell-id id) (or settings {}) {}))
+                                        (if (and settings (= cell-id id)) settings (configured runtime cell-id)))
                     ([err] (error (string cell-id " settings: " err))))))
       (each cell-id order (activate runtime cell-id (decoded cell-id)))
       {:id id})
@@ -209,3 +223,23 @@
     (not (empty? dependents))
     {:id id :error (string id " is required by " (string/join (map string (sort dependents)) ", "))}
     (do (unwind scope) (put (runtime :active) id nil) {:id id})))
+
+# The one "replace a cell, keep the previous one if the new one fails": declaration runs
+# as its id's cell in place of the running one (stopped first; a cell others require is
+# not replaced). If it does not start, fallback (default: the declaration that was
+# running) is declared and started again, and the refusal says whether it was kept:
+# {:id id} or {:id id :error message :kept bool}. Generations activate and roll back
+# through it, and /reload keeps a cell's previous version through it.
+(defn replace-cell [runtime declaration &opt fallback]
+  (def id (get declaration :id))
+  (def fallback (or fallback (when (get-in runtime [:active id]) (get-in runtime [:cells id]))))
+  (def stopped (stop-cell runtime id))
+  (if (stopped :error)
+    stopped
+    (let [started (try (do (declare-cell runtime declaration) (start-cell runtime id))
+                    ([err] {:id id :error (string err)}))]
+      (cond
+        (nil? (started :error)) started
+        (or (nil? fallback) (= fallback declaration)) (merge started {:kept false})
+        (do (declare-cell runtime fallback)
+          (merge started {:kept (nil? ((start-cell runtime id) :error))}))))))

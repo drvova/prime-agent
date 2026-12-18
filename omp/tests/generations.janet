@@ -93,9 +93,42 @@
 
   # A fresh runtime restores the active generation from durable state.
   (def rebooted (new-runtime (standard-registry)))
-  (restore-active store rebooted)
+  (load-cells rebooted {:store store})
   (assert (= "3" (run (rebooted :tools) "add" {:a 1 :b 2})))
   (assert (nil? (get-in rebooted [:tools "mul"])))
+
+  # Generations are an origin of the one cell loader (agent/user-cells.janet): a generation's
+  # cell starts with its `cells.<id>` settings from config.yml when restored and when
+  # activated (before, restore-active started it with none), and the settings contract
+  # refuses bad ones without stopping the other cells.
+  (def home (string root "-home"))
+  (defer (remove-tree home)
+    (each d [home (string home "/.omp") (string home "/.omp/agent")] (os/mkdir d))
+    (def store (open-generations (string home "/generations")))
+    (def config (string home "/.omp/agent/config.yml"))
+    (spit config "cells:\n  greeter:\n    greeting: hi\n")
+    (def dirs (omp-dirs :env {"HOME" home} :cwd home))
+    (def greet-test {:name "default greeting" :expect "hello"
+                     :source `(get-in (run-tool (runtime :tools) {:id "t" :name "greet" :arguments {}}) [:content 0 :text])`})
+    (def greeter (stage-generation store {:cell :greeter :rationale "greets" :proposed-by "test" :tests [greet-test]
+      :source "{:id :greeter :settings [[:greeting :string false \"what to say\"]] :start (fn [scope settings] (contribute-tool scope {:name \"greet\" :description \"Greet\" :params [] :run (fn [_] (or (settings :greeting) \"hello\"))}))}"}))
+    (assert (= :validated ((validate-generation store greeter) :status)))
+    (approve-generation store greeter)
+    (def configured (new-runtime (standard-registry)))
+    (load-cells configured {:store store :dirs dirs})
+    (activate-generation store configured greeter)
+    (assert (= "hi" (run (configured :tools) "greet" {})) "activation applies cells.greeter")
+    (def restored (new-runtime (standard-registry)))
+    (def state (load-cells restored {:store store :dirs dirs}))
+    (assert (= "hi" (run (restored :tools) "greet" {})) "restoring applies cells.greeter")
+    (assert (= :generation (get-in state [:cells :greeter :origin])))
+    (spit config "cells:\n  greeter:\n    greeting: 5\n")
+    (def refused (reload-cells restored))
+    (assert (string/find "greeter settings" (get (find |(= :greeter ($ :id)) (refused :refusals)) :error ""))
+            (string/format "%q" (refused :refusals)))
+    (assert (nil? (get-in restored [:tools "greet"])))
+    (unload-cells restored)
+    (assert (empty? (restored :tools)) "unloading stops the generations"))
 
   # The model-facing tool stages and validates but never approves or activates.
   (def model-tools @{})

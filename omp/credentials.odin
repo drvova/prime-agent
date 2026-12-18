@@ -1,9 +1,10 @@
 package main
 
 // Credential bindings are a native security boundary: a secret is only sent to
-// the origins it is bound to, whatever URL Janet asks for. Bindings come from
-// these defaults and OMP_CREDENTIAL_BINDINGS ("NAME=origin,origin;NAME=origin"),
-// read once at startup so evaluated code cannot widen them.
+// the origins it is bound to, whatever URL Janet asks for. Bindings come from the
+// provider keys (CATALOG_BINDINGS, LOCAL_BINDINGS) and OMP_CREDENTIAL_BINDINGS
+// ("NAME=origin,origin;NAME=origin"), read once at startup so evaluated code cannot widen
+// them.
 // MCP servers add bindings from the same startup read, of OMP's MCP config files in
 // OMP's precedence (agent/omp-config.janet omp-mcp-files: project .omp/mcp.json,
 // .omp/.mcp.json, the agent dir's mcp.json and .mcp.json, then the project's standalone
@@ -29,24 +30,13 @@ import "core:sys/linux"
 import "core:sys/posix"
 import curl "vendor:curl"
 
+// The key of the provider cell OMP's catalog lacks (agent/cells/providers.janet
+// local-provider-cells); every other provider key is the catalog's (CATALOG_BINDINGS).
 @(private = "file")
-DEFAULT_BINDINGS := [?][2]string {
-	{"OPENAI_API_KEY", "https://api.openai.com"},
-	{"ANTHROPIC_API_KEY", "https://api.anthropic.com"},
-	{"GEMINI_API_KEY", "https://generativelanguage.googleapis.com"},
-	{"OPENROUTER_API_KEY", "https://openrouter.ai"},
-	{"PRIME_API_KEY", "https://api.pinference.ai"},
-	{"DEEPSEEK_API_KEY", "https://api.deepseek.com"},
-	{"GROQ_API_KEY", "https://api.groq.com"},
-	{"CEREBRAS_API_KEY", "https://api.cerebras.ai"},
-	{"XAI_API_KEY", "https://api.x.ai"},
-	{"TOGETHER_API_KEY", "https://api.together.ai"},
-	{"MOONSHOT_API_KEY", "https://api.moonshot.ai"},
-	{"MINIMAX_API_KEY", "https://api.minimax.io"},
-	{"ZAI_API_KEY", "https://api.z.ai"},
-}
+LOCAL_BINDINGS := [?][2]string{{"PRIME_API_KEY", "https://api.pinference.ai"}}
 
-// Header names a credential may be injected into.
+// Header names a credential may be injected into, and those whose value in an MCP config
+// may name a variable as "<prefix>${NAME}" (agent/mcp.janet's secret headers).
 AUTH_HEADERS :: [?]string{"authorization", "x-api-key", "x-goog-api-key", "api-key"}
 
 @(private = "file")
@@ -68,9 +58,9 @@ bind :: proc(name, url: string) -> bool {
 }
 
 load_credential_bindings :: proc() -> bool {
-	for b in DEFAULT_BINDINGS do bind(b[0], b[1])
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
+	for b in LOCAL_BINDINGS do bind(b[0], b[1])
 	// OMP's web search providers' keys (web_search.odin).
 	load_search_bindings()
 	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):
@@ -123,11 +113,6 @@ bindable_header :: proc(name: string) -> bool {
 // The MCP config files read at startup, in precedence order ((native/mcp-config-files)).
 @(private = "file")
 mcp_files: [dynamic]string
-
-// Headers whose value may name a variable as "<prefix>${NAME}" (agent/mcp.janet's
-// secret headers that can be bound).
-@(private = "file")
-REFERENCE_HEADERS :: [?]string{"authorization", "x-api-key", "api-key", "x-goog-api-key"}
 
 // "<prefix>${NAME}" -> (NAME, prefix), the form OMP's mcp.json files carry credentials in.
 mcp_variable_reference :: proc(value: string) -> (variable, prefix: string, ok: bool) {
@@ -235,7 +220,7 @@ bind_mcp_server :: proc(server: string, entry: json.Value, scrub: ^[dynamic]stri
 				count += 1
 			case json.String:
 				is_reference := false
-				for h in REFERENCE_HEADERS do is_reference ||= h == lower
+				for h in AUTH_HEADERS do is_reference ||= h == lower
 				if !is_reference do continue
 				// The prefix travels with the request (agent/mcp.janet); the header is bound.
 				name_ref, _, ref_ok := mcp_variable_reference(v)

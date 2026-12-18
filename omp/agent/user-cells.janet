@@ -1,6 +1,8 @@
-# User cells: OMP's extension point (docs/extensions.md, docs/extension-loading.md) as
-# cells of the one lifecycle (agent/lifecycle.janet). A user cell is a Janet file whose
-# value is its declaration, usually written with defcell:
+# The cell loader (load-cells, below) and user cells, one of its origins. Approved
+# generations (agent/generations.janet) are the other: the same loader, settings and
+# reload. User cells are OMP's extension point (docs/extensions.md,
+# docs/extension-loading.md) as cells of the one lifecycle (agent/lifecycle.janet). A
+# user cell is a Janet file whose value is its declaration, usually written with defcell:
 #   (defcell :hello :version "1.0.0" :requires [:base [:util "1.2"]]
 #     :settings [[:greeting :string false "what to say"]]
 #     :tools [{:name "hello" :description "..." :params [...] :run (fn [args] text)}]
@@ -106,64 +108,79 @@
 
 (defn- cell-settings [settings id]
   (def value (setting settings (string "cells." id)))
-  (if (dictionary? value) (tabseq [[k v] :pairs value] (keyword k) v) (or value {})))
+  (if (dictionary? value) (tabseq [[k v] :pairs value] (keyword k) v) value))
 
-# User cells in dependency order (otherwise source order); cycles are left to start-cell.
-(defn- dependency-order [ids declared]
-  (def order @[])
-  (def seen @{})
-  (defn visit [id]
-    (unless (seen id)
-      (put seen id true)
-      (each r (or (get-in declared [id :requires]) [])
-        (when (declared (requirement-id r)) (visit (requirement-id r))))
-      (array/push order id)))
-  (each id ids (visit id))
-  order)
-
-# Discovers, declares and starts the user cells for options
-#   {:dirs omp-dirs :extensions [path]? :no-extensions bool?}
-# (settings are read from dirs). One cell's failure is a refusal, never the others'.
-# Returns the state kept as (runtime :user-cells):
-#   {:options :cells {id {:path :name :origin :id}} :order [started ids] :refusals [{:path :id? :error}]
+# The one cell loader. Sources come from the origins in order, first id wins: approved
+# generations (options :store, agent/generations.janet generation-sources), then the user
+# cells discovered for options :dirs (user-cell-sources). Each source is {:path :name
+# :origin :load?}; :load gives the declaration (default: read the file). Every cell starts
+# with its `cells.<id>` settings (the runtime's :settings-of), dependencies first (lifecycle
+# start-order); one cell's failure is a refusal, never the others'. previous, when
+# reloading, maps an id to the [declaration source] that ran before: a cell that now
+# refuses runs that again (lifecycle replace-cell). Returns the state kept as
+# (runtime :loaded):
+#   {:options :cells {id source+{:id}} :order [started ids] :refusals [{:path :id? :error :kept?}]
 #    :errors [text]}
-(defn load-user-cells [runtime options]
-  (assert (nil? (runtime :user-cells)) "user cells are already loaded; reload them")
+(defn load-cells [runtime options &opt previous]
+  (assert (nil? (runtime :loaded)) "cells are already loaded; reload them")
+  (def previous (or previous {}))
   (def dirs (options :dirs))
-  (def settings (omp-settings dirs))
-  (def [sources refusals] (user-cell-sources dirs settings :extensions (options :extensions)
-                                             :no-extensions (options :no-extensions)))
+  (def settings (if dirs (omp-settings dirs) @{}))
+  (put runtime :settings-of |(cell-settings settings $))
+  (def [user-sources refusals]
+    (if dirs
+      (user-cell-sources dirs settings :extensions (options :extensions) :no-extensions (options :no-extensions))
+      [@[] @[]]))
+  (def sources [;(if-let [store (options :store)] (generation-sources store) []) ;user-sources])
   (def state @{:options options :cells @{} :order @[] :refusals refusals :errors @[]})
-  (put runtime :user-cells state)
-  (def declared @{})
+  (put runtime :loaded state)
+  (def previous-by-path (tabseq [[id [_ source]] :pairs previous] (source :path) id))
+  (def candidates @{})
+  (def unread @{})
   (def ids @[])
+  (defn refuse [path id err &opt kept] (array/push refusals @{:path path :id id :error (string err) :kept kept}))
   (each source sources
     (try
       (do
-        (def declaration (read-cell (source :path)))
+        (def declaration (if-let [load (source :load)] (load) (read-cell (source :path))))
         (def id (declaration :id))
-        (assert (nil? (declared id)) (string "cell " id " is also declared by " (get-in state [:cells id :path])))
+        (assert (nil? (candidates id)) (string "cell " id " is also declared by " (get-in state [:cells id :path])))
         (assert (nil? (get-in runtime [:cells id])) (string "cell " id " is already declared"))
         (declare-cell runtime declaration)
-        (put declared id (get-in runtime [:cells id]))
+        (put candidates id declaration)
         (put (state :cells) id (merge source {:id id}))
         (array/push ids id))
-      ([err] (array/push refusals @{:path (source :path) :error (string err)}))))
-  (each id (dependency-order ids declared)
-    (def missing (find |(and (declared $) (not (get-in runtime [:active $])))
-                       (map requirement-id (or (get-in declared [id :requires]) []))))
+      ([err]
+        # A source that no longer reads keeps the cell it declared before, if any.
+        (def id (previous-by-path (source :path)))
+        (def [declaration before] (get previous id [nil nil]))
+        (if (and declaration (nil? (candidates id)) (nil? (get-in runtime [:cells id])))
+          (do (declare-cell runtime declaration)
+            (put candidates id declaration)
+            (put (state :cells) id (merge before {:id id}))
+            (array/push ids id)
+            (put unread id err))
+          (refuse (source :path) id err)))))
+  (def order @[])
+  (each id ids (protect (start-order runtime id order)))
+  (def refused @{})
+  (each id [;(filter |(candidates $) order) ;(filter |(not (has-value? order $)) ids)]
+    (def path (get-in state [:cells id :path]))
+    (def missing (find |(refused $) (map requirement-id (or (get-in candidates [id :requires]) []))))
     (def started (if missing
                    {:id id :error (string id " requires " missing ", which did not start")}
-                   (start-cell runtime id (cell-settings settings id))))
-    (if (started :error)
-      (array/push refusals @{:path (get-in state [:cells id :path]) :id id :error (started :error)})
-      (array/push (state :order) id)))
+                   (replace-cell runtime (candidates id) (get-in previous [id 0]))))
+    (def started (if (and (unread id) (nil? (started :error))) {:id id :error (unread id) :kept true} started))
+    (if (and (started :error) (not (started :kept)))
+      (do (put refused id true) (refuse path id (started :error)))
+      (do (array/push (state :order) id)
+        (when (started :error) (refuse path id (started :error) true)))))
   state)
 
-# Stops the user cells newest first and removes their declarations: the runtime is as it
+# Stops the loaded cells newest first and removes their declarations: the runtime is as it
 # was before they loaded. Returns the stops that were refused (a cell something else needs).
-(defn unload-user-cells [runtime]
-  (def state (runtime :user-cells))
+(defn unload-cells [runtime]
+  (def state (runtime :loaded))
   (def problems @[])
   (when state
     (each id (reverse (state :order))
@@ -171,36 +188,51 @@
       (when (stopped :error) (array/push problems stopped)))
     (each id (keys (state :cells))
       (unless (get-in runtime [:active id]) (put (runtime :cells) id nil)))
-    (put runtime :user-cells nil))
+    (put runtime :settings-of nil)
+    (put runtime :loaded nil))
   problems)
 
-# /reload: unloads and loads again from disk (sources, settings). A cell that was running
-# and now refuses keeps its previous declaration running, and the refusal says so.
-(defn reload-user-cells [runtime]
-  (def previous (runtime :user-cells))
-  (assert previous "no user cells were loaded in this process (the omp launch command loads them)")
-  (def old (tabseq [id :in (previous :order)] id [(get-in runtime [:cells id]) (get-in previous [:cells id])]))
-  (def old-by-path (tabseq [[id meta] :pairs (previous :cells)] (meta :path) id))
-  (def problems (unload-user-cells runtime))
-  (def state (load-user-cells runtime (previous :options)))
-  (def settings (omp-settings (get-in previous [:options :dirs])))
-  (each refusal (state :refusals)
-    (def id (or (refusal :id) (old-by-path (refusal :path))))
-    (when-let [[declaration meta] (old id)]
-      (when (and (not (get-in runtime [:active id]))
-                 (or (nil? (get-in runtime [:cells id])) (get-in state [:cells id])))
-        (declare-cell runtime declaration)
-        (when (nil? ((start-cell runtime id (cell-settings settings id)) :error))
-          (put (state :cells) id meta)
-          (array/push (state :order) id)
-          (put refusal :kept true)))))
+# /reload: unloads and loads again (sources, settings, active generations). A cell that
+# was running and now refuses keeps its previous declaration running, and the refusal says so.
+(defn reload-cells [runtime]
+  (def loaded (runtime :loaded))
+  (assert loaded "no cells were loaded in this process")
+  (def previous (tabseq [id :in (loaded :order)] id [(get-in runtime [:cells id]) (get-in loaded [:cells id])]))
+  (def problems (unload-cells runtime))
+  (def state (load-cells runtime (loaded :options) previous))
   (each p problems (array/push (state :errors) (string "stop " (p :id) ": " (p :error))))
   state)
 
-(defn user-cell-error
-  "Records an error a user cell's hook raised where nobody waits for it (session-start)."
+# One source's cell in place of the running one (lifecycle replace-cell), recorded as
+# loaded: a generation's activation or rollback. Raises the refusal (the previous cell
+# keeps running).
+(defn- run-source [runtime source]
+  (def cell ((source :load)))
+  (def started (replace-cell runtime cell))
+  (assert (nil? (started :error)) (started :error))
+  (when-let [state (runtime :loaded)]
+    (put (state :cells) (cell :id) (merge source {:id (cell :id)}))
+    (unless (has-value? (state :order) (cell :id)) (array/push (state :order) (cell :id)))))
+
+(defn activate-generation [store runtime id]
+  (def cell-id ((read-generation store id) :cell))
+  (def stack (get (active-history store) cell-id []))
+  (run-source runtime (generation-source store id))
+  (set-active-stack store cell-id [;stack id])
+  id)
+
+(defn rollback-generation [store runtime cell-id]
+  (def stack (get (active-history store) cell-id []))
+  (assert (>= (length stack) 2) (string "no earlier generation of " cell-id))
+  (def previous (stack (- (length stack) 2)))
+  (run-source runtime (generation-source store previous))
+  (set-active-stack store cell-id (tuple/slice stack 0 -2))
+  previous)
+
+(defn cell-error
+  "Records an error a cell's hook raised where nobody waits for it (session-start)."
   [runtime text]
-  (when-let [state (get runtime :user-cells)]
+  (when-let [state (get runtime :loaded)]
     (array/push (state :errors) text)))
 
 (defn- cell-line [runtime id]
@@ -208,12 +240,12 @@
   (string id (if (cell :version) (string " " (cell :version)) "")
           (if (cell :description) (string " - " (cell :description)) "")))
 
-(defn user-cells-report
+(defn cells-report
   "The loaded cells, refusals and recorded errors, one per line."
   [runtime]
-  (def state (runtime :user-cells))
+  (def state (runtime :loaded))
   (if (nil? state)
-    "No user cells are loaded (omp loads them from .omp/extensions and ~/.omp/agent/extensions)."
+    "No cells are loaded (omp loads them from .omp/extensions and ~/.omp/agent/extensions)."
     (string/join
       [(if (empty? (state :order)) "Cells: none" (string "Cells (" (length (state :order)) "):"))
        ;(seq [id :in (state :order)]
@@ -234,7 +266,7 @@
   (def cell (get-in runtime [:cells id]))
   (assert cell (string "no cell " id))
   (def active (get-in runtime [:active id]))
-  (def path (get-in runtime [:user-cells :cells id :path]))
+  (def path (get-in runtime [:loaded :cells id :path]))
   (string/join
     [(string (cell-line runtime id) (if active "" " (not running)"))
      ;(if path [(string "  file: " path)] [])

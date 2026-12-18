@@ -314,6 +314,64 @@ you may only read files.`)
   (each s (keys (cancel :sessions)) (cancel-eval-session s on))
   (each child (keys (or (cancel :children) {})) (cancel-tree child on)))
 
+# The built-in tools, each declared once with when a session offers it. A row is
+# {:when (fn [s] offered?)? :tool (fn [s] tool)} for a tool run in the host, or :worker
+# (fn [s] spec) for one run in the session's worker (agent/worker-tool.janet). s is the
+# session being opened: {:config :depth :omp :edit-mode :handlers :jobs :context :turn
+# :cancel :take-results :evaluate :eval :attachment}. :omp (config :tools :omp, the
+# default) offers OMP's tools beside eval and recall.
+(defn- omp? [s] (s :omp))
+(def- builtin-tools
+  [{:tool |(eval-tool ($ :eval))}
+   {:tool |(recall-tool ($ :context))}
+   ;(seq [name :in ["read" "write" "edit" "grep" "glob" "bash"]]
+      {:when omp? :worker |(omp-tool name (omp-tool-spec name ($ :edit-mode)) ($ :edit-mode))})
+   ;(seq [name :in ["ast_grep" "ast_edit"]]
+      {:when |(and (omp? $) (not (empty? (native/ast-languages))))
+       :worker |(omp-tool name (omp-ast-tool-specs name) ($ :edit-mode))})
+   {:when omp? :worker (fn [_] omp-todo-tool)}
+   # ask only when someone can answer.
+   {:when |(and (omp? $) (or (get-in $ [:config :ask]) (get-in $ [:config :can-ask])))
+    :worker (fn [_] omp-ask-tool)}
+   # task while depth < :task-depth.
+   {:when |(and (omp? $) (get-in $ [:handlers "rlm-spawn"]) (< ($ :depth) (or (get-in $ [:config :task-depth]) 1)))
+    :worker |(omp-task-tool (get-in $ [:config :agents]) :async (not (nil? ($ :jobs)))
+                            :isolation (and (get-in $ [:config :worktrees]) (= :shell (get-in $ [:config :access]))))}
+   # OMP's wait, beside a background task.
+   {:when |(and (omp? $) ($ :jobs))
+    :tool (fn [s]
+            (def {:jobs jobs :cancel cancel :config config :take-results take-results} s)
+            {:name "wait" :description omp-wait-description :params []
+             :run (fn [_]
+                    (if (omp-jobs-owed? jobs)
+                      (do (omp-jobs-await jobs cancel (config :deadline) omp-wait-settle)
+                        (when (cancel :cancelled) (error "cancelled"))
+                        (omp-wait-report (take-results)
+                                         (map |{:id ($ :id) :label (get-in $ [:row :name])} (omp-jobs-running jobs))))
+                      omp-wait-nothing))})}
+   # OMP's web_search (agent/omp-web-search.janet) for sessions granted the web, unless
+   # web_search.enabled is off; its engines and keys follow the user's settings.
+   {:when |(and (omp? $) (get-in $ [:config :web])
+                (not= false (setting (or (get-in $ [:config :settings]) @{}) "web_search.enabled")))
+    :worker |(omp-web-search-tool (omp-web-search-options (or (get-in $ [:config :settings]) @{})))}
+   {:when |(and (omp? $) (get-in $ [:handlers "lsp"])) :worker (fn [_] lsp-tool)}
+   {:when |(and (omp? $) (get-in $ [:handlers "dap"])) :worker (fn [_] debug-tool)}
+   {:when |(get-in $ [:config :store])
+    :tool |(proposal-tool (get-in $ [:config :store]) :proposed-by (string "model, depth " ($ :depth)) :turn ($ :turn))}])
+
+# The tools builtin-tools offers session s, by name; --tools/--no-tools (OMP's
+# :allow-tools) keep only the named ones.
+(defn session-tools [s]
+  (def allow (get-in s [:config :allow-tools]))
+  (def tools @{})
+  (each row builtin-tools
+    (when ((or (row :when) truthy?) s)
+      (def tool (if-let [spec (row :worker)]
+                  (worker-tool (spec s) (s :evaluate) :attachment (s :attachment))
+                  ((row :tool) s)))
+      (when (or (nil? allow) (index-of (tool :name) allow)) (define-tool tools tool))))
+  tools)
+
 (set open-agent
   (fn open-agent [config]
     (def depth (or (config :depth) 0))
@@ -345,7 +403,9 @@ you may only read files.`)
     (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
+                                    # todo is the session's own state: an untrusted turn may keep it.
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
+                                             :untrusted-hosted ["todo"]
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)
                                              :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
@@ -367,55 +427,24 @@ you may only read files.`)
                                           (json-encode leftovers)) 60)
         (when was (cancel-eval-session session true))))
     (def runtime (config :runtime))
-    # This session's own tools; the runtime's cells' tools join them at each request
-    # (:cell-tools, agent/loop.janet), so a cell loaded or unloaded (/reload) applies at once.
-    (def tools @{})
-    (define-tool tools (eval-tool (if (handlers "mcp-call")
-                                    (mcp-evaluator (config :mcp) session (session-evaluator session))
-                                    (session-evaluator session))))
-    (define-tool tools (recall-tool ctx))
-    (when (= :omp (or (config :tools) :omp))
-      # A read's images come back as the session's attachments (agent/omp-tools.janet).
-      (each tool (omp-tools (session-evaluator session) :edit-mode (config :edit-mode)
-                            :attachment |(native/session-attachment (session :id) $))
-        (define-tool tools tool))
-      # OMP's todo; ask only when someone can answer; task while depth < :task-depth.
-      (define-tool tools (omp-todo-tool (session-evaluator session)))
-      (when (or (config :ask) (config :can-ask)) (define-tool tools (omp-ask-tool (session-evaluator session))))
-      (when (and (handlers "rlm-spawn") (< depth (or (config :task-depth) 1)))
-        (define-tool tools (omp-task-tool (session-evaluator session) (config :agents) :async (not (nil? jobs))
-                                          :isolation (and (config :worktrees) (= :shell (config :access))))))
-      (when jobs
-        (define-tool tools {:name "wait" :description omp-wait-description :params []
-                            :run (fn [_]
-                                   (if (omp-jobs-owed? jobs)
-                                     (do (omp-jobs-await jobs cancel (config :deadline) omp-wait-settle)
-                                       (when (cancel :cancelled) (error "cancelled"))
-                                       (omp-wait-report (take-results)
-                                                        (map |{:id ($ :id) :label (get-in $ [:row :name])} (omp-jobs-running jobs))))
-                                     omp-wait-nothing))}))
-      # OMP's web_search (agent/omp-web-search.janet) for sessions granted the web, unless
-      # web_search.enabled is off; its engines and keys follow the user's settings.
-      (when (and (config :web) (not= false (setting (or (config :settings) @{}) "web_search.enabled")))
-        (define-tool tools (omp-web-search-tool (session-evaluator session)
-                                                (omp-web-search-options (or (config :settings) @{})))))
-      (when (handlers "lsp") (define-tool tools (lsp-tool (session-evaluator session))))
-      (when (handlers "dap") (define-tool tools (debug-tool (session-evaluator session)))))
     # The running turn's trust, read by tools that the trust gate covers in Janet.
     (def turn @{:untrusted false})
-    (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth)
-                                                            :turn turn)))
+    # This session's own tools, from the built-in table; the runtime's cells' tools join
+    # them at each request (:cell-tools, agent/loop.janet), so a cell loaded or unloaded
+    # (/reload) applies at once.
+    (def evaluate (session-evaluator session))
+    (def tools (session-tools {:config config :depth depth :omp (= :omp (or (config :tools) :omp))
+                               :edit-mode (or (config :edit-mode) :replace) :handlers handlers :jobs jobs
+                               :context ctx :turn turn :cancel cancel :take-results take-results
+                               :evaluate evaluate
+                               :eval (if (handlers "mcp-call") (mcp-evaluator (config :mcp) session evaluate) evaluate)
+                               # A read's images come back as the session's attachments.
+                               :attachment |(native/session-attachment (session :id) $)}))
     # The cells' tools, a :worker tool bound to this session's sandboxed worker (its native
     # policy); the session's own tools win a name.
     (defn cell-tools []
-      (def evaluate (session-evaluator session))
       (tabseq [[name tool] :pairs (if runtime (runtime :tools) {})]
-        name (if-let [source (tool :worker)]
-               (merge tool {:run (fn [args] (evaluate (worker-program source "args" args)))})
-               tool)))
-    # --tools/--no-tools (OMP): only the named tools are offered.
-    (when-let [allow (config :allow-tools)]
-      (each name (keys tools) (unless (index-of (string name) allow) (put tools name nil))))
+        name (if (tool :worker) (worker-tool tool evaluate) tool)))
     # OMP's system prompt (context files, skills, rules) with its stream rules and date
     # reminder, unless the caller gives a prompt (tests, subagent definitions).
     (def session-prompt (when (and (nil? (config :system)) (= :omp (or (config :tools) :omp)))

@@ -1027,18 +1027,8 @@ Directories need a directory-capable adapter (e.g. `dlv`).")
     (errorf "action must be one of: %s" (string/join dap-actions ", ")))
   ((request args) :text))
 
-# A value as cell source reads it back: arrays and tables (a tuple would read as a call).
-(defn- literal [v]
-  (cond
-    (indexed? v) (array ;(map literal v))
-    (dictionary? v) (tabseq [[k x] :pairs v] k (literal x))
-    v))
-
-(defn debug-tool
-  "The model's debug tool: runs (tool/debug ...) in the session through evaluate
-  (fn [source timeout-seconds] text), like the lsp tool."
-  [evaluate]
-  {:name "debug" :description dap-description :params dap-params
-   :run (fn [args]
-          (evaluate (string "(tool/debug" (string/join (seq [[k v] :pairs args] (string/format " %j %j" k (literal v)))) ")")
-                    (+ 15 (min dap-max-timeout (or (args :timeout) dap-default-timeout)))))})
+# The model's debug tool: (tool/debug ...) in the session, a worker tool
+# (agent/worker-tool.janet) like the lsp tool.
+(def debug-tool
+  {:name "debug" :fn "tool/debug" :description dap-description :params dap-params
+   :timeout |(+ 15 (min dap-max-timeout (or ($ :timeout) dap-default-timeout)))})

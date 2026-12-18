@@ -22,8 +22,9 @@
 #   import [--session name] <rust-session.jsonl | session id>: a Rust prime-agent session as
 #     the durable session `name` (default rust-<id>), with a report of what was not migrated
 #     (agent/import.janet); an id is looked up under the Rust agent dir's sessions/
-#   generations list | show <id> | approve <id> | activate <id> | rollback <cell> | prune
-#     (prune removes rejected and declined generations no activation history names)
+#   generations [list] | show <id> | diff <id> | evaluate <id> | approve <id> | activate <id>
+#     | rollback <cell> | prune: /generations (agent/daemon.janet) on this terminal (prune
+#     removes rejected and declined generations no activation history names)
 #   login PROVIDER [--api-key] / logout PROVIDER: OMP's credential store (agent.db), natively
 # State lives under $OMP_DATA (default ~/.omp/native): sessions/<name>.jdn
 # (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings; read after
@@ -47,7 +48,7 @@
                  [--restore-checkpoints yes|no]
   omp models --provider ID
   omp import [--session NAME] RUST-SESSION-FILE|SESSION-ID
-  omp generations list | show ID | approve ID | activate ID | rollback CELL | prune`)
+  omp generations [list] | show ID | diff ID | evaluate ID | approve ID | activate ID | rollback CELL | prune`)
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
@@ -68,20 +69,31 @@
         (define-provider r d))))
   r)
 
-# The shared configuration of every agent this process opens.
-(defn- base-config []
-  (def registry (load-registry))
-  (def store (open-store))
-  (def runtime (new-runtime registry))
-  (restore-active store runtime)
-  {:registry registry :store store :runtime runtime
+# The shared configuration of every agent this process opens. Its runtime's cells load
+# with load-base-cells (after the daemon's core cell, when there is a daemon).
+(defn- base-config [&opt registry]
+  (def registry (or registry (load-registry)))
+  {:registry registry :store (open-store) :runtime (new-runtime registry)
    :mcp (load-mcp-files (mcp-config-files) :user (try (string ((omp-dirs) :agent-dir) "/mcp.json") ([_] nil)))
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
+# The cells of this process (agent/user-cells.janet load-cells): the active generations,
+# and with options {:dirs :extensions :no-extensions} the user cells (by default only the
+# generations); each refusal is reported, the rest run.
+(defn- load-base-cells [base &opt options]
+  (def state (load-cells (base :runtime)
+                         (merge (or options {:dirs (try (omp-dirs) ([_] nil)) :no-extensions true})
+                                {:store (base :store)})))
+  (each r (state :refusals)
+    (eprint "cell " (or (r :id) (r :path)) " refused: " (r :error)
+            (if (r :kept) " (the previous version keeps running)" "")))
+  state)
+
 (defn- with-local-agent [options f]
   (def turn (turn-config options))
   (def base (base-config))
+  (load-base-cells base)
   (def agent (open-agent (merge base turn {:root (os/cwd)
                                            :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
                                            :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
@@ -121,6 +133,7 @@
   (def [options _] (parse-options args [:socket :question-timeout]))
   (def base (base-config))
   (def daemon (new-daemon (merge base {:question-timeout (integer-option options :question-timeout 300)})))
+  (load-base-cells base)
   (def path (socket-path options))
   (eprint "serving on " path)
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
@@ -147,6 +160,7 @@
                         :saved-sessions (saved-sessions (data-dir "sessions"))}))
     (let [base (base-config)
           daemon (new-daemon base)]
+      (load-base-cells base)
       (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
         (tui-run (merge ui {:signals true
                             :request (fn [request on-message] (daemon-local daemon request on-message))
@@ -178,24 +192,17 @@
          (if (report :cwd) (string "  (from " (report :cwd) ")") ""))
   0)
 
-(defn- generations-command [[action target]]
-  (def store (open-store))
-  (defn runtime [] (def rt (new-runtime (load-registry))) (restore-active store rt) rt)
-  (case action
-    "list" (do
-             (each m (list-generations store)
-               (print (m :id) "  " (m :status) "  " (m :cell) "  " (m :rationale)))
-             (each [cell stack] (pairs (active-history store))
-               (print "active " cell ": " (or (last stack) "none")))
-             0)
-    "show" (do (print (approval-summary store target)) 0)
-    "approve" (if (= :approved ((approve-generation store target :by (or (os/getenv "USER") "operator")) :status))
-                (do (print "approved " target) 0)
-                (do (print "declined") 1))
-    "activate" (do (activate-generation store (runtime) target) (print "active " target) 0)
-    "rollback" (do (rollback-generation store (runtime) (keyword target)) (print "rolled back " target) 0)
-    "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
-    (do (eprint usage-text) 2)))
+# `omp generations ...` is /generations (agent/daemon.janet), run on this terminal: its
+# approval asks here, natively, as it does for the in-process TUI.
+(defn- generations-command [args]
+  (def base (base-config))
+  (def daemon (new-daemon base))
+  (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+    (load-base-cells base)
+    (def result (daemon-command daemon (string/join ["/generations" ;args] " ")
+                                |(when (= "text" ($ :type)) (print ($ :delta)))))
+    (if (= :complete (result :status)) 0
+      (do (eprint "error: " (get-in result [:failure :message])) 1))))
 
 
 # --- omp [flags] [@file...] [prompt...]: OMP's launch command --------------------------
@@ -233,10 +240,8 @@
           "       omp login PROVIDER [--api-key] | logout PROVIDER (OMP's agent.db)\n"
           "       omp run|chat|serve|ask|sessions|tui|import|generations ... (native daemon commands)\n\nflags:\n"
           (string/join (map (fn [[f v h]] (string/format "  %-28s %s" (string f " " v) h)) rows) "\n")
-          "\n\nIn the interactive session (and as a -p prompt): /help lists the commands (/model, /effort,\n"
-          "/compact, /new, /resume, /fork, /tree, /rename, /session, /usage, /todo, /context, /clear,\n"
-          "/extensions, /reload and the commands extension cells add),\n"
-          "/<command> from .omp/commands, /skill:<name>."))
+          "\n\nIn the interactive session (and as a -p prompt): /help lists the commands, those extension\n"
+          "cells add included; /<command> from .omp/commands, /skill:<name>."))
 
 (defn- parse-launch [args]
   (def by-name @{})
@@ -323,18 +328,16 @@
       (def tty (native/terminal-size))
       (def print-mode (or (options :print) (nil? tty)))
       (def prompt (launch-prompt words))
-      (def base (merge (base-config)
-                       {:registry registry :omp (not (options :no-session))
+      (def base (merge (base-config registry)
+                       {:omp (not (options :no-session))
                         :can-ask (not print-mode) :tools (if (= "eval" (options :tools)) :eval :omp)
                         :allow-tools (cond (options :no-tools) []
                                            (and (options :tools) (not= "eval" (options :tools)))
                                            (map string/trim (string/split "," (options :tools))))}))
       (when-let [system (options :system-prompt)] (put base :system system))
-      # Extension cells (agent/user-cells.janet); a refused one is reported, the rest run.
-      (def cells (load-user-cells (base :runtime) {:dirs dirs :extensions (options :extension)
-                                                   :no-extensions (options :no-extensions)}))
-      (each r (cells :refusals) (eprint "extension cell " (or (r :id) (r :path)) " refused: " (r :error)))
       (def daemon (new-daemon base))
+      # Generations and extension cells, after the daemon's own commands.
+      (load-base-cells base {:dirs dirs :extensions (options :extension) :no-extensions (options :no-extensions)})
       (when (options :no-session) (put base :sessions-dir nil))
       (def fields {:cwd cwd :provider (string (model :provider)) :model (model :model)
                    :thinking (when (model :thinking) (string (model :thinking)))

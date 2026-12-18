@@ -93,12 +93,12 @@
   (assert (= "yes" ((eval-cell web `(cap/call "web-key" "BRAVE_API_KEY")` 30) :value)))
 
   # The model tool: the same function through a cell, with the host's options.
-  (def tool (omp-web-search-tool evaluate {:role "web/brave" :endpoints endpoints}))
+  (def tool (worker-tool (omp-web-search-tool {:role "web/brave" :endpoints endpoints}) evaluate))
   (assert (= "web_search" (tool :name)))
   (assert (deep= @["query" "recency" "limit" "max_tokens" "temperature" "num_search_results"]
                  (map string (map first (tool :params)))))
   (expect ((tool :run) {:query "janet lang" :limit 1}) "[1] Janet Language (2 days ago)")
-  (def choosing (omp-web-search-tool evaluate {:provider-choice true :role "web/brave" :fallbacks ["web/tavily"]}))
+  (def choosing (worker-tool (omp-web-search-tool {:provider-choice true :role "web/brave" :fallbacks ["web/tavily"]}) evaluate))
   (assert (deep= {:type "string" :enum ["auto" "brave" "tavily"]} (get (last (choosing :params)) 4)))
 
   # Untrusted turns and sessions without the web grant are refused, not searched.

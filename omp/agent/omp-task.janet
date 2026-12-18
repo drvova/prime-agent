@@ -551,9 +551,10 @@ Results auto-deliver.")
   leftovers)
 
 (defn omp-task-tool
-  "The model's task tool over agents, running tool/task in the session; children share
-  the cell's time (seconds). With async, tool/task-spawn returns at once (background jobs)."
-  [evaluate agents &named isolation seconds async]
-  (omp-cell-tool evaluate "task" (if async "tool/task-spawn" "tool/task")
-                 (omp-task-description agents :isolation isolation :async async)
-                 omp-task-params (if async 120 (or seconds 600))))
+  "The model's task tool over agents, running tool/task in the session (a worker tool,
+  agent/worker-tool.janet); children share the cell's time (seconds). With async,
+  tool/task-spawn returns at once (background jobs)."
+  [agents &named isolation seconds async]
+  {:name "task" :fn (if async "tool/task-spawn" "tool/task")
+   :description (omp-task-description agents :isolation isolation :async async)
+   :params omp-task-params :timeout (if async 120 (or seconds 600))})

@@ -10,12 +10,16 @@
 # omp/agent), the second embeds it (agent_image.odin), so the result runs from any directory
 # without OMP_ROOT. OMP_IMAGE_OUT=FILE keeps a copy of the image. OMP_BUILD_STAGES=1 builds
 # only the first stage (no image: the executable loads agent/ from OMP_ROOT or its directory).
+# OMP_TEST=1 compiles in the tests' switches (main.odin test_switches), which run-tests.sh
+# needs; every other build, including package.sh's, leaves them out.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/../omp-bin}
 [ -f "$here/libjanet.a" ] || { echo "missing $here/libjanet.a (build Janet v1.43.1, copy build/libjanet.a)" >&2; exit 2; }
+test_switches=false
+[ "${OMP_TEST:-}" = 1 ] && test_switches=true
 build() {
-  odin build "$here" "$@" ${OMP_BUILD_MODE:--debug} -vet -strict-style \
+  odin build "$here" "$@" ${OMP_BUILD_MODE:--debug} -vet -strict-style -define:OMP_TEST_SWITCHES=$test_switches \
     -extra-linker-flags:"-lm -ldl -lpthread ${OMP_LDFLAGS:-}"
 }
 if [ "${OMP_BUILD_STAGES:-2}" = 1 ]; then

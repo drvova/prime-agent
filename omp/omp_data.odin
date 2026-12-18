@@ -13,7 +13,7 @@ package main
 //     name-shaped value whose variable is unset is a gap rather than sent as a key. A file
 //     holding a literal key is guarded like agent.db (store.odin protect_credential_file).
 // An agent.db key is bound to the provider's models.yml baseUrl origin when it has one,
-// else to the origins of the provider's standard key variable (DEFAULT_BINDINGS); a
+// else to the origins of the provider's standard key variable (credentials.odin); a
 // models.yml key to its baseUrl's origin. Where OMP's files are comes from the same Janet
 // that reads them for the agent (agent/omp-config.janet omp-startup-credentials, with
 // agent/yaml.janet), evaluated in a scratch environment before any agent code runs.

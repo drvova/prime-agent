@@ -3,7 +3,7 @@
 # {:description s :params contract-fields :run (fn [args io] text)}: the cell functions
 # (tool/read ... in agent/cell-api.janet) run it inside the sandboxed eval worker with io,
 # the session's natively enforced capabilities (capabilities.odin, tools.odin); the model
-# tools (omp-tools below) are the same functions called through a cell. The contract is
+# tools (omp-tool below) are the same functions called through a cell. The contract is
 # the one declaration of each tool's arguments: it validates a call and derives the schema.
 #
 # io: {:lines (fn [path start count]) -> {:dir true} | {:total n :tag t :terminated b :lines [..]}
@@ -19,7 +19,7 @@
 #      :image (fn [path]) -> "none" | "large <mime> <size>" | "<mime> <size> <attachment>"
 #      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}}
 # read may return {:content [blocks]} instead of text: an image block carries base64 :data,
-# or the number of an :attachment the host holds (omp-tool-envelope below).
+# or the number of an :attachment the host holds (agent/worker-tool.janet tool-envelope).
 # Display follows the edit mode, (dyn :omp-edit-mode): :replace (default; plain rows, or
 # N|text rows with (dyn :omp-line-numbers)) or :hashline ([path#TAG] headers, N:text rows).
 
@@ -1950,7 +1950,7 @@
 # argument contracts; the cell functions use the same contracts.
 
 (def omp-tool-specs
-  @{"read"
+  {"read"
    {:run omp-read
     :params [[:path :string true "File or directory path, with an optional line selector suffix (e.g. src/a.ts:50-80)"]]
     :description
@@ -2044,73 +2044,17 @@ Run finite commands directly (default deadline 300s). Long output keeps its head
 For background work use the eval tool's (bash cmd :background true) and job-status/job-wait.`}})
 
 (defn omp-tool-spec
-  "The declaration of tool name under the current edit mode."
-  [name]
-  (if (and (= name "edit") (hashline?)) (omp-tool-specs "edit/hashline") (omp-tool-specs name)))
+  "The declaration of tool name under edit mode (default the current one)."
+  [name &opt mode]
+  (if (and (= name "edit") (= :hashline (or mode (edit-mode)))) (omp-tool-specs "edit/hashline") (omp-tool-specs name)))
 
-(def omp-tool-names @["read" "write" "edit" "grep" "glob" "bash"])
-
-(defn omp-run-tool
-  "Runs tool name with args (a dictionary, checked against its contract) and io."
-  [name args io]
-  (def spec (or (omp-tool-spec name) (errorf "unknown tool %s" name)))
-  ((spec :run) (contract-decode (spec :params) args) io))
-
-# A read's value crosses from the cell as an envelope, so its blocks survive the trip:
-# the marker, then JSON {:text s} or {:content blocks}. Images stay in the host as
-# attachments (a cell's reply is capped at 1MB); attachment (fn [n]) -> {:mime :data}.
-(def- envelope-marker "\x1Eomp-tool\x1E")
-
-(defn omp-tool-envelope [value]
-  (string envelope-marker (json-encode (if (bytes? value) {:text (string value)} value))))
-
-(defn omp-tool-unwrap
-  "A cell's text whose last part is an envelope as text, or {:content blocks}."
-  [text attachment]
-  (if-let [at (last (string/find-all envelope-marker text))]
-    (let [prefix (string/slice text 0 at)
-          value (json-decode (string/slice text (+ at (length envelope-marker))))]
-      (if (value :text)
-        (string prefix (value :text))
-        (let [blocks (seq [b :in (value :content)]
-                       (if (= "image" (b :type))
-                         (if-let [image (if (b :data) b (and attachment (attachment (b :attachment))))]
-                           {:type :image :mime (image :mime) :data (image :data)}
-                           {:type :text :text "[image no longer available]"})
-                         {:type :text :text (b :text)}))]
-          (when (and (not (empty? prefix)) (= :text (get-in blocks [0 :type])))
-            (put blocks 0 {:type :text :text (string prefix (get-in blocks [0 :text]))}))
-          {:content blocks})))
-    text))
-
-(defn- cell-call [name args edit-mode]
-  (def call (string "(with-dyns [:omp-edit-mode " (string/format "%j" edit-mode) "] (tool/" name
-                    (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
-  (if (= name "read") (string "(omp-tool-envelope " call ")") call))
-
-(defn omp-tools
-  "The model tools, each running its cell function in the session through evaluate
-  (fn [source timeout-seconds] text): one implementation, run under the session's policy."
-  [evaluate &named edit-mode attachment]
-  (def mode (or edit-mode :replace))
-  (seq [name :in omp-tool-names
-        :let [spec (with-dyns [:omp-edit-mode mode] (omp-tool-spec name))]
-        :when (or (nil? (spec :available)) ((spec :available)))]
-    {:name name
-     :description (string (spec :description) (if (= mode :hashline) (or (spec :hashline-description) "") ""))
-     :params (spec :params)
-     # A command may take its whole timeout; cells are bounded natively anyway.
-     :run (fn [args]
-            (def text (evaluate (cell-call name args mode)
-                                (if (= name "bash") (+ 5 (min 3600 (max 1 (or (args :timeout) 300)))) 120)))
-            (if (= name "read") (omp-tool-unwrap text attachment) text))}))
-
-(defn omp-cell-tool
-  "A model tool that evaluates (fn-name :field value ...) with the call's arguments in the
-  session through evaluate, within timeout seconds: OMP's todo, ask and task tools run
-  their cell functions this way, as the tools above do."
-  [evaluate name fn-name description params timeout]
-  {:name name :description description :params params
-   :run (fn [args]
-          (evaluate (string "(" fn-name (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) ")")
-                    timeout))})
+(defn omp-tool
+  "The model's tool name, declared by spec (omp-tool-spec, agent/omp-ast.janet
+  omp-ast-tool-specs), as a worker tool (agent/worker-tool.janet) under edit mode: its cell
+  function in the session, one implementation run under the session's policy."
+  [name spec mode]
+  {:name name :fn (string "tool/" name) :params (spec :params)
+   :description (string (spec :description) (if (= mode :hashline) (or (spec :hashline-description) "") ""))
+   :dyns {:omp-edit-mode mode} :blocks (= name "read")
+   # A command may take its whole timeout; cells are bounded natively anyway.
+   :timeout (if (= name "bash") |(+ 5 (min 3600 (max 1 (or ($ :timeout) 300)))) 120)})

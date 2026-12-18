@@ -26,9 +26,8 @@ package main
 //     keychain (headless Linux); nothing here seals rows.
 // No secret crosses into Janet: Janet starts a login and gets its URL and outcome
 // ({:provider :row :email ...}), never a code, verifier or token.
-// OMP_OAUTH_ENDPOINTS ("provider=origin;..." , HTTPS or loopback) moves a provider's
-// authorize and token endpoints to another origin (tests use a loopback fixture); read
-// once at startup and removed from the environment, like OMP_CREDENTIAL_BINDINGS.
+// The tests' OMP_OAUTH_ENDPOINTS (main.odin) moves a provider's authorize and token
+// endpoints to a loopback fixture.
 import "base:runtime"
 import "core:c"
 import "core:crypto"
@@ -157,11 +156,9 @@ oauth_origins :: proc(provider: string) -> []string {
 @(private = "file")
 endpoint_overrides: map[string]string
 
-// Startup: OMP_OAUTH_ENDPOINTS, then scrubbed. False when malformed.
+// Startup: the tests' OMP_OAUTH_ENDPOINTS. False when malformed.
 load_oauth_settings :: proc() -> bool {
-	raw := os.get_env("OMP_OAUTH_ENDPOINTS", context.temp_allocator)
-	scrub_env("OMP_OAUTH_ENDPOINTS")
-	rest := raw
+	rest := test_switches.oauth_endpoints
 	for entry in strings.split_iterator(&rest, ";") {
 		if strings.trim_space(entry) == "" do continue
 		id, _, url := strings.partition(entry, "=")

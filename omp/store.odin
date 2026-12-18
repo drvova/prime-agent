@@ -22,6 +22,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
@@ -65,9 +66,10 @@ native_uuid_v5 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 WRITE_TEMP_PREFIX :: ".omp-write-"
 LEGACY_WRITE_TEMP_PREFIX :: ".prime-write-"
 
-write_atomic :: proc(path, data: string) -> bool {
-	dir := filepath.dir(path)
-	temp, err := os.create_temp_file(dir, WRITE_TEMP_PREFIX + "*")
+// Replaces path with data through a synced temporary file beside it; the rename is durable
+// once the directory is synced (write_atomic does; checkpoints sync many at once).
+replace_file :: proc(path, data: string) -> bool {
+	temp, err := os.create_temp_file(filepath.dir(path), WRITE_TEMP_PREFIX + "*")
 	if err != nil do return false
 	temp_name := strings.clone(os.name(temp), context.temp_allocator)
 	written, write_err := os.write_string(temp, data)
@@ -77,11 +79,20 @@ write_atomic :: proc(path, data: string) -> bool {
 		os.remove(temp_name)
 		return false
 	}
-	if d, dir_err := os.open(dir); dir_err == nil {
-		os.sync(d)
-		os.close(d)
-	}
 	return true
+}
+
+write_atomic :: proc(path, data: string) -> bool {
+	if !replace_file(path, data) do return false
+	sync_dir(filepath.dir(path))
+	return true
+}
+
+sync_dir :: proc(path: string) -> bool {
+	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), {.DIRECTORY, .CLOEXEC})
+	if err != .NONE do return false
+	defer linux.close(fd)
+	return linux.fsync(fd) == .NONE
 }
 
 native_write_atomic :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -190,7 +201,8 @@ native_sync :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // startup, before any Janet runs, and kept only in this process's memory (the host is
 // non-dumpable); afterwards no Janet path reaches the file: host Janet's file/open,
 // os/open, slurp and spit refuse it (guard_key_files), and so do cells' file capabilities
-// (key_file_fd, capabilities.odin), each by device and inode, so neither a symlink nor a
+// (key_file_fd: beneath and open_entry, capabilities.odin and tools.odin; so checkpoints
+// never copy them), each by device and inode, so neither a symlink nor a
 // hard link reaches it. What stays possible is documented in LEDGER.md: a process the user
 // runs (a `:shell` cell's command, host Janet's os/spawn) can read it like any user file.
 @(private = "file")
@@ -205,16 +217,10 @@ Key_Identity :: struct {
 // Set once at startup, read-only afterwards (cell threads compare against it).
 @(private = "file")
 key_identity: Key_Identity
-// Test-only: OMP_APPROVE_WITHOUT_TTY=yes|no answers confirmations when there is no
-// terminal. Snapshotted at startup, so evaluated code cannot set it.
-@(private = "file")
-unattended_answer: string
 @(private = "file")
 asking: sync.Mutex
 
 load_approval_settings :: proc() {
-	unattended_answer = os.get_env("OMP_APPROVE_WITHOUT_TTY", context.allocator)
-	posix.unsetenv("OMP_APPROVE_WITHOUT_TTY")
 	approval_key_loaded = load_approval_key()
 }
 
@@ -522,11 +528,12 @@ terminal_line :: proc(prompt: string, limit: int, wait: time.Duration = 0) -> (s
 	return strings.trim_space(text), .Answered
 }
 
-// Asks the human on the controlling terminal; without one, the test-only answer or nobody.
+// Asks the human on the controlling terminal; without one, nobody (or a test's answer:
+// OMP_APPROVE_WITHOUT_TTY, main.odin).
 ask_human :: proc(summary: string) -> Answer {
 	answer, status := terminal_line(fmt.tprintf("\n%s\nType yes to approve: ", printable(summary)), 256)
 	if status == .No_Terminal {
-		switch unattended_answer {
+		switch test_switches.approve_without_tty {
 		case "yes": return .Yes
 		case "no": return .No
 		}

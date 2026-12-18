@@ -1155,12 +1155,8 @@ Prefer primary sources; MUST link citations.`)
       [])])
 
 (defn omp-web-search-tool
-  "The model's web_search tool: tool/web_search in the session through evaluate (the
-  session's :web grant applies), with the host's options."
-  [evaluate options]
-  (def params (omp-web-search-params options))
-  {:name "web_search" :description omp-web-search-description :params params
-   :run (fn [args]
-          (evaluate (string "(with-dyns [:omp-web-search '" (string/format "%j" options) "] (tool/web_search"
-                            (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))")
-                    300))})
+  "The model's web_search tool: tool/web_search in the session, a worker tool
+  (agent/worker-tool.janet; the session's :web grant applies), with the host's options."
+  [options]
+  {:name "web_search" :fn "tool/web_search" :description omp-web-search-description
+   :params (omp-web-search-params options) :dyns {:omp-web-search options} :timeout 300})

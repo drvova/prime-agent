@@ -14,6 +14,117 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 36 — one cell loader, one replace-with-fallback, one command registry.
+  - Loader (`user-cells.janet` `load-cells`/`unload-cells`/`reload-cells`, state
+    `(runtime :loaded)`): approved generations (`generations.janet` `generation-sources`) are
+    an origin before the extension directories. `restore-active`, `switch-to` and the
+    loader's own `dependency-order` are gone; ordering is `lifecycle.janet` `start-order`.
+    "Replace a cell, keep the previous one if the new fails" is `lifecycle.janet`
+    `replace-cell`, used by `/reload` and by generation activate/rollback.
+  - Fix, confirmed: `restore-active` and activation started a generation's cell with no
+    settings, so `cells.<id>` in config.yml never applied and a required setting refused it.
+    The runtime's `:settings-of` now gives every start (dependencies too) its configured
+    settings. Test in `tests/generations.janet`.
+  - Commands: the daemon's commands are the `:core` cell (`daemon.janet` `core-cell`),
+    registered through `contribute-command` when the daemon is made, before any cell
+    loads. `reserved-commands`, the separate built-in list and the
+    `all-commands`/`cell-command` adapter are gone. Every command runs as
+    `(fn [arg info] reply)`; a reply is text or `{:text :prompt :actions}`. `/help`, the
+    `commands` request (TUI completion) and dispatch read the one registry, in
+    registration order. `omp generations ...` runs `/generations` through `daemon-command`
+    on the terminal (`:local`), so approval still asks natively and is still refused for
+    socket clients. CLI differences: the text is the command's, and an unknown verb exits 1
+    with its usage (was 2). A declined approval exits 0 with "Declined ID." (was 1).
+  - Found and fixed on the way: `omp` launch built its runtime on a different registry than
+    the session's, so cell `:providers` never reached it (`base-config` now takes the
+    registry).
+  - Not done (S9): moving built-in session hooks onto `around` in a per-session scope.
+    Hooks already compose through one primitive (`wrap-hooks`). The runtime is shared by
+    every session, so per-session hooks there would need per-session scoping, which is
+    more concept, not less. Left as is.
+  - Tests: generation settings on activate, restore and reload, including a refused
+    contract. A cell command shows in `/help`, the `commands` listing and TUI completion,
+    disappears on `/reload` (and then goes to the model), and comes back. `omp -p /help`
+    lists a project cell's command with its cell and refuses a cell taking `/help` (this
+    caught a launch regression during the slice). Full suite green.
+  - Measured: `agent/` +329 −269 lines (net +60, of which ~+42 comments; code +233 −215).
+    Mechanisms removed: 9 (reserved-commands, the built-in command list, the all-commands
+    and cell-command adapters, dependency-order, switch-to, restore-active, the CLI
+    generations implementation, the runtime-optional branches). Added: 3 (`replace-cell`,
+    `:settings-of`, registration `:serial`).
+
+- Slice 35 — one worker-tool primitive and one built-in tool table (audit S1). A model tool
+  reached the sandboxed worker through six encoders of a call into worker source
+  (omp-tools/cell-call, omp-cell-tool, lsp-tool, debug-tool with its own `literal`,
+  omp-web-search-tool with quoted dyns, lifecycle's worker-program via JSON), and the
+  built-in tools were declared in eight places, `agent/omp-ast.janet` putting its two into
+  `omp-tool-specs`/`omp-tool-names` from outside.
+  - `agent/worker-tool.janet` (new, after lifecycle in MODULES) is the one way the host calls
+    into a session's worker: `(worker-tool spec evaluate :attachment a)`, spec
+    `{:name :description :params, :fn | :worker, :timeout n|fn, :dyns, :blocks}`; one value
+    encoder (arrays/tables, so a value reads back as itself) behind both a tool call
+    `(f :field value ...)` and `worker-program` (cells' :worker tools and commands). The read
+    envelope (`tool-envelope`, unwrap) moved there as `:blocks`. A cell's :worker tool is the
+    same spec (assembly `cell-tools`).
+  - Each module now declares its tool as data: `omp-tool` (core six and ast, edit mode),
+    `omp-todo-tool`, `omp-ask-tool`, `lsp-tool`, `debug-tool` (specs), `omp-task-tool`,
+    `omp-web-search-tool` (functions of their options). `omp-tool-specs` is immutable;
+    `omp-ast-tool-specs` is omp-ast's own; `omp-run-tool`, `omp-tools`, `omp-cell-tool`,
+    `omp-tool-names` and dap's `literal` are gone; cell-api `tool-call` takes the spec.
+  - `assembly.janet` `builtin-tools`: every built-in tool once, with its condition (OMP
+    tools, ast grammars, ask/can-ask, task depth and async, wait with jobs, web and
+    `web_search.enabled`, lsp/dap handlers, the proposal store); `session-tools` derives the
+    session's tools and applies `--tools`/`--no-tools`. `/tools` and the prompt's Tool
+    Inventory already derive from the session's tools. The eval guide's static list of tool
+    names is part of the first request's system bytes and stays as text.
+  - Test (`tests/omp-tools.janet`): the full tool schema list of three OMP sessions
+    (write access; shell with web, ask, worktrees, proposals, hashline; synchronous task),
+    snapshot `tests/fixtures/omp-tool-schemas.json` taken before the change (OMP_BLESS=1
+    rewrites it), identical after. `tests/support.janet` `coding-tools` builds the coding
+    tools from the table for the unit tests.
+  - Measured: agent/ +206/-190 lines (+16; tests +26/-13 and the snapshot). Concepts: 6 encoders -> 1, 8
+    declaration sites -> 1 table, no cross-module mutation.
+  - QA: full suite green; bench `--only tasks,edits --reps 2` against the pre-change binary:
+    all correct (replace 28/28, hashline 26/28 on both, `block-op` unchanged as before),
+    system 11468 and tools 20861 bytes identical per tool; messages differ only by the run
+    label in the paths.
+- Slice 34 — native boundary consolidation (audit follow-up).
+  - Security fix: checkpoint captures walked the root with plain `openat` and never applied
+    the key guard that `beneath` and the search walks apply. A hard link to the approval key
+    (or agent.db, or a models.yml with literal keys) inside a session root was copied into
+    `$OMP_DATA/checkpoints/objects` as a new, unguarded inode. The leak was real:
+    `tests/approval-key.janet` (a link named `via-link`, another named `sub/.gitignore`)
+    failed before the fix. Root cause: three directory walkers, each opening files its own
+    way. Now there is one walker, `walk_tree` (tools.odin), with a visitor. Walk, search,
+    ast, find, grep and checkpoint captures all use it, and every entry it or a visitor opens
+    goes through `open_entry`, which refuses guarded files. Checkpoint rules are unchanged:
+    .gitignore files are always kept, ignored paths are recorded with their ctime, and a
+    strict walk fails on oversized ignore files or unreadable or too-deep directories. The
+    one change: a guarded file is skipped, the same way an unreadable file is. `store_object`
+    uses `replace_file`, the first half of `write_atomic`, which is now split. The objects
+    directory is still synced once per create, so there is no per-object directory fsync.
+  - One capability-op table: `OPS` (capabilities.odin) gives each operation's name, arity,
+    access, web, untrusted-admitted and perform. It replaces UNTRUSTED_ADMITTED, NATIVE_OPS,
+    the arity, access and dispatch switches, the ask/fetch/web special cases and
+    `worktree_perform`. The worktree store check moved into `repository`, and `ask` moved to
+    question.odin `ask_user`. Hosted names admitted for untrusted turns now come from host
+    Janet: `{:untrusted-hosted ["todo"]}` (assembly.janet), checked to be a subset of
+    `:hosted`. `tests/capability-matrix.janet` was recorded from the old code before the
+    refactor and passes unchanged after it, so permissions are identical. It covers every op
+    plus hosted, ungranted and unknown names, at every access level, with web off and on,
+    in owner's and untrusted turns, and checks each exact arity.
+  - Credentials: DEFAULT_BINDINGS is gone. 11 of its 13 entries duplicated CATALOG_BINDINGS;
+    TOGETHER_API_KEY → api.together.ai was stale (the catalog has api.together.xyz). Only
+    `LOCAL_BINDINGS` remains, with PRIME_API_KEY for the local `prime-inference` cell.
+    `tests/omp-catalog.janet` now checks that every provider cell's key is bound to its
+    endpoint. REFERENCE_HEADERS had the same contents as AUTH_HEADERS and was folded into it.
+  - Test switches (OMP_APPROVE_WITHOUT_TTY, OMP_WEB_ALLOW_LOOPBACK, OMP_OAUTH_ENDPOINTS) are
+    declared once (main.odin `test_switches`) and compiled in only with
+    `-define:OMP_TEST_SWITCHES=true`. only `OMP_TEST=1 build.sh` sets it, so
+    plain and package.sh builds leave it out. package.sh fails if a switch name is in the release
+    binary, and run-tests.sh refuses a release binary.
+  - QA: full suite green; package.sh built, smoke-tested, and the switch names are absent.
+    Odin: 11870 → 11815 lines (+507/−562).
 - Slice 33 — `wait` settle window (the open item from slice 32). Cause: the native `wait`
   returned as soon as the first background job was deliverable. In the bench's subagents
   scenario the three `sleep 1` children finish a few ms apart, so `wait` often reported one

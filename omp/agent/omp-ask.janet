@@ -453,8 +453,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
                        :name (n :question) :value (when chosen (n :choice)) :unchosen (not chosen) :text (n :note)})]
           (omp-ask-result-text (if (= "timed_out" status) :timed-out :answered) pairs notes))))))
 
-(defn omp-ask-tool
-  "The model's ask tool, running tool/ask in the session (waiting for the user does not
-  use up the cell's time)."
-  [evaluate]
-  (omp-cell-tool evaluate "ask" "tool/ask" omp-ask-description omp-ask-params 60))
+# The model's ask tool, running tool/ask in the session (a worker tool,
+# agent/worker-tool.janet; waiting for the user does not use up the cell's time).
+(def omp-ask-tool
+  {:name "ask" :fn "tool/ask" :description omp-ask-description :params omp-ask-params :timeout 60})

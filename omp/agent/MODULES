@@ -20,6 +20,7 @@ agent/omp-providers.janet
 agent/transport.janet
 agent/mcp.janet
 agent/lifecycle.janet
+agent/worker-tool.janet
 agent/omp-tools.janet
 agent/omp-web-search.janet
 agent/omp-ast.janet

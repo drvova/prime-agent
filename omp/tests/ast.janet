@@ -154,8 +154,7 @@
 
   # The model tools: offered when a grammar is installed, run as cells of the session.
   (def tool-session (open-eval-session :timeout 20 :limits {:root root :access :write}))
-  (def tools @{})
-  (each t (omp-tools (session-evaluator tool-session)) (define-tool tools t))
+  (def tools (coding-tools (session-evaluator tool-session)))
   (if (empty? available)
     (assert (nil? (tools "ast_grep")) "no grammar, no ast tools")
     (do

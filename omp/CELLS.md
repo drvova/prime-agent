@@ -4,8 +4,9 @@ OMP's extension point (`docs/extensions.md`, `docs/extension-loading.md`) is a c
 one Janet file whose value is its declaration. Registration, validation, the settings
 contract, `/help` and `/extensions` text, dependency order and the reversible lifecycle all
 derive from that declaration (`agent/lifecycle.janet`, `agent/user-cells.janet`). Approved
-self-improvement generations (`agent/generations.janet`) are the same cells, loaded through
-review instead of from a directory. Examples: `examples/cells/word-count.janet` (a tool),
+self-improvement generations (`agent/generations.janet`) are the same cells, fed to the same
+loader through review instead of from a directory. The daemon's own slash commands are a cell
+too (`:core`, `agent/daemon.janet`): one command registry for every command. Examples: `examples/cells/word-count.janet` (a tool),
 `examples/cells/guard/cell.janet` (a hook, a command, settings).
 
 ## The declaration
@@ -22,7 +23,7 @@ review instead of from a directory. Examples: `examples/cells/word-count.janet` 
           {:name "peek" :description "..." :params [[:path :string true "file"]]
            :worker `(fs-read (args :path))`}]                      ; in the session's worker
   :commands [{:name "hello" :args "[name]" :description "..." :aliases ["hi"]
-              :run (fn [arg info] "text" )}            ; or {:text t :prompt p}; or :worker source with `arg`
+              :run (fn [arg info] "text" )}            ; or {:text t :prompt p :actions [...]}; or :worker source with `arg`
   :hooks {:tool (fn [next call] (next call))}          ; a wrapper or a list of them per point
   :start (fn [scope settings] ...))                    ; optional, after the declared contributions
 ```
@@ -34,7 +35,15 @@ newest first and is a refusal of that cell only; stopping unwinds everything, so
 the runtime exactly as it was. A tool's JSON schema and argument checks derive from `:params`;
 the cell's settings are checked by `:settings` before anything starts (`cells: {<id>: {...}}`
 in OMP's `config.yml`). `/extensions [id]` (alias `/cells`) shows the loaded cells, refusals and
-one cell's contract; cell commands appear in `/help` and completion with their cell.
+one cell's contract.
+
+Commands. The daemon's commands (`/help`, `/model`, ...) are the `:core` cell's, registered
+first through the same `contribute-command`, so a cell cannot take their names or aliases.
+`/help`, completion (the clients' `commands` request) and dispatch all read that one registry:
+a cell's command appears with its cell and goes when the cell stops or is reloaded away.
+Every command runs as `(fn [arg info] reply)`; info is `{:session :cwd :provider :model
+:interactive :local}`; a reply is text or `{:text :prompt :actions}` (`:prompt` goes to the
+model as the user's message, `:actions` are client requests such as a picker).
 
 ## Hook points (one around-hook primitive)
 
@@ -51,13 +60,18 @@ daemon.janet); there is no second event pipeline. Native authorization is not a 
 
 ## Where cells come from
 
-In order, first path wins: `<cwd>/.omp/extensions/`, `~/.omp/agent/extensions/` (each
+One loader (`agent/user-cells.janet` `load-cells`) takes every origin, first id wins: the
+active approved generations, then, on the `omp` launch path, the extension directories. In
+order, first path wins: `<cwd>/.omp/extensions/`, `~/.omp/agent/extensions/` (each
 `*.janet`, and each directory with a `cell.janet`), the `extensions:` setting (files or
 directories, `~` and cwd-relative), then `-e/--extension PATH` (repeatable).
 `--no-extensions` keeps only `-e`. `disabledExtensions: [extension-module:<name>]` drops a
-discovered one unless `enabledExtensions` names it. `/reload` re-discovers and reloads: the old
-registrations unwind, the new ones apply from the next model request in every open session; a cell that
-ran before and now fails keeps its previous version running, and the refusal says so.
+discovered one unless `enabledExtensions` names it. `cells.<id>` settings apply to every
+cell, generations included, and to dependencies started on a cell's behalf. `/reload`
+re-discovers and reloads (the active generations too): the old registrations unwind, the new
+ones apply from the next model request in every open session; a cell that ran before and now
+fails keeps its previous version running, and the refusal says so (`lifecycle.janet`
+`replace-cell`, which `/generations activate` and `rollback` use as well).
 
 ## What a cell can reach
 
@@ -95,5 +109,5 @@ background work; no events beyond the table above (compaction, branch/tree, shut
 request, but the system prompt's tool list is the session's at open; a subagent whose agent
 definition lists its tools gets no cell tools; host-run cell code (`:run`, hooks)
 has no CPU budget (an endless loop stalls the process); `:worker` code shares the model's
-eval session (its definitions are visible to the model); cells load on the `omp` launch path,
-not in `omp serve`/`tui`/`run`.
+eval session (its definitions are visible to the model); extension cells load on the `omp`
+launch path, not in `omp serve`/`tui`/`run` (those load only the active generations).

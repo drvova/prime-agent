@@ -15,7 +15,8 @@ package main
 // (Rust: unsaved sessions and subagents). A snapshot holds every regular file under the
 // root except in .git and what .gitignore files and .git/info/exclude ignore
 // (ignore.odin; Rust's shadow git store skips the same), read through the root
-// descriptor without following symlinks. Restoring is off unless the session was opened
+// descriptor without following symlinks (walk_tree, tools.odin), never the approval key
+// or OMP's credential stores. Restoring is off unless the session was opened
 // with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
 // only after a human answers yes on the terminal, or under `serve` through the asking
 // daemon client (questions_to_host, store.odin); restore writes and removes only
@@ -93,15 +94,11 @@ File_Entry :: struct {
 
 @(private = "file")
 Capture :: struct {
-	store:    string, // objects are stored here when set; otherwise files are only hashed
-	deadline: time.Time,
-	files:    map[string]File_Entry,
-	ignores:  [dynamic]Ignore_List, // in effect for the directory being walked (heap)
-	ignored:  map[string]i64,       // paths skipped as ignored (a directory stands for its tree): their ctime, ms
-	bytes:    int,
-	ignore_bytes:    int,           // read from ignore files so far
-	ignore_patterns: int,
-	failed:   string,
+	using tree: Tree_Walk,
+	store:   string, // objects are stored here when set; otherwise files are only hashed
+	files:   map[string]File_Entry,
+	ignored: map[string]i64, // paths skipped as ignored (a directory stands for its tree): their ctime, ms
+	bytes:   int,
 }
 
 // The store, resolved, or why the root cannot be checkpointed: like Rust, never the
@@ -120,166 +117,68 @@ check_store :: proc(policy: Policy, store: string) -> (string, string) {
 	return path, ""
 }
 
-// Writes an object durably unless it is there whole (a crash may have left it short).
+// Writes an object unless it is there whole (a crash may have left it short); durable once
+// the objects directory is synced (checkpoint_create, after the capture).
 @(private = "file")
 store_object :: proc(store, digest: string, data: []u8) -> bool {
 	path := strings.concatenate({store, "/objects/", digest}, context.temp_allocator)
 	if info, err := os.lstat(path, context.temp_allocator); err == nil && info.size == i64(len(data)) do return true
-	temp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
-	f, err := os.open(temp, {.Write, .Create, .Trunc}, {.Read_User, .Write_User})
-	if err != nil do return false
-	written, write_err := os.write(f, data)
-	synced := write_err == nil && written == len(data) && os.sync(f) == nil
-	os.close(f)
-	return synced && os.rename(temp, path) == nil
+	return replace_file(path, string(data))
 }
 
-// Puts the ignore file name in dir (a regular file, not followed if a symlink) in effect
-// for base, within the capture's budget; false, with c.failed, when over it.
+// One entry of a capture (walk_tree, tools.odin): an ignored one is named, a regular
+// file hashed and stored.
 @(private = "file")
-load_ignore :: proc(c: ^Capture, dir: linux.Fd, name: cstring, base: string) -> bool {
-	fd, err := linux.openat(dir, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if err != .NONE do return true
-	data: []u8
-	read_err: string
-	{
-		context.allocator = runtime.heap_allocator()
-		data, read_err = read_regular(fd, MAX_IGNORE_FILE)
-	}
-	linux.close(fd)
-	if read_err == "file is too large" {
-		c.failed = IGNORE_TOO_LARGE
+capture_entry :: proc(tree: ^Tree_Walk, dir: linux.Fd, e: ^Tree_Entry) -> bool {
+	c := (^Capture)(tree)
+	// .gitignore files themselves are always kept: a snapshot holds the rules it was
+	// taken under, and a restore puts them back.
+	if e.ignored && e.name != ".gitignore" {
+		c.ignored[e.path] = i64(e.st.ctime.time_sec) * 1000 + i64(e.st.ctime.time_nsec) / 1_000_000
 		return false
 	}
-	if read_err != "" do return true
-	c.ignore_bytes += len(data)
-	c.bytes += len(data)
-	patterns, ok := parse_ignore(string(data), MAX_IGNORE_PATTERNS - c.ignore_patterns, runtime.heap_allocator())
-	if !ok || c.ignore_bytes > MAX_IGNORE_BYTES || c.bytes > MAX_CHECKPOINT_BYTES {
-		delete(patterns, runtime.heap_allocator())
-		delete(data, runtime.heap_allocator())
-		c.failed = IGNORE_TOO_LARGE
+	if e.is_dir do return true
+	if len(c.files) == MAX_CHECKPOINT_FILES || c.bytes + int(e.st.size) > MAX_CHECKPOINT_BYTES {
+		c.stopped = TOO_LARGE
 		return false
 	}
-	c.ignore_patterns += len(patterns)
-	append(&c.ignores, Ignore_List{base, patterns, string(data)})
-	return true
-}
-
-@(private = "file")
-drop_ignores :: proc(c: ^Capture, keep: int) {
-	for len(c.ignores) > keep {
-		list := pop(&c.ignores)
-		delete(list.patterns, runtime.heap_allocator())
-		delete(list.text, runtime.heap_allocator())
-	}
-}
-
-@(private = "file")
-capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
-	if depth > MAX_WALK_DEPTH {
-		c.failed = TOO_LARGE
-		return
-	}
-	// This directory's rules apply beneath it only: released when the walk leaves it.
-	outer := len(c.ignores)
-	defer drop_ignores(c, outer)
-	if !load_ignore(c, dir, ".gitignore", prefix) do return
-	buffer: [32 * 1024]u8
-	for c.failed == "" {
-		n, err := linux.getdents(dir, buffer[:])
-		if err != .NONE {
-			c.failed = "cannot read a directory of the workspace"
-			return
-		}
-		if n <= 0 do return
-		offset := 0
-		for entry in linux.dirent_iterate_buf(buffer[:n], &offset) {
-			name := linux.dirent_name(entry)
-			if name == "." || name == ".." || name == ".git" do continue
-			switch {
-			case interrupted(): c.failed = "cancelled"
-			case time.diff(time.now(), c.deadline) <= 0: c.failed = TOO_LARGE
-			}
-			if c.failed != "" do return
-			// Kept as map keys after the walk: never a view of the directory buffer.
-			shown := strings.clone(name, context.temp_allocator) if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
-			cname := strings.clone_to_cstring(name, context.temp_allocator)
-			st: linux.Stat
-			if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
-			// .gitignore files themselves are always kept: a snapshot holds the rules it was
-			// taken under, and a restore puts them back.
-			if (linux.S_ISDIR(st.mode) || linux.S_ISREG(st.mode)) && name != ".gitignore" {
-				skip := ignored(c.ignores[:], shown, name, linux.S_ISDIR(st.mode))
-				if match_limits.stopped {
-					c.failed = "cancelled" if interrupted() else IGNORE_TOO_SLOW
-					return
-				}
-				if skip {
-					c.ignored[shown] = i64(st.ctime.time_sec) * 1000 + i64(st.ctime.time_nsec) / 1_000_000
-					continue
-				}
-			}
-			if linux.S_ISDIR(st.mode) {
-				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
-				if open_err != .NONE do continue
-				capture_dir(c, child, shown, depth + 1)
-				linux.close(child)
-			} else if linux.S_ISREG(st.mode) {
-				if len(c.files) == MAX_CHECKPOINT_FILES || c.bytes + int(st.size) > MAX_CHECKPOINT_BYTES {
-					c.failed = TOO_LARGE
-					return
-				}
-				file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-				if open_err != .NONE do continue // unreadable files are skipped, as git add --ignore-errors does
-				data: []u8
-				read_err: string
-				{
-					// File contents are released one by one; the rest of the request is temporary.
-					context.allocator = runtime.heap_allocator()
-					data, read_err = read_regular(file, MAX_READ_FILE)
-				}
-				linux.close(file)
-				if read_err == "file is too large" do c.failed = TOO_LARGE
-				if read_err != "" do continue
-				digest := string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
-				if c.store != "" && !store_object(c.store, digest, data) do c.failed = "cannot write the checkpoint store"
-				delete(data, runtime.heap_allocator())
-				c.files[shown] = {digest, transmute(u32)st.mode & 0o777}
-				c.bytes += int(st.size)
-			}
-			if c.failed != "" do return
-		}
-	}
+	// Unreadable files are skipped, as git add --ignore-errors does, and so are the guarded
+	// ones (open_entry): no copy of a key leaves its guarded inode.
+	file := open_entry(dir, e.cname)
+	if file < 0 do return false
+	// File contents are released one by one; the rest of the request is temporary.
+	data, read_err := read_regular(file, MAX_READ_FILE, runtime.heap_allocator())
+	linux.close(file)
+	if read_err == "file is too large" do c.stopped = TOO_LARGE
+	if read_err != "" do return false
+	defer delete(data, runtime.heap_allocator())
+	digest := string(hex.encode(hash.hash_bytes(.SHA256, data, context.temp_allocator), context.temp_allocator))
+	if c.store != "" && !store_object(c.store, digest, data) do c.stopped = "cannot write the checkpoint store"
+	c.files[e.path] = {digest, transmute(u32)e.st.mode & 0o777}
+	c.bytes += int(e.st.size)
+	return false
 }
 
 // Hashes (and with a store, stores) every regular file under the root that is not
 // ignored, and names what was ignored.
 @(private = "file")
 capture :: proc(policy: Policy, store: string, deadline: time.Time) -> (files: map[string]File_Entry, skipped: map[string]i64, failed: string) {
-	c := Capture{store = store, deadline = deadline}
+	c := Capture{tree = {visit = capture_entry, deadline = deadline, hidden = true, gitignore = true, strict = true}, store = store}
 	c.files = make(map[string]File_Entry, context.temp_allocator)
-	c.ignores = make([dynamic]Ignore_List, context.temp_allocator)
 	c.ignored = make(map[string]i64, context.temp_allocator)
-	match_limits = {deadline = deadline, steps = MAX_MATCH_STEPS}
-	defer drop_ignores(&c, 0)
 	fd, err := beneath(policy, ".", {.DIRECTORY, .NONBLOCK})
 	if err != "" do return nil, nil, err
-	if git, git_err := linux.openat(fd, ".git", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); git_err == .NONE {
-		if info, info_err := linux.openat(git, "info", {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC}); info_err == .NONE {
-			loaded := load_ignore(&c, info, "exclude", "")
-			linux.close(info)
-			if !loaded {
-				linux.close(git)
-				linux.close(fd)
-				return c.files, c.ignored, c.failed
-			}
-		}
-		linux.close(git)
+	defer linux.close(fd)
+	walk_begin(&c, policy, "")
+	if c.stopped == "" do walk_tree(&c, fd, "", 0)
+	switch c.stopped {
+	case WALK_IGNORE_LARGE: failed = IGNORE_TOO_LARGE
+	case WALK_IGNORE_SLOW: failed = IGNORE_TOO_SLOW
+	case WALK_UNREADABLE: failed = "cannot read a directory of the workspace"
+	case WALK_TOO_MANY, WALK_TIMEOUT, WALK_TOO_DEEP: failed = TOO_LARGE
+	case: failed = c.stopped // WALK_CANCELLED ("cancelled") or the capture's own
 	}
-	capture_dir(&c, fd, "", 0)
-	linux.close(fd)
-	return c.files, c.ignored, c.failed
+	return c.files, c.ignored, failed
 }
 
 // Whether path or a directory above it was ignored by a capture.
@@ -348,14 +247,6 @@ lock_store :: proc(store: string, exclusive: bool) -> linux.Fd {
 	}
 	linux.close(fd)
 	return -1
-}
-
-@(private = "file")
-sync_dir :: proc(path: string) -> bool {
-	fd, err := linux.open(strings.clone_to_cstring(path, context.temp_allocator), {.DIRECTORY, .CLOEXEC})
-	if err != .NONE do return false
-	defer linux.close(fd)
-	return linux.fsync(fd) == .NONE
 }
 
 // Replaces the log with rows less the oldest the quota drops, then deletes every tree

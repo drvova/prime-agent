@@ -152,6 +152,7 @@ valid_name :: proc(name: string) -> bool {
 
 @(private = "file")
 repository :: proc(policy: Policy, deadline: time.Time) -> (string, string) {
+	if policy.worktrees == "" do return "", "refused: this session has no worktree store"
 	top, failure := git_text(policy.root, {"rev-parse", "--show-toplevel"}, deadline)
 	if failure != "" do return "", strings.concatenate({"worktree needs a git repository at the session root: ", failure}, context.temp_allocator)
 	resolved := posix.realpath(strings.clone_to_cstring(top, context.temp_allocator))
@@ -242,7 +243,6 @@ tree_json :: proc(tree: Tree) -> string {
 	return string(data)
 }
 
-@(private = "file")
 worktree_create :: proc(policy: Policy, name, base, carry: string, deadline: time.Time) -> (bool, string) {
 	if !valid_name(name) do return false, "name must be 1-64 letters, digits, '.', '_' or '-', starting alphanumeric"
 	if base == "" || base[0] == '-' do return false, "base must name a commit"
@@ -285,7 +285,6 @@ fill :: proc(repo, path: string, carry: bool, deadline: time.Time) -> (string, s
 	return snapshot(path, deadline)
 }
 
-@(private = "file")
 worktree_list :: proc(policy: Policy, deadline: time.Time) -> (bool, string) {
 	repo, failure := repository(policy, deadline)
 	if failure != "" do return false, failure
@@ -320,7 +319,6 @@ delta :: proc(tree: Tree, baseline: string, deadline: time.Time) -> (patch: stri
 	return run.out, current, ""
 }
 
-@(private = "file")
 worktree_diff :: proc(policy: Policy, name: string, deadline: time.Time) -> (bool, string) {
 	tree, record, _, failure := resolve(policy, name, deadline)
 	if failure != "" do return false, failure
@@ -424,7 +422,6 @@ merge_branch :: proc(tree: Tree, deadline: time.Time) -> string {
 	return branch
 }
 
-@(private = "file")
 worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline: time.Time) -> (bool, string) {
 	if strategy != "patch" && strategy != "branch" do return false, `strategy must be "patch" or "branch"`
 	dry := dry_run == "true"
@@ -470,7 +467,6 @@ worktree_merge :: proc(policy: Policy, name, strategy, dry_run: string, deadline
 	return true, merge_json("applied", files, {})
 }
 
-@(private = "file")
 worktree_remove :: proc(policy: Policy, name, force: string, deadline: time.Time) -> (bool, string) {
 	tree, record, record_path, failure := resolve(policy, name, deadline)
 	if failure != "" do return false, failure
@@ -487,17 +483,4 @@ worktree_remove :: proc(policy: Policy, name, force: string, deadline: time.Time
 	git(tree.repo, {"worktree", "prune"}, deadline)
 	if os.exists(record_path) && os.remove(record_path) != nil do return false, strings.concatenate({"could not remove ", record_path}, context.temp_allocator)
 	return true, "true"
-}
-
-// One worktree operation; perform has checked the arity and :shell access.
-worktree_perform :: proc(policy: Policy, op: string, args: []string, deadline: time.Time) -> (bool, string) {
-	if policy.worktrees == "" do return false, "refused: this session has no worktree store"
-	switch op {
-	case "worktree-create": return worktree_create(policy, args[0], args[1], args[2], deadline)
-	case "worktree-list": return worktree_list(policy, deadline)
-	case "worktree-diff": return worktree_diff(policy, args[0], deadline)
-	case "worktree-merge": return worktree_merge(policy, args[0], args[1], args[2], deadline)
-	case "worktree-remove": return worktree_remove(policy, args[0], args[1], deadline)
-	}
-	return false, "unknown capability request"
 }

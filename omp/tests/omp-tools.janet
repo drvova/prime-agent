@@ -343,8 +343,7 @@
   # The model tools: one declaration per tool gives schema and validation; each call is a
   # cell of the same session.
   (def tool-session (session :shell))
-  (def tools @{})
-  (each t (omp-tools (session-evaluator tool-session)) (define-tool tools t))
+  (def tools (coding-tools (session-evaluator tool-session)))
   (def ast-names (if (empty? (native/ast-languages)) [] ["ast_edit" "ast_grep"]))
   (assert (deep= (sort @[;ast-names "bash" "edit" "glob" "grep" "read" "write"]) (sort (keys tools))))
   (def specs (tabseq [s :in (tool-specs tools)] (s :name) s))
@@ -359,8 +358,7 @@
   (assert (string/has-suffix? "line ten" (file "ten.txt")))
   (def failed (call "bash" {:command "exit 2"}))
   (assert (and (failed :error) (= "(no output)\n\n[exit code 2]" (get-in failed [:content 0 :text]))))
-  (def hl-tools @{})
-  (each t (omp-tools (session-evaluator tool-session) :edit-mode :hashline) (define-tool hl-tools t))
+  (def hl-tools (coding-tools (session-evaluator tool-session) :edit-mode :hashline))
   (assert (deep= @["input"] (map string (get-in (first (filter |(= "edit" ($ :name)) (tool-specs hl-tools))) [:parameters :required]))))
   (def hl-read (run-tool hl-tools {:id "r" :name "read" :arguments {:path "h.txt"}}))
   (assert (string/has-prefix? "[h.txt#" (get-in hl-read [:content 0 :text])))
@@ -406,14 +404,25 @@
   (assert (deep= @["bash" "read"] (sort (keys (agent-tools {:allow-tools ["read" "bash"]})))) "--tools")
   (assert (empty? (agent-tools {:allow-tools []})) "--no-tools")
   (assert (deep= @[[:input :string true]] (map |(slice $ 0 3) (get-in (agent-tools {:edit-mode :hashline}) ["edit" :params]))))
+  # The whole tool schema list of OMP sessions, as the first request sends it, against a
+  # snapshot (OMP_BLESS=1 rewrites it): read/write access; shell with the web, questions,
+  # worktrees, proposals and hashline; a synchronous task.
+  (def bundled (filter |(= "bundled" ($ :source)) (omp-discover-agents root)))
+  (def schemas
+    (seq [config :in [{:access :write}
+                      {:access :shell :web true :can-ask true :worktrees (string root "/wt") :edit-mode :hashline
+                       :store (open-generations (string root "/generations"))}
+                      {:access :shell :web true :task-async false :settings @{"web_search.enabled" true}}]]
+      (tool-specs (agent-tools (merge {:agents bundled} config)))))
+  (def snapshot "tests/fixtures/omp-tool-schemas.json")
+  (when (os/getenv "OMP_BLESS") (spit snapshot (json-encode schemas)))
+  (assert (= (string (slurp snapshot)) (json-encode schemas)) "tool schemas differ from the snapshot")
 
   # read of an image: an image block, the bytes kept by the host as the cell's attachment.
   (def png (string "\x89PNG\r\n\x1A\n" (string/repeat "\0\x01" 40)))
   (spit (string root "/pixel.png") png)
   (def image-session (session :read))
-  (def image-tools @{})
-  (each t (omp-tools (session-evaluator image-session) :attachment |(native/session-attachment (image-session :id) $))
-    (define-tool image-tools t))
+  (def image-tools (coding-tools (session-evaluator image-session) :attachment |(native/session-attachment (image-session :id) $)))
   (def image-read (run-tool image-tools {:id "i" :name "read" :arguments {:path "pixel.png"}}))
   (assert (not (image-read :error)) (get-in image-read [:content 0 :text]))
   (assert (deep= [{:type :text :text "Read image file [image/png]"} {:type :image :mime "image/png" :data (omp-base64 png)}]
@@ -460,8 +469,7 @@
     (assert (string/has-prefix? (string "URL: " origin "/page\nContent-Type: text/html\n")
                                 (read-url (string "http:/127.0.0.1:" (or (os/getenv "OMP_TEST_PORT") "18471") "/page:1")))
             "http:/ is repaired")
-    (def web-tools @{})
-    (each t (omp-tools (session-evaluator web) :attachment |(native/session-attachment (web :id) $)) (define-tool web-tools t))
+    (def web-tools (coding-tools (session-evaluator web) :attachment |(native/session-attachment (web :id) $)))
     (def fetched (run-tool web-tools {:id "u" :name "read" :arguments {:path (string origin "/pixel.png")}}))
     (assert (deep= [{:type :text :text (string "URL: " origin "/pixel.png\nContent-Type: image/png\nMethod: image\n---\n\nFetched image content (image/png).")}
                     {:type :image :mime "image/png" :data (omp-base64 "\x89PNG\r\n\x1A\nfixture")}]

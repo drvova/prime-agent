@@ -6,7 +6,7 @@ package main
 // metadata), shared, multicast and unspecified addresses are refused before connecting,
 // for every hop, so a page cannot steer a session into the local network.
 //   fetch url max-bytes -> "<status>\n<content-type>\n<final url>\n<whole|cut>\n<body>"
-// OMP_WEB_ALLOW_LOOPBACK=yes (read at startup, for tests) admits 127.0.0.0/8 and ::1.
+// Only the tests' OMP_WEB_ALLOW_LOOPBACK (main.odin) admits 127.0.0.0/8 and ::1.
 // Web search providers (agent/omp-web-search.janet) use web_request: a GET or POST with
 // headers and a body, and optionally one search credential (web_search.odin) bound to the
 // URL's origin, injected here into the header its binding names. A request that carries a
@@ -15,7 +15,6 @@ package main
 import "base:runtime"
 import c "core:c"
 import "core:mem"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -25,17 +24,9 @@ import curl "vendor:curl"
 MAX_FETCH :: 8 * 1024 * 1024
 
 @(private = "file")
-allow_loopback: bool
-
-load_web_settings :: proc() {
-	allow_loopback = os.get_env("OMP_WEB_ALLOW_LOOPBACK", context.temp_allocator) == "yes"
-	os.unset_env("OMP_WEB_ALLOW_LOOPBACK")
-}
-
-@(private = "file")
 public_ipv4 :: proc "contextless" (a: [4]u8) -> bool {
 	switch {
-	case a[0] == 127: return allow_loopback
+	case a[0] == 127: return test_switches.web_allow_loopback
 	case a[0] == 0, a[0] == 10, a[0] >= 224: return false
 	case a[0] == 100 && a[1] & 0xC0 == 64: return false // 100.64.0.0/10
 	case a[0] == 169 && a[1] == 254: return false
@@ -54,7 +45,7 @@ public_ipv6 :: proc "contextless" (a: [16]u8) -> bool {
 	if zero_prefix && a[10] == 0xFF && a[11] == 0xFF do return public_ipv4({a[12], a[13], a[14], a[15]})
 	if zero_prefix && a[10] == 0 && a[11] == 0 {
 		// ::/96 holds :: and the IPv4-compatible forms, all refused; ::1 is loopback.
-		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && allow_loopback
+		return a[12] == 0 && a[13] == 0 && a[14] == 0 && a[15] == 1 && test_switches.web_allow_loopback
 	}
 	switch {
 	case a == {0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, a[12], a[13], a[14], a[15]}: return false // IPv4-translated

@@ -14,8 +14,9 @@
 #      "thinking" (a level), "pin-model" (true: an explicit model wins over the one a reopened
 #      OMP session recorded) also apply on creation; "interactive": true asks commands for
 #      pickers instead of text lists. A text naming a registered command (/help, /model, ...;
-#      the registry below) runs it instead of a model turn: its report is text, then
-#      <- {"type":"command","name":s,"actions":[...]} when it asks the client for something.
+#      the one registry: the core cell below and the cells' commands) runs it instead of a
+#      model turn: its report is text, then <- {"type":"command","name":s,"actions":[...]}
+#      when it asks the client for something.
 #      Every prompt ends with <- {"type":"state",...} (session-state) before its "done".
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
 #      {"type":"tool-result","name":s,"text":s,"error":bool}
@@ -63,12 +64,6 @@
     :tool-result {:type "tool-result" :name (event :name) :error (truthy? (get-in event [:result :error]))
                   :text (text-of (get-in event [:result :content]))}
     nil))
-
-(defn new-daemon [config]
-  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
-  # shared by every session. :turns holds one token channel per session name while a turn
-  # or close of it runs.
-  @{:config config :agents @{} :turns @{} :overrides @{} :question-timeout (or (config :question-timeout) 300)})
 
 (defn- session-name [request]
   (def name (request :session))
@@ -217,7 +212,7 @@
         (when-let [runtime (config :runtime)]
           (try (run-hook runtime :session-start (fn [_] nil)
                          {:session name :cwd cwd :provider (string provider) :model model})
-            ([err] (user-cell-error runtime (string "session-start: " err)))))
+            ([err] (cell-error runtime (string "session-start: " err)))))
         agent)))
 
 (def- default-steps 24)
@@ -815,58 +810,34 @@
                 (out cmd (if (= :approved (m :status))
                            (string "Approved " target "; /generations activate " target " runs it.")
                            (string "Declined " target "."))))
-    "activate" (let [runtime (assert (runtime-of cmd) "this daemon has no cell runtime")]
-                 (activate-generation store runtime (need-target))
+    "activate" (do
+                 (activate-generation store (runtime-of cmd) (need-target))
                  (out cmd "Active: " target " (/generations rollback " ((read-generation store target) :cell) " restores the previous one)."))
-    "rollback" (let [runtime (assert (runtime-of cmd) "this daemon has no cell runtime")]
-                 (out cmd "Rolled back " (need-target) " to " (rollback-generation store runtime (keyword target)) "."))
+    "rollback" (out cmd "Rolled back " (need-target) " to " (rollback-generation store (runtime-of cmd) (keyword target)) ".")
     "prune" (let [removed (prune-generations store)]
               (out cmd (if (empty? removed) "Nothing to prune." (string "Removed " (string/join removed ", ")))))
     (error generations-usage)))
 
 
 # Cells (agent/user-cells.janet): /extensions lists them or shows one's contract; /reload
-# loads them again from disk, unwinding the old registrations.
+# loads them again, unwinding the old registrations.
 (defn- cmd-extensions [cmd]
-  (def runtime (assert (runtime-of cmd) "this daemon has no cell runtime"))
-  (out cmd (if (empty? (cmd :arg)) (user-cells-report runtime) (cell-help runtime (keyword (cmd :arg))))))
+  (def runtime (runtime-of cmd))
+  (out cmd (if (empty? (cmd :arg)) (cells-report runtime) (cell-help runtime (keyword (cmd :arg))))))
 
 (defn- cmd-reload [cmd]
-  (def runtime (assert (runtime-of cmd) "this daemon has no cell runtime"))
-  (reload-user-cells runtime)
-  (out cmd "Reloaded. " (user-cells-report runtime)))
+  (reload-cells (runtime-of cmd))
+  (out cmd "Reloaded. " (cells-report (runtime-of cmd))))
 
-# A cell's command (lifecycle contribute-command) as a registry entry: :run gets the
-# argument text and {:session :cwd :provider :model}; :worker source runs in the session's
-# sandboxed worker with `arg` bound. A reply is text or {:text :prompt}; a :prompt then
-# goes to the model as the user's message.
-(defn- run-cell-command [cmd c]
-  (def agent (cmd :agent))
-  (def reply (if (c :worker)
-               ((session-evaluator (agent :session)) (worker-program (c :worker) "arg" (cmd :arg)))
-               ((c :run) (cmd :arg) {:session (cmd :name) :cwd (agent :cwd) :provider (string (agent :provider))
-                                     :model (get-in agent [:agent :model])})))
-  (cond
-    (nil? reply) nil
-    (bytes? reply) (out cmd reply)
-    (dictionary? reply) (do (when (reply :text) (out cmd (reply :text)))
-                          (when (string? (reply :prompt)) (put cmd :prompt (reply :prompt))))
-    (out cmd (string/format "%q" reply))))
-
-(defn- cell-command [c]
-  {:name (c :name) :aliases (c :aliases) :args (c :args) :description (c :description) :cell (c :cell)
-   :run |(run-cell-command $ c)})
-
-(var- command-registry nil)
-
-# The registry and, with a runtime, its cells' commands after it.
-(defn- all-commands [runtime]
-  [;command-registry
-   ;(if runtime (seq [name :in (sort (keys (runtime :commands)))] (cell-command ((runtime :commands) name))) [])])
+# The registry (lifecycle commands-of) as clients read it: help and completion menus.
+(defn command-list [runtime]
+  (seq [c :in (commands-of runtime)]
+    {:name (c :name) :aliases (c :aliases) :args (c :args) :subcommands (c :subcommands) :description (c :description)
+     :cell (unless (= :core (c :cell)) (string (c :cell)))}))
 
 (defn- cmd-help [cmd]
   (out cmd "Commands:\n")
-  (each c (all-commands (runtime-of cmd))
+  (each c (command-list (runtime-of cmd))
     (out cmd (string/format "  %-22s %s%s%s\n" (string "/" (c :name) (if (c :args) (string " " (c :args)) ""))
                             (c :description)
                             (if (empty? (c :aliases)) "" (string " (also /" (string/join (c :aliases) ", /") ")"))
@@ -880,65 +851,97 @@
       (each s (inputs :skills) (out cmd "  /skill:" (s :name) "  " (or (s :description) "") "\n"))))
   (out cmd "Other /names go to the model as typed."))
 
-(set command-registry
-  [{:name "help" :aliases [] :description "Show the commands" :run cmd-help}
-   {:name "model" :aliases ["models"] :args "[selector]" :description "Switch model for this session" :run cmd-model}
-   {:name "effort" :aliases ["thinking"] :args "[level]" :description "Set the thinking level (Shift+Tab cycles)" :run cmd-effort}
-   {:name "compact" :aliases [] :args "[mode] [focus]" :description "Compact the session context (modes: soft, handoff)" :run cmd-compact}
-   {:name "handoff" :aliases [] :args "[focus]" :description "Compact into a handoff document" :run |(cmd-compact $ "handoff")}
-   {:name "new" :aliases [] :description "Start a new session" :run cmd-new}
-   {:name "resume" :aliases [] :args "[session id]" :description "Resume a different session" :run cmd-resume}
-   {:name "fork" :aliases [] :description "Fork this session into a new session file" :run cmd-fork}
-   {:name "tree" :aliases [] :args "[entry id]" :description "Navigate the session tree (switch branches)" :run cmd-tree}
-   {:name "branch" :aliases ["rewind"] :args "[entry id]" :description "Rewind to a previous message, keeping the old path as a branch" :run cmd-branch}
-   {:name "rename" :aliases [] :args "<title>" :description "Rename the current session" :run cmd-rename}
-   {:name "session" :aliases [] :args "[info|delete]" :subcommands ["info" "delete"] :description "Show session info and stats, or delete the session" :run cmd-session}
-   {:name "delete" :aliases [] :description "Delete the current session and start a new one" :run cmd-delete}
-   {:name "export" :aliases [] :args "[path]" :description "Export the session to an HTML file" :run cmd-export}
-   {:name "dump" :aliases [] :description "Copy the session transcript to the clipboard (as text without a TUI)" :run cmd-dump}
-   {:name "copy" :aliases [] :args "[code|cmd|link]" :subcommands ["code" "cmd" "link"] :description "Copy the last reply, code block, command or link" :run cmd-copy}
-   {:name "tools" :aliases [] :description "Show tools currently visible to the agent" :run cmd-tools}
-   {:name "mcp" :aliases [] :args "[list]" :subcommands ["list"] :description "List the configured MCP servers" :run cmd-mcp}
-   {:name "settings" :aliases [] :args "[key [value]]" :description "Show settings, or set one for this session" :run cmd-settings}
-   {:name "theme" :aliases [] :args "[name]" :description "Switch the TUI theme (a picker without a name)" :run cmd-theme}
-   {:name "hotkeys" :aliases [] :description "Show all keyboard shortcuts" :run cmd-hotkeys}
-   {:name "generations" :aliases ["gen"] :args "[list|show|diff|evaluate|propose|approve|activate|rollback|prune] ..."
-    :subcommands ["list" "show" "diff" "evaluate" "propose" "approve" "activate" "rollback" "prune"]
-    :description "Versioned behaviour cells: review, evaluate, approve, activate, roll back" :run cmd-generations}
-   {:name "usage" :aliases [] :description "Show token usage and cost of this session" :run cmd-usage}
-   {:name "todo" :aliases [] :description "Show the agent's todo list" :run cmd-todo}
-   {:name "context" :aliases [] :description "Show context usage" :run cmd-context}
-   {:name "clear" :aliases [] :description "Clear the conversation context, keeping the session" :run cmd-clear}
-   {:name "extensions" :aliases ["cells"] :args "[cell]" :description "List extension cells, or show one cell's contract" :run cmd-extensions}
-   {:name "reload" :aliases [] :description "Reload extension cells from disk" :run cmd-reload}
-   {:name "exit" :aliases [] :description "Exit the application" :run cmd-exit}
-   {:name "quit" :aliases ["q"] :description "Quit the application" :run cmd-exit}])
+# The daemon's own commands: the core cell, declared and registered like any cell's
+# commands (lifecycle contribute-command), so a cell cannot take their names, and help,
+# completion and dispatch read one registry. Each implementation above takes the command
+# context (its daemon, session, agent and argument; it writes its report, client actions
+# and :prompt there); the core cell runs it in the registry's one signature.
+(defn- core-cell [daemon]
+  (defn host [f]
+    (fn [arg info]
+      (def cmd @{:daemon daemon :name (info :session) :agent (get-in daemon [:agents (info :session)]) :arg arg
+                 :local (info :local) :interactive (info :interactive) :out @"" :actions @[]})
+      (f cmd)
+      {:text (string (cmd :out)) :actions (cmd :actions) :prompt (cmd :prompt)}))
+  {:id :core :description "the daemon's own commands"
+   :commands
+   (seq [c :in
+         [{:name "help" :description "Show the commands" :run cmd-help}
+          {:name "model" :aliases ["models"] :args "[selector]" :description "Switch model for this session" :run cmd-model}
+          {:name "effort" :aliases ["thinking"] :args "[level]" :description "Set the thinking level (Shift+Tab cycles)" :run cmd-effort}
+          {:name "compact" :args "[mode] [focus]" :description "Compact the session context (modes: soft, handoff)" :run cmd-compact}
+          {:name "handoff" :args "[focus]" :description "Compact into a handoff document" :run |(cmd-compact $ "handoff")}
+          {:name "new" :description "Start a new session" :run cmd-new}
+          {:name "resume" :args "[session id]" :description "Resume a different session" :run cmd-resume}
+          {:name "fork" :description "Fork this session into a new session file" :run cmd-fork}
+          {:name "tree" :args "[entry id]" :description "Navigate the session tree (switch branches)" :run cmd-tree}
+          {:name "branch" :aliases ["rewind"] :args "[entry id]" :description "Rewind to a previous message, keeping the old path as a branch" :run cmd-branch}
+          {:name "rename" :args "<title>" :description "Rename the current session" :run cmd-rename}
+          {:name "session" :args "[info|delete]" :subcommands ["info" "delete"] :description "Show session info and stats, or delete the session" :run cmd-session}
+          {:name "delete" :description "Delete the current session and start a new one" :run cmd-delete}
+          {:name "export" :args "[path]" :description "Export the session to an HTML file" :run cmd-export}
+          {:name "dump" :description "Copy the session transcript to the clipboard (as text without a TUI)" :run cmd-dump}
+          {:name "copy" :args "[code|cmd|link]" :subcommands ["code" "cmd" "link"] :description "Copy the last reply, code block, command or link" :run cmd-copy}
+          {:name "tools" :description "Show tools currently visible to the agent" :run cmd-tools}
+          {:name "mcp" :args "[list]" :subcommands ["list"] :description "List the configured MCP servers" :run cmd-mcp}
+          {:name "settings" :args "[key [value]]" :description "Show settings, or set one for this session" :run cmd-settings}
+          {:name "theme" :args "[name]" :description "Switch the TUI theme (a picker without a name)" :run cmd-theme}
+          {:name "hotkeys" :description "Show all keyboard shortcuts" :run cmd-hotkeys}
+          {:name "generations" :aliases ["gen"] :args "[list|show|diff|evaluate|propose|approve|activate|rollback|prune] ..."
+           :subcommands ["list" "show" "diff" "evaluate" "propose" "approve" "activate" "rollback" "prune"]
+           :description "Versioned behaviour cells: review, evaluate, approve, activate, roll back" :run cmd-generations}
+          {:name "usage" :description "Show token usage and cost of this session" :run cmd-usage}
+          {:name "todo" :description "Show the agent's todo list" :run cmd-todo}
+          {:name "context" :description "Show context usage" :run cmd-context}
+          {:name "clear" :description "Clear the conversation context, keeping the session" :run cmd-clear}
+          {:name "extensions" :aliases ["cells"] :args "[cell]" :description "List extension cells, or show one cell's contract" :run cmd-extensions}
+          {:name "reload" :description "Reload extension cells from disk" :run cmd-reload}
+          {:name "exit" :description "Exit the application" :run cmd-exit}
+          {:name "quit" :aliases ["q"] :description "Quit the application" :run cmd-exit}]]
+     (merge c {:run (host (c :run))}))})
 
-(each c command-registry
-  (each n [(c :name) ;(c :aliases)] (put reserved-commands n true)))
-
-# The registry (and the runtime's cell commands) as clients read it (help, completion menus).
-(defn command-list [&opt runtime]
-  (seq [c :in (all-commands runtime)]
-    {:name (c :name) :aliases (c :aliases) :args (c :args) :subcommands (c :subcommands) :description (c :description)
-     :cell (when (c :cell) (string (c :cell)))}))
+# config: {:registry :store :runtime? :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
+# shared by every session. :turns holds one token channel per session name while a turn
+# or close of it runs. The runtime (a new one without :runtime) gets the core cell: one
+# daemon per runtime; cells load into it after (agent/user-cells.janet load-cells).
+(defn new-daemon [config]
+  (def config (if (config :runtime) config (merge config {:runtime (new-runtime (config :registry))})))
+  (def daemon @{:config config :agents @{} :turns @{} :overrides @{} :question-timeout (or (config :question-timeout) 300)})
+  (def runtime (config :runtime))
+  (assert (nil? (get-in runtime [:cells :core])) "this runtime already serves a daemon")
+  (declare-cell runtime (core-cell daemon))
+  (def started (start-cell runtime :core))
+  (assert (nil? (started :error)) (started :error))
+  daemon)
 
 # The registered command a prompt names, with its argument text: [command arg] or nil.
-(defn find-command [text &opt runtime]
+(defn find-command [text runtime]
   (when-let [[name arg] (peg/match ~(* "/" (<- (some (+ (range "az" "AZ" "09") (set "-_:")))) (+ -1 (* (some (set " \t\n")) (<- (any 1))))) text)]
-    (when-let [c (find |(or (= name ($ :name)) (has-value? ($ :aliases) name)) (all-commands runtime))]
+    (when-let [c (command-named runtime name)]
       [c (string/trim (or arg ""))])))
 
-# Runs a registered command for the session: the turn result; its report goes out as
-# text and its actions as one "command" message.
-(defn- run-command [daemon name agent request command arg send local]
-  (def cmd @{:daemon daemon :name name :agent agent :request request :arg arg :local local
-             :interactive (= true (request :interactive)) :out @"" :actions @[]})
-  (def failure (try (do ((command :run) cmd) nil) ([err] (string err))))
-  (unless (empty? (cmd :out)) (send {:type "text" :delta (string (cmd :out))}))
-  (unless (empty? (cmd :actions)) (send {:type "command" :name (command :name) :actions (cmd :actions)}))
-  {:status (if failure :error :complete) :usage (usage) :failure (when failure {:message failure})
-   :prompt (unless failure (cmd :prompt))})
+# Runs a command of the registry (find-command) for info {:session :cwd :provider :model
+# :interactive :local}: a :worker command in the session's sandboxed worker, else its :run.
+# Its report goes to send as text and its actions as one "command" message; the result is
+# a turn result, with :prompt when the reply asks the model.
+(defn- run-command [daemon command arg info send]
+  (def [ok value]
+    (protect (if (command :worker)
+               (let [agent (assert (get-in daemon [:agents (info :session)]) "this command runs in a session")]
+                 ((session-evaluator (agent :session)) (worker-program (command :worker) "arg" arg)))
+               ((command :run) arg info))))
+  (def reply (cond (or (not ok) (nil? value)) {} (bytes? value) {:text value} (dictionary? value) value
+                   {:text (string/format "%q" value)}))
+  (unless (empty? (or (reply :text) "")) (send {:type "text" :delta (string (reply :text))}))
+  (unless (empty? (or (reply :actions) [])) (send {:type "command" :name (command :name) :actions (reply :actions)}))
+  {:status (if ok :complete :error) :usage (usage) :failure (unless ok {:message (string value)})
+   :prompt (when (and ok (string? (reply :prompt))) (reply :prompt))})
+
+# A command typed outside any session (`omp generations ...`, agent/cli.janet), on this
+# terminal: the turn result; its messages go to on-message.
+(defn daemon-command [daemon text on-message]
+  (def [command arg] (or (find-command text (get-in daemon [:config :runtime])) (errorf "no command %s" text)))
+  (run-command daemon command arg {:local true :interactive false} on-message))
 
 # The session's state for status lines: model, thinking level and its ladder, context use
 # (tokens of the window), cost so far, title.
@@ -995,11 +998,15 @@
         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
         (def on-event |(when-let [m (event-message $)] (send conn m)))
         (def runtime (get-in daemon [:config :runtime]))
-        # A command, else a model turn; a cell command's :prompt continues as a turn.
+        # A command, else a model turn; a command's :prompt continues as a turn.
         (defn dispatch [text]
           (def command (when (not untrusted) (find-command text runtime)))
           (def result (if command
-                        (run-command daemon (session-name request) agent request (command 0) (command 1) |(send conn $) (conn :local))
+                        (run-command daemon (command 0) (command 1)
+                                     {:session (session-name request) :cwd (agent :cwd) :provider (string (agent :provider))
+                                       :model (get-in agent [:agent :model]) :local (conn :local)
+                                       :interactive (= true (request :interactive))}
+                                     |(send conn $))
                         ((agent :run) (expand-input agent text untrusted) on-event untrusted)))
           (if-let [prompt (get result :prompt)]
             ((agent :run) (expand-input agent prompt false) on-event)
@@ -1012,7 +1019,7 @@
             (and (dictionary? r) (r :status)) r
             (error "an :input hook answers next's result, or text when it handled the input")))
         (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      (if (and runtime (not untrusted))
+                      (if (not untrusted)
                         (handled (run-hook runtime :input dispatch text))
                         (dispatch text))))
         (when-let [now (get-in daemon [:agents (session-name request)])]
@@ -1072,9 +1079,12 @@
   (try (daemon-handle daemon request conn)
     ([err] (on-message {:type "error" :error (string err)}))))
 
+# Closes every session and stops the core cell (the runtime may serve a daemon again).
 (defn daemon-close [daemon]
   (each agent (values (daemon :agents)) ((agent :close)))
-  (table/clear (daemon :agents)))
+  (table/clear (daemon :agents))
+  (def runtime (get-in daemon [:config :runtime]))
+  (unless ((stop-cell runtime :core) :error) (put (runtime :cells) :core nil)))
 
 (def- max-request (* 1024 1024))
 

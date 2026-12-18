@@ -14,7 +14,8 @@ package main
 //     Globs (newline-separated, relative to path) match as git's wildmatch with "/" special
 //     ("**" spans directories); flags: h hidden entries, g honour .gitignore and
 //     .git/info/exclude (ignore.odin), d list directories too, i ignore case.
-// Walks stop at the cell's deadline, on cancellation, or after MAX_VISITED entries.
+// Walks (walk_tree below, the one directory walk) stop at the cell's deadline, on
+// cancellation, or after MAX_VISITED entries.
 import "base:runtime"
 import "core:encoding/base64"
 import "core:hash/xxhash"
@@ -144,6 +145,172 @@ read_snapshot :: proc(policy: Policy, path, start_text, count_text: string) -> (
 	return true, strings.to_string(out)
 }
 
+// The one directory walk, for walk, search and the ast capability's files here, find and
+// grep (capabilities.odin) and checkpoint captures (checkpoints.odin). Beneath an open
+// directory, in name order: never ".", ".." or .git, no symlink followed, only directories
+// and regular files, directories at most MAX_WALK_DEPTH deep. Every entry the walk or a
+// visitor opens goes through open_entry, so the approval key and OMP's credential stores
+// (store.odin) are never read here, whatever their name or link. With gitignore,
+// .git/info/exclude and the .gitignore files from the root down apply (ignore.odin): each
+// entry says whether they ignore it, and the visitor decides what that means. The visitor
+// sees every entry and says whether to enter a directory. The walk stops (stopped) on
+// cancellation, after MAX_VISITED entries, at the deadline, when ignore matching runs out
+// of steps, or when the visitor sets stopped. A strict walk (a checkpoint, which must be
+// whole) also stops at a directory it cannot read or that is too deep, and at an ignore
+// file over the budget, which other walks pass over.
+Tree_Walk :: struct {
+	visit:     proc(w: ^Tree_Walk, dir: linux.Fd, entry: ^Tree_Entry) -> (enter: bool),
+	deadline:  time.Time,
+	hidden:    bool, // dot entries too
+	gitignore: bool,
+	strict:    bool,
+	visited:   int,
+	stopped:   string,
+	ignores:   [dynamic]Ignore_List, // in effect for the directory being walked
+	ignore_bytes, ignore_patterns: int,
+}
+
+Tree_Entry :: struct {
+	name:    string,
+	cname:   cstring,
+	path:    string, // relative to the root
+	st:      linux.Stat,
+	is_dir:  bool,
+	ignored: bool,
+	depth:   int, // of the directory holding it; the walk's start is 0
+}
+
+WALK_CANCELLED :: "cancelled"
+WALK_TOO_MANY :: "too many entries; narrow the path"
+WALK_TIMEOUT :: "the cell's time ran out"
+WALK_IGNORE_SLOW :: "the ignore rules take too long to match"
+// Strict walks only.
+WALK_IGNORE_LARGE :: "an ignore file is over the budget"
+WALK_UNREADABLE :: "a directory cannot be read"
+WALK_TOO_DEEP :: "the tree is too deep"
+
+// Opens name in dir without following a symlink: -1 if it cannot be opened or is the
+// approval key file or OMP's credential store (store.odin).
+open_entry :: proc(dir: linux.Fd, name: cstring, flags: linux.Open_Flags = {}) -> linux.Fd {
+	fd, err := linux.openat(dir, name, flags + {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if err != .NONE do return -1
+	if key_file_fd(posix.FD(fd)) {
+		linux.close(fd)
+		return -1
+	}
+	return fd
+}
+
+// Readies w (its options and deadline set) to walk from start, relative to the root ("" for
+// the root): with gitignore, .git/info/exclude and the .gitignore of every directory above
+// start apply (start's own is loaded by walk_tree).
+walk_begin :: proc(w: ^Tree_Walk, policy: Policy, start: string) {
+	w.ignores = make([dynamic]Ignore_List, context.temp_allocator)
+	match_limits = {deadline = w.deadline, steps = MAX_MATCH_STEPS}
+	if !w.gitignore do return
+	if exclude, err := beneath(policy, ".git/info/exclude", {.NONBLOCK}); err == "" do walk_ignore(w, exclude, "")
+	if start == "" do return
+	parts := strings.split(start, "/", context.temp_allocator)
+	prefix := ""
+	for part, i in parts {
+		dir, dir_err := beneath(policy, prefix if prefix != "" else ".", {.DIRECTORY, .NONBLOCK})
+		if dir_err == "" {
+			if fd := open_entry(dir, ".gitignore"); fd >= 0 do walk_ignore(w, fd, prefix)
+			linux.close(dir)
+		}
+		if i < len(parts) - 1 do prefix = join_rel(prefix, part)
+	}
+}
+
+// Puts an ignore file in effect for base (and closes it), within the walk's budget.
+@(private = "file")
+walk_ignore :: proc(w: ^Tree_Walk, fd: linux.Fd, base: string) {
+	defer linux.close(fd)
+	data, err := read_regular(fd, MAX_IGNORE_FILE)
+	if err != "" && err != "file is too large" do return
+	patterns: []Ignore_Pattern
+	ok := err == "" && w.ignore_bytes + len(data) <= MAX_IGNORE_BYTES
+	if ok do patterns, ok = parse_ignore(string(data), MAX_IGNORE_PATTERNS - w.ignore_patterns)
+	if !ok {
+		if w.strict do w.stopped = WALK_IGNORE_LARGE
+		return
+	}
+	w.ignore_bytes += len(data)
+	w.ignore_patterns += len(patterns)
+	append(&w.ignores, Ignore_List{base, patterns, string(data)})
+}
+
+@(private = "file")
+walk_stop :: proc(w: ^Tree_Walk) -> bool {
+	w.visited += 1
+	switch {
+	case w.stopped != "":
+	case interrupted(): w.stopped = WALK_CANCELLED
+	case w.visited > MAX_VISITED: w.stopped = WALK_TOO_MANY
+	case w.visited % 256 == 0 && time.diff(time.now(), w.deadline) <= 0: w.stopped = WALK_TIMEOUT
+	case match_limits.stopped: w.stopped = WALK_IGNORE_SLOW
+	}
+	return w.stopped != ""
+}
+
+join_rel :: proc(prefix, name: string) -> string {
+	return strings.clone(name, context.temp_allocator) if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
+}
+
+// Walks the directory dir, at rel from the root, depth levels below the walk's start.
+walk_tree :: proc(w: ^Tree_Walk, dir: linux.Fd, rel: string, depth: int) {
+	// This directory's rules apply beneath it only.
+	outer := len(w.ignores)
+	defer resize(&w.ignores, outer)
+	if w.gitignore {
+		if fd := open_entry(dir, ".gitignore"); fd >= 0 do walk_ignore(w, fd, rel)
+		if w.stopped != "" do return
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	buffer: [32 * 1024]u8
+	for {
+		n, err := linux.getdents(dir, buffer[:])
+		if err != .NONE && w.strict {
+			w.stopped = WALK_UNREADABLE
+			return
+		}
+		if err != .NONE || n <= 0 do break
+		offset := 0
+		for entry in linux.dirent_iterate_buf(buffer[:n], &offset) {
+			name := linux.dirent_name(entry)
+			if name == "." || name == ".." || name == ".git" do continue
+			if !w.hidden && strings.has_prefix(name, ".") do continue
+			append(&names, strings.clone(name, context.temp_allocator))
+		}
+	}
+	slice.sort(names[:])
+	for name in names {
+		if walk_stop(w) do return
+		e := Tree_Entry{name = name, cname = strings.clone_to_cstring(name, context.temp_allocator), path = join_rel(rel, name), depth = depth}
+		if linux.fstatat(dir, e.cname, &e.st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
+		e.is_dir = linux.S_ISDIR(e.st.mode)
+		if !e.is_dir && !linux.S_ISREG(e.st.mode) do continue
+		e.ignored = w.gitignore && ignored(w.ignores[:], e.path, name, e.is_dir)
+		if match_limits.stopped {
+			w.stopped = WALK_CANCELLED if interrupted() else WALK_IGNORE_SLOW
+			return
+		}
+		enter := w.visit(w, dir, &e)
+		if w.stopped != "" do return
+		if !e.is_dir || !enter do continue
+		if depth + 1 > MAX_WALK_DEPTH {
+			if !w.strict do continue
+			w.stopped = WALK_TOO_DEEP
+			return
+		}
+		child := open_entry(dir, e.cname, {.DIRECTORY})
+		if child < 0 do continue
+		walk_tree(w, child, e.path, depth + 1)
+		linux.close(child)
+		if w.stopped != "" do return
+	}
+}
+
 @(private = "file")
 Walk_Entry :: struct {
 	rel:   string, // relative to the root
@@ -154,19 +321,13 @@ Walk_Entry :: struct {
 
 @(private = "file")
 Walk :: struct {
+	using tree: Tree_Walk,
 	start:     string, // the walk's directory relative to the root ("" for the root)
 	globs:     []string,
 	excludes:  []string,
-	hidden:    bool,
-	gitignore: bool,
 	dirs:      bool,
 	max_depth: int, // 0: unbounded
-	deadline:  time.Time,
-	visited:   int,
-	stopped:   string,
-	ignores:   [dynamic]Ignore_List,
 	entries:   [dynamic]Walk_Entry,
-	ignore_bytes, ignore_patterns: int,
 	// search
 	search:    bool,
 	pattern:   regex.Regular_Expression,
@@ -190,94 +351,29 @@ any_glob :: proc(globs: []string, path: string) -> bool {
 	return false
 }
 
+// An entry of a walk or search: filtered, recorded or searched.
 @(private = "file")
-walk_stop :: proc(w: ^Walk) -> bool {
-	w.visited += 1
-	switch {
-	case w.stopped != "":
-	case interrupted(): w.stopped = "cancelled"
-	case w.visited > MAX_VISITED: w.stopped = "too many entries; narrow the path"
-	case w.visited % 256 == 0 && time.diff(time.now(), w.deadline) <= 0: w.stopped = "the cell's time ran out"
-	case match_limits.stopped: w.stopped = "the ignore rules take too long to match"
+walk_entry :: proc(tree: ^Tree_Walk, dir: linux.Fd, e: ^Tree_Entry) -> bool {
+	w := (^Walk)(tree)
+	// A newline would break the reply's rows; such names are not listed.
+	if e.ignored || strings.contains_rune(e.name, '\n') do return false
+	inner := e.path if w.start == "" else e.path[len(w.start) + 1:] // relative to the walk's directory
+	if any_glob(w.excludes, inner) do return false
+	selected := len(w.globs) == 0 || any_glob(w.globs, inner)
+	if e.is_dir {
+		if w.dirs && !w.search && selected do record(w, e.path, true, e.st)
+		return w.max_depth == 0 || e.depth + 1 < w.max_depth
 	}
-	return w.stopped != ""
-}
-
-// Puts an ignore file (not followed if a symlink) in effect for base; oversized ones are
-// skipped, as their rules cannot be honoured within the budget.
-@(private = "file")
-walk_ignore :: proc(w: ^Walk, fd: linux.Fd, base: string) {
-	defer linux.close(fd)
-	data, err := read_regular(fd, MAX_IGNORE_FILE)
-	if err != "" || w.ignore_bytes + len(data) > MAX_IGNORE_BYTES do return
-	patterns, ok := parse_ignore(string(data), MAX_IGNORE_PATTERNS - w.ignore_patterns)
-	if !ok do return
-	w.ignore_bytes += len(data)
-	w.ignore_patterns += len(patterns)
-	append(&w.ignores, Ignore_List{base, patterns, string(data)})
-}
-
-@(private = "file")
-join_rel :: proc(prefix, name: string) -> string {
-	return strings.clone(name, context.temp_allocator) if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
-}
-
-// One directory: its entries in name order, filtered, recorded or searched, recursed.
-@(private = "file")
-walk_dir :: proc(w: ^Walk, dir: linux.Fd, rel, shown: string, depth: int) {
-	if depth > MAX_WALK_DEPTH do return
-	outer := len(w.ignores)
-	defer resize(&w.ignores, outer)
-	if w.gitignore {
-		if fd, err := linux.openat(dir, ".gitignore", {.NOFOLLOW, .NONBLOCK, .CLOEXEC}); err == .NONE do walk_ignore(w, fd, rel)
+	if !selected do return false
+	if !w.search {
+		record(w, e.path, false, e.st)
+		return false
 	}
-	names := make([dynamic]string, context.temp_allocator)
-	buffer: [32 * 1024]u8
-	for {
-		n, err := linux.getdents(dir, buffer[:])
-		if err != .NONE || n <= 0 do break
-		offset := 0
-		for entry in linux.dirent_iterate_buf(buffer[:n], &offset) {
-			name := linux.dirent_name(entry)
-			// A newline would break the reply's rows; such names are not listed.
-			if name == "." || name == ".." || name == ".git" || strings.contains_rune(name, '\n') do continue
-			if !w.hidden && strings.has_prefix(name, ".") do continue
-			append(&names, strings.clone(name, context.temp_allocator))
-		}
-	}
-	slice.sort(names[:])
-	for name in names {
-		if walk_stop(w) do return
-		path := join_rel(rel, name)
-		inner := join_rel(shown, name)
-		cname := strings.clone_to_cstring(name, context.temp_allocator)
-		st: linux.Stat
-		if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
-		is_dir := linux.S_ISDIR(st.mode)
-		if !is_dir && !linux.S_ISREG(st.mode) do continue
-		if w.gitignore && ignored(w.ignores[:], path, name, is_dir) do continue
-		if any_glob(w.excludes, inner) do continue
-		if is_dir {
-			if w.dirs && !w.search && (len(w.globs) == 0 || any_glob(w.globs, inner)) do record(w, path, true, st)
-			if w.max_depth == 0 || depth + 1 < w.max_depth {
-				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
-				if open_err != .NONE do continue
-				walk_dir(w, child, path, inner, depth + 1)
-				linux.close(child)
-			}
-		} else if len(w.globs) == 0 || any_glob(w.globs, inner) {
-			if w.search {
-				file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-				if open_err != .NONE do continue
-				// The approval key is never searched (store.odin).
-				if !key_file_fd(posix.FD(file)) do search_file(w, file, path, false)
-				linux.close(file)
-			} else {
-				record(w, path, false, st)
-			}
-		}
-		if w.stopped != "" do return
-	}
+	file := open_entry(dir, e.cname)
+	if file < 0 do return false
+	search_file(w, file, e.path, false)
+	linux.close(file)
+	return false
 }
 
 @(private = "file")
@@ -349,20 +445,17 @@ search_file :: proc(w: ^Walk, fd: linux.Fd, path: string, named: bool) {
 	}
 }
 
-// Prepares a walk of path: its rules from the root down (when honouring them), then the
-// directory descriptor; a regular file is returned as such.
+// Prepares a walk of path, returning its descriptor; a regular file is returned as such.
 @(private = "file")
-walk_open :: proc(policy: Policy, w: ^Walk, path, flags: string, deadline: time.Time) -> (fd: linux.Fd, is_dir: bool, failure: string) {
+walk_open :: proc(policy: Policy, w: ^Walk, path, flags: string) -> (fd: linux.Fd, is_dir: bool, failure: string) {
 	rel, err := relative(policy, path if path != "" else ".")
 	if err != "" do return -1, false, err
 	w.start = "" if rel == "." else rel
+	w.visit = walk_entry
 	w.hidden = strings.contains_rune(flags, 'h')
 	w.gitignore = strings.contains_rune(flags, 'g')
 	w.dirs = strings.contains_rune(flags, 'd')
-	w.deadline = deadline
-	w.ignores = make([dynamic]Ignore_List, context.temp_allocator)
 	w.entries = make([dynamic]Walk_Entry, context.temp_allocator)
-	match_limits = {deadline = deadline, steps = MAX_MATCH_STEPS}
 	open_err: string
 	fd, open_err = beneath(policy, rel, {.NONBLOCK})
 	if open_err != "" do return -1, false, open_err
@@ -372,23 +465,7 @@ walk_open :: proc(policy: Policy, w: ^Walk, path, flags: string, deadline: time.
 		return -1, false, "cannot open path"
 	}
 	is_dir = linux.S_ISDIR(st.mode)
-	if is_dir && w.gitignore {
-		if exclude, exclude_err := beneath(policy, ".git/info/exclude", {.NONBLOCK}); exclude_err == "" do walk_ignore(w, exclude, "")
-		// Every directory above the start contributes its .gitignore; the start's own is
-		// loaded by the walk.
-		if w.start != "" {
-			parts := strings.split(w.start, "/", context.temp_allocator)
-			prefix := ""
-			for part, i in parts {
-				dir, dir_err := beneath(policy, prefix if prefix != "" else ".", {.DIRECTORY, .NONBLOCK})
-				if dir_err == "" {
-					if ignore_fd, e := linux.openat(dir, ".gitignore", {.NOFOLLOW, .NONBLOCK, .CLOEXEC}); e == .NONE do walk_ignore(w, ignore_fd, prefix)
-					linux.close(dir)
-				}
-				if i < len(parts) - 1 do prefix = join_rel(prefix, part)
-			}
-		}
-	}
+	if is_dir do walk_begin(w, policy, w.start)
 	return fd, is_dir, ""
 }
 
@@ -396,13 +473,13 @@ walk_open :: proc(policy: Policy, w: ^Walk, path, flags: string, deadline: time.
 // "<f|d> <size> <mtime ms> <path from the root>\n", then "?<why>\n" if the walk stopped
 // early.
 walk_paths :: proc(policy: Policy, path, globs, excludes, flags, depth_text, limit_text: string, deadline: time.Time) -> (bool, string) {
-	w := Walk{globs = split_globs(globs), excludes = split_globs(excludes)}
+	w := Walk{tree = {deadline = deadline}, globs = split_globs(globs), excludes = split_globs(excludes)}
 	w.max_depth = max(strconv.parse_int(depth_text, 10) or_else 0, 0)
 	limit := max(strconv.parse_int(limit_text, 10) or_else 200, 1)
-	fd, is_dir, failure := walk_open(policy, &w, path, flags, deadline)
+	fd, is_dir, failure := walk_open(policy, &w, path, flags)
 	if failure != "" do return false, failure
 	if is_dir {
-		walk_dir(&w, fd, w.start, "", 0)
+		walk_tree(&w, fd, w.start, 0)
 	} else {
 		st, _ := file_stat(fd)
 		if linux.S_ISREG(st.mode) do record(&w, w.start, false, st)
@@ -436,11 +513,11 @@ walk_paths :: proc(policy: Policy, path, globs, excludes, flags, depth_text, lim
 // The regular files under path (or path itself when it is a file), relative to the root
 // and in path order, filtered as "walk" filters them: for the "ast" capability.
 walk_files :: proc(policy: Policy, path, globs, excludes, flags: string, deadline: time.Time) -> (files: []string, stopped: string, failure: string, is_file: bool) {
-	w := Walk{globs = split_globs(globs), excludes = split_globs(excludes)}
-	fd, is_dir, open_failure := walk_open(policy, &w, path, flags, deadline)
+	w := Walk{tree = {deadline = deadline}, globs = split_globs(globs), excludes = split_globs(excludes)}
+	fd, is_dir, open_failure := walk_open(policy, &w, path, flags)
 	if open_failure != "" do return nil, "", open_failure, false
 	if is_dir {
-		walk_dir(&w, fd, w.start, "", 0)
+		walk_tree(&w, fd, w.start, 0)
 	} else if st, ok := file_stat(fd); ok && linux.S_ISREG(st.mode) {
 		record(&w, w.start, false, st)
 	}
@@ -459,14 +536,14 @@ search_files :: proc(policy: Policy, pattern, path, globs, excludes, flags, keep
 	if strings.contains_rune(flags, 'i') do regex_flags += {.Case_Insensitive}
 	compiled, regex_ok := regex_compile(pattern, regex_flags)
 	if !regex_ok do return false, "invalid pattern"
-	w := Walk{globs = split_globs(globs), excludes = split_globs(excludes), search = true, pattern = compiled}
+	w := Walk{tree = {deadline = deadline}, globs = split_globs(globs), excludes = split_globs(excludes), search = true, pattern = compiled}
 	w.keep = max(strconv.parse_int(keep_text, 10) or_else 50, 0)
 	w.out = strings.builder_make(context.temp_allocator)
 	if virtual.arena_init_growing(&w.scratch) != nil do return false, "out of memory"
 	defer virtual.arena_destroy(&w.scratch)
-	fd, is_dir, failure := walk_open(policy, &w, path, strings.concatenate({flags, "h"}, context.temp_allocator), deadline)
+	fd, is_dir, failure := walk_open(policy, &w, path, strings.concatenate({flags, "h"}, context.temp_allocator))
 	if failure != "" do return false, failure
-	if is_dir do walk_dir(&w, fd, w.start, "", 0)
+	if is_dir do walk_tree(&w, fd, w.start, 0)
 	else do search_file(&w, fd, w.start, true)
 	linux.close(fd)
 	if w.capped do strings.write_string(&w.out, "!\n")

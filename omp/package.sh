@@ -2,7 +2,8 @@
 # Release tarball of the native omp: omp/package.sh [out-dir] (default ./dist).
 #   dist/omp-<version>-linux-<arch>.tar.gz: bin/omp (the agent image embedded, see
 #   omp/agent_image.odin), README, LICENSE, NOTICE and licenses/ of what the binary contains.
-# Builds with omp/build.sh (same requirements; OMP_BUILD_MODE defaults to -o:speed here),
+# Builds with omp/build.sh (same requirements; OMP_BUILD_MODE defaults to -o:speed here,
+# the tests' switches are left out),
 # checks that the embedded image is reproducible from the sources, then smoke-tests the
 # packaged binary from a temporary directory with a clean HOME (the loopback model of
 # omp/bench/bench.janet, run by the Janet CLI: $JANET, default `janet` on PATH, v1.43.1).
@@ -58,6 +59,10 @@ out=$(mkdir -p "${1:-$repo/dist}" && cd "${1:-$repo/dist}" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 OMP_BUILD_MODE=${OMP_BUILD_MODE:--o:speed} OMP_IMAGE_OUT="$work/agent.image" "$here/build.sh" "$work/omp"
+# The tests' switches (main.odin TEST_SWITCHES) are not in a release.
+if grep -aqE 'OMP_(APPROVE_WITHOUT_TTY|WEB_ALLOW_LOOPBACK|OAUTH_ENDPOINTS)' "$work/omp"; then
+  echo "the release build contains the tests' switches" >&2; exit 1
+fi
 # The embedded image is what the sources give: rebuilt by the packaged binary, byte for byte.
 env -i PATH=/usr/bin:/bin OMP_ROOT="$here" "$work/omp" --build-image "$work/again.image"
 cmp "$work/agent.image" "$work/again.image" || { echo "the agent image is not reproducible" >&2; exit 1; }

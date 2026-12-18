@@ -67,7 +67,7 @@ jobs:
       - name: Build (stage 1 writes the agent image, stage 2 embeds it)
         run: |
           odin version
-          omp/build.sh "$PWD/omp-bin"
+          OMP_TEST=1 omp/build.sh "$PWD/omp-bin"
       - name: Janet agent tests
         run: OMP_BIN="$PWD/omp-bin" omp/run-tests.sh
       - name: Release tarball and packaged smoke test

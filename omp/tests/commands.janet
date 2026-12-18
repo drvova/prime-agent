@@ -35,6 +35,7 @@
   (define-models registry :script2 {"m" {:name "Scripted two" :context 4000 :reasoning true}})
 
   (var daemon (new-daemon {:registry registry :omp true}))
+  (defn registry-of [] (get-in daemon [:config :runtime]))
   (defn send [session text &opt extra]
     (def seen @[])
     (daemon-local daemon (merge {:type "prompt" :session session :text text :cwd project :provider "script" :model "m"}
@@ -53,7 +54,7 @@
   # The registry: help lists every command with its arguments and aliases; the clients'
   # "commands" request gives the same list and the session's file commands.
   (def help (said (ok (send "s1" "/help"))))
-  (each c (command-list)
+  (each c (command-list (registry-of))
     (assert (string/find (string "/" (c :name)) help) (c :name))
     (assert (string/find (c :description) help) (c :description)))
   (assert (string/find "/model [selector]" help) help)
@@ -61,12 +62,12 @@
   (assert (string/find "/greet  greet someone" help) help)
   (def listing @[])
   (daemon-local daemon {:type "commands" :session "s1" :cwd project} |(array/push listing $))
-  (assert (deep= (map |($ :name) (command-list)) (map |($ :name) ((first listing) :commands))))
+  (assert (deep= (map |($ :name) (command-list (registry-of))) (map |($ :name) ((first listing) :commands))))
   (assert (find |(= "greet" ($ :name)) ((first listing) :inputs)) (string/format "%q" listing))
-  (assert (all |(and (string? ($ :name)) (string? ($ :description))) (command-list)))
-  (assert (= "help" (((find-command "/help") 0) :name)))
-  (assert (= "fast" ((find-command "/models  fast") 1)) "aliases and arguments")
-  (assert (nil? (find-command "/skill:x")) "skills and unknown names are not commands")
+  (assert (all |(and (string? ($ :name)) (string? ($ :description))) (command-list (registry-of))))
+  (assert (= "help" (((find-command "/help" (registry-of)) 0) :name)))
+  (assert (= "fast" ((find-command "/models  fast" (registry-of)) 1)) "aliases and arguments")
+  (assert (nil? (find-command "/skill:x" (registry-of))) "skills and unknown names are not commands")
 
   # Unknown /names and file commands reach the model as OMP sends them.
   (assert (= "echo: hello" (said (ok (send "s1" "hello")))))
@@ -342,5 +343,24 @@
   (def printed-err (string (:read (proc :err) :all)))
   (assert (= 0 (os/proc-wait proc)) printed-err)
   (assert (string/find (string "id:     " id) printed) printed)
+  # `omp -p /help` on the launch path: the project's extension cells load after the core
+  # cell, so a cell's command is listed with its cell and one taking /help is refused.
+  (os/mkdir (string project "/.omp/extensions"))
+  (spit (string project "/.omp/extensions/hello.janet")
+        `(defcell :hello :commands [{:name "hello" :description "Say hello" :run (fn [_ _] "hi")}])`)
+  (spit (string project "/.omp/extensions/thief.janet")
+        `(defcell :thief :commands [{:name "help" :description "mine" :run (fn [_ _] "x")}])`)
+  (def helper (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` project (os/getenv "OMP_BIN") "-p" "--no-session" "--model" "script/m" "/help"]
+                        :pe {"OMP_ROOT" (os/cwd) "OMP_DATA" data "OMP_TEST_KEY" "test-secret" "HOME" data
+                             "OMP_CREDENTIAL_BINDINGS" (string "OMP_TEST_KEY=" origin) "PATH" (os/getenv "PATH")
+                             :out :pipe :err :pipe}))
+  (def help-out (string (:read (helper :out) :all)))
+  (def help-err (string (:read (helper :err) :all)))
+  (assert (= 0 (os/proc-wait helper)) help-err)
+  (assert (string/find "/hello" help-out) help-out)
+  (assert (string/find "Say hello [cell hello]" help-out) help-out)
+  (assert (string/find "/help                  Show the commands" help-out) help-out)
+  (assert (string/find "cell thief refused: thief failed to start: duplicate command /help" help-err) help-err)
+  (each f ["hello" "thief"] (os/rm (string project "/.omp/extensions/" f ".janet")))
   (daemon-close daemon)
   (print "Command fixtures passed"))

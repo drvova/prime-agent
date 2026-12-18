@@ -12,7 +12,8 @@ design rules are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 You need Odin (`dev-2026-12`), a static Janet `v1.43.1` library copied to `omp/libjanet.a`,
 and the development libraries for libcurl, zlib, SQLite 3 and tree-sitter (>= 0.25).
 
-    omp/build.sh [out]                  # default ./omp-bin; OMP_LDFLAGS adds linker flags
+    omp/build.sh [out]                  # default ./omp-bin; OMP_LDFLAGS adds linker flags;
+                                        # OMP_TEST=1 adds the tests' switches
     OMP_BIN=$PWD/omp-bin omp/run-tests.sh [tests/x.janet ...]   # every suite by default
     omp/package.sh [dir]                # release tarball, smoke-tested from a clean HOME
                                         # (its model server needs the Janet CLI: $JANET or janet)
@@ -31,7 +32,7 @@ libsqlite3 and zlib.
     omp models [search] | config list|get KEY|path | sessions-list
     omp login PROVIDER [--api-key] | logout PROVIDER
     omp serve | ask | sessions | tui | run | chat     # native daemon and its clients
-    omp generations list|show|approve|activate|rollback|prune
+    omp generations [list]|show|diff|evaluate|approve|activate|rollback|prune   # = /generations
     omp import RUST-SESSION                          # a Rust prime-agent session
 
 `omp --help` lists the flags. Inside a session, `/help` lists the slash commands.

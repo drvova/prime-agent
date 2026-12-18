@@ -643,3 +643,26 @@ native_ask_check :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if failure == "" do failure = check_reply(q, reply)
 	return janet_wrap_nil() if failure == "" else jstring(failure)
 }
+
+// The "ask" operation (capabilities.odin), at any access: a daemon client answers it, or
+// under run/chat the terminal (the time spent asking does not count against the cell);
+// elsewhere nobody can. The answer is the cell's result. The question is checked here
+// wherever it is asked; an answer through the host is checked against this question, the
+// one the cell asked.
+ask_user :: proc(text: string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {
+	q, failure := parse_question(text)
+	if failure != "" do return false, failure
+	if !questions_to_host && questions_to_terminal {
+		if asking.asked >= MAX_CELL_QUESTIONS do return false, "too many questions to the user in one cell"
+		asked := time.now()
+		answer := ask_terminal(q)
+		asking.on_terminal = true
+		asking.credited = clamp(time.diff(asked, time.now()), 0, asking.credit_left)
+		clock^ = time.time_add(clock^, asking.credited)
+		return true, answer
+	}
+	if !questions_to_host do return true, no_user_reply(q)
+	if answer, given := asking.answer.?; given do return true, settle_ask(q, answer)
+	asking.kind, asking.question = "ask", question_json(q)
+	return true, ""
+}

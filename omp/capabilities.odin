@@ -3,37 +3,34 @@ package main
 // Cell capabilities: what a sandboxed eval session may ask the host to do. The worker
 // sends a request frame over its channel; the host performs it here under the
 // session's policy, fixed natively when the session opened. Neither the cell nor host
-// Janet can widen a policy afterwards.
-//
-//   access  :none   nothing (the default)
-//           :read   read, find, grep (and lines, walk, search, image: tools.odin; ast,
-//                   syntax: treesitter.odin) under root; syntax reads no file
-//           :write  also write and edit under root
-//           :shell  also run shell commands; a command has the user's full authority
-//                   and is not confined to root (as in the Rust release)
-//   web     {:web true} also allows public web reads (web.odin) and web search provider
-//           requests with their bound keys (web_search.odin), independent of access
-//   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
-//           dir (checkpoints.odin); taking and restoring need :write, listing :read.
-//           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
-//   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
-//           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
-//   ask     a question or form for the user (question.odin), allowed at any access: answered through a daemon
-//           client or the TUI (questions_to_host, store.odin), on the terminal under run/chat
-//           (questions_to_terminal), otherwise {"status":"no_user"}
-//   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
-//           returns from native/session-eval as {:request [op args...]}, and only the
-//           names granted at open are forwarded; every other name is refused here.
+// Janet can widen a policy afterwards. OPS below is the one declaration of the
+// operations: each one's arguments, the access it needs (:none < :read < :write < :shell;
+// a :shell command has the user's full authority and is not confined to root, as in the
+// Rust release), whether it needs the web and whether an untrusted turn may ask for it.
+// The policy ({:root :access ...}, parse_policy):
+//   web         {:web true}: public web reads (web.odin) and web search provider requests
+//               with their bound keys (web_search.odin), whatever the access
+//   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in dir
+//               (checkpoints.odin); {:checkpoint-count n :checkpoint-bytes n} lower its quota
+//   worktrees   {:worktrees dir :worktree-session name}: git worktrees of the root's
+//               repository kept under dir/<repo key>/<name> (worktree.odin)
+//   hosted      {:hosted names :untrusted-hosted names}: operations host Janet performs
+//               (e.g. subagents, MCP); a request for one returns from native/session-eval
+//               as {:request [op args...]}. Only the names granted at open are forwarded,
+//               for an untrusted turn only those also in untrusted-hosted (the session's
+//               own state, such as todo); every other name is refused here.
 //
 // Every file operation goes through a descriptor of the root: paths are first checked
 // lexically, then opened with openat2(RESOLVE_BENEATH), so no symlink, `..` or race
 // reaches outside it, and only regular files are read or written. Directory walks
-// never follow symlinks and stop at the cell's deadline or on cancellation.
+// (walk_tree, tools.odin) never follow symlinks and stop at the cell's deadline or on
+// cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
 import "base:runtime"
 import c "core:c"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/linux"
@@ -49,7 +46,7 @@ Policy :: struct {
 	root:    string, // resolved, without trailing slash (except "/")
 	root_fd: linux.Fd,
 	access:  Access,
-	hosted:  [dynamic]string,
+	hosted:  [dynamic]Hosted,
 	jobs:    [dynamic]^Job, // background commands (jobs.odin)
 	web:     bool,          // {:web true}: public web reads (web.odin)
 	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
@@ -59,25 +56,83 @@ Policy :: struct {
 	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
 	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
 	worktree_session:    string, // {:worktree-session name}: this session's part of it
-	untrusted:           bool,   // the running cell's turn is untrusted (trust gate below)
+	untrusted:           bool,   // the running cell's turn is untrusted (the trust gate, Op)
 	attachments:         [dynamic]Attachment, // images the running cell read (tools.odin)
 }
 
-// The trust gate (Rust pa-runtime trust/, classes.rs): a turn started by outside content
-// (an untrusted event) is admitted only reads of the session's working directory and its
-// own session state (todo), whatever the session's access; everything else (writes,
-// commands, jobs, the web, checkpoints, questions to the user, subagents, model queries,
-// MCP) is refused with "refused for an untrusted turn: <call>". The trust is given per cell
-// by native/session-eval; a cell cannot change it.
-UNTRUSTED_ADMITTED :: [?]string{"read", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "todo"}
-
-untrusted_refusal :: proc(policy: Policy, op: string) -> string {
-	if !policy.untrusted do return ""
-	for admitted in UNTRUSTED_ADMITTED do if op == admitted do return ""
-	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
+Hosted :: struct {
+	name:      string,
+	untrusted: bool, // admitted for an untrusted turn
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+// A native operation. The trust gate (Rust pa-runtime trust/, classes.rs): a turn started
+// by outside content (an untrusted event) is admitted only the operations marked untrusted,
+// reads of the session's working directory, and the hosted ones its host marks (its own
+// session state), whatever the session's access; everything else (writes, commands, jobs,
+// the web, checkpoints, questions to the user, subagents, model queries, MCP) is refused
+// with "refused for an untrusted turn: <call>". The trust is given per cell by
+// native/session-eval; a cell cannot change it.
+Op :: struct {
+	name:      string,
+	arity:     int,
+	access:    Access, // the least access it needs
+	web:       bool,   // needs {:web true}
+	untrusted: bool,   // admitted for an untrusted turn
+	perform:   Perform,
+}
+
+// args has the operation's arity. The cell's deadline is clock^; it moves only by the
+// time a human spends answering a question.
+Perform :: #type proc(policy: ^Policy, args: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string)
+
+@(rodata)
+OPS := [?]Op {
+	{"read", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return read_lines(p^, a[0], a[1], a[2])}},
+	{"find", 2, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return find_files(p^, a[0], a[1], t^)}},
+	{"grep", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return grep_files(p^, a[0], a[1], a[2], t^)}},
+	{"lines", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return read_snapshot(p^, a[0], a[1], a[2])}},
+	{"walk", 6, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return walk_paths(p^, a[0], a[1], a[2], a[3], a[4], a[5], t^)}},
+	{"search", 6, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return search_files(p^, a[0], a[1], a[2], a[3], a[4], a[5], t^)}},
+	{"image", 1, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return read_image_file(p, a[0])}},
+	{"ast", 7, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return ast_search(p^, a[0], a[1], a[2], a[3], a[4], a[5], a[6], t^)}},
+	// Parses the given text; reads no file.
+	{"syntax", 3, .Read, false, true, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return ast_syntax(a[0], a[1], a[2], t^)}},
+	{"write", 2, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return write_file(p^, a[0], a[1])}},
+	{"edit", 3, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return edit_file(p^, a[0], a[1], a[2])}},
+	{"checkpoint-create", 1, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_create(p^, a[0], t^)}},
+	{"checkpoint-list", 0, .Read, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_list(p^)}},
+	{"checkpoint-restore", 1, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, q: ^Asking) -> (bool, string) {return checkpoint_restore(p^, a[0], t, q)}},
+	{"bash", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_shell(p^, a[0], a[1], t^)}},
+	{"job-start", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_start(p, a[0])}},
+	{"job-status", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_status(p, a[0], a[1])}},
+	{"job-wait", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_wait(p, a[0], a[1], t^)}},
+	{"job-cancel", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_cancel(p, a[0])}},
+	{"job-list", 0, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_list(p)}},
+	{"worktree-create", 3, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_create(p^, a[0], a[1], a[2], t^)}},
+	{"worktree-list", 0, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_list(p^, t^)}},
+	{"worktree-diff", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_diff(p^, a[0], t^)}},
+	{"worktree-merge", 3, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_merge(p^, a[0], a[1], a[2], t^)}},
+	{"worktree-remove", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_remove(p^, a[0], a[1], t^)}},
+	{"fetch", 2, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_fetch(a[0], a[1], t^)}},
+	// Web search providers (web.odin, web_search.odin): method url headers body credential
+	// prefix max-bytes; and whether a search key is held.
+	{"web-api", 7, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_request(a[0], a[1], a[2], a[3], a[4], a[5], a[6], t^)}},
+	{"web-key", 1, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return true, "yes" if search_key_set(a[0]) else "no"}},
+	{"ask", 1, .None, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, q: ^Asking) -> (bool, string) {return ask_user(a[0], t, q)}},
+}
+
+@(private = "file")
+find_op :: proc(name: string) -> (Op, bool) {
+	for op in OPS do if op.name == name do return op, true
+	return {}, false
+}
+
+untrusted_refusal :: proc(policy: Policy, name: string) -> string {
+	if !policy.untrusted do return ""
+	if op, native := find_op(name); native && op.untrusted do return ""
+	for h in policy.hosted do if h.name == name && h.untrusted do return ""
+	return strings.concatenate({"refused for an untrusted turn: ", name}, context.temp_allocator)
+}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -93,18 +148,14 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.jobs = make([dynamic]^Job)
 	policy.attachments = make([dynamic]Attachment)
 	policy.web = janet_truthy(jfield(limits, "web")) != 0
-	hosted := jfield(limits, "hosted")
-	if janet_type(hosted) != .Nil {
-		names: [^]Janet
-		count: i32
-		if janet_indexed_view(hosted, &names, &count) == 0 do return policy, "hosted must list operation names"
-		for i in 0 ..< count {
-			name, ok := jbytes(names[i])
-			if !ok || !operation_name(name) do return policy, "hosted operation names use lowercase letters and dashes"
-			for native in NATIVE_OPS do if name == native do return policy, "a native operation cannot be hosted"
-			append(&policy.hosted, strings.clone(name))
-		}
+	hosted, hosted_ok := operation_names(jfield(limits, "hosted"))
+	admitted, admitted_ok := operation_names(jfield(limits, "untrusted-hosted"))
+	if !hosted_ok || !admitted_ok do return policy, "hosted operations are lists of names in lowercase letters and dashes"
+	for name in hosted {
+		if _, native := find_op(name); native do return policy, "a native operation cannot be hosted"
+		append(&policy.hosted, Hosted{strings.clone(name), slice.contains(admitted, name)})
 	}
+	for name in admitted do if !slice.contains(hosted, name) do return policy, "untrusted-hosted names only hosted operations"
 	root, has_root := jbytes(jfield(limits, "root"))
 	access := jfield(limits, "access")
 	if !has_root do return policy, nil
@@ -158,22 +209,32 @@ release_policy :: proc(policy: Policy) {
 	delete(policy.checkpoints)
 	delete(policy.worktrees)
 	delete(policy.worktree_session)
-	for name in policy.hosted do delete(name)
+	for h in policy.hosted do delete(h.name)
 	delete(policy.hosted)
 }
 
+// A list of operation names (none when nil), viewing Janet's strings.
 @(private = "file")
-operation_name :: proc(name: string) -> bool {
-	if len(name) == 0 || len(name) > 64 do return false
-	for ch in name do if !(ch >= 'a' && ch <= 'z' || ch == '-') do return false
-	return true
+operation_names :: proc(value: Janet) -> ([]string, bool) {
+	if janet_type(value) == .Nil do return nil, true
+	items: [^]Janet
+	count: i32
+	if janet_indexed_view(value, &items, &count) == 0 do return nil, false
+	names := make([]string, count, context.temp_allocator)
+	for i in 0 ..< count {
+		name, ok := jbytes(items[i])
+		if !ok || len(name) == 0 || len(name) > 64 do return nil, false
+		for ch in name do if !(ch >= 'a' && ch <= 'z' || ch == '-') do return nil, false
+		names[i] = name
+	}
+	return names, true
 }
 
 // The fields of a request whose operation host Janet performs, or nil.
 hosted_request :: proc(policy: Policy, payload: string) -> []string {
 	fields, valid := decode_fields(payload)
 	if !valid || untrusted_refusal(policy, fields[0]) != "" do return nil
-	for name in policy.hosted do if name == fields[0] do return fields
+	for h in policy.hosted do if h.name == fields[0] do return fields
 	return nil
 }
 
@@ -319,91 +380,19 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-// The cell's deadline moves only by the time a human spends answering a question. A
-// request that must ask the human through the host fills asking.question instead
+// A request that must ask the human through the host fills asking.question instead
 // (questions_to_host) and is performed again with the answer.
 perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^Asking) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
-	deadline := clock^
 	fields, valid := decode_fields(payload)
 	if !valid do return false, "malformed capability request"
-	op, args := fields[0], fields[1:]
-	if refusal := untrusted_refusal(policy^, op); refusal != "" do return false, refusal
-	want := -1
-	switch op {
-	case "job-list", "checkpoint-list", "worktree-list": want = 0
-	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image", "web-key": want = 1
-	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
-	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines", "syntax": want = 3
-	case "walk", "search": want = 6
-	case "ast", "web-api": want = 7
-	}
-	if want != len(args) do return false, "unknown capability request"
-	level: Access = .Read
-	switch op {
-	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
-	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
-	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
-	}
-	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
-	// it, or under `run`/`chat` the terminal (the time spent asking does not count against
-	// the cell); elsewhere nobody can. The answer is the cell's result.
-	// The question is checked here wherever it is asked (question.odin); an answer through
-	// the host is checked against this question, the one the cell asked.
-	if op == "ask" {
-		q, failure := parse_question(args[0])
-		if failure != "" do return false, failure
-		if !questions_to_host && questions_to_terminal {
-			if asking.asked >= MAX_CELL_QUESTIONS do return false, "too many questions to the user in one cell"
-			asked := time.now()
-			answer := ask_terminal(q)
-			asking.on_terminal = true
-			asking.credited = clamp(time.diff(asked, time.now()), 0, asking.credit_left)
-			clock^ = time.time_add(clock^, asking.credited)
-			return true, answer
-		}
-		if !questions_to_host do return true, no_user_reply(q)
-		if answer, given := asking.answer.?; given do return true, settle_ask(q, answer)
-		asking.kind, asking.question = "ask", question_json(q)
-		return true, ""
-	}
-	if op == "fetch" {
-		if !policy.web do return false, "refused: this session may not use the web"
-		return web_fetch(args[0], args[1], deadline)
-	}
-	// Web search providers (web.odin, web_search.odin): method url headers body credential
-	// prefix max-bytes; and whether a search key is held.
-	if op == "web-api" || op == "web-key" {
-		if !policy.web do return false, "refused: this session may not use the web"
-		if op == "web-key" do return true, "yes" if search_key_set(args[0]) else "no"
-		return web_request(args[0], args[1], args[2], args[3], args[4], args[5], args[6], deadline)
-	}
-	if refusal := needs(policy^, level); refusal != "" do return false, refusal
-	switch op {
-	case "read": return read_lines(policy^, args[0], args[1], args[2])
-	case "write": return write_file(policy^, args[0], args[1])
-	case "edit": return edit_file(policy^, args[0], args[1], args[2])
-	case "find": return find_files(policy^, args[0], args[1], deadline)
-	case "grep": return grep_files(policy^, args[0], args[1], args[2], deadline)
-	case "lines": return read_snapshot(policy^, args[0], args[1], args[2])
-	case "walk": return walk_paths(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
-	case "search": return search_files(policy^, args[0], args[1], args[2], args[3], args[4], args[5], deadline)
-	case "image": return read_image_file(policy, args[0])
-	case "ast": return ast_search(policy^, args[0], args[1], args[2], args[3], args[4], args[5], args[6], deadline)
-	case "syntax": return ast_syntax(args[0], args[1], args[2], deadline)
-	case "bash": return run_shell(policy^, args[0], args[1], deadline)
-	case "job-start": return job_start(policy, args[0])
-	case "job-status": return job_status(policy, args[0], args[1])
-	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
-	case "job-cancel": return job_cancel(policy, args[0])
-	case "job-list": return job_list(policy)
-	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
-	case "checkpoint-list": return checkpoint_list(policy^)
-	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
-	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove":
-		return worktree_perform(policy^, op, args, deadline)
-	}
-	return false, "unknown capability request"
+	name, args := fields[0], fields[1:]
+	if refusal := untrusted_refusal(policy^, name); refusal != "" do return false, refusal
+	op, found := find_op(name)
+	if !found || op.arity != len(args) do return false, "unknown capability request"
+	if op.web && !policy.web do return false, "refused: this session may not use the web"
+	if refusal := needs(policy^, op.access); refusal != "" do return false, refusal
+	return op.perform(policy, args, clock, asking)
 }
 
 @(private = "file")
@@ -490,14 +479,13 @@ edit_file :: proc(policy: Policy, path, old, new: string) -> (bool, string) {
 
 @(private = "file")
 Search :: struct {
-	glob:     string,
-	pattern:  regex.Regular_Expression,
-	grep:     bool,
-	deadline: time.Time,
-	out:      strings.Builder,
-	count:    int,
-	visited:  int,
-	stopped:  string,
+	using tree: Tree_Walk,
+	glob:    string,
+	pattern: regex.Regular_Expression,
+	grep:    bool,
+	out:     strings.Builder,
+	count:   int,
+	more:    string, // the note ending a reply cut short by its own limits
 }
 
 @(private = "file")
@@ -510,20 +498,7 @@ glob_matches :: proc(glob, path: string) -> bool {
 }
 
 @(private = "file")
-should_stop :: proc(s: ^Search) -> bool {
-	s.visited += 1
-	switch {
-	case s.stopped != "":
-	case interrupted(): s.stopped = "[stopped: cancelled]\n"
-	case s.visited > MAX_VISITED: s.stopped = "[stopped: too many entries; narrow the path]\n"
-	case s.visited % 256 == 0 && time.diff(time.now(), s.deadline) <= 0: s.stopped = "[stopped: the cell's time ran out]\n"
-	}
-	return s.stopped != ""
-}
-
-@(private = "file")
 grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
-	if !glob_matches(s.glob, shown) do return
 	context.allocator = context.temp_allocator
 	// Released after the file (the temporary allocator cannot free one allocation).
 	data, err := read_regular(fd, MAX_GREP_FILE, runtime.heap_allocator())
@@ -537,7 +512,8 @@ grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
 		_, matched := regex.match(s.pattern, piece, context.temp_allocator, context.temp_allocator)
 		if !matched do continue
 		if s.count == MAX_MATCHES || strings.builder_len(s.out) > MAX_CAP_OUTPUT {
-			s.stopped = "[more matches; narrow the search]\n"
+			s.more = "[more matches; narrow the search]\n"
+			s.stopped = s.more
 			return
 		}
 		strings.write_string(&s.out, shown)
@@ -550,53 +526,32 @@ grep_file :: proc(s: ^Search, fd: linux.Fd, shown: string) {
 	}
 }
 
-// Visits regular files under an open directory without following symlinks.
+// A file of the walk (walk_tree, tools.odin), listed or searched when its name or path
+// matches the glob.
 @(private = "file")
-walk :: proc(s: ^Search, dir: linux.Fd, prefix: string, depth: int) {
-	if depth > MAX_WALK_DEPTH do return
-	buffer: [32 * 1024]u8
-	for s.stopped == "" {
-		n, err := linux.getdents(dir, buffer[:])
-		if err != .NONE || n <= 0 do return
-		offset := 0
-		for entry in linux.dirent_iterate_buf(buffer[:n], &offset) {
-			name := linux.dirent_name(entry)
-			if name == "." || name == ".." || name == ".git" do continue
-			if should_stop(s) do return
-			shown := name if prefix == "" else strings.concatenate({prefix, "/", name}, context.temp_allocator)
-			cname := strings.clone_to_cstring(name, context.temp_allocator)
-			st: linux.Stat
-			if linux.fstatat(dir, cname, &st, {.SYMLINK_NOFOLLOW}) != .NONE do continue
-			if linux.S_ISDIR(st.mode) {
-				child, open_err := linux.openat(dir, cname, {.DIRECTORY, .NOFOLLOW, .NONBLOCK, .CLOEXEC})
-				if open_err != .NONE do continue
-				walk(s, child, shown, depth + 1)
-				linux.close(child)
-			} else if linux.S_ISREG(st.mode) {
-				if s.grep {
-					file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-					if open_err != .NONE do continue
-					// The approval key is never searched (store.odin).
-					if !key_file_fd(posix.FD(file)) do grep_file(s, file, shown)
-					linux.close(file)
-				} else if glob_matches(s.glob, shown) {
-					if s.count == MAX_LISTED {
-						s.stopped = "[more results; narrow the search]\n"
-						return
-					}
-					strings.write_string(&s.out, shown)
-					strings.write_byte(&s.out, '\n')
-					s.count += 1
-				}
-			}
-			if s.stopped != "" do return
-		}
+search_entry :: proc(tree: ^Tree_Walk, dir: linux.Fd, e: ^Tree_Entry) -> bool {
+	s := (^Search)(tree)
+	if e.is_dir do return true
+	if !glob_matches(s.glob, e.path) do return false
+	if s.grep {
+		file := open_entry(dir, e.cname)
+		if file < 0 do return false
+		grep_file(s, file, e.path)
+		linux.close(file)
+	} else if s.count == MAX_LISTED {
+		s.more = "[more results; narrow the search]\n"
+		s.stopped = s.more
+	} else {
+		strings.write_string(&s.out, e.path)
+		strings.write_byte(&s.out, '\n')
+		s.count += 1
 	}
+	return false
 }
 
 // Walks or greps the path; a single regular file is searched directly.
 @(private = "file")
-search :: proc(policy: Policy, s: ^Search, path: string) -> (bool, string) {
+search :: proc(policy: Policy, s: ^Search, path: string, deadline: time.Time) -> (bool, string) {
 	rel, err := relative(policy, path if path != "" else ".")
 	if err != "" do return false, err
 	fd, open_err := beneath(policy, rel, {.NONBLOCK})
@@ -604,30 +559,36 @@ search :: proc(policy: Policy, s: ^Search, path: string) -> (bool, string) {
 	defer linux.close(fd)
 	st, ok := file_stat(fd)
 	if !ok do return false, "cannot open path"
+	s.visit, s.deadline, s.hidden = search_entry, deadline, true
+	s.out = strings.builder_make(context.temp_allocator)
 	prefix := "" if rel == "." else rel
 	switch {
-	case linux.S_ISDIR(st.mode): walk(s, fd, prefix, 0)
-	case s.grep && linux.S_ISREG(st.mode): grep_file(s, fd, prefix)
-	case linux.S_ISREG(st.mode) && glob_matches(s.glob, prefix):
+	case linux.S_ISDIR(st.mode):
+		walk_begin(s, policy, prefix)
+		walk_tree(s, fd, prefix, 0)
+	case !linux.S_ISREG(st.mode) || !glob_matches(s.glob, prefix):
+	case s.grep: grep_file(s, fd, prefix)
+	case:
 		strings.write_string(&s.out, prefix)
 		strings.write_byte(&s.out, '\n')
 	}
-	if s.stopped != "" do strings.write_string(&s.out, s.stopped)
+	if s.more != "" do strings.write_string(&s.out, s.more)
+	else if s.stopped != "" do strings.write_string(&s.out, strings.concatenate({"[stopped: ", s.stopped, "]\n"}, context.temp_allocator))
 	return true, strings.to_string(s.out)
 }
 
 @(private = "file")
 find_files :: proc(policy: Policy, path, glob: string, deadline: time.Time) -> (bool, string) {
-	s := Search{glob = glob, deadline = deadline, out = strings.builder_make(context.temp_allocator)}
-	return search(policy, &s, path)
+	s := Search{glob = glob}
+	return search(policy, &s, path, deadline)
 }
 
 @(private = "file")
 grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.Time) -> (bool, string) {
 	compiled, regex_ok := regex_compile(pattern, {})
 	if !regex_ok do return false, "invalid pattern"
-	s := Search{glob = glob, pattern = compiled, grep = true, deadline = deadline, out = strings.builder_make(context.temp_allocator)}
-	return search(policy, &s, path)
+	s := Search{glob = glob, pattern = compiled, grep = true}
+	return search(policy, &s, path, deadline)
 }
 
 // Starts /bin/sh -c command in root as the leader of a new process group, stdin from

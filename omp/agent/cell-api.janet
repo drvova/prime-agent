@@ -104,30 +104,31 @@
                 :image (fn [path] (request "image" path))
                 :ast (fn [& fields] (json-decode (request "ast" ;fields)))})
 
-(defn- tool-call [name args]
-  # (tool/read "a.txt:1-5") names the first field; the rest are :field value pairs.
-  (def fields ((omp-tool-spec name) :params))
+# The tool declared by spec on args: (tool/read "a.txt:1-5") names the first field; the
+# rest are :field value pairs, checked against its contract.
+(defn- tool-call [spec args]
+  (def fields (spec :params))
   (def pairs (if (or (empty? args) (keyword? (first args))) args [((first fields) 0) ;args]))
-  (omp-run-tool name (struct ;pairs) tool-io))
+  ((spec :run) (contract-decode fields (struct ;pairs)) tool-io))
 
 (defn tool/read
   "OMP's read: (tool/read \"src/a.janet:10-20\") -> text; selectors :N :N- :N-M :N+K :-N :raw."
-  [& args] (tool-call "read" args))
-(defn tool/write "OMP's write: (tool/write path :content text)." [& args] (tool-call "write" args))
+  [& args] (tool-call (omp-tool-spec "read") args))
+(defn tool/write "OMP's write: (tool/write path :content text)." [& args] (tool-call (omp-tool-spec "write") args))
 (defn tool/edit
   "OMP's edit: (tool/edit path :old_string a :new_string b :replace_all bool); in hashline
   mode (with-dyns [:omp-edit-mode :hashline] ...) (tool/edit :input patch)."
-  [& args] (tool-call "edit" args))
-(defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
-(defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
-(defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
+  [& args] (tool-call (omp-tool-spec "edit") args))
+(defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call (omp-tool-spec "grep") args))
+(defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call (omp-tool-spec "glob") args))
+(defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call (omp-tool-spec "bash") args))
 (defn tool/ast_grep
   "OMP's ast_grep: (tool/ast_grep \"foo($A)\" :path \"src\" :lang \"typescript\" :skip n) -> text."
-  [& args] (tool-call "ast_grep" args))
+  [& args] (tool-call (omp-ast-tool-specs "ast_grep") args))
 (defn tool/ast_edit
   "OMP's ast_edit: (tool/ast_edit :ops [{:pat \"foo($A)\" :out \"bar($A)\"}] :paths [\"src\"]) -> text;
   the rewrite is applied at once."
-  [& args] (tool-call "ast_edit" args))
+  [& args] (tool-call (omp-ast-tool-specs "ast_edit") args))
 (defn tool/lsp
   "OMP's lsp: (tool/lsp \"definition\" :file f :line n :symbol s), actions diagnostics
   definition references hover symbols rename type_definition implementation code_actions

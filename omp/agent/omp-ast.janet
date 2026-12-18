@@ -1,6 +1,6 @@
 # OMP's structural search and rewrite tools, ast_grep and ast_edit (oh-my-pi, MIT:
-# packages/coding-agent/src/tools/ast-grep.ts, ast-edit.ts, crates/ast): one contract each,
-# registered beside the other OMP tools (agent/omp-tools.janet) and run the same way, as
+# packages/coding-agent/src/tools/ast-grep.ts, ast-edit.ts, crates/ast): one contract each
+# (omp-ast-tool-specs), offered beside the other OMP tools (agent/omp-tools.janet) and run the same way, as
 # cell functions (tool/ast_grep, tool/ast_edit) in the sandboxed session. Parsing and
 # matching are native (treesitter.odin, the "ast" capability under the session's policy);
 # here are the targets, paging, rewrite templates and OMP's output texts.
@@ -286,9 +286,9 @@
 # Declarations (OMP's prompts/tools/ast-grep.md and ast-edit.md, adapted: edits apply at
 # once here, there is no `resolve` step)
 
-(put omp-tool-specs "ast_grep"
+(def omp-ast-tool-specs
+  {"ast_grep"
      {:run omp-ast-grep
-      :available (fn [] (not (empty? (native/ast-languages))))
       :params [[:pat :string true "AST pattern"]
                [:path :string false "File, directory or glob to search; several as a `;`-separated list (\"src; tests\"). Default: the working directory"]
                [:lang :string false "Language override, e.g. cpp for ambiguous .h files"]
@@ -303,11 +303,9 @@
 - TS: tolerate annotations — ` "`async function $NAME($$$ARGS): $_ { $$$BODY }`" `.
 - Declaration forms are distinct — ` "`function foo`" `, method ` "`foo()`" `, ` "`const foo = () => {}`" `; search the right form before concluding absence.
 - Loosest existence check: ` "`pat: \"executeBash\"`" ` with narrow ` "`path`" `.
-AVOID repo-root scans — narrow ` "`path`" ` first. Parse issues = query failure, not absence: fix pattern or tighten ` "`path`" ` before concluding "no matches". Rows: *LINE|text per match (` "`meta:`" ` lists captures), 50 per page; ` "`skip`" ` pages.`})
-
-(put omp-tool-specs "ast_edit"
+AVOID repo-root scans — narrow ` "`path`" ` first. Parse issues = query failure, not absence: fix pattern or tighten ` "`path`" ` before concluding "no matches". Rows: *LINE|text per match (` "`meta:`" ` lists captures), 50 per page; ` "`skip`" ` pages.`}
+   "ast_edit"
      {:run omp-ast-edit
-      :available (fn [] (not (empty? (native/ast-languages))))
       :params [[:ops ast-edit-op? true "Rewrite ops"
                 {:type "array" :minItems 1 :description "Rewrite ops"
                  :items {:type "object" :additionalProperties false :required ["pat" "out"]
@@ -324,6 +322,4 @@ AVOID repo-root scans — narrow ` "`path`" ` first. Parse issues = query failur
 - Delete with empty ` "`out`" `: ` "`{\"pat\":\"console.log($$$)\",\"out\":\"\"}`" `.
 - 1:1 substitution — no splitting/merging captures.
 - The rewrite is applied at once; the result lists each change (-old/+new rows).
-- Parse issues → malformed rewrite, not clean no-op. For one-off text edits, prefer the edit tool.`})
-
-(array/push omp-tool-names "ast_grep" "ast_edit")
+- Parse issues → malformed rewrite, not clean no-op. For one-off text edits, prefer the edit tool.`}})

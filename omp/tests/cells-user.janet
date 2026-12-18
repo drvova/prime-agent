@@ -1,4 +1,4 @@
-# User cells (agent/user-cells.janet): OMP's extension point as cells of the one lifecycle.
+# User cells (agent/user-cells.janet): OMP's extension point as cells of the one lifecycle and loader.
 (def port (or (os/getenv "OMP_TEST_PORT") "18471"))
 (def origin (string "http://127.0.0.1:" port))
 (def tmp (string (or (os/getenv "TMPDIR") "/tmp") "/omp-cells-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
@@ -71,6 +71,8 @@
   # Registration: everything a cell declares lands; refusals are reported one by one.
   (def registry (standard-registry))
   (def rt (new-runtime registry))
+  # The daemon's own commands are the runtime's core cell: a cell cannot take their names.
+  (def daemon (new-daemon {:registry registry :runtime rt :sessions-dir tmp}))
   (defn snapshot []
     {:tools (table/clone (rt :tools)) :commands (table/clone (rt :commands))
      :hooks (tabseq [[k v] :pairs (rt :hooks)] k (array/slice v))
@@ -82,7 +84,7 @@
   (declare-cell rt {:id :resident :hooks {:tool (fn [next call] (next call))}})
   (assert (nil? ((start-cell rt :resident) :error)))
   (def before (snapshot))
-  (def state (load-user-cells rt {:dirs dirs}))
+  (def state (load-cells rt {:dirs dirs}))
   (assert (deep= @[:alpha :beta :extra] (state :order)) "dependencies start first")
   (def refusals (tabseq [r :in (state :refusals)] (or (r :id) (last (string/split "/" (r :path)))) (r :error)))
   (assert (string/find "unknown symbol slurp" (refusals "escape.janet")) (string/format "%q" refusals))
@@ -106,14 +108,13 @@
   (def listed (find |(= "seen" ($ :name)) (command-list rt)))
   (assert (deep= {:name "seen" :aliases [] :args "[x]" :description "What the hooks saw" :cell "alpha"} listed)
           (string/format "%q" listed))
-  (assert (nil? (find |(= "seen" ($ :name)) (command-list))) "without a runtime only the registry")
   (def help (cell-help rt :alpha))
   (each part ["alpha 1.0.0 - the base" "settings (cells.alpha in config.yml):" "greeting (string) - what hello says"
               "tool hello - Say hello" "command /seen [x] - What the hooks saw" "hooks: model-request, tool"
               "provider alpha-api https://alpha.invalid/v1"]
     (assert (string/find part help) (string part " in\n" help)))
   (assert (string/find "requires: alpha >= 1.0" (cell-help rt :beta)))
-  (def report (user-cells-report rt))
+  (def report (cells-report rt))
   (assert (and (string/find "Cells (3):" report) (string/find "refused greedy" report)) report)
 
   # A scripted turn: the model-request hook changes the request, the tool hook the result;
@@ -130,28 +131,26 @@
   (def tool-result (find |(= :tool-result (get-in $ [:message :role])) ((agent :context) :history)))
   (assert (= "[alpha] hi model" (get-in tool-result [:message :content 0 :text])))
   (def [seen-command] (find-command "/seen" rt))
-  (def cmd @{:arg "" :name "s" :out @"" :actions @[] :agent @{:cwd proj :provider :p :agent @{}}})
-  ((seen-command :run) cmd)
-  (assert (= "request,hello,request" (string (cmd :out))) "the cell's command runs in the registry")
+  (assert (= "request,hello,request" ((seen-command :run) "" {:session "s"})) "the cell's command runs in the registry")
 
   # Unload restores the runtime exactly; the resident cell is untouched.
-  (assert (empty? (unload-user-cells rt)))
+  (assert (empty? (unload-cells rt)))
   (assert (deep= before (snapshot)))
-  (assert (nil? (rt :user-cells)))
+  (assert (nil? (rt :loaded)))
 
   # Reload after an edit: the new version replaces the old. A broken edit keeps the
   # previous version (and what needs it) running, and says so.
-  (load-user-cells rt {:dirs dirs})
+  (load-cells rt {:dirs dirs})
   (spit (string user-dir "/alpha.janet") (alpha-source "1.1.0" "hello again"))
-  (reload-user-cells rt)
+  (reload-cells rt)
   (assert (= "1.1.0" (get-in rt [:cells :alpha :version])))
   (assert (= "hi you" ((((rt :tools) "hello") :run) {:who "you"})) "settings still apply")
   (spit (string user-dir "/alpha.janet") (string "(defcell :alpha :version \"9\"\n :tools [{:name \"hello\""))
-  (def kept (reload-user-cells rt))
-  (assert (deep= @[:extra :alpha :beta] (kept :order)) (string/format "%q" (kept :order)))
+  (def kept (reload-cells rt))
+  (assert (deep= @[:alpha :beta :extra] (kept :order)) (string/format "%q" (kept :order)))
   (assert (= "1.1.0" (get-in rt [:cells :alpha :version])))
-  (assert (string/find "the previous version keeps running" (user-cells-report rt)))
-  (unload-user-cells rt)
+  (assert (string/find "the previous version keeps running" (cells-report rt)))
+  (unload-cells rt)
   (assert (deep= before (snapshot)) "unload after a kept version is exact too")
   (spit (string user-dir "/alpha.janet") (alpha-source "1.0.0" "hello"))
 
@@ -181,8 +180,7 @@
     (assert ready "fixture server did not start")
     (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                                :credential "OMP_TEST_KEY"})
-    (load-user-cells rt {:dirs dirs})
-    (def daemon (new-daemon {:registry registry :runtime rt :sessions-dir tmp}))
+    (load-cells rt {:dirs dirs})
     (defer (daemon-close daemon)
       (defn send-prompt [text]
         (def seen @[])
@@ -202,6 +200,30 @@
       (assert (string/find "Blocked by the guard cell" guarded) guarded)
       (assert (string/find "Blocked this run: 1" ((send-prompt "/guard") 0)))
       (assert (string/find "/guard" ((send-prompt "/help") 0)))
+      # /help, the clients' listing (TUI completion) and dispatch all read the one registry:
+      # a cell's command comes and goes with its cell on /reload.
+      (defn listing []
+        (def seen @[])
+        (daemon-local daemon {:type "commands" :session "c" :cwd proj} |(array/push seen $))
+        ((first seen) :commands))
+      (defn completes [prefix]
+        (def st (tui-state {:session "c" :provider "script" :model "m"}))
+        (put st :commands (listing))
+        (tui-key st prefix)
+        (map |($ :name) (or (tui-completions st) [])))
+      (assert (deep= @["guard"] (completes "/gua")))
+      (assert (= "guard" (get (find |(= "guard" ($ :name)) (listing)) :cell)))
+      (os/rename (string user-dir "/guard/cell.janet") (string user-dir "/guard/cell.off"))
+      (send-prompt "/reload")
+      (assert (not (string/find "/guard" ((send-prompt "/help") 0))))
+      (assert (nil? (find |(= "guard" ($ :name)) (listing))))
+      (assert (empty? (completes "/gua")))
+      (assert (= "echo: /guard" ((send-prompt "/guard") 0)) "an unregistered name goes to the model")
+      (os/rename (string user-dir "/guard/cell.off") (string user-dir "/guard/cell.janet"))
+      (send-prompt "/reload")
+      (assert (string/find "/guard" ((send-prompt "/help") 0)))
+      (assert (deep= @["guard"] (completes "/gua")))
+      (assert (string/find "Blocked this run: 0" ((send-prompt "/guard") 0)) "the reloaded cell starts afresh")
       # /reload unwinds and loads again: a cell removed from disk is gone from the session.
       (os/rm (string user-dir "/word-count.janet"))
       (assert (string/find "Reloaded. Cells (" ((send-prompt "/reload") 0)))

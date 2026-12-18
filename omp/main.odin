@@ -13,6 +13,36 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 
+// Switches for the tests only (run-tests.sh sets them), compiled in only with
+// -define:OMP_TEST_SWITCHES=true (OMP_TEST=1 omp/build.sh); plain and release builds
+// leave them out. Read at startup and removed from the environment, so
+// evaluated code cannot set them.
+//   OMP_APPROVE_WITHOUT_TTY=yes|no     answers confirmations without a terminal (store.odin)
+//   OMP_WEB_ALLOW_LOOPBACK=yes         web reads may reach 127.0.0.0/8 and ::1 (web.odin)
+//   OMP_OAUTH_ENDPOINTS=id=origin;...  moves a provider's OAuth endpoints to another
+//                                      origin, HTTPS or loopback (oauth.odin)
+TEST_SWITCHES :: #config(OMP_TEST_SWITCHES, false)
+
+test_switches: struct {
+	approve_without_tty: string,
+	web_allow_loopback:  bool,
+	oauth_endpoints:     string,
+}
+
+@(private = "file")
+load_test_switches :: proc() {
+	when TEST_SWITCHES {
+		take :: proc(name: string) -> string {
+			value := os.get_env(name, context.allocator)
+			scrub_env(name)
+			return value
+		}
+		test_switches.approve_without_tty = take("OMP_APPROVE_WITHOUT_TTY")
+		test_switches.web_allow_loopback = take("OMP_WEB_ALLOW_LOOPBACK") == "yes"
+		test_switches.oauth_endpoints = take("OMP_OAUTH_ENDPOINTS")
+	}
+}
+
 main :: proc() {
 	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
 	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
@@ -32,11 +62,11 @@ main :: proc() {
 	// rest (serve, tui and OMP's launch, `omp [flags] [prompt]`) through the daemon.
 	session := !file_mode && !slice.contains(NON_SESSION_COMMANDS, command) && !is_client_command(command)
 	if session && !from_image do prebuild_session_image(root)
+	load_test_switches()
 	load_approval_settings()
 	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
 	questions_to_terminal = session && (command == "run" || command == "chat")
 	questions_to_host = session && !questions_to_terminal
-	load_web_settings()
 	if !load_credential_bindings() {
 		fmt.eprintln("invalid OMP_CREDENTIAL_BINDINGS")
 		os.exit(2)

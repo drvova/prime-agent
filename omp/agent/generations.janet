@@ -312,43 +312,19 @@
   (assert (= (manifest :cell) (get cell :id)) "generation declares a different cell")
   cell)
 
-# Replaces the running cell with generation id; on failure the previous cell is restarted.
-(defn- switch-to [store runtime cell-id id previous]
-  (def cell (load-cell store id))
-  (def stopped (stop-cell runtime cell-id))
-  (assert (nil? (stopped :error)) (stopped :error))
-  (declare-cell runtime cell)
-  (def started (start-cell runtime cell-id))
-  (when (started :error)
-    (when previous
-      (declare-cell runtime (load-cell store previous))
-      (start-cell runtime cell-id))
-    (error (started :error))))
+# A generation as a source of the cell loader (agent/user-cells.janet load-cells, which
+# also activates and rolls back through it): its declaration loads only when approved and
+# its source still matches the approval.
+(defn generation-source [store id]
+  {:path (path store id "source.janet") :name id :origin :generation :load |(load-cell store id)})
 
-(defn activate-generation [store runtime id]
-  (def cell-id ((read-generation store id) :cell))
-  (def history (active-history store))
-  (def previous (last (get history cell-id [])))
-  (switch-to store runtime cell-id id previous)
-  (write-jdn (path store "active.jdn")
-             (merge history {cell-id [;(get history cell-id []) id]}))
-  id)
+# The active generation of every cell, as loader sources.
+(defn generation-sources [store]
+  (seq [[_ stack] :pairs (active-history store) :when (not (empty? stack))]
+    (generation-source store (last stack))))
 
-(defn rollback-generation [store runtime cell-id]
-  (def history (active-history store))
-  (def stack (get history cell-id []))
-  (assert (>= (length stack) 2) (string "no earlier generation of " cell-id))
-  (def previous (stack (- (length stack) 2)))
-  (switch-to store runtime cell-id previous (last stack))
-  (write-jdn (path store "active.jdn") (merge history {cell-id (tuple/slice stack 0 -2)}))
-  previous)
-
-# At boot: start the active generation of every cell, verifying approval and hash.
-(defn restore-active [store runtime]
-  (seq [[cell-id stack] :pairs (active-history store) :when (not (empty? stack))]
-    (def id (last stack))
-    (declare-cell runtime (load-cell store id))
-    (start-cell runtime cell-id)))
+(defn set-active-stack [store cell-id stack]
+  (write-jdn (path store "active.jdn") (merge (active-history store) {cell-id stack})))
 
 # Removes rejected and declined generations that no activation history names.
 (defn prune-generations [store]
