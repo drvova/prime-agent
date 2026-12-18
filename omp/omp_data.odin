@@ -80,6 +80,7 @@ omp_gap :: proc(provider: string, row: i64, reason: string) {
 @(private = "file")
 STARTUP_SOURCES := [?][2]string {
 	{"agent/json.janet", #load("agent/json.janet", string)},
+	{"agent/paths.janet", #load("agent/paths.janet", string)},
 	{"agent/yaml.janet", #load("agent/yaml.janet", string)},
 	{"agent/omp-config.janet", #load("agent/omp-config.janet", string)},
 }

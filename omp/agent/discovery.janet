@@ -25,23 +25,10 @@
 (defn- path-join [dir & names]
   (reduce (fn [acc n] (if (string/has-suffix? "/" acc) (string acc n) (string acc "/" n))) dir names))
 
-(defn- parent-dir [p]
-  (def i (last (string/find-all "/" p)))
-  (cond (or (nil? i) (= p "/")) "/" (zero? i) "/" (string/slice p 0 i)))
-
-(defn- base-name [p] (last (string/split "/" p)))
-
-# An absolute path without ".", ".." or repeated slashes (lexical, like path.resolve).
-(defn- resolve-path [base p]
-  (def full (if (string/has-prefix? "/" p) p (path-join base p)))
-  (def parts @[])
-  (each part (string/split "/" full)
-    (case part "" nil "." nil ".." (array/pop parts) (array/push parts part)))
-  (string "/" (string/join parts "/")))
 
 (defn omp-agent-dir []
   (if-let [dir (os/getenv "PI_CODING_AGENT_DIR")]
-    (resolve-path (home-dir) (expand-tilde dir))
+    (normalize-path (home-dir) (expand-tilde dir))
     (if-let [profile (or (os/getenv "OMP_PROFILE") (os/getenv "PI_PROFILE"))]
       (path-join (home-dir) ".omp/profiles" profile "agent")
       (path-join (home-dir) ".omp/agent"))))
@@ -49,16 +36,14 @@
 (defn- file-text [p]
   (when (= :file (os/stat p :mode)) (try (string (slurp p)) ([_] nil))))
 
-(defn- dir? [p] (= :directory (os/stat p :mode)))
-
 (defn- entries [dir] (if (dir? dir) (sort (os/dir dir)) @[]))
 
 (defn- non-empty-dir? [p] (and (dir? p) (not (empty? (os/dir p)))))
 
-(defn- same-path? [a b] (= (resolve-path "/" a) (resolve-path "/" b)))
+(defn- same-path? [a b] (= (normalize-path "/" a) (normalize-path "/" b)))
 
 (defn- within? [parent child]
-  (or (same-path? parent child) (string/has-prefix? (string (resolve-path "/" parent) "/") child)))
+  (or (same-path? parent child) (string/has-prefix? (string (normalize-path "/" parent) "/") child)))
 
 # The nearest directory holding .git (a checkout or a linked worktree), or nil.
 (defn repo-root [cwd]
@@ -71,13 +56,13 @@
   found)
 
 (defn- ceilings []
-  (def tmp (when-let [t (os/getenv "TMPDIR")] (resolve-path "/" t)))
+  (def tmp (when-let [t (os/getenv "TMPDIR")] (normalize-path "/" t)))
   (filter truthy? [(home-dir) "/tmp" "/var/tmp" tmp]))
 
 # Discovery context: {:cwd :home :repo :agent}.
 (defn discovery-context [cwd]
-  (def cwd (resolve-path "/" cwd))
-  {:cwd cwd :home (resolve-path "/" (home-dir)) :repo (repo-root cwd) :agent (omp-agent-dir)})
+  (def cwd (normalize-path "/" cwd))
+  {:cwd cwd :home (normalize-path "/" (home-dir)) :repo (repo-root cwd) :agent (omp-agent-dir)})
 
 (defn- depth-of [ctx dir]
   (- (length (string/split "/" (ctx :cwd))) (length (string/split "/" dir))))
@@ -244,7 +229,7 @@
               (++ i)
               (let [end (+ i 1 (length token))
                     target (string/replace-all "\\ " " " token)
-                    path (resolve-path base (expand-tilde target))
+                    path (normalize-path base (expand-tilde target))
                     text (when (and (pos? (budget :left)) (not (has-value? chain path))) (file-text path))]
                 (buffer/push out (string/slice line cursor i))
                 (if text
@@ -276,7 +261,7 @@
 # Inlines `@path` references of a context file (discovery/at-imports.ts): relative to the
 # file's directory, `~/` from home; not inside code; up to five hops, cycles left literal.
 (defn expand-at-imports [content file]
-  (def file (resolve-path "/" file))
+  (def file (normalize-path "/" file))
   (expand-imports content (parent-dir file) [file] @{:left max-imports}))
 
 # ------------------------------------------------------------------- context files
@@ -389,7 +374,7 @@
   (when-let [skill (find |(= name ($ :name)) skills)]
     (if (or (nil? rest) (empty? rest))
       (skill :body)
-      (let [path (resolve-path (skill :dir) rest)]
+      (let [path (normalize-path (skill :dir) rest)]
         (when (within? (skill :dir) path) (file-text path))))))
 
 # -------------------------------------------------------------------------- rules

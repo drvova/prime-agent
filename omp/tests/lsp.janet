@@ -20,7 +20,7 @@
 
 (assert (= "file:///tmp/a%20b/%C3%A9.c" (lsp-uri "/tmp/a b/é.c")))
 (assert (= "/tmp/a b/é.c" (lsp-uri-path (lsp-uri "/tmp/a b/é.c"))))
-(assert (= "/a/c" (lsp-normalize-path "/a/b" "../c")))
+(assert (= "/a/c" (normalize-path "/a/b" "../c")))
 (assert (= "src/x.c" (lsp-display-path "/p" "/p/src/x.c")))
 (assert (= "/q/x.c" (lsp-display-path "/p" "/q/x.c")))
 (def wide "é😀 x")

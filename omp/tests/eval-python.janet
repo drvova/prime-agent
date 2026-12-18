@@ -78,6 +78,72 @@
       (assert (= "[timeout clamped: 9999s → 290s]\n\n1" (get-in clamped [:content 0 :text])))
       (assert ((call {:language "py" :code "1/0"}) :error))
       (assert ((call {:language "js" :code "1"}) :error) "only the offered languages"))
+    # OMP's prelude and its bridge: helpers reach the session's tools and capabilities
+    # through the same functions and native policy as the model's tool calls.
+    (os/setenv "OPENAI_API_KEY" "sk-hidden")
+    (os/setenv "OMP_EVAL_PASSED" "passed")
+    (os/setenv "OMP_EVAL_HIDDEN" "hidden")
+    (def spawned @[])
+    (def b (open-eval-session :timeout 60
+                              :limits {:root root :access :shell :python python
+                                       :python-env {:names ["OMP_EVAL_PASSED"] :prefixes []}}
+                              :handlers {"rlm-query" (fn [[prompt] _] (string "answer to " prompt))
+                                         "rlm-spawn" (fn [[tasks] _]
+                                                       (def rows (json-decode tasks))
+                                                       (array/concat spawned rows)
+                                                       (json-encode (map |{:name ($ :name) :status "done"
+                                                                           :answer (string "child did " ($ :prompt))} rows)))}))
+    (def bridged (session-evaluator b))
+    (defn brun [code &opt timeout tools]
+      (protect (bridged (string/format "(py %j :timeout %j :tools %j)" code timeout tools) 120)))
+    (defer (close-eval-session b)
+      # OMP's filterEnv: provider keys and unlisted variables stay out; passthrough names come in.
+      (assert (deep= [true "None passed None"]
+                     (brun "import os\nprint(os.environ.get('OPENAI_API_KEY'), os.environ.get('OMP_EVAL_PASSED'), os.environ.get('OMP_EVAL_HIDDEN'))")))
+      (assert (deep= [true "True"] (brun "print('PATH' in os.environ)")))
+      # write() inside the root goes through the session's native write; read() is local.
+      (assert (deep= [true "hello"] (brun "write('made/out.txt', 'hello')\nprint(read('made/out.txt'))")))
+      (assert (= "hello" (string (slurp (string root "/made/out.txt")))))
+      (def outside (string root "-outside.txt"))
+      (assert (deep= [true "x"] (brun (string/format "write(%j, 'x')\nprint(read(%j))" outside outside))))
+      (os/rm outside)
+      # sh(): the session's command capability; a non-zero exit raises ShellError.
+      (assert (deep= [true "'hi\\n'"] (brun "print(repr(sh('echo hi')))")))
+      (def [ok failed] (brun "try:\n    sh('echo oops; exit 3')\nexcept ShellError as e:\n    print(e.exit_code, e.output.strip())"))
+      (assert (and ok (= "3 oops" failed)) failed)
+      # Bridged time does not count against the cell's timeout (OMP pauses it).
+      (assert (deep= [true "slept"] (brun "print(sh('sleep 2; echo slept').strip())" 1)))
+      # tool.<name>(...): the session's tools; their refusals are the native policy's.
+      (def [ok listing] (brun "r = await tool.read({'path': 'helper.py'})\nprint(r)"))
+      (assert (and ok (string/find "VALUE = 7" listing)) listing)
+      (def [ok echoed] (brun "print(await tool.bash(command='echo bridged'))"))
+      (assert (and ok (string/find "bridged" echoed)) echoed)
+      # Concurrent calls from several threads queue and are answered one at a time.
+      (def [ok both] (brun "import asyncio\nrs = await asyncio.gather(tool.bash(command='echo one'), tool.bash(command='echo two'))\nprint(['one' in rs[0], 'two' in rs[1]])"))
+      (assert (and ok (= "[True, True]" both)) both)
+      (def [ok refused] (brun "await tool.write(path='/etc/omp-eval-test', content='x')"))
+      (assert (and (not ok) (string/find "outside the session root" refused)) refused)
+      (def [ok unknown] (brun "await tool.nope()"))
+      (assert (and (not ok) (string/find "Unknown tool from py runtime: nope" unknown)) unknown)
+      (def [ok limited] (brun "await tool.bash(command='true')" nil @["read"]))
+      (assert (and (not ok) (string/find "not available in this session: bash" limited)) limited)
+      # log(): OMP's log block after the output; phase() is display only.
+      (assert (deep= [true "done\n\nlog():\nstep one\nstep two"]
+                     (brun "phase('work')\nlog('step one')\nlog('step two')\nprint('done')")))
+      (def [ok logged-error] (brun "log('before')\n1/0"))
+      (assert (and (not ok) (string/find "ZeroDivisionError" logged-error)
+                   (string/has-suffix? "\n\nlog():\nbefore\n\n[exit code 1]" logged-error)) logged-error)
+      # agent() and completion(): the session's subagents and model queries, as handles.
+      (assert (deep= [true "['answer to hi', 'child did look around']"]
+                     (brun "c = completion('hi')\na = agent('look around', agent='scout')\nprint(wait([c, a]))")))
+      (assert (= "scout" ((first spawned) :agent)))
+      (def [ok pool] (brun "workpool('task')"))
+      (assert (and (not ok) (string/find "workpool() is not available natively" pool)) pool)
+      # A bridge reply with no call waiting is refused; so is either op on an untrusted turn.
+      (assert (string/find "no Python bridge call is waiting" ((eval-cell b `(cap/call "py-reply" "1" "{}")`) :error)))
+      (put b :untrusted true)
+      (assert (string/find "untrusted turn" ((eval-cell b `(cap/call "py-reply" "1" "{}")`) :error)))
+      (put b :untrusted false))
     # Access: py cells are commands; read access, untrusted turns and sessions without a
     # Python are refused natively.
     (def reader (session-with :read))

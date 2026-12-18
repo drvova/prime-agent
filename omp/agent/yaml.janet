@@ -53,17 +53,6 @@
       (peg/match float-peg s) (scan-number (string/trim s "+"))
       s)))
 
-(defn- utf8 [cp]
-  (def out @"")
-  (cond
-    (< cp 0x80) (buffer/push-byte out cp)
-    (< cp 0x800) (buffer/push-byte out (bor 0xC0 (brshift cp 6)) (bor 0x80 (band cp 0x3F)))
-    (< cp 0x10000) (buffer/push-byte out (bor 0xE0 (brshift cp 12)) (bor 0x80 (band (brshift cp 6) 0x3F))
-                                     (bor 0x80 (band cp 0x3F)))
-    (buffer/push-byte out (bor 0xF0 (brshift cp 18)) (bor 0x80 (band (brshift cp 12) 0x3F))
-                      (bor 0x80 (band (brshift cp 6) 0x3F)) (bor 0x80 (band cp 0x3F))))
-  out)
-
 (def- escapes {"n" "\n" "t" "\t" "r" "\r" "0" "\0" "\"" "\"" "\\" "\\" "/" "/" "a" "\a"
                "b" "\b" "e" "\e" "f" "\f" "v" "\v" " " " " "_" "\xC2\xA0" "N" "\xC2\x85"})
 
@@ -88,7 +77,7 @@
           (let [hex (string/slice s (+ j 2) (min (length s) (+ j 2 width)))
                 cp (and (= width (length hex)) (scan-number hex 16))]
             (unless cp (yaml-fail line "invalid escape in a double-quoted string"))
-            (buffer/push out (utf8 cp))
+            (buffer/push out (utf8-encode cp))
             (+= j (+ 2 width)))
           (do (buffer/push out (or (escapes e) (yaml-fail line (string "unknown escape \\" e))))
             (+= j 2))))

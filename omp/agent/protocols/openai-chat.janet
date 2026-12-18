@@ -96,7 +96,7 @@
 # OMP's reasoning policy for Chat (openai-shared.ts resolveOpenAICompatPolicy and
 # applyChatCompletionsCompatPolicy) over a catalog model's compat flags. The request's
 # :reasoning is already clamped to the model's ladder; :off is the caller's disable.
-(defn- wire-effort [info flags level]
+(defn openai-wire-effort "A reasoning level as the model's wire effort (Chat and Responses)." [info flags level]
   (string (or (get-in flags [:reasoning-effort-map level]) (get-in info [:thinking :effort-map level]) level)))
 
 (def- implicit-disable [:zai-thinking-disabled :qwen-enable-thinking-false :qwen-template-false
@@ -125,7 +125,7 @@
   (def requested (and level (not caller-off) level))
   (def mode (flags :reasoning-disable-mode))
   (def omit (or (flags :omit-reasoning-effort) (not (flags :supports-reasoning-effort))))
-  (var wire (when (and requested supported) (wire-effort info flags requested)))
+  (var wire (when (and requested supported) (openai-wire-effort info flags requested)))
   (def none-off (and wire (= mode :zai-thinking-disabled) (= wire "none")))
   (def enabled (and wire (not none-off)))
   (def disabled (or (and supported caller-off) none-off
@@ -134,7 +134,7 @@
     (cond
       (= mode :none-effort) (set wire "none")
       (and caller-off (= mode :lowest-effort) (minimum-effort info))
-      (set wire (wire-effort info flags (minimum-effort info)))))
+      (set wire (openai-wire-effort info flags (minimum-effort info)))))
   (when (flags :qwen-preserve-thinking)
     (when (= :qwen (flags :thinking-format)) (put body :preserve_thinking true))
     (kwargs body :preserve_thinking true))

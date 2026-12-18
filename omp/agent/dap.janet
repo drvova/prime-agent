@@ -303,13 +303,6 @@
       (if (file :error) (array/push errors (string path ": " (file :error))) (layer (raw-adapters (file :value))))))
   {:adapters adapters :errors errors})
 
-(defn- extension [path]
-  (def name (last (string/split "/" path)))
-  (def i (last (string/find-all "." name)))
-  (if (and i (pos? i)) (string/ascii-lower (string/slice name i)) ""))
-
-(defn- parent-dir [path] (def i (last (string/find-all "/" path))) (if (and i (pos? i)) (string/slice path 0 i) "/"))
-
 (defn dap-resolve-adapter
   "The adapter name of configs as it runs from cwd (command resolved through local-roots'
   and cwd's local bins, then PATH), or nil when its command does not resolve."
@@ -340,7 +333,7 @@
 (defn- rank [name] (or (index-of name extensionless-order) 1e9))
 
 (defn- sort-for-launch [program kind adapters]
-  (def ext (extension program))
+  (def ext (file-extension program))
   (defn key [a] [(if (and (not (empty? ext)) (index-of ext (a :fileTypes))) 0 1)
                  (if (launch-root program kind (a :rootMarkers)) 0 1)
                  (rank (a :name)) (a :name)])
@@ -358,7 +351,7 @@
       [:none])
     (do
       (def names (sort (keys configs)))
-      (def ext (extension program))
+      (def ext (file-extension program))
       (var picked nil)
       (unless (empty? ext)
         (def configured @[])
@@ -832,7 +825,7 @@
 
 (defn- launch-overrides [adapter program kind]
   (if (= "dlv" (adapter :name))
-    (cond (or (= kind :directory) (= ".go" (extension program))) {:mode "debug"}
+    (cond (or (= kind :directory) (= ".go" (file-extension program))) {:mode "debug"}
           (= kind :file) {:mode "exec"}
           {})
     {}))
@@ -842,13 +835,13 @@
 
 (defn- run-action [dap root args until cancel seconds]
   (def action (args :action))
-  (defn cwd-of [] (if (args :cwd) (lsp-normalize-path root (args :cwd)) root))
+  (defn cwd-of [] (if (args :cwd) (normalize-path root (args :cwd)) root))
   (case action
     "launch"
     (do
       (unless (args :program) (error "program is required for launch"))
       (def cwd (cwd-of))
-      (def program (lsp-normalize-path cwd (args :program)))
+      (def program (normalize-path cwd (args :program)))
       (def kind (program-kind program))
       (def configs (configs-for dap cwd))
       (def selection (dap-select-launch-adapter program cwd (args :adapter) kind configs))
@@ -895,7 +888,7 @@
         (dap-format-function-breakpoints (sync-function-breakpoints dap s current until cancel)))
       (do
         (when (or (nil? (args :file)) (nil? (args :line))) (error "set_breakpoint requires file+line or function"))
-        (def path (lsp-normalize-path root (args :file)))
+        (def path (normalize-path root (args :file)))
         (def [s current] (source-breakpoints-except dap path (args :line)))
         (dap-format-breakpoints path (sync-source-breakpoints dap s path [;current {:line (args :line) :condition (args :condition)}]
                                                               until cancel))))
@@ -906,7 +899,7 @@
           (sync-function-breakpoints dap s (filter |(not= (args :function) ($ :name)) (s :function-breakpoints)) until cancel)))
       (do
         (when (or (nil? (args :file)) (nil? (args :line))) (error "remove_breakpoint requires file+line or function"))
-        (def path (lsp-normalize-path root (args :file)))
+        (def path (normalize-path root (args :file)))
         (def [s current] (source-breakpoints-except dap path (args :line)))
         (dap-format-breakpoints path (sync-source-breakpoints dap s path current until cancel))))
     "continue" (dap-outcome-text (step dap "continue" until cancel seconds) seconds "Continue")
@@ -982,7 +975,7 @@
 (defn dap-operation
   "Runs one validated debug tool call for a session rooted at root within seconds: its text."
   [dap root args seconds &opt cancel]
-  (def root (or (try (os/realpath root) ([_] nil)) root))
+  (def root (real-path root))
   (def budget (min (max dap-min-timeout (min dap-max-timeout (or (args :timeout) dap-default-timeout))) (max 1 (- seconds 1))))
   (def until (+ (os/clock :monotonic) budget))
   (taking-turns dap (fn [] (run-action dap root args until cancel budget))))

@@ -1,5 +1,6 @@
 agent/contracts.janet
 agent/json.janet
+agent/paths.janet
 agent/yaml.janet
 agent/omp-config.janet
 agent/client.janet

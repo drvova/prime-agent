@@ -253,17 +253,11 @@ parse_question :: proc(text: string) -> (q: Question, failure: string) {
 }
 
 @(private = "file")
-write_quoted :: proc(b: ^strings.Builder, s: string) {
-	out, _ := json.marshal(s, {}, context.temp_allocator)
-	strings.write_string(b, string(out))
-}
-
-@(private = "file")
 write_strings :: proc(b: ^strings.Builder, values: []string) {
 	strings.write_byte(b, '[')
 	for v, i in values {
 		if i > 0 do strings.write_byte(b, ',')
-		write_quoted(b, v)
+		write_json_string(b, v)
 	}
 	strings.write_byte(b, ']')
 }
@@ -275,25 +269,25 @@ question_json :: proc(q: Question) -> string {
 	for item, i in q.items {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"text":`)
-		write_quoted(&b, item.text)
+		write_json_string(&b, item.text)
 		fmt.sbprintf(&b, `,"kind":"%s"`, KIND_NAMES[item.kind])
 		if item.key != "" {
 			strings.write_string(&b, `,"key":`)
-			write_quoted(&b, item.key)
+			write_json_string(&b, item.key)
 		}
 		if len(item.choices) > 0 {
 			strings.write_string(&b, `,"choices":[`)
 			for c, k in item.choices {
 				if k > 0 do strings.write_byte(&b, ',')
 				strings.write_string(&b, `{"value":`)
-				write_quoted(&b, c.value)
+				write_json_string(&b, c.value)
 				if c.label != "" {
 					strings.write_string(&b, `,"label":`)
-					write_quoted(&b, c.label)
+					write_json_string(&b, c.label)
 				}
 				if c.description != "" {
 					strings.write_string(&b, `,"description":`)
-					write_quoted(&b, c.description)
+					write_json_string(&b, c.description)
 				}
 				strings.write_byte(&b, '}')
 			}
@@ -312,7 +306,7 @@ question_json :: proc(q: Question) -> string {
 	strings.write_byte(&b, ']')
 	if q.background != "" {
 		strings.write_string(&b, `,"context":`)
-		write_quoted(&b, q.background)
+		write_json_string(&b, q.background)
 	}
 	if q.timeout > 0 do fmt.sbprintf(&b, `,"timeout":%v`, q.timeout)
 	strings.write_byte(&b, '}')
@@ -334,9 +328,9 @@ reply_json :: proc(status: string, values: Form_Values) -> string {
 	for n, i in values.notes {
 		if i > 0 do strings.write_byte(&b, ',')
 		fmt.sbprintf(&b, `{{"item":%d,"choice":`, n.item)
-		write_quoted(&b, n.choice)
+		write_json_string(&b, n.choice)
 		strings.write_string(&b, `,"note":`)
-		write_quoted(&b, n.note)
+		write_json_string(&b, n.note)
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
@@ -347,7 +341,7 @@ reply_json :: proc(status: string, values: Form_Values) -> string {
 refused_json :: proc(error: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"status":"refused","error":`)
-	write_quoted(&b, error)
+	write_json_string(&b, error)
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }

@@ -656,28 +656,6 @@ match_seq :: proc(m: ^Matcher, goals: []Pat, cands: []TS_Node) -> bool {
 // ---------------------------------------------------------------------------
 // The "ast" capability
 
-@(private = "file")
-json_string :: proc(b: ^strings.Builder, s: string) {
-	strings.write_byte(b, '"')
-	for i in 0 ..< len(s) {
-		ch := s[i]
-		switch {
-		case ch == '"': strings.write_string(b, "\\\"")
-		case ch == '\\': strings.write_string(b, "\\\\")
-		case ch == '\n': strings.write_string(b, "\\n")
-		case ch == '\t': strings.write_string(b, "\\t")
-		case ch == '\r': strings.write_string(b, "\\r")
-		case ch < 0x20:
-			HEX := "0123456789abcdef"
-			strings.write_string(b, "\\u00")
-			strings.write_byte(b, HEX[ch >> 4])
-			strings.write_byte(b, HEX[ch & 0xF])
-		case: strings.write_byte(b, ch)
-		}
-	}
-	strings.write_byte(b, '"')
-}
-
 // 1-based line and character column of a byte offset, from the node's point.
 @(private = "file")
 position :: proc(src: []u8, offset: u32, point: TS_Point) -> (line, column: int) {
@@ -692,7 +670,7 @@ write_capture :: proc(b: ^strings.Builder, src: []u8, node: TS_Node) {
 	strings.write_byte(b, ',')
 	strings.write_int(b, int(ts_node_end_byte(node)))
 	strings.write_byte(b, ',')
-	json_string(b, node_text(src, node))
+	write_json_string(b, node_text(src, node))
 	strings.write_byte(b, ']')
 }
 
@@ -711,14 +689,14 @@ write_match :: proc(b: ^strings.Builder, m: ^Matcher, index: int, node: TS_Node)
 		strings.write_int(b, field.value)
 	}
 	strings.write_string(b, `,"text":`)
-	json_string(b, node_text(m.src, node))
+	write_json_string(b, node_text(m.src, node))
 	strings.write_string(b, `,"vars":[`)
 	first := true
 	for binding in m.env do if !binding.multi {
 		if !first do strings.write_byte(b, ',')
 		first = false
 		strings.write_byte(b, '[')
-		json_string(b, binding.name)
+		write_json_string(b, binding.name)
 		strings.write_byte(b, ',')
 		write_capture(b, m.src, binding.node)
 		strings.write_byte(b, ']')
@@ -729,7 +707,7 @@ write_match :: proc(b: ^strings.Builder, m: ^Matcher, index: int, node: TS_Node)
 		if !first do strings.write_byte(b, ',')
 		first = false
 		strings.write_byte(b, '[')
-		json_string(b, binding.name)
+		write_json_string(b, binding.name)
 		strings.write_string(b, ",[")
 		for n, i in binding.nodes {
 			if i > 0 do strings.write_byte(b, ',')
@@ -871,11 +849,11 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 			if with_matches > 0 do strings.write_byte(&out, ',')
 			with_matches += 1
 			strings.write_string(&out, `{"path":`)
-			json_string(&out, rel)
+			write_json_string(&out, rel)
 			strings.write_string(&out, `,"lang":`)
-			json_string(&out, l.name)
+			write_json_string(&out, l.name)
 			strings.write_string(&out, `,"tag":`)
-			json_string(&out, hashline_tag(data))
+			write_json_string(&out, hashline_tag(data))
 			strings.write_string(&out, `,"matches":[`)
 			// match_tree separates matches by the running count; the first of a file has none.
 			text := strings.to_string(entry)
@@ -891,7 +869,7 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 	strings.write_string(&out, "true" if limited else "false")
 	if stopped != "" {
 		strings.write_string(&out, `,"stopped":`)
-		json_string(&out, stopped)
+		write_json_string(&out, stopped)
 	}
 	strings.write_string(&out, `,"missing":[`)
 	names := make([dynamic]string, context.temp_allocator)
@@ -899,7 +877,7 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 	slice.sort(names[:])
 	for name, i in names {
 		if i > 0 do strings.write_byte(&out, ',')
-		json_string(&out, name)
+		write_json_string(&out, name)
 	}
 	strings.write_string(&out, `],"warnings":[`)
 	n := 0
@@ -907,7 +885,7 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 		for w in list {
 			if n > 0 do strings.write_byte(&out, ',')
 			n += 1
-			json_string(&out, w)
+			write_json_string(&out, w)
 		}
 	}
 	strings.write_string(&out, "]}")

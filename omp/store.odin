@@ -60,9 +60,12 @@ native_uuid_v5 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return jstring(uuid.to_string(uuid_legacy.generate_v5(namespace, name), context.temp_allocator))
 }
 
+// The name prefix of write_atomic's temporary files (checkpoints.odin sweeps stale ones).
+WRITE_TEMP_PREFIX :: ".prime-write-"
+
 write_atomic :: proc(path, data: string) -> bool {
 	dir := filepath.dir(path)
-	temp, err := os.create_temp_file(dir, ".prime-write-*")
+	temp, err := os.create_temp_file(dir, WRITE_TEMP_PREFIX + "*")
 	if err != nil do return false
 	temp_name := strings.clone(os.name(temp), context.temp_allocator)
 	written, write_err := os.write_string(temp, data)

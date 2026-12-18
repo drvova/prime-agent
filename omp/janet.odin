@@ -2,6 +2,7 @@ package main
 
 // The native ABI with the embedded Janet VM: only exported functions, no macros.
 import c "core:c"
+import "core:strings"
 import "core:sys/posix"
 
 foreign import janet "libjanet.a"
@@ -62,7 +63,6 @@ foreign janet {
 	janet_root_fiber :: proc() -> rawptr ---
 	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
 	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
-	janet_schedule :: proc(fiber: rawptr, value: Janet) ---
 	janet_schedule_signal :: proc(fiber: rawptr, value: Janet, signal: c.int) ---
 	janet_await :: proc() -> ! ---
 	janet_ev_threaded_call :: proc(work: proc "c" (msg: Janet_EV_Message) -> Janet_EV_Message, msg: Janet_EV_Message, done: proc "c" (msg: Janet_EV_Message)) ---
@@ -86,7 +86,6 @@ foreign janet {
 
 	janet_fixarity :: proc(argc, arity: i32) ---
 	janet_arity :: proc(argc, min, max: i32) ---
-	janet_getfunction :: proc(argv: [^]Janet, n: i32) -> ^Janet_Function ---
 	janet_sandbox :: proc(flags: u32) ---
 	janet_panic :: proc(message: cstring) -> ! ---
 	janet_panicv :: proc(message: Janet) -> ! ---
@@ -114,4 +113,35 @@ jfield :: proc(ds: Janet, name: cstring) -> Janet {
 
 jis :: proc(x: Janet, t: Janet_Type) -> bool {
 	return janet_type(x) == t
+}
+
+// JSON text that natives hand back (and OMP's rows): a string as JSON.stringify writes it,
+// byte for byte (the one JSON string writer of the host).
+write_json_string :: proc(b: ^strings.Builder, s: string) {
+	digits := "0123456789abcdef"
+	strings.write_byte(b, '"')
+	for ch in transmute([]u8)s {
+		switch ch {
+		case '"': strings.write_string(b, `\"`)
+		case '\\': strings.write_string(b, `\\`)
+		case '\n': strings.write_string(b, `\n`)
+		case '\r': strings.write_string(b, `\r`)
+		case '\t': strings.write_string(b, `\t`)
+		case 0x08: strings.write_string(b, `\b`)
+		case 0x0c: strings.write_string(b, `\f`)
+		case:
+			if ch < 0x20 {
+				strings.write_string(b, `\u00`)
+				strings.write_byte(b, digits[ch >> 4])
+				strings.write_byte(b, digits[ch & 15])
+			} else do strings.write_byte(b, ch)
+		}
+	}
+	strings.write_byte(b, '"')
+}
+
+json_quote :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	write_json_string(&b, s)
+	return strings.to_string(b)
 }

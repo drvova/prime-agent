@@ -2,7 +2,7 @@
 # Decoding: objects -> tables with keyword keys, arrays -> arrays, null -> nil.
 # Encoding sorts object keys so identical requests produce identical bytes.
 
-(defn- utf8-encode [cp]
+(defn utf8-encode "The UTF-8 bytes of code point cp, as a string." [cp]
   (def out @"")
   (cond
     (< cp 0x80) (buffer/push-byte out cp)

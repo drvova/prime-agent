@@ -273,14 +273,7 @@ build_worker_blob :: proc(kind: string, files: []string) -> ([]u8, bool) {
 	st: linux.Stat
 	if linux.fstat(image.memfd, &st) != .NONE do return nil, false
 	blob := make([]u8, int(st.size))
-	got := 0
-	for got < len(blob) {
-		n, read_err := linux.pread(image.memfd, blob[got:], i64(got))
-		if read_err == .EINTR do continue
-		if read_err != .NONE || n <= 0 do return nil, false
-		got += n
-	}
-	return blob, true
+	return blob, pread_all(image.memfd, blob)
 }
 
 // Debug information (each instruction's source position, each local's name) is a quarter

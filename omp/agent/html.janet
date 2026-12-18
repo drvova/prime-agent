@@ -6,15 +6,7 @@
   {"amp" "&" "lt" "<" "gt" ">" "quot" "\"" "apos" "'" "nbsp" " " "mdash" "—" "ndash" "–"
    "hellip" "…" "copy" "©" "reg" "®" "rsquo" "’" "lsquo" "‘" "rdquo" "”" "ldquo" "“"})
 
-(defn- utf8 [code]
-  (cond
-    (< code 0x80) (string/from-bytes code)
-    (< code 0x800) (string/from-bytes (bor 0xC0 (brshift code 6)) (bor 0x80 (band code 0x3F)))
-    (< code 0x10000) (string/from-bytes (bor 0xE0 (brshift code 12)) (bor 0x80 (band (brshift code 6) 0x3F))
-                                        (bor 0x80 (band code 0x3F)))
-    (< code 0x110000) (string/from-bytes (bor 0xF0 (brshift code 18)) (bor 0x80 (band (brshift code 12) 0x3F))
-                                         (bor 0x80 (band (brshift code 6) 0x3F)) (bor 0x80 (band code 0x3F)))
-    "�"))
+(defn- utf8 [code] (if (< code 0x110000) (utf8-encode code) "�"))
 
 (def- entity-peg
   (peg/compile

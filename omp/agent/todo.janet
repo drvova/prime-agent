@@ -21,7 +21,6 @@
 (def- init-shape-hint
   `init wants list: [{"phase": "Name", "items": ["task", ...]}] or flat items: ["task", ...] (JSON arrays, not strings)`)
 
-(defn- strings? [v] (and (indexed? v) (all string? v)))
 (defn- field [v k] (when (dictionary? v) (get v k)))
 
 (def omp-todo-params

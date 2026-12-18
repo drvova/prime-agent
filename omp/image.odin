@@ -136,7 +136,7 @@ build_image :: proc(data: rawptr) {
 	command := make([dynamic]string, context.temp_allocator)
 	append(&command, "/proc/self/exe", "--image", image.kind)
 	append(&command, ..image.files)
-	memfd, memfd_err := linux.memfd_create("prime-worker-image", {.CLOEXEC, .ALLOW_SEALING})
+	memfd, memfd_err := linux.memfd_create("omp-worker-image", {.CLOEXEC, .ALLOW_SEALING})
 	if memfd_err != .NONE do return
 	fds: [2]linux.Fd
 	if linux.pipe2(&fds, {.CLOEXEC}) != .NONE {
@@ -318,15 +318,9 @@ read_image :: proc(hash: string) -> ([]u8, bool) {
 	st: linux.Stat
 	if linux.fstat(3, &st) != .NONE || st.size == 0 || st.size > MAX_IMAGE do return nil, false
 	image := make([]u8, int(st.size))
-	got := 0
-	for got < len(image) {
-		n, err := linux.pread(3, image[got:], i64(got))
-		if err == .EINTR do continue
-		if err != .NONE || n <= 0 {
-			delete(image)
-			return nil, false
-		}
-		got += n
+	if !pread_all(3, image) {
+		delete(image)
+		return nil, false
 	}
 	sum: [32]u8
 	ctx: sha2.Context_256

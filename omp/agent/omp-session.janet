@@ -80,8 +80,6 @@
 
 # --- session directories -------------------------------------------------------------
 
-(defn- real [p] (or (try (os/realpath p) ([_] nil)) p))
-
 (defn- relative-within [root path]
   (cond
     (= root path) ""
@@ -97,9 +95,9 @@
 # "-tmp-<rel>" below the temp root (checked first), "-<rel>" below home, else "--<abs>--",
 # with / \ : written as -.
 (defn omp-session-dir-name [cwd &named home tmp]
-  (def cwd (real cwd))
-  (def tmp-rel (relative-within (real (or tmp "/tmp")) cwd))
-  (def home-rel (when home (relative-within (real home) cwd)))
+  (def cwd (real-path cwd))
+  (def tmp-rel (relative-within (real-path (or tmp "/tmp")) cwd))
+  (def home-rel (when home (relative-within (real-path home) cwd)))
   (cond
     tmp-rel (encode-rel "-tmp" tmp-rel)
     home-rel (encode-rel "-" home-rel)
@@ -353,21 +351,6 @@
   {:role :user :content [{:type :text :text (string ;(interpose summary (if (= "handoff" method) handoff-summary-template
                                                                           compaction-summary-template)))}]})
 
-(def- b64-chars "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-
-(defn omp-base64 [bytes]
-  (def out @"")
-  (loop [i :range [0 (length bytes) 3]]
-    (def n (- (length bytes) i))
-    (def b0 (bytes i))
-    (def b1 (if (> n 1) (bytes (+ i 1)) 0))
-    (def b2 (if (> n 2) (bytes (+ i 2)) 0))
-    (def v (bor (blshift b0 16) (blshift b1 8) b2))
-    (buffer/push-byte out (b64-chars (band (brshift v 18) 63)) (b64-chars (band (brshift v 12) 63)))
-    (buffer/push-byte out (if (> n 1) (b64-chars (band (brshift v 6) 63)) 61))
-    (buffer/push-byte out (if (> n 2) (b64-chars (band v 63)) 61)))
-  (string out))
-
 (def- blob-ref-peg (peg/compile ~(* "blob:sha256:" (<- (repeat 64 (+ (range "09") (range "af")))) -1)))
 
 # Image data as base64: inline, or read from the blob store for a blob:sha256: reference.
@@ -377,14 +360,13 @@
       (if bytes (omp-base64 bytes) (do (gap report "images whose blob is missing (left out)") nil)))
     data))
 
-(defn- text-block [text] {:type :text :text text})
 
 (defn- content-blocks [content opts report what]
   (if (string? content)
-    [(text-block content)]
+    [(text-content content)]
     (tuple/slice (seq [b :in (if (indexed? content) content [])
           :let [block (case (get b :type)
-                        "text" (when (string? (b :text)) (text-block (b :text)))
+                        "text" (when (string? (b :text)) (text-content (b :text)))
                         "image" (when-let [data (image-data (b :data) (opts :blobs-dir) report)]
                                   {:type :image :mime (or (b :mimeType) "image/png") :data data})
                         (do (gap report (string what " content blocks of type " (string/format "%j" (get b :type))
@@ -397,7 +379,7 @@
         :let [block
               (case (b :type)
                 "text" (when (string? (b :text))
-                         (merge (text-block (b :text)) (if (string? (b :textSignature)) {:signature (b :textSignature)} {})))
+                         (merge (text-content (b :text)) (if (string? (b :textSignature)) {:signature (b :textSignature)} {})))
                 "thinking" (merge {:type :thinking :text (or (b :thinking) "")}
                                   (if (string? (b :thinkingSignature)) {:signature (b :thinkingSignature)} {}))
                 "redactedThinking" {:type :thinking :text "" :signature (or (b :data) "") :redacted true}
@@ -444,7 +426,7 @@
                    nil]]
     "custom" (if (m :excludeFromContext) [] (user (content-blocks (m :content) opts report "custom message")))
     "hookMessage" (user (content-blocks (m :content) opts report "custom message"))
-    "branchSummary" (user [(text-block (string ;(interpose (m :summary) branch-summary-template)))])
+    "branchSummary" (user [(text-content (string ;(interpose (m :summary) branch-summary-template)))])
     "compactionSummary"
     [[(omp-compaction-summary-message (m :summary) (m :method))
       {:compaction-summary {:summary (m :summary) :details (m :details) :method (m :method)}}]]
@@ -452,14 +434,14 @@
     (if (m :excludeFromContext) []
       (do
         (when (m :meta) (gap report "bash output notices (truncation, limits) are not rendered"))
-        (user [(text-block (string "Ran `" (m :command) "`\n" (fenced-output (m :output))
+        (user [(text-content (string "Ran `" (m :command) "`\n" (fenced-output (m :output))
                                    (cond (m :cancelled) "\n\n(command cancelled)"
                                          (and (number? (m :exitCode)) (not= 0 (m :exitCode)))
                                          (string "\n\n[exit code " (m :exitCode) "]")
                                          "")))])))
     "pythonExecution"
     (if (m :excludeFromContext) []
-      (user [(text-block (string "Ran Python:\n```python\n" (m :code) "\n```\n"
+      (user [(text-content (string "Ran Python:\n```python\n" (m :code) "\n```\n"
                                  (if (and (string? (m :output)) (not (empty? (m :output))))
                                    (string "Output:\n```\n" (m :output) "\n```") "(no output)")
                                  (cond (m :cancelled) "\n\n(execution cancelled)"
@@ -472,7 +454,7 @@
           texts (filter |(not (or ($ :image) ($ :audio) ($ :video))) files)
           media (filter |(or ($ :image) ($ :audio) ($ :video)) files)]
       (unless (empty? media) (gap report "file mentions of images, audio or video (only their text is kept)"))
-      (user (if (empty? texts) [] [(text-block (string/join (map wrap texts) "\n"))])))
+      (user (if (empty? texts) [] [(text-content (string/join (map wrap texts) "\n"))])))
     (do (gap report (string "messages of role " (string/format "%j" (m :role)) " (not supported)")) [])))
 
 # The model context of a session's active branch (or of leaf) in this runtime's messages:

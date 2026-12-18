@@ -7,6 +7,8 @@
   {:string string? :integer int? :number number? :boolean boolean?
    :object dictionary? :array indexed?})
 
+(defn strings? "Whether v is a list of strings." [v] (and (indexed? v) (all string? v)))
+
 (defn- check-of [check]
   (if (keyword? check)
     (or (json-types check) (error (string "unknown field type " check)))

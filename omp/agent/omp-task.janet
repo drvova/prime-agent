@@ -40,7 +40,6 @@
 
 (def- name-peg (peg/compile '(* (some (+ :w (set "_-"))) -1)))
 
-(defn- strings? [v] (and (indexed? v) (all string? v)))
 
 (def- item-fields
   [[:name :string false "CamelCase ≤32, auto-generated if omitted"]

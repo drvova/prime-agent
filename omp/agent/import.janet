@@ -26,7 +26,6 @@
    "model_prompt_error"])
 (def- newest-only-types ["harness_digest" "compaction_recent_files"])
 
-(defn- text-block [text] {:type :text :text text})
 
 # Rust's fenced block: a fence longer than any backtick run in the text.
 (defn- fenced [text]
@@ -64,14 +63,14 @@
 
 (defn- user-blocks [report content]
   (if (string? content)
-    [(text-block content)]
+    [(text-content content)]
     (seq [b :in (if (indexed? content) content [])]
       (case (get b :type)
-        "text" (text-block (string (b :text)))
+        "text" (text-content (string (b :text)))
         "image" {:type :image :mime (b :mimeType) :data (b :data)}
         # Rust sends a block of another shape as its JSON text (user_block_payload Opaque).
         (do (gap report "content blocks of an unknown shape (kept as their JSON text, as Rust sends them)")
-          (text-block (json-encode b)))))))
+          (text-content (json-encode b)))))))
 
 (defn- assistant-block [report b]
   (def sign |(when (string? $) {:signature $}))
@@ -196,7 +195,7 @@
       (unless (answered (call :id))
         (gap report "unanswered tool calls (given a \"No result provided\" error result, as Rust replays them)")
         (array/push out [{:role :tool-result :id (call :id) :name (call :name) :error true
-                          :content [(text-block "No result provided")]} nil])))
+                          :content [(text-content "No result provided")]} nil])))
     (set pending @[])
     (set answered @{}))
   (defn user [blocks]
@@ -236,19 +235,19 @@
       "bashExecution"
       (if (m :excludeFromContext)
         (gap report "`!!` commands kept out of the model's context")
-        (user [(text-block (bash-text m))]))
+        (user [(text-content (bash-text m))]))
       "custom"
       (cond
         (has-value? bookkeeping-types (m :customType)) (gap report (string "bookkeeping messages " (m :customType)))
         (string/has-prefix? "ipython_state" (or (m :customType) ""))
         (gap report "Chez kernel state notices (the definitions they list do not exist in the port)")
         (user (user-blocks report (m :content))))
-      "branchSummary" (user [(text-block (string branch-prefix (m :summary) summary-suffix))])
+      "branchSummary" (user [(text-content (string branch-prefix (m :summary) summary-suffix))])
       "compactionSummary"
       (do
         (when (m :native) (gap report "provider-native compaction payloads (the text summary is used)"))
         (def digest (if (m :harnessDigest) (string digest-prefix (m :harnessDigest) digest-suffix "\n\n") ""))
-        (user [(text-block (string digest compaction-prefix (m :summary) summary-suffix))]))
+        (user [(text-content (string digest compaction-prefix (m :summary) summary-suffix))]))
       (gap report (string "messages with role " (string/format "%j" (m :role))))))
   (settle)
   out)

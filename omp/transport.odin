@@ -49,6 +49,30 @@ curl_cleanup :: proc() {
 	if curl_ready do curl.global_cleanup()
 }
 
+// An easy handle under the host's one network policy (model transfers, OAuth, web reads):
+// http(s) only, no redirects (a caller may enable them), proxies only from native
+// configuration, never from the environment, no signals, any content encoding, libcurl's
+// message in error_buffer (curl_failure).
+curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8) -> ^curl.CURL {
+	e := curl.easy_init()
+	if e == nil do return nil
+	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
+	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
+	curl.easy_setopt(e, .PROXY, cstring(""))
+	curl.easy_setopt(e, .NOPROXY, cstring("*"))
+	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
+	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
+	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
+	curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
+	return e
+}
+
+// Why a transfer failed: libcurl's detailed message, else the code's.
+curl_failure :: proc(code: curl.code, error_buffer: ^[curl.ERROR_SIZE]u8) -> string {
+	detail := string(cstring(&error_buffer[0]))
+	return detail if detail != "" else string(curl.easy_strerror(code))
+}
+
 MAX_RESPONSE_BYTES :: 256 * 1024 * 1024
 MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
@@ -349,23 +373,14 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		} else {
 			t := new(Transfer)
 			t.headers = headers
-			t.easy = curl.easy_init()
+			t.easy = curl_easy(url, &t.error_buffer)
 			t.multi = curl.multi_init()
 			e := t.easy
-			curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-			curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
-			// Proxies come only from native configuration, never from the environment.
-			curl.easy_setopt(e, .PROXY, cstring(""))
-			curl.easy_setopt(e, .NOPROXY, cstring("*"))
-			curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
-			curl.easy_setopt(e, .NOSIGNAL, c.long(1))
 			curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(CONNECT_TIMEOUT_SECONDS))
 			curl.easy_setopt(e, .LOW_SPEED_LIMIT, c.long(1))
 			curl.easy_setopt(e, .LOW_SPEED_TIME, c.long(STALL_SECONDS))
-			curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 			curl.easy_setopt(e, .HTTPHEADER, headers)
 			if share := share_for(credential); share != nil do curl.easy_setopt(e, .SHARE, share)
-			curl.easy_setopt(e, .ERRORBUFFER, &t.error_buffer[0])
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
 			curl.easy_setopt(e, .WRITEDATA, t)
 			curl.easy_setopt(e, .HEADERFUNCTION, receive_header)
@@ -433,8 +448,7 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			cancelled = true
 			message = "cancelled"
 		case:
-			detail := string(cstring(&t.error_buffer[0]))
-			message = detail != "" ? detail : string(curl.easy_strerror(code))
+			message = curl_failure(code, &t.error_buffer)
 		}
 		if message != "" {
 			janet_table_put(result, jkeyword("error"), jstring(message))

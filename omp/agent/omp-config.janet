@@ -12,8 +12,8 @@
 #                 project's <cwd>/.omp/config.yml and .omp/settings.json over it
 #   models        <agent>/models.yml (or models.yaml; legacy models.json)
 #
-# Nothing here writes. Self-contained apart from yaml.janet and json.janet: the host
-# evaluates the three in a scratch environment at startup to learn which models.yml
+# Nothing here writes. Self-contained apart from json.janet, paths.janet and yaml.janet: the
+# host evaluates the four in a scratch environment at startup to learn which models.yml
 # providers name a key (omp-startup-credentials), before any agent code runs.
 
 # This build's version (`omp --version`; OMP's VERSION in its user agent omp/<version>).
@@ -36,7 +36,6 @@
     (and (peg/match profile-peg name) (not (string/has-suffix? "." name))) name
     (error (string "invalid OMP profile " (string/format "%j" raw)))))
 
-(defn- dir? [path] (= :directory (os/stat path :mode)))
 (defn- join [& parts] (string/join parts "/"))
 
 # Every directory and file OMP's data lives in, for one environment and working directory.

@@ -352,16 +352,6 @@
         (when (some |(= :image ($ :type)) (m :content)) (set found "")))))
   (or found ""))
 
-(defn- code-point-at [text i]
-  (var at 0) (var n 0) (var out nil)
-  (while (and (< at (length text)) (nil? out))
-    (var end (+ at 1))
-    (while (and (< end (length text)) (= 0x80 (band (text end) 0xC0))) (++ end))
-    (when (= n i) (set out (string/slice text at end)))
-    (set at end)
-    (++ n))
-  out)
-
 # Claude Code's tools-used header: the wire names of the tools the conversation called.
 (defn- tools-used [messages]
   (def seen @{})
@@ -409,7 +399,7 @@
 
 (defn- billing-header [messages turn version]
   (def text (first-user-text messages))
-  (def k (string ;(map |(or (code-point-at text $) "0") [4 7 20])))
+  (def k (string ;(map |(or (code-point-slice text $ (+ $ 1)) "0") [4 7 20])))
   (def suffix (string/slice (native/sha256 (string "59cf53e54c78" k version)) 0 3))
   (string claude-billing-prefix " cc_version=" version "." suffix "; cc_entrypoint=cli; cch=00000;"
           (if (turn :previous-request-id) (string " cc_prev_req=" (turn :previous-request-id) ";") "")

@@ -54,20 +54,6 @@
 
 (defn- join-path [& parts] (string/join parts "/"))
 
-(defn lsp-normalize-path
-  "An absolute path without . and .. segments; relative paths are taken from cwd."
-  [cwd path]
-  (def full (if (string/has-prefix? "/" path) path (string cwd "/" path)))
-  (def out @[])
-  (each part (string/split "/" full)
-    (case part
-      "" nil
-      "." nil
-      ".." (array/pop out)
-      (array/push out part)))
-  (string "/" (string/join out "/")))
-
-(defn- real [path] (or (try (os/realpath path) ([_] nil)) path))
 
 (defn lsp-display-path
   "path relative to cwd when inside it, else absolute (OMP's formatPathRelativeToCwd)."
@@ -100,13 +86,6 @@
       (string out))
     uri))
 
-(defn- extension [path]
-  (def name (last (string/split "/" path)))
-  (def dot (last (string/find-all "." name)))
-  (if (and dot (pos? dot)) (string/ascii-lower (string/slice name dot)) ""))
-
-(defn- base-name [path] (last (string/split "/" path)))
-(defn- parent-dir [path] (def i (last (string/find-all "/" path))) (if (and i (pos? i)) (string/slice path 0 i) "/"))
 
 # LSP language ids that differ from the extension (OMP's utils/lang-from-path.ts).
 (def- language-ids
@@ -122,7 +101,7 @@
 
 (defn lsp-language-id [server path]
   (def name (string/ascii-lower (base-name path)))
-  (def ext (string/slice (extension path) 1))
+  (def ext (string/slice (file-extension path) 1))
   (or (server :languageId)
       (cond
         (or (= name "dockerfile") (string/has-prefix? "dockerfile." name) (= name "containerfile")) "dockerfile"
@@ -182,11 +161,6 @@
   (if (>= n (length starts))
     (length text)
     (+ (starts n) (lsp-byte-offset (line-text text starts n) (position :character) encoding))))
-
-(defn- position-of [text starts at encoding]
-  (var n (- (length starts) 1))
-  (while (> (starts n) at) (-- n))
-  {:line n :character (lsp-column (line-text text starts n) (- at (starts n)) encoding)})
 
 # ---------------------------------------------------------------------------
 # Symbols (OMP's parseSymbolSpec, resolveSymbolColumn, findSymbolInFile)
@@ -341,13 +315,7 @@
       (array/push ungrouped m)))
   (if (empty? order)
     (string/join ungrouped "\n")
-    (let [out @[]]
-      (each [kind depth name key] (omp-tree-events order)
-        (when (and (not (empty? out)) (or (zero? depth) (= kind :dir))) (array/push out ""))
-        (def hashes (string/repeat "#" (+ depth 1)))
-        (if (= kind :dir)
-          (array/push out (string hashes " " name "/"))
-          (array/concat out [(string hashes " " name)] (by-file key))))
+    (let [out (omp-grouped-files order (fn [path] ["" (by-file path)]))]
       (unless (empty? ungrouped) (array/concat out [""] ungrouped))
       (string/join out "\n"))))
 
@@ -518,7 +486,7 @@
   "The executable command names, from dir's local bins or PATH; nil when it does not resolve."
   [command dir &opt path-var]
   (if (string/find "/" command)
-    (let [p (lsp-normalize-path dir command)] (when (executable? p) p))
+    (let [p (normalize-path dir command)] (when (executable? p) p))
     (or (some (fn [[markers bin]]
                 (when (has-markers? dir markers)
                   (let [p (join-path dir bin command)] (when (executable? p) p))))
@@ -564,7 +532,7 @@
   config)
 
 (defn- handles? [server path]
-  (def ext (extension path))
+  (def ext (file-extension path))
   (def name (string/ascii-lower (base-name path)))
   (some (fn [t]
           (def t (string/ascii-lower t))
@@ -587,7 +555,7 @@
   (sort found (fn [[na a] [nb b]] (if (= (truthy? (a :isLinter)) (truthy? (b :isLinter))) (< na nb) (not (a :isLinter))))))
 
 (defn- describe-missing [config path]
-  (def ext (let [e (extension path)] (if (empty? e) (base-name path) e)))
+  (def ext (let [e (file-extension path)] (if (empty? e) (base-name path) e)))
   (def reasons @[])
   (eachp [name server] (config :unresolved)
     (when (handles? server path) (array/push reasons (string name ": `" (server :command) "` not found on PATH"))))
@@ -641,8 +609,6 @@
         (put (lsp :configs) cwd config)
         config)))
 
-(defn- remaining [until] (max 0 (- until (os/clock :monotonic))))
-(defn- cancelled? [cancel] (and cancel (cancel :cancelled)))
 
 (defn- retire [lsp client]
   (put client :dead true)
@@ -666,7 +632,7 @@
   (var found nil)
   (while (nil? found)
     (when (and cancel (cancel :cancelled)) (error "cancelled"))
-    (def left (max 0 (- until (os/clock :monotonic))))
+    (def left (seconds-left until))
     (cond
       (and ready? (ready?)) (set found :ready)
       (<= left 0) (set found :timeout)
@@ -967,7 +933,7 @@
             "\n  note: 'configured, not started' means the binary resolves on PATH but no request has spawned it yet; 'ready' means a client process is live for this cwd; 'indexing' means it is live but still importing or indexing the project, so its diagnostics may be missing.")))
 
 (defn- diagnostics-of-file [lsp config cwd target detailed until cancel]
-  (def path (lsp-normalize-path cwd target))
+  (def path (normalize-path cwd target))
   (def rel (lsp-display-path cwd path))
   (def servers (lsp-servers-for-file config path))
   (if (empty? servers)
@@ -1032,7 +998,7 @@
         (array/push out (string (status-mark :warning) " Pattern matched more than " max-diagnostic-targets
                                 " files; showing first " max-diagnostic-targets ". Narrow the glob or use workspace diagnostics.")))
       (eachp [i target] targets
-        (if (and detailed (zero? (remaining until)))
+        (if (and detailed (zero? (seconds-left until)))
           (do (array/push out (string (status-mark :warning) " Deadline reached; unverified: "
                                       (string/join (slice targets i) ", ")))
             (break))
@@ -1083,7 +1049,7 @@
 
 (defn- capabilities-action [lsp config cwd args until cancel]
   (def servers (if (and (args :file) (not= "*" (args :file)))
-                 (lsp-servers-for-file config (lsp-normalize-path cwd (args :file)))
+                 (lsp-servers-for-file config (normalize-path cwd (args :file)))
                  (sort (pairs (config :servers)))))
   (cond
     (and (empty? servers) (args :file) (not= "*" (args :file))) "No language server found for this file"
@@ -1132,7 +1098,7 @@
   (def method (string/trim (or (args :query) "")))
   (when (empty? method)
     (break "Error: action=request requires `query` to specify the LSP method name (e.g., 'rust-analyzer/expandMacro')"))
-  (def path (when (and (args :file) (not= "*" (args :file))) (lsp-normalize-path cwd (args :file))))
+  (def path (when (and (args :file) (not= "*" (args :file))) (normalize-path cwd (args :file))))
   (def servers (if path (lsp-servers-for-file config path) (sort (pairs (config :servers)))))
   (when (empty? servers) (break (if path "No language server found for this file" "No language servers configured")))
   (def [name server] (first servers))
@@ -1178,10 +1144,10 @@
 # rename, code_actions, reload. Returns text or {:before :apply plan :encoding :after}.
 (defn- file-action [lsp config cwd args until cancel]
   (def action (args :action))
-  (def path (lsp-normalize-path cwd (args :file)))
+  (def path (normalize-path cwd (args :file)))
   (def candidates (lsp-servers-for-file config path))
   (when (empty? candidates) (break (describe-missing config path)))
-  (def ext (let [e (extension path)] (if (empty? e) (base-name path) e)))
+  (def ext (let [e (file-extension path)] (if (empty? e) (base-name path) e)))
   (def [selected notes] (select-client lsp candidates action until cancel))
   (unless selected
     (break (string "No configured language server for " ext " supports " action ":\n"
@@ -1323,7 +1289,7 @@
   "Runs one validated lsp tool call for a session rooted at cwd within seconds:
   {:text t} or {:before :apply :encoding :after :commands} for the cell to apply."
   [lsp cwd args seconds &opt cancel]
-  (def cwd (real cwd))
+  (def cwd (real-path cwd))
   (def action (args :action))
   (def budget (min (or (args :timeout) lsp-default-timeout) (max 1 (- seconds 1))))
   (def until (+ (os/clock :monotonic) budget))

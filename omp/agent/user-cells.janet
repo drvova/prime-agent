@@ -42,8 +42,6 @@
 (def- all-capabilities (sorted (keys cell-capabilities)))
 (def- max-cell-source (* 1024 1024))
 
-(defn- dir? [p] (= :directory (os/stat p :mode)))
-(defn- file? [p] (= :file (os/stat p :mode)))
 
 # The cell entries of a directory, sorted: *.janet files and <dir>/cell.janet.
 (defn- cell-entries [dir]

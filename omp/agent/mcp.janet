@@ -187,7 +187,8 @@
 (defn- notice [conn message]
   (when (= "notifications/tools/list_changed" (message :method)) (put conn :stale true)))
 
-(defn- remaining [until] (max 0 (- until (os/clock :monotonic))))
+(defn seconds-left "Seconds until an os/clock :monotonic deadline, at least 0." [until]
+  (max 0 (- until (os/clock :monotonic))))
 (defn- cancelled? [cancel] (and cancel (cancel :cancelled)))
 
 # --- stdio ---------------------------------------------------------------------------
@@ -215,7 +216,7 @@
   (var response nil)
   (while (nil? response)
     # With a cancel to watch, wait in short slices.
-    (def slice (if cancel (min cancel-poll-seconds (remaining until)) (remaining until)))
+    (def slice (if cancel (min cancel-poll-seconds (seconds-left until)) (seconds-left until)))
     (def line (native/process-line (conn :process) slice))
     (cond
       (cancelled? cancel)
@@ -225,7 +226,7 @@
                                  :params {:requestId id :reason "the caller stopped waiting"}})
             ([_] nil)))
         (error "cancelled"))
-      (and (= line :timeout) (pos? (remaining until))) nil
+      (and (= line :timeout) (pos? (seconds-left until))) nil
       (keyword? line)
       (do
         (close-connection mcp name)
@@ -276,7 +277,7 @@
     (defer (native/http-close id)
       (def until (+ (os/clock :monotonic) seconds))
       (var r (native/http-read id))
-      (while (and (not (r :done)) (pos? (remaining until)))
+      (while (and (not (r :done)) (pos? (seconds-left until)))
         (native/http-wait id)
         (set r (native/http-read id)))
       (when (and (r :done) (not (r :error))) (r :status)))))
@@ -316,7 +317,7 @@
       (cond
         (cancelled? cancel) (set outcome :cancelled)
         (r :cancelled) (set outcome :cancelled)
-        (zero? (remaining until)) (set outcome :timeout)
+        (zero? (seconds-left until)) (set outcome :timeout)
         (do
           (when (and (nil? streamed) (or (r :done) (not (empty? data))))
             (unless (r :error) (http-check-status conn (r :status)))

@@ -164,21 +164,15 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	}
 	error_buffer: [curl.ERROR_SIZE]u8
 	if !curl_init() do return false, "libcurl initialization failed"
-	e := curl.easy_init()
+	e := curl_easy(url, &error_buffer)
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)
 	follow := credential == "" && !f.trusted
-	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
 	curl.easy_setopt(e, .REDIR_PROTOCOLS_STR, cstring("https,http"))
 	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(1 if follow else 0))
 	curl.easy_setopt(e, .MAXREDIRS, c.long(5))
-	curl.easy_setopt(e, .PROXY, cstring(""))
-	curl.easy_setopt(e, .NOPROXY, cstring("*"))
-	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
 	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(20))
-	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
-	curl.easy_setopt(e, .USERAGENT, cstring("Mozilla/5.0 (compatible; Prime Agent)"))
+	curl.easy_setopt(e, .USERAGENT, cstring("Mozilla/5.0 (compatible; omp)"))
 	if list != nil do curl.easy_setopt(e, .HTTPHEADER, list)
 	if method == "POST" {
 		curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
@@ -191,7 +185,6 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 	curl.easy_setopt(e, .XFERINFOFUNCTION, fetch_progress)
 	curl.easy_setopt(e, .XFERINFODATA, &f)
-	curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
 	code := curl.easy_perform(e)
 	switch {
 	case f.blocked: return false, "refused: the address is not on the public internet"
@@ -199,8 +192,7 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	case code == .E_ABORTED_BY_CALLBACK: return false, "the cell's time ran out"
 	case code == .E_WRITE_ERROR && f.too_large:
 	case code != .E_OK:
-		detail := string(cstring(&error_buffer[0]))
-		return false, strings.concatenate({"request failed: ", detail if detail != "" else string(curl.easy_strerror(code))})
+		return false, strings.concatenate({"request failed: ", curl_failure(code, &error_buffer)})
 	}
 	status: c.long
 	content_type, final_url: cstring

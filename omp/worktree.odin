@@ -53,19 +53,13 @@ Git_Run :: struct {
 
 @(private = "file")
 memfd :: proc(data: string = "") -> (linux.Fd, bool) {
-	fd, err := linux.memfd_create("prime-git", {.CLOEXEC})
+	fd, err := linux.memfd_create("omp-git", {.CLOEXEC})
 	if err != .NONE do return -1, false
-	rest := transmute([]u8)data
-	for len(rest) > 0 {
-		n, write_err := linux.write(fd, rest)
-		if write_err == .EINTR do continue
-		if write_err != .NONE || n <= 0 {
-			linux.close(fd)
-			return -1, false
-		}
-		rest = rest[n:]
+	// pwrite: the offset stays at 0 for the reader.
+	if !replace_content(fd, data) {
+		linux.close(fd)
+		return -1, false
 	}
-	linux.lseek(fd, 0, .SET)
 	return fd, true
 }
 
@@ -74,14 +68,7 @@ memfd_text :: proc(fd: linux.Fd) -> (string, bool) {
 	st, ok := file_stat(fd)
 	if !ok || int(st.size) > MAX_GIT_OUTPUT do return "", false
 	data := make([]u8, int(st.size), context.temp_allocator)
-	got := 0
-	for got < len(data) {
-		n, err := linux.pread(fd, data[got:], i64(got))
-		if err == .EINTR do continue
-		if err != .NONE || n <= 0 do return "", false
-		got += n
-	}
-	return string(data), true
+	return string(data), pread_all(fd, data)
 }
 
 // git args in dir, fed input; index names a scratch index (GIT_INDEX_FILE). A failure to
@@ -105,7 +92,6 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 	append(&env, "GIT_TERMINAL_PROMPT=0")
 	if index != "" do append(&env, strings.clone_to_cstring(strings.concatenate({"GIT_INDEX_FILE=", index}, context.temp_allocator), context.temp_allocator))
 	append(&env, nil)
-	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
 	fds: [3]linux.Fd
 	for i in 0 ..< 3 {
 		ok: bool
@@ -116,16 +102,7 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 		}
 	}
 	defer for fd in fds do linux.close(fd)
-	pid := posix.fork()
-	if pid == 0 {
-		// Child: async-signal-safe calls only.
-		posix.setsid()
-		for fd, i in fds do posix.dup2(posix.FD(fd), posix.FD(i))
-		linux.close_range(3, max(linux.Fd), {})
-		if posix.chdir(cdir) != .OK do posix._exit(126)
-		posix.execve("/bin/sh", raw_data(argv[:]), raw_data(env[:]))
-		posix._exit(127)
-	}
+	pid := spawn_grouped("/bin/sh", raw_data(argv[:]), raw_data(env[:]), dir, posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2]))
 	if pid < 0 do return run, strings.concatenate({"could not start ", shown}, context.temp_allocator)
 	status: c.int
 	for {

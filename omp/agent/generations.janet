@@ -348,7 +348,7 @@
     id))
 
 # The model-facing side of RSI: stage a candidate and validate it in isolation.
-# It never approves or activates; that needs the operator (`prime generations`).
+# It never approves or activates; that needs the operator (`omp generations`).
 # One tool (one session) stages at most :count proposals per :window seconds (rate);
 # the store's quota bounds all sessions together. turn, when given, is the agent's
 # turn state: an untrusted turn (agent/assembly.janet) may not propose.

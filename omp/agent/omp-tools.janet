@@ -1686,7 +1686,7 @@
     (walk-tree at (+ depth 1) out))
   out)
 
-(defn omp-tree-events
+(defn- omp-tree-events
   "[kind depth name path] events of paths as folded directory/file headers (formatGroupedFiles)."
   [paths]
   (walk-tree (path-tree (map |[$ $] paths))))
@@ -1698,6 +1698,21 @@
     (seq [[kind depth name] :in (walk-tree (path-tree (map |[$ $] paths)))]
       (if (= kind :dir) (string (string/repeat "#" (+ depth 1)) " " name "/") name))
     "\n"))
+
+(defn omp-grouped-files
+  "OMP's formatGroupedFiles: `# dir/` headers (one # per level), each file's header with the
+  suffix and rows (section path) gives: [suffix rows]."
+  [paths section]
+  (def out @[])
+  (each [kind depth name key] (omp-tree-events paths)
+    (when (and (not (empty? out)) (or (zero? depth) (= kind :dir))) (array/push out ""))
+    (def hashes (string/repeat "#" (+ depth 1)))
+    (if (= kind :dir)
+      (array/push out (string hashes " " name "/"))
+      (let [[suffix rows] (section key)]
+        (array/push out (string hashes " " name suffix))
+        (array/concat out rows))))
+  out)
 
 # ---------------------------------------------------------------------------
 # glob (glob.ts)
@@ -1828,17 +1843,12 @@
               (when (> (f :count) keep) (array/push capped-shown (f :path)))
               (put sections (f :path) {:rows (grep-rows rows tagged) :tag (when tagged (f :tag))}))
           body (if multi
-                 (let [out @[]]
-                   (each [kind depth name key] (walk-tree (path-tree (map |[($ :path) ($ :path)] window)))
-                     (when (and (not (empty? out)) (or (zero? depth) (= kind :dir))) (array/push out ""))
-                     (def hashes (string/repeat "#" (+ depth 1)))
-                     (if (= kind :dir)
-                       (array/push out (string hashes " " name "/"))
-                       (let [s (sections key)]
-                         (when (s :tag) (remember-tag io key (s :tag)))
-                         (array/push out (string hashes " " name (if (s :tag) (string "#" (s :tag)) "")))
-                         (array/concat out (s :rows)))))
-                   (string/join out "\n"))
+                 (string/join (omp-grouped-files (map |($ :path) window)
+                                                 (fn [path]
+                                                   (def s (sections path))
+                                                   (when (s :tag) (remember-tag io path (s :tag)))
+                                                   [(if (s :tag) (string "#" (s :tag)) "") (s :rows)]))
+                              "\n")
                  (let [f (first window) s (sections (f :path))]
                    (string (if (s :tag) (string (hashline-header io (f :path) (s :tag)) "\n") "")
                            (string/join (s :rows) "\n"))))

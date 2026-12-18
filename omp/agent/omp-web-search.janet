@@ -380,18 +380,6 @@
    402 "OpenAI API billing limit reached (402)" 403 "OpenAI API request forbidden (403)"
    429 "OpenAI API rate limit reached (429)"})
 
-# JavaScript's text.slice(start, end) over code points (the indices OpenAI annotates).
-(defn- code-point-slice [text start end]
-  (var i 0) (var at 0) (var from nil) (var to nil)
-  (while (and (< at (length text)) (nil? to))
-    (when (= i start) (set from at))
-    (when (= i end) (set to at))
-    (++ at)
-    (while (and (< at (length text)) (= 0x80 (band (text at) 0xC0))) (++ at))
-    (++ i))
-  (when (and (nil? to) (= i end)) (set to at))
-  (when (and from to) (string/slice text from to)))
-
 (defn- openai-search-response [message params ctx]
   (when (= "error" (message :stop))
     (search-fail "openai" (or (message :error-message) "OpenAI web search failed") 502))

@@ -19,7 +19,6 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
-import "core:sys/linux"
 import "core:sys/posix"
 import "core:time"
 
@@ -83,8 +82,7 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			if !names[name] do append(&env, strings.clone_to_cstring(entry, context.temp_allocator))
 		}
 		append(&env, nil)
-		dir: cstring
-		if text, ok := jbytes(argv[2]); ok do dir = strings.clone_to_cstring(text, context.temp_allocator)
+		dir, _ := jbytes(argv[2])
 		if refusal == nil && len(helpers) >= MAX_PROCESSES do refusal = "native/process-open: too many processes"
 		if refusal == nil {
 			id, refusal = start_helper(raw_data(args[:]), raw_data(env[:]), dir)
@@ -95,7 +93,7 @@ native_process_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 }
 
 @(private = "file")
-start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
+start_helper :: proc(argv, envp: [^]cstring, dir: string) -> (i32, cstring) {
 	input, output: [2]posix.FD
 	if !cloexec_pipe(&input) do return 0, "native/process-open: cannot create pipes"
 	if !cloexec_pipe(&output) {
@@ -103,18 +101,7 @@ start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
 		posix.close(input[1])
 		return 0, "native/process-open: cannot create pipes"
 	}
-	pid := posix.fork()
-	if pid == 0 {
-		posix.setsid()
-		null := posix.open("/dev/null", {.WRONLY})
-		posix.dup2(input[0], 0)
-		posix.dup2(output[1], 1)
-		posix.dup2(null, 2)
-		linux.close_range(3, max(linux.Fd), {})
-		if dir != nil && posix.chdir(dir) != .OK do posix._exit(126)
-		posix.execve("/bin/sh", argv, envp)
-		posix._exit(127)
-	}
+	pid := spawn_grouped("/bin/sh", argv, envp, dir, input[0], output[1], -1)
 	posix.close(input[0])
 	posix.close(output[1])
 	if pid < 0 {

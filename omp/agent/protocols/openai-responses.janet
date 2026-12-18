@@ -72,7 +72,6 @@
   (def requested (and level (not= level :off) level))
   (def mode (flags :reasoning-disable-mode))
   (def omit (or (flags :omit-reasoning-effort) (not (flags :supports-reasoning-effort))))
-  (defn wire [l] (string (or (get-in flags [:reasoning-effort-map l]) (get-in info [:thinking :effort-map l]) l)))
   (when supported
     (when (flags :include-encrypted-reasoning) (put body :include ["reasoning.encrypted_content"]))
     (cond
@@ -82,12 +81,12 @@
         omit nil
         (= mode :none-effort) (put body :reasoning {:effort "none"})
         (and (= mode :lowest-effort) (minimum-effort info))
-        (put body :reasoning {:effort (wire (minimum-effort info))}))
+        (put body :reasoning {:effort (openai-wire-effort info flags (minimum-effort info))}))
       (or (nil? requested) omit)
       (when (and requested (flags :supports-reasoning-summary) (flags :reasoning-summary-default))
         (put body :reasoning {:summary (string (flags :reasoning-summary-default))}))
       (put body :reasoning
-           (merge {:effort (wire requested)}
+           (merge {:effort (openai-wire-effort info flags requested)}
                   (if (flags :supports-reasoning-summary)
                     {:summary (string (or (flags :reasoning-summary-default) "auto"))} {}))))))
 

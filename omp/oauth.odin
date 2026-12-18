@@ -322,33 +322,6 @@ set_field :: proc(fields: ^[dynamic]Json_Field, key, raw: string) {
 	append(fields, Json_Field{key, raw})
 }
 
-// JSON.stringify of a string.
-@(private = "file")
-json_quote :: proc(s: string, allocator := context.temp_allocator) -> string {
-	digits := "0123456789abcdef"
-	b := strings.builder_make(allocator)
-	strings.write_byte(&b, '"')
-	for ch in transmute([]u8)s {
-		switch ch {
-		case '"': strings.write_string(&b, `\"`)
-		case '\\': strings.write_string(&b, `\\`)
-		case '\n': strings.write_string(&b, `\n`)
-		case '\r': strings.write_string(&b, `\r`)
-		case '\t': strings.write_string(&b, `\t`)
-		case 0x08: strings.write_string(&b, `\b`)
-		case 0x0c: strings.write_string(&b, `\f`)
-		case:
-			if ch < 0x20 {
-				strings.write_string(&b, `\u00`)
-				strings.write_byte(&b, digits[ch >> 4])
-				strings.write_byte(&b, digits[ch & 15])
-			} else do strings.write_byte(&b, ch)
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
-}
-
 @(private = "file")
 json_int :: proc(n: i64, allocator := context.temp_allocator) -> string {
 	buf: [32]u8
@@ -506,7 +479,8 @@ token_post :: proc(url: string, params: [][2]string, as_json: bool, headers: [][
 	}
 	if as_json do strings.write_byte(&payload, '}')
 	data := strings.to_string(payload)
-	e := curl.easy_init()
+	error_buffer: [curl.ERROR_SIZE]u8
+	e := curl_easy(url, &error_buffer)
 	if e == nil do return 0, "", "cannot start a request"
 	defer curl.easy_cleanup(e)
 	list: ^curl.slist
@@ -516,25 +490,14 @@ token_post :: proc(url: string, params: [][2]string, as_json: bool, headers: [][
 	}
 	list = curl.slist_append(list, "Content-Type: application/json" if as_json else "Content-Type: application/x-www-form-urlencoded")
 	received := make([dynamic]u8, context.temp_allocator)
-	error_buffer: [curl.ERROR_SIZE]u8
-	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
-	curl.easy_setopt(e, .PROXY, cstring(""))
-	curl.easy_setopt(e, .NOPROXY, cstring("*"))
-	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
-	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
 	curl.easy_setopt(e, .TIMEOUT_MS, c.long(timeout_ms if timeout_ms > 0 else DEFAULT_TIMEOUT_MS))
-	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 	curl.easy_setopt(e, .HTTPHEADER, list)
 	curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(data)))
 	curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(data))
 	curl.easy_setopt(e, .WRITEFUNCTION, collect_token)
 	curl.easy_setopt(e, .WRITEDATA, &received)
-	curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
-	code := curl.easy_perform(e)
-	if code != .E_OK {
-		detail := string(cstring(&error_buffer[0]))
-		return 0, "", strings.concatenate({"request to ", url, " failed: ", detail if detail != "" else string(curl.easy_strerror(code))})
+	if code := curl.easy_perform(e); code != .E_OK {
+		return 0, "", strings.concatenate({"request to ", url, " failed: ", curl_failure(code, &error_buffer)})
 	}
 	response_code: c.long
 	curl.easy_getinfo(e, .RESPONSE_CODE, &response_code)

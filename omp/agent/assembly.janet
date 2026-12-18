@@ -354,7 +354,8 @@ you may only read files.`)
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)
                                              :worktrees (config :worktrees) :worktree-session (config :worktree-session)
-                                             :python python}))
+                                             :python python
+                                             :python-env (when python (omp-eval-env-passthrough (or (config :settings) @{})))}))
     (put (cancel :sessions) session true)
     # Background task results: an isolated job's worktree comes home through a cell (the
     # session's native worktree policy); the notice is OMP's async-result.
@@ -382,7 +383,9 @@ you may only read files.`)
                                   :languages (when python
                                                [["py" "Python" omp-eval-py-description
                                                  (omp-eval-py-runner (session-evaluator session)
-                                                                     |(native/session-attachment (session :id) $))]])))
+                                                                     |(native/session-attachment (session :id) $)
+                                                                     :edit-mode (config :edit-mode) :tools |(keys tools)
+                                                                     :web-search (when (config :web) (omp-web-search-options (or (config :settings) @{}))))]])))
     (define-tool tools (recall-tool ctx))
     (when (= :omp (or (config :tools) :omp))
       # A read's images come back as the session's attachments (agent/omp-tools.janet).

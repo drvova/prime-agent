@@ -406,7 +406,7 @@ commit_log :: proc(policy: Policy, rows: []Row) -> bool {
 		if err != nil do continue
 		for info in infos {
 			switch {
-			case dir == "": if !strings.has_prefix(info.name, ".prime-write-") do continue
+			case dir == "": if !strings.has_prefix(info.name, WRITE_TEMP_PREFIX) do continue
 			case dir == "/trees": if info.name in kept do continue
 			case: if uses[info.name] > 0 do continue
 			}

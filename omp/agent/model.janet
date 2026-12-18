@@ -107,6 +107,8 @@
 
 (defn data-url [block] (string "data:" (block :mime) ";base64," (block :data)))
 
+(defn text-content "A text content block." [text] {:type :text :text text})
+
 (defn nonempty [x] (when (and (string? x) (not= "" x)) x))
 
 # Unicode scalar values of a UTF-8 string; a malformed byte counts as U+FFFD.
@@ -155,6 +157,18 @@
   (set h2 (bxor (mul32 (bxor h2 (brushift h2 16)) 2246822507)
                 (mul32 (bxor h1 (brushift h1 13)) 3266489909)))
   (string (base36 h2) (base36 h1)))
+
+# JavaScript's text.slice(start, end) over code points (the indices OpenAI annotates).
+(defn code-point-slice [text start end]
+  (var i 0) (var at 0) (var from nil) (var to nil)
+  (while (and (< at (length text)) (nil? to))
+    (when (= i start) (set from at))
+    (when (= i end) (set to at))
+    (++ at)
+    (while (and (< at (length text)) (= 0x80 (band (text at) 0xC0))) (++ at))
+    (++ i))
+  (when (and (nil? to) (= i end)) (set to at))
+  (when (and from to) (string/slice text from to)))
 
 # The first n characters of a UTF-8 string.
 (defn take-chars [s n]

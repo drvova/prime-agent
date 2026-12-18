@@ -71,20 +71,6 @@
       (not (empty? (get-in targets [0 :globs])))
       (truthy? (get (try ((io :lines) (get-in targets [0 :base]) 1 0) ([_] nil)) :dir))))
 
-(defn- grouped-output
-  "formatGroupedFiles: `# dir/` headers, one # per level, files with their sections."
-  [paths section]
-  (def out @[])
-  (each [kind depth name key] (omp-tree-events paths)
-    (when (and (not (empty? out)) (or (zero? depth) (= kind :dir))) (array/push out ""))
-    (def hashes (string/repeat "#" (+ depth 1)))
-    (if (= kind :dir)
-      (array/push out (string hashes " " name "/"))
-      (let [[suffix rows] (section key)]
-        (array/push out (string hashes " " name suffix))
-        (array/concat out rows))))
-  out)
-
 # ---------------------------------------------------------------------------
 # ast_grep (ast-grep.ts)
 
@@ -137,7 +123,7 @@
       (defn tag-of [path] (when tagged (let [t ((first (by-file path)) :tag)] (remember io path t) t)))
       (def body
         (if (grouped? io (result :targets))
-          (grouped-output order (fn [path] [(if-let [t (tag-of path)] (string "#" t) "") (rows path)]))
+          (omp-grouped-files order (fn [path] [(if-let [t (tag-of path)] (string "#" t) "") (rows path)]))
           (let [out @[]]
             (each path order
               (unless (empty? out) (array/push out ""))
@@ -281,7 +267,7 @@
       (def paths (map |($ :path) staged))
       (def body
         (if (grouped? io (result :targets))
-          (grouped-output paths (fn [path]
+          (omp-grouped-files paths (fn [path]
                                   [(string (if tagged (string "#" (tags path)) "")
                                            " (" (plural (length ((find |(= path ($ :path)) staged) :edits)) "replacement") ")")
                                    (rows path)]))
