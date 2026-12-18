@@ -563,3 +563,16 @@ $6.04 for context-rules), and stopped context-rules after one rep.
 - **Rust's kept sessions.** Rust ran with sessions kept, unlike the first set, so its numbers are not directly comparable with the "Real model" table.
 - **Rust's own cost figure** stays ~2.9× the catalog price for the root. The port's log covers the root only, so its own figure ($5.20) is below the harness's $5.72.
 - **Key-leak scan.** The scan found neither the key nor its first 20 characters in `/tmp/bench-real2` (all passes), `/tmp/probe`, `odin-port/` or `git diff`.
+
+### context-rules after the context fix (port only, 2 reps, $2.29)
+
+After the port's estimate was anchored on reported usage and eviction gained hysteresis (`agent/context.janet`), the port re-ran the context-pressure task with the same 60k budget:
+
+| | before (1 rep) | after (2 reps) |
+|---|---|---|
+| solved | 1/1 | 2/2 |
+| peak context tokens | 109k | 57k, 57k |
+| cost per run | $3.00 | $1.15 (median) |
+| turns | — | 22.5 |
+
+Rust's single run cost $3.04 and peaked at 31k context. It split the review across subagents; the port's runs used none.
