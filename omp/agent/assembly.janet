@@ -389,7 +389,7 @@ you may only read files.`)
         (define-tool tools {:name "wait" :description omp-wait-description :params []
                             :run (fn [_]
                                    (if (omp-jobs-owed? jobs)
-                                     (do (omp-jobs-await jobs cancel (config :deadline))
+                                     (do (omp-jobs-await jobs cancel (config :deadline) omp-wait-settle)
                                        (when (cancel :cancelled) (error "cancelled"))
                                        (omp-wait-report (take-results)
                                                         (map |{:id ($ :id) :label (get-in $ [:row :name])} (omp-jobs-running jobs))))

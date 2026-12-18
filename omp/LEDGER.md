@@ -14,6 +14,24 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 33 — `wait` settle window (the open item from slice 32). Cause: the native `wait`
+  returned as soon as the first background job was deliverable. In the bench's subagents
+  scenario the three `sleep 1` children finish a few ms apart, so `wait` often reported one
+  ("Still Running (2)"). The model then answered, `:hold` delivered the other two as an
+  async-result notice, and the model was asked once more. Result delivery was already
+  single-owner (`take-results` marks jobs delivered, so nothing was delivered twice); what
+  was missing was OMP's `WAIT_SETTLE_WINDOW_MS` (tools/wait.ts). Once a job settles while
+  others still run, OMP's wait keeps collecting for up to 1.5 s, or until every watched
+  job settles. Now `omp-jobs-await` takes an optional settle (seconds; `omp-wait-settle`
+  1.5), which only the `wait` tool passes. `:hold` and the next-request hook are unchanged.
+  - Test (`tests/omp-task.janet`): a scripted parent spawns two children gated on a file it
+    creates when it calls `wait`. One then finishes at once, the other 0.3 s later. Checks:
+    `wait` reports "Completed (2)" with nothing running, and the turn makes exactly 3 model
+    requests. Before the fix: "Completed (1)" and a fourth request. The Fast/Slow wait test's
+    slow child now sleeps 4 s, so it stays outside the window.
+  - QA: bench `--only subagents --reps 25`: 25/25 ok, every parent run 3 requests (before:
+    2 of 10 runs made 4). Full suite green.
+
 - Slice 32 — bench harness in Janet (decision: the repository is Odin + Janet only, including
   build and bench tooling). `bench/omp_bench.py`, `run.py`, `tasks.py` and `model_server.py`
   are replaced by one harness that runs on the pinned Janet CLI and imports `agent/json.janet`:
@@ -39,7 +57,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
     (`RESULTS.md` "Janet harness"): every run was correct and every budget passed, under both
     harnesses, with the same numbers.
   - Found: the native agent sometimes makes an extra model turn after its final answer in
-    the subagents scenario (1–3 of 5 runs, under both harnesses). This is open.
+    the subagents scenario (1–3 of 5 runs, under both harnesses). Fixed in slice 33.
   - No Python left in `omp/` (the catalog generator is Janet: slice 31).
 
 - Slice 31 — catalog generator in Janet (decision: the repository is Odin + Janet only, no

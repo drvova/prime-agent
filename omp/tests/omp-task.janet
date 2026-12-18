@@ -361,7 +361,7 @@ Option notes:
     (def tools (get-in waiter [:agent :tools]))
     (assert (= omp-wait-nothing (((tools "wait") :run) {})))
     (def spawned (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}
-                                                            {:name "Slow" :task `RUN:(bash "sleep 2")` :solutionSpace "x"}]}))
+                                                            {:name "Slow" :task `RUN:(bash "sleep 4")` :solutionSpace "x"}]}))
     (assert (= "Spawned 2 background agents using task.\n- `Fast` (job `Fast`)\n- `Slow` (job `Slow`)" spawned) spawned)
     (def first-wait (((tools "wait") :run) {}))
     (assert (peg/match ~(* "## Completed (1)\n\n### Fast [task] — completed\nLabel: Fast\n```\n<task-result id=\"Fast\""
@@ -385,6 +385,33 @@ Option notes:
     (assert (has? mixed "\n- `Ok` (job `Ok`)") mixed)
     (def none (((tools "task") :run) {:context "" :tasks @[{:agent "nobody" :task "x" :solutionSpace "x"}]}))
     (assert (string/has-prefix? "Failed to start background task job: Nobody1: Unknown agent" none) none))
+
+  # wait collects completions that land close together (OMP's settle window): a model that
+  # spawns two children, waits once and answers makes three requests; the later child's
+  # result never re-opens the answered turn (the bench's subagents scenario). Both children
+  # hold until the model calls wait; then one finishes at once and the other 0.3 s later.
+  (def settler (agent))
+  (defer ((settler :close))
+    (def gate (string base "/settle-gate"))
+    (defn gated [extra] (string `RUN:(bash "for i in $(seq 600); do [ -f ` gate ` ] && break; sleep 0.05; done` extra `")`))
+    (def requests @[])
+    (defn reply [stop & content] {:role :assistant :content content :stop stop :usage (usage)})
+    (put (settler :agent) :call
+         (fn [request on-event]
+           (array/push requests request)
+           (case (length (filter |(= :tool-result ($ :role)) (request :messages)))
+             0 (reply :tool-use {:type :tool-call :id "t1" :name "task"
+                                 :arguments {:context "" :tasks @[{:name "Soon" :task (gated "") :solutionSpace "x"}
+                                                                  {:name "Later" :task (gated "; sleep 0.3") :solutionSpace "x"}]}})
+             1 (do (spit gate "") (reply :tool-use {:type :tool-call :id "t2" :name "wait" :arguments {}}))
+             (reply :stop {:type :text :text "both done"}))))
+    (def r ((settler :run) "spawn and wait"))
+    (assert (= :complete (r :status)) (string/format "%q" r))
+    (def waited (text-of ((last (filter |(= :tool-result ($ :role)) (visible-messages (settler :context)))) :content)))
+    (assert (string/has-prefix? "## Completed (2)" waited) waited)
+    (assert (not (has? waited "Still Running")) waited)
+    (assert (= 3 (length requests)) (string/format "%d model requests: %q" (length requests)
+                                                   (map |(text-of ($ :content)) (visible-messages (settler :context))))))
 
   # Cancelling the parent's turn cancels its children: the turn ends at once, the child's
   # session is gone and its worktree removed.

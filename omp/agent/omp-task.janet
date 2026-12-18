@@ -500,14 +500,24 @@ Results auto-deliver.")
                      (all |(= :settled ($ :status)) (filter |(= (job :wave) ($ :wave)) (jobs :jobs))))))
           (jobs :jobs)))
 
+# OMP's WAIT_SETTLE_WINDOW_MS (tools/wait.ts), in seconds.
+(def omp-wait-settle 1.5)
+
 (defn omp-jobs-await
-  "Waits until a job is deliverable (true), the cancel is set or the deadline passes (false)."
-  [jobs cancel &opt deadline]
+  "Waits until a job is deliverable (true), the cancel is set or the deadline passes (false).
+  With settle (seconds: the wait tool's omp-wait-settle), a job deliverable while others still
+  run keeps the wait until they all settle or settle elapses (OMP's wait), so near-simultaneous
+  completions share one report instead of the late ones re-opening the turn (:hold)."
+  [jobs cancel &opt deadline settle]
+  (defn live? [] (and (not (and cancel (cancel :cancelled)))
+                      (or (nil? deadline) (< (os/clock :monotonic) deadline))))
   (var ready false)
-  (while (and (not ready) (not (and cancel (cancel :cancelled)))
-              (or (nil? deadline) (< (os/clock :monotonic) deadline))
-              (omp-jobs-owed? jobs))
+  (while (and (not ready) (live?) (omp-jobs-owed? jobs))
     (if (empty? (omp-jobs-deliverable jobs)) (ev/sleep 0.05) (set ready true)))
+  (when (and ready settle)
+    (def until (+ (os/clock :monotonic) settle))
+    (while (and (live?) (< (os/clock :monotonic) until) (not (empty? (omp-jobs-running jobs))))
+      (ev/sleep 0.05)))
   ready)
 
 (defn omp-jobs-take
