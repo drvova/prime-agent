@@ -105,14 +105,17 @@
                           (request :tools))))
   (when (request :max-tokens) (put body :max_output_tokens (request :max-tokens)))
   (when (request :temperature) (put body :temperature (request :temperature)))
-  # Without a requested effort a reasoning model is asked not to think, as Rust does
-  # (thinking off): its :thinking-off value, "none" by default; false sends nothing.
+  # The effort is the model's :thinking-levels value for the level, else its name. Without
+  # a requested effort a reasoning model is asked not to think, as Rust does (thinking off):
+  # its :off value, "none" by default; an :off of false sends nothing.
+  (def info (or (request :model-info) {}))
+  (def effort (request :reasoning))
   (cond
-    (request :reasoning)
-    (do (put body :reasoning {:effort (request :reasoning) :summary "auto"})
+    effort
+    (do (put body :reasoning {:effort (or (thinking-value info effort) (string effort)) :summary "auto"})
       (put body :include ["reasoning.encrypted_content"]))
-    (and reasons (not= provider "github-copilot") (not= false (get-in request [:model-info :thinking-off])))
-    (put body :reasoning {:effort (get-in request [:model-info :thinking-off] "none")}))
+    (and reasons (not= provider "github-copilot") (not= false (get-in info [:thinking-levels :off])))
+    (put body :reasoning {:effort (or (thinking-value info :off) "none")}))
   # xAI returns encrypted reasoning only when asked, whatever the effort.
   (when (and reasons (= provider "xai")) (put body :include ["reasoning.encrypted_content"]))
   {:path "/responses" :body body})

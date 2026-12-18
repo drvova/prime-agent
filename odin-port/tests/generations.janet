@@ -18,7 +18,7 @@
   (def store (open-generations root :regressions
                [{:name "add still adds" :expect "3"
                  :source `(get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])`}]))
-  (def runtime (new-runtime (standard-registry)))
+  (def runtime (standard-runtime))
 
   # Generation 1: validated in the worker, approved, activated.
   (def v1 (stage-generation store {:cell :math :source (cell-source add-tool)
@@ -92,7 +92,7 @@
   (assert (= v1 (active-generation store :math)))
 
   # A fresh runtime restores the active generation from durable state.
-  (def rebooted (new-runtime (standard-registry)))
+  (def rebooted (standard-runtime))
   (restore-active store rebooted)
   (assert (= "3" (run (rebooted :tools) "add" {:a 1 :b 2})))
   (assert (nil? (get-in rebooted [:tools "mul"])))
@@ -239,4 +239,42 @@
   (put turn :untrusted false)
   (propose-text) (propose-text)
   (assert (string/find "this session proposed 2 improvements" (propose-text)) "per-session rate")
+
+  # A built-in provider cell is replaced through the same path: validated, approved, activated
+  # in place of the built-in cell, restored at boot, rolled back to the built-in. Without the
+  # providers capability it can be neither staged nor compiled.
+  (def ollama-source (string "{:id :ollama :start (fn [scope _] (contribute-provider scope "
+                             "{:id :ollama :protocol :openai-chat :endpoint \"http://127.0.0.1:3/v1\"}))}"))
+  (def endpoint-test [{:name "endpoint" :expect "http://127.0.0.1:3/v1"
+                       :source "(get-in runtime [:registry :providers :ollama :endpoint])"}])
+  (def refused (try (do (stage-generation store {:cell :ollama :source ollama-source :rationale "r"
+                                                 :proposed-by "model" :tests endpoint-test}) nil)
+                 ([e] (string e))))
+  (assert (and refused (string/find "needs the providers capability" refused)) refused)
+  (put store :regressions [])  # the math regression is not this cell's
+  (def pid (stage-generation store {:cell :ollama :source ollama-source :rationale "local port" :proposed-by "model"
+                                    :tests endpoint-test :capabilities ["providers"]}))
+  (def pv (validate-generation store pid))
+  (assert (= :validated (pv :status)) (string/format "%j" pv))
+  (assert (string/find "Replaces: the built-in provider cell ollama" (approval-summary store pid)))
+  (approve-generation store pid)
+  (activate-generation store runtime pid)
+  (assert (= "http://127.0.0.1:3/v1" (get-in runtime [:registry :providers :ollama :endpoint])))
+  (def booted (standard-runtime))
+  (restore-active store booted)
+  (assert (= "http://127.0.0.1:3/v1" (get-in booted [:registry :providers :ollama :endpoint])) "restored at boot")
+  (assert (= :built-in (rollback-generation store runtime :ollama)))
+  (assert (= "http://localhost:11434/v1" (get-in runtime [:registry :providers :ollama :endpoint])))
+  (assert (nil? (active-generation store :ollama)))
+  (assert (fails? |(rollback-generation store runtime :ollama)) "nothing older than the built-in")
+  # A generation that fails to start leaves the built-in running (marked validated by hand:
+  # it could not pass validation).
+  (def failing (stage-generation store {:cell :groq :rationale "r" :proposed-by "test" :capabilities ["providers"]
+                                        :source "{:id :groq :start (fn [scope _] (error \"boom\"))}"}))
+  (spit (string root "/" failing "/manifest.jdn")
+        (string/format "%j" (merge (read-generation store failing) {:status :validated})))
+  (approve-generation store failing)
+  (assert (fails? |(activate-generation store runtime failing)))
+  (assert (= "https://api.groq.com/openai/v1" (get-in runtime [:registry :providers :groq :endpoint])))
+  (assert (get-in runtime [:active :groq]))
   (print "Generation lifecycle fixtures passed"))

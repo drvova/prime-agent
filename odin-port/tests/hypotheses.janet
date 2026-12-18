@@ -154,7 +154,8 @@
     (assert (deep= rows @["running" "done"]) (string/format "%q" rows))
     (assert (= "aborted" ((cell a `(job-cancel "slow")`) :outcome)))
     (assert (= "cancelled" ((cell a `(job-wait "slow" 30)`) :status)))
-    # :thinking sets the child's reasoning effort (Rust's levels; xhigh and max are high).
+    # :thinking sets the child's reasoning effort (Rust's levels, clamped to the model's: without
+    # a thinking-levels map xhigh and max are high).
     (each [level effort] [["xhigh" "high"] ["Medium" "medium"] ["off" "none"]]
       (def child (cell a (string/format `(job-wait (rlm-spawn "ECHO-EFFORT" :name %j :thinking %j) 30)` level level)))
       (assert (= (string "effort: " effort) (child :answer-text)) (string/format "%q" child)))

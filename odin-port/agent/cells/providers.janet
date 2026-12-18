@@ -1,5 +1,13 @@
-# Provider cells: identity, endpoint, credential reference, protocol and the
-# narrowest override each needs. Model metadata comes from agent/catalog.janet. Providers sharing a dialect share its protocol.
+# Built-in provider cells. Each provider declaration names identity, endpoint, credential
+# reference, protocol and the narrowest override it needs; model metadata comes from
+# agent/catalog.janet. Providers sharing a dialect share its protocol.
+#
+# A provider exists only as the contribution of a started lifecycle cell
+# (agent/lifecycle.janet contribute-provider): the built-in cells below, those of
+# providers.jdn (agent/cli.janet) and approved generations (agent/generations.janet), which
+# replace a built-in cell of the same id through replace-cell and roll back to it.
+# Credentials reach only the origins native policy binds (credentials.odin), whatever cell
+# contributed the endpoint.
 
 (def protocols
   {:openai-chat openai-chat :openai-responses openai-responses
@@ -31,7 +39,7 @@
 
 (defn- shapes [& fs] (fn [http request] (reduce |($1 $0 request) http fs)))
 
-(def provider-cells
+(def provider-declarations
   [{:id :openai :protocol :openai-responses :endpoint "https://api.openai.com/v1"
     :credential "OPENAI_API_KEY"}
    {:id :anthropic :protocol :anthropic-messages :endpoint "https://api.anthropic.com"
@@ -62,9 +70,27 @@
     :credential "ZAI_API_KEY"}
    {:id :ollama :protocol :openai-chat :endpoint "http://localhost:11434/v1"}])
 
-(defn standard-registry []
+# A lifecycle cell whose start contributes one provider.
+(defn provider-cell [declaration]
+  {:id (declaration :id) :start (fn [scope _] (contribute-provider scope declaration))})
+
+(def builtin-cells
+  (table/to-struct
+    (tabseq [d :in provider-declarations]
+      (d :id) (provider-cell (merge {:models (get model-catalog (d :id) {})} d)))))
+
+# A runtime whose registry holds the shared protocols and the providers its cells contribute:
+# every built-in cell, then one cell per extra declaration (a new provider id).
+(defn standard-runtime [&opt declarations]
   (def registry (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol registry id protocol))
-  (each cell provider-cells
-    (define-provider registry (merge {:models (get model-catalog (cell :id) {})} cell)))
-  registry)
+  (def runtime (new-runtime registry))
+  (each cell [;(map builtin-cells (map |($ :id) provider-declarations))
+              ;(map provider-cell (or declarations []))]
+    (assert (nil? (get-in runtime [:cells (cell :id)])) (string "duplicate provider " (cell :id)))
+    (declare-cell runtime cell)
+    (def started (start-cell runtime (cell :id)))
+    (assert (nil? (started :error)) (started :error)))
+  runtime)
+
+(defn standard-registry [] ((standard-runtime) :registry))

@@ -7,7 +7,7 @@
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
 #          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
-#          :reasoning :low|:medium|:high? :create-root fn? :on-notice fn?}
+#          :reasoning (a thinking-ladder level but :off)? :create-root fn? :on-notice fn?}
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
@@ -195,19 +195,15 @@ you may only read files.`)
         (if (= :shell (config :access)) path (error "a worktree needs :shell access"))
         (error "cwd must be inside the session's directory or one of its worktrees")))))
 
-# Rust's thinking levels (rlm_runtime.rs THINKING_LEVELS) as the request's reasoning effort,
-# which takes :low, :medium or :high: minimal is :low, xhigh and max are :high, off is none.
-(def- thinking-levels ["off" "minimal" "low" "medium" "high" "xhigh" "max"])
-(def- thinking-effort {"minimal" :low "low" :low "medium" :medium "high" :high "xhigh" :high "max" :high})
-
-# A child's reasoning effort: its thinking level when given (:off for "off"), else nil
-# (the parent's).
+# A child's reasoning effort: its thinking level when given (Rust rlm_runtime.rs
+# THINKING_LEVELS, agent/model.janet thinking-ladder; :off for "off"), else nil (the
+# parent's). provider-request clamps it to what the child's model supports.
 (defn- thinking [level]
   (when level
-    (def level (when (string? level) (string/ascii-lower (string/trim level))))
-    (unless (index-of level thinking-levels)
-      (error (string "thinking must be one of: " (string/join thinking-levels ", "))))
-    (get thinking-effort level :off)))
+    (def level (when (string? level) (keyword (string/ascii-lower (string/trim level)))))
+    (unless (index-of level thinking-ladder)
+      (error (string "thinking must be one of: " (string/join (map string thinking-ladder) ", "))))
+    level))
 
 # A child's own part of the worktree store (Rust gives every child kernel its own, keyed by
 # its session): the parent's part, a dot, and the child's name made one path component.

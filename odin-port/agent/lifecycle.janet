@@ -139,3 +139,21 @@
     (not (empty? dependents))
     {:id id :error (string id " is required by " (string/join (map string (sort dependents)) ", "))}
     (do (unwind scope) (put (runtime :active) id nil) {:id id})))
+
+# Puts declaration in place of the cell declared under its :id (a built-in provider cell,
+# agent/cells/providers.janet, or an earlier generation, agent/generations.janet): the
+# running cell stops and the new one starts; if it fails to start, the cell it replaced is
+# declared and started again. Returns {:id id} or a refusal {:id id :error message}.
+(defn replace-cell [runtime declaration]
+  (def id (get (contract-decode cell-fields declaration) :id))
+  (def previous (get-in runtime [:cells id]))
+  (def stopped (stop-cell runtime id))
+  (if (stopped :error)
+    stopped
+    (do
+      (declare-cell runtime declaration)
+      (def started (start-cell runtime id))
+      (when (and (started :error) previous)
+        (declare-cell runtime previous)
+        (start-cell runtime id))
+      started)))

@@ -19,6 +19,11 @@
 # Model metadata a provider cell declares per model id. Protocols read it from the
 # request's :model-info; a model without an entry gets {} and each protocol's
 # conservative default.
+(defn- thinking-levels? [x]
+  (and (dictionary? x)
+       (all |(has-value? thinking-ladder $) (keys x))
+       (all |(or (string? $) (= false $)) (values x))))
+
 (def model-fields
   [[:reasoning boolean? false]          # the model thinks
    [:context |(and (int? $) (pos? $)) false]      # context window, tokens
@@ -28,12 +33,15 @@
    [:adaptive-thinking boolean? false]  # Anthropic: thinks by effort, not by budget
    [:always-thinking boolean? false]    # Anthropic: thinks every turn, rejects sampling
    [:developer-role boolean? false]     # Chat: false when the model refuses that role
-   # Reasoning models asked not to think (Rust's thinking level off): the effort sent,
-   # "none" when absent; false sends none (Responses, e.g. gpt-5).
-   [:thinking-off |(or (string? $) (= false $)) false]
+   # Rust's thinkingLevelMap: thinking level -> the value a protocol sends for it, false
+   # where the model does not support the level (Rust null). Without a value a level is
+   # sent under its own name; :xhigh and :max are supported only when mapped. :off is
+   # what a Responses model asked not to think gets ("none" when absent, nothing when false).
+   [:thinking-levels thinking-levels? false]
    # Chat thinking dialect (Rust ThinkingFormat), detected from the provider when absent.
    [:thinking-format |(has-value? [:openai :openrouter :deepseek :zai :qwen :qwen-chat-template] $) false]
-   [:reasoning-content boolean? false]]) # Chat: assistant turns must carry reasoning_content
+   [:reasoning-content boolean? false]   # Chat: assistant turns must carry reasoning_content
+   [:reasoning-effort boolean? false]])  # Chat: false when the model takes no effort (Rust supportsReasoningEffort)
 
 (defn- models? [x]
   (assert (dictionary? x) "models must map model ids to metadata")
@@ -79,6 +87,30 @@
   id)
 
 (defn provider-model [registry id model] (get-in registry [:models id model]))
+
+# The value a model's :thinking-levels names for level, or nil.
+(defn thinking-value [info level]
+  (def value (get-in info [:thinking-levels level]))
+  (when (string? value) value))
+
+# Rust get_supported_thinking_levels and clamp_thinking_level: a model without a thinking
+# surface supports only :off; otherwise every level its map does not set to false, :xhigh
+# and :max only when mapped. A requested level becomes the nearest supported one, higher
+# first; nil stands for :off. A model outside the catalog thinks when asked to.
+(defn- supported-levels [info]
+  (def levels (or (info :thinking-levels) {}))
+  (if (or (get info :reasoning true) (some string? (values levels)))
+    (filter |(let [v (levels $)] (if (nil? v) (not (has-value? [:xhigh :max] $)) (string? v)))
+            thinking-ladder)
+    [:off]))
+
+(defn clamp-thinking [info level]
+  (when level
+    (def supported (supported-levels info))
+    (def at (index-of level thinking-ladder))
+    (def found (or (find |(has-value? supported $) (array/slice thinking-ladder at))
+                   (find |(has-value? supported $) (reverse (array/slice thinking-ladder 0 at)))))
+    (unless (= :off found) found)))
 
 # Rust's request default (REQUEST_MAX_TOKENS_CAP): the catalog max output, capped.
 (def- default-output-cap 32000)
@@ -154,9 +186,10 @@
 
 # Transport-ready streaming request for a validated model request.
 # Model ids reach URL paths (Gemini) and bodies: catalog-style ids only, so a
-# model-chosen name cannot steer an authenticated request to another path.
+# model-chosen name cannot steer an authenticated request to another path. A leading "~"
+# names OpenRouter's latest-version aliases (~anthropic/claude-fable-latest).
 (def- model-id-peg
-  (peg/compile ~(* (range "az" "AZ" "09") (any (+ (range "az" "AZ" "09") (set "._:/@+-"))) -1)))
+  (peg/compile ~(* (? "~") (range "az" "AZ" "09") (any (+ (range "az" "AZ" "09") (set "._:/@+-"))) -1)))
 
 (defn model-id? [x]
   (and (string? x) (<= (length x) 200) (not (string/find ".." x)) (truthy? (peg/match model-id-peg x))))
@@ -172,6 +205,7 @@
   (put request :api (cell :protocol))
   (put request :endpoint (cell :endpoint))
   (put request :messages (replay-messages request (protocol :normalize-id)))
+  (put request :reasoning (clamp-thinking info (request :reasoning)))
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))

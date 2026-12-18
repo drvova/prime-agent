@@ -3,7 +3,8 @@
 
 # Output budget for models outside the catalog (provider-request sets the catalog's).
 (def- default-max-tokens 32000)
-(def- thinking-budget {:low 2048 :medium 8192 :high 16384})
+# Rust adjust_max_tokens_for_thinking: xhigh and max think as much as high.
+(def- thinking-budget {:minimal 1024 :low 2048 :medium 8192 :high 16384 :xhigh 16384 :max 16384})
 (def- min-thinking 1024)
 (def- ephemeral {:type "ephemeral"})
 
@@ -64,6 +65,15 @@
 
 (defn- with-cache [x] (merge x {:cache_control ephemeral}))
 
+# An adaptive model's effort (Rust map_thinking_level_to_effort): the model's
+# :thinking-levels value when it names one, else the level (minimal is low).
+(defn- adaptive-effort [info level]
+  (def mapped (thinking-value info level))
+  (cond
+    mapped (if (has-value? ["low" "medium" "xhigh" "max"] mapped) mapped "high")
+    (= :minimal level) "low"
+    (string level)))
+
 # Default short cache retention: one breakpoint on the system prompt (or the last
 # tool without one) and one on the last user message.
 # Model metadata (:model-info): adaptive models take an effort instead of a thinking
@@ -104,7 +114,7 @@
     (= false (info :reasoning)) nil
     (and reasoning adaptive)
     (do (put body :thinking {:type "adaptive" :display "summarized"})
-      (put body :output_config {:effort (string reasoning)}))
+      (put body :output_config {:effort (adaptive-effort info reasoning)}))
     reasoning
     (let [wanted (thinking-budget reasoning)
           total (min (+ (body :max_tokens) wanted) (or (info :max-output) math/inf))

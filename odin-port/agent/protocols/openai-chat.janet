@@ -23,7 +23,7 @@
 # Chat thinking dialects and replay rules, as Rust detects them (openai_completions
 # detect_compat): DeepSeek must see reasoning_content on assistant turns; xAI, Z.ai and
 # Moonshot take no reasoning effort; model metadata (:thinking-format,
-# :reasoning-content) overrides the detection.
+# :reasoning-content, :reasoning-effort) overrides the detection.
 (defn- chat-compat [request]
   (def provider (string (or (request :provider) "")))
   (def endpoint (or (request :endpoint) ""))
@@ -34,7 +34,8 @@
   {:provider provider :reasoning (info :reasoning)
    :thinking-format (or (info :thinking-format)
                         (cond deepseek :deepseek zai :zai (at "openrouter" "openrouter.ai") :openrouter :openai))
-   :reasoning-effort (not (or (at "xai" "api.x.ai") zai (at "moonshotai" "api.moonshot.")))
+   :reasoning-effort (get info :reasoning-effort
+                          (not (or (at "xai" "api.x.ai") zai (at "moonshotai" "api.moonshot."))))
    :reasoning-content (get info :reasoning-content deepseek)})
 
 # Tool-call ids from another source, as Rust normalizes them for Chat: a Responses
@@ -106,9 +107,10 @@
   (when (request :temperature) (put body :temperature (request :temperature)))
   # Thinking parameters per dialect (Rust build_params), for models that think. Without a
   # requested effort nothing asks for thinking: the toggles send false, OpenAI and
-  # OpenRouter leave the model's default.
+  # OpenRouter leave the model's default. An effort is sent as the model's :thinking-levels
+  # value for it, else under its name.
   (def thinks (get info :reasoning (truthy? (request :reasoning))))
-  (def effort (request :reasoning))
+  (def effort (when-let [level (request :reasoning)] (or (thinking-value info level) (string level))))
   (when thinks
     (case (compat :thinking-format)
       :zai (put body :enable_thinking (truthy? effort))

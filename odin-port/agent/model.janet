@@ -51,10 +51,15 @@
   (each tool tools (contract-decode tool-fields tool))
   true)
 
+# Rust's thinking levels (ModelThinkingLevel), weakest to strongest. A request's :reasoning
+# is one of them but :off (no :reasoning asks for no thinking); provider-request clamps it to
+# what the model supports (agent/providers.janet clamp-thinking).
+(def thinking-ladder [:off :minimal :low :medium :high :xhigh :max])
+
 (def request-fields
   [[:model string? true] [:system string? false] [:messages message-list? true]
    [:tools tool-list? false] [:max-tokens |(and (int? $) (pos? $)) false] [:temperature number? false]
-   [:reasoning |(has-value? [:low :medium :high] $) false]])
+   [:reasoning |(and (not= :off $) (has-value? thinking-ladder $)) false]])
 
 (defn model-request [input] (contract-decode request-fields input))
 

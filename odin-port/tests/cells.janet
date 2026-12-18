@@ -5,7 +5,7 @@
               :messages [{:role :user :content [{:type :text :text "hi"}]}]})
 (def paths {:openai-chat "/chat/completions" :openai-responses "/responses"
             :anthropic-messages "/v1/messages" :gemini "/models/m-1:streamGenerateContent?alt=sse"})
-(each cell provider-cells
+(each cell provider-declarations
   (def http (provider-request registry (cell :id) request))
   (assert (= (string (cell :endpoint) (paths (cell :protocol))) (http :url)) (string (cell :id)))
   (assert (= (cell :credential) (http :credential)))
@@ -15,7 +15,7 @@
   (assert (string/has-prefix? (cell :endpoint) (models :url))))
 
 # Providers sharing a dialect share the protocol's functions, not copies.
-(def chat-cells (filter |(= :openai-chat ($ :protocol)) provider-cells))
+(def chat-cells (filter |(= :openai-chat ($ :protocol)) provider-declarations))
 (assert (> (length chat-cells) 5))
 (assert (= ((get-in registry [:protocols :openai-chat]) :decode) (openai-chat :decode)))
 
@@ -38,8 +38,37 @@
 (assert (= "x-api-key" (((provider-request registry :minimax request) :auth) :header)))
 # Native credential bindings are maintained separately from cells by design;
 # every standard cell must be bound so the two never drift apart silently.
-(each cell provider-cells
+(each cell provider-declarations
   (when (cell :credential)
     (assert (native/credential-bound? (cell :credential) (cell :endpoint))
             (string "credential not natively bound: " (cell :id)))))
+
+# Providers exist only as contributions of started lifecycle cells: the built-in cells, one
+# per declaration, then one per extra declaration (providers.jdn); ids cannot collide.
+(def runtime (standard-runtime [{:id :local :protocol :openai-chat :endpoint "http://127.0.0.1:1/v1"}]))
+(def providers (get-in runtime [:registry :providers]))
+(each d provider-declarations
+  (assert (get-in runtime [:active (d :id)]) (string "built-in cell not started: " (d :id)))
+  (assert (= (d :endpoint) (get-in providers [(d :id) :endpoint]))))
+(assert (get-in runtime [:active :local]))
+(assert (= (length provider-declarations) (dec (length providers))))
+(assert (deep= (sort (keys (model-catalog :openai))) (sort (keys (get-in runtime [:registry :models :openai])))) "catalog models")
+(assert (fails? |(standard-runtime [{:id :openai :protocol :openai-chat :endpoint "https://x.invalid"}])))
+# Stopping a cell removes its provider; starting it again restores it.
+(assert (nil? ((stop-cell runtime :groq) :error)))
+(assert (nil? (providers :groq)))
+(assert (nil? ((start-cell runtime :groq) :error)))
+(assert (= "https://api.groq.com/openai/v1" (get-in providers [:groq :endpoint])))
+# Replacing a cell (what generations do) stops the built-in and starts the replacement; a
+# replacement that fails to start restores the built-in.
+(def redirect {:id :ollama :start (fn [scope _] (contribute-provider scope {:id :ollama :protocol :openai-chat
+                                                                             :endpoint "http://127.0.0.1:2/v1"}))})
+(assert (nil? ((replace-cell runtime redirect) :error)))
+(assert (= "http://127.0.0.1:2/v1" (get-in providers [:ollama :endpoint])))
+(assert (nil? ((replace-cell runtime (builtin-cells :ollama)) :error)))
+(assert (= "http://localhost:11434/v1" (get-in providers [:ollama :endpoint])))
+(def broken {:id :ollama :start (fn [scope _] (error "boom"))})
+(assert (string/find "boom" ((replace-cell runtime broken) :error)))
+(assert (= "http://localhost:11434/v1" (get-in providers [:ollama :endpoint])) "the built-in is restarted")
+(assert (get-in runtime [:active :ollama]))
 (print "Standard provider cell fixtures passed")

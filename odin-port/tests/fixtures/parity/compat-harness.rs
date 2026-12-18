@@ -5,7 +5,10 @@
 //! foreign Responses item ids, item ids omitted for another model), the OpenRouter/Qwen
 //! thinking formats and xAI's missing reasoning effort, and the replay of interrupted turns
 //! (errored and aborted turns dropped, unanswered calls given an error result, orphan results
-//! and unnamed calls dropped) for each protocol. Usage: compat-harness <out.json>
+//! and unnamed calls dropped) for each protocol, and thinking levels (clamping and per-model
+//! thinkingLevelMap values; Gemini levels, budgets and thinking off), for Rust's own catalog
+//! entries (`catalog: true`, checked against the port's catalog) and for given maps.
+//! Usage: compat-harness <out.json>
 //! Built as the main.rs of a binary crate depending on pa-ai and pa-types (path deps on
 //! this repository's crates), serde_json (preserve_order) and tokio (full).
 
@@ -208,11 +211,24 @@ fn thinking_format(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Thinking cases: a model of Rust's catalog (its id under the case's provider) or model `id`
+/// with an optional thinkingLevelMap.
+struct Thinking {
+    case: Case,
+    id: &'static str,
+    catalog: bool,
+    levels: Option<Value>,
+}
+
 async fn capture(case: &Case) -> Value {
+    capture_model(case, "m", false, None).await
+}
+
+async fn capture_model(case: &Case, id: &str, catalog: bool, levels: Option<Value>) -> Value {
     let (addr, log) = serve(case.sse.as_bytes().to_vec()).await;
     let base = format!("http://{addr}{}", case.base_path);
     let mut model_json = json!({
-        "id": "m", "name": "m", "api": case.api, "provider": case.provider,
+        "id": id, "name": id, "api": case.api, "provider": case.provider,
         "baseUrl": base, "reasoning": case.reasoning, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
         "contextWindow": 128000, "maxTokens": 8192
@@ -221,7 +237,22 @@ async fn capture(case: &Case) -> Value {
     if let Some(format) = format {
         model_json["compat"] = json!({"thinkingFormat": format});
     }
-    let model: Model = serde_json::from_value(model_json).unwrap();
+    if let Some(levels) = &levels {
+        model_json["thinkingLevelMap"] = levels.clone();
+    }
+    let model: Model = if catalog {
+        let mut model = pa_ai::models_generated::get_model(case.provider, id).expect("a catalog model").clone();
+        model.base_url = base;
+        model
+    } else {
+        serde_json::from_value(model_json).unwrap()
+    };
+    // The model's thinkingLevelMap as the port's catalog writes it: false for null.
+    let levels = model.thinking_level_map.as_ref().map(|map| {
+        map.iter()
+            .map(|(level, value)| (level.wire_name().to_string(), value.as_ref().map_or(json!(false), |v| json!(v))))
+            .collect::<serde_json::Map<String, Value>>()
+    });
     let context: Context = serde_json::from_value(json!({"systemPrompt": "be exact", "messages": case.messages})).unwrap();
     let mut options = SimpleStreamOptions::from_base(StreamOptions {
         api_key: Some("test-key".into()), max_tokens: Some(1000), timeout_ms: Some(10_000), ..Default::default()
@@ -232,8 +263,9 @@ async fn capture(case: &Case) -> Value {
     let _ = pa_ai::stream_simple(&model, &context, Some(options)).unwrap().collect().await;
     let caps = log.lock().unwrap().clone();
     let body: Value = serde_json::from_slice(&caps.last().expect("a request").body).unwrap();
-    json!({"name": case.name, "api": case.api, "provider": case.provider, "reasoning": case.reasoning,
-           "effort": case.effort, "thinkingFormat": format, "messages": case.messages, "body": body})
+    json!({"name": case.name, "api": case.api, "provider": case.provider, "reasoning": model.reasoning,
+           "effort": case.effort, "thinkingFormat": format, "model": id, "catalog": catalog,
+           "thinkingLevelMap": levels, "messages": case.messages, "body": body})
 }
 
 #[tokio::main]
@@ -380,10 +412,58 @@ async fn main() {
                reasoning: false, effort: None, sse: DONE_GEMINI,
                messages: interrupted("google-generative-ai", "google", plain_id) },
     ];
+    let think = |name: &'static str, api: &'static str, provider: &'static str, base_path: &'static str,
+                 id: &'static str, catalog: bool, reasoning: bool, effort: Option<&'static str>,
+                 levels: Option<Value>| {
+        let sse = match api {
+            "openai-responses" => DONE_RESPONSES,
+            "anthropic-messages" => DONE_ANTHROPIC,
+            "google-generative-ai" => DONE_GEMINI,
+            _ => DONE_CHAT,
+        };
+        Thinking { case: Case { name, api, provider, base_path, reasoning, effort, sse, messages: json!([user("hi")]) },
+                   id, catalog, levels }
+    };
+    let gemini_flash_map = json!({"off": null, "minimal": "minimal", "low": "low", "medium": "medium",
+                                  "high": "high", "xhigh": null, "max": null});
+    let thinking = vec![
+        // Rust's catalog maps: clamped to a supported level, sent as the map's value.
+        think("fable-xhigh", "anthropic-messages", "anthropic", "", "claude-fable-5", true, true, Some("xhigh"), None),
+        think("fable-max", "anthropic-messages", "anthropic", "", "claude-fable-5", true, true, Some("max"), None),
+        think("fable-minimal", "anthropic-messages", "anthropic", "", "claude-fable-5", true, true, Some("minimal"), None),
+        think("deepseek-v4-low", "openai-completions", "deepseek", "", "deepseek-v4-flash", true, true, Some("low"), None),
+        think("deepseek-v4-xhigh", "openai-completions", "deepseek", "", "deepseek-v4-flash", true, true, Some("xhigh"), None),
+        think("deepseek-v4-max", "openai-completions", "deepseek", "", "deepseek-v4-flash", true, true, Some("max"), None),
+        think("openrouter-fable-minimal", "openai-completions", "openrouter", "/v1", "~anthropic/claude-fable-latest", true, true, Some("minimal"), None),
+        think("prime-gpt-5.5-max", "openai-completions", "prime-inference", "/v1", "openai/gpt-5.5", true, true, Some("max"), None),
+        think("prime-kimi-low", "openai-completions", "prime-inference", "/v1", "moonshotai/kimi-k2.6", true, true, Some("low"), None),
+        think("prime-deepseek-v4-pro-xhigh", "openai-completions", "prime-inference", "/v1", "deepseek/deepseek-v4-pro", true, true, Some("xhigh"), None),
+        think("prime-glm-5.3-medium", "openai-completions", "prime-inference", "/v1", "z-ai/glm-5.3", true, true, Some("medium"), None),
+        think("gemini-2.5-flash-minimal", "google-generative-ai", "google", "/v1beta", "gemini-2.5-flash", true, true, Some("minimal"), None),
+        think("gemini-2.5-flash-xhigh", "google-generative-ai", "google", "/v1beta", "gemini-2.5-flash", true, true, Some("xhigh"), None),
+        think("gemini-2.5-flash-off", "google-generative-ai", "google", "/v1beta", "gemini-2.5-flash", true, true, None, None),
+        // Gemini levels by family, and a map's levels (Prime Inference's Gemini Flash shape).
+        think("gemini-3-pro-medium", "google-generative-ai", "google", "/v1beta", "gemini-3.1-pro-preview", false, true, Some("medium"), None),
+        think("gemini-3-pro-off", "google-generative-ai", "google", "/v1beta", "gemini-3.1-pro-preview", false, true, None, None),
+        think("gemma-4-off", "google-generative-ai", "google", "/v1beta", "gemma-4-31b-it", false, true, None, None),
+        think("gemma-4-low", "google-generative-ai", "google", "/v1beta", "gemma-4-31b-it", false, true, Some("low"), None),
+        think("gemini-map-minimal", "google-generative-ai", "google", "/v1beta", "gemini-3-flash-preview", false, true, Some("minimal"), Some(gemini_flash_map.clone())),
+        think("gemini-map-off", "google-generative-ai", "google", "/v1beta", "gemini-3-flash-preview", false, true, None, Some(gemini_flash_map.clone())),
+        think("gemini-map-max", "google-generative-ai", "google", "/v1beta", "gemini-3-flash-preview", false, true, Some("max"), Some(gemini_flash_map)),
+        // Responses: the off value, an off that cannot be sent, an unmapped xhigh.
+        think("responses-map-off", "openai-responses", "openai", "/v1", "m", false, true, None, Some(json!({"off": "minimal"}))),
+        think("responses-off-null", "openai-responses", "openai", "/v1", "m", false, true, None, Some(json!({"off": null}))),
+        think("responses-xhigh-unmapped", "openai-responses", "openai", "/v1", "m", false, true, Some("xhigh"), None),
+        think("responses-xhigh-mapped", "openai-responses", "openai", "/v1", "m", false, true, Some("xhigh"), Some(json!({"xhigh": "xhigh"}))),
+    ];
     let mut out_cases = Vec::new();
     for case in &cases {
         out_cases.push(capture(case).await);
         eprintln!("{} ok", case.name);
+    }
+    for t in thinking {
+        out_cases.push(capture_model(&t.case, t.id, t.catalog, t.levels).await);
+        eprintln!("{} ok", t.case.name);
     }
     std::fs::write(out, serde_json::to_string_pretty(&Value::Array(out_cases)).unwrap() + "\n").unwrap();
 }

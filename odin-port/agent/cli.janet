@@ -30,7 +30,8 @@
 #     (prune removes rejected and declined generations no activation history names)
 # State lives under $PRIME_DATA (default ~/.local/share/prime): sessions/<name>.jdn
 # (durable history), mcp.json ({"mcpServers": {...}}, as in the Rust settings), generations/ (versioned behaviour) and an optional providers.jdn:
-# extra provider cells, e.g. a local endpoint, as a JDN list of declarations. Their
+# extra provider cells, e.g. a local endpoint, as a JDN list of provider declarations (each
+# started as a lifecycle cell, like the built-in ones). Their
 # credentials are still only sent to origins bound in native policy. A declaration of
 # only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
 #   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
@@ -54,25 +55,24 @@
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
-(defn- load-registry []
-  (def r (standard-registry))
+# The standard runtime (agent/cells/providers.janet) with a cell for each provider
+# providers.jdn declares, then the model metadata it adds to existing providers.
+(defn- load-runtime []
   (def file (string (data-dir) "/providers.jdn"))
-  (when (os/stat file)
-    (def declarations (parse (slurp file)))
-    (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
-    (each d declarations
-      (if (and (d :models) (nil? (d :protocol)))
-        (define-models r (d :id) (d :models))
-        (define-provider r d))))
-  r)
+  (def declarations (if (os/stat file) (parse (slurp file)) []))
+  (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
+  (defn models-only? [d] (and (d :models) (nil? (d :protocol))))
+  (def runtime (standard-runtime (filter |(not (models-only? $)) declarations)))
+  (each d (filter models-only? declarations)
+    (define-models (runtime :registry) (d :id) (d :models)))
+  runtime)
 
 # The shared configuration of every agent this process opens.
 (defn- base-config []
-  (def registry (load-registry))
+  (def runtime (load-runtime))
   (def store (open-store))
-  (def runtime (new-runtime registry))
   (restore-active store runtime)
-  {:registry registry :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
+  {:registry (runtime :registry) :store store :runtime runtime :mcp (load-mcp (string (data-dir) "/mcp.json"))
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
@@ -157,7 +157,7 @@
 
 (defn- models-command [args]
   (def [options _] (parse-options args [:provider]))
-  (def models (provider-list-models (load-registry) (keyword (assert (options :provider) "--provider required"))))
+  (def models (provider-list-models ((load-runtime) :registry) (keyword (assert (options :provider) "--provider required"))))
   (if (models :failure)
     (do (eprint "error: " (get-in models [:failure :message])) 1)
     (do (each m (models :models) (print (if (dictionary? m) (m :id) m))) 0)))
@@ -179,7 +179,7 @@
 
 (defn- generations-command [[action target]]
   (def store (open-store))
-  (defn runtime [] (def rt (new-runtime (load-registry))) (restore-active store rt) rt)
+  (defn runtime [] (def rt (load-runtime)) (restore-active store rt) rt)
   (case action
     "list" (do
              (each id (sort (filter |(peg/match '(* (some (+ (range "az" "09") "-")) -1) $)

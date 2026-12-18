@@ -59,23 +59,49 @@
 (def- pro-3 (peg/compile ~(* "gemini-3" (? (* "." (some :d))) "-pro")))
 (def- gemma-4 (peg/compile ~(+ "gemma-4" "gemma4")))
 
+# Rust get_google_thinking_budget; other budget models think dynamically (-1).
 (def- thinking-budgets
-  [["2.5-pro" {:low 2048 :medium 8192 :high 32768}]
-   ["2.5-flash-lite" {:low 2048 :medium 8192 :high 24576}]
-   ["2.5-flash" {:low 2048 :medium 8192 :high 24576}]])
+  [["2.5-pro" {:minimal 128 :low 2048 :medium 8192 :high 32768}]
+   ["2.5-flash-lite" {:minimal 512 :low 2048 :medium 8192 :high 24576}]
+   ["2.5-flash" {:minimal 128 :low 2048 :medium 8192 :high 24576}]])
 
-(def- thinking-levels
-  [[pro-3 {:low "LOW" :medium "HIGH" :high "HIGH"}]
-   [gemma-4 {:low "MINIMAL" :medium "HIGH" :high "HIGH"}]
-   [nil {:low "LOW" :medium "MEDIUM" :high "HIGH"}]])
+# The Gemini level a model's :thinking-levels names for level (any case), or nil.
+(defn- mapped-level [info level]
+  (when-let [value (thinking-value info level)]
+    (def upper (string/ascii-upper value))
+    (when (has-value? ["MINIMAL" "LOW" "MEDIUM" "HIGH"] upper) upper)))
 
-(defn- thinking-config [model effort]
+# Rust get_thinking_level: the mapped level, else the family's (Gemini 3 Pro has LOW and
+# HIGH, Gemma 4 MINIMAL and HIGH; LOW is the lowest every other level-based model takes).
+(defn- thinking-level [info id effort]
+  (def low (has-value? [:minimal :low] effort))
+  (or (mapped-level info effort)
+      (cond
+        (peg/find pro-3 id) (if low "LOW" "HIGH")
+        (peg/find gemma-4 id) (if low "MINIMAL" "HIGH")
+        low "LOW"
+        (= :medium effort) "MEDIUM"
+        "HIGH")))
+
+(defn- thinking-config [info model effort]
   (def id (string/ascii-lower model))
   (if (legacy? model)
-    (let [found (find |(string/find ($ 0) id) thinking-budgets)]
-      {:includeThoughts true :thinkingBudget (if found (get-in found [1 effort]) -1)})
-    (let [found (find |(or (nil? ($ 0)) (peg/find ($ 0) id)) thinking-levels)]
-      {:includeThoughts true :thinkingLevel (get-in found [1 effort])})))
+    (let [found (find |(string/find ($ 0) id) thinking-budgets)
+          key (if (has-value? [:minimal :low :medium] effort) effort :high)]
+      {:includeThoughts true :thinkingBudget (if found (get-in found [1 key]) -1)})
+    {:includeThoughts true :thinkingLevel (thinking-level info id effort)}))
+
+# A reasoning model asked not to think (Rust get_disabled_thinking_config): budget 0 for
+# Gemini 2.x; level-based models keep thinking, at their lowest level without thoughts.
+(defn- thinking-off-config [info model]
+  (def id (string/ascii-lower model))
+  (def minimum (clamp-thinking info :off))
+  (def level (and minimum (mapped-level info minimum)))
+  (cond
+    (legacy? model) {:thinkingBudget 0}
+    level {:thinkingLevel level}
+    (peg/find gemma-4 id) {:thinkingLevel "MINIMAL"}
+    {:thinkingLevel "LOW"}))
 
 (defn- gemini-request [request]
   (def body @{:contents (gemini-contents (request :model) (request :messages))})
@@ -88,7 +114,12 @@
   (def config @{})
   (when (request :max-tokens) (put config :maxOutputTokens (request :max-tokens)))
   (when (request :temperature) (put config :temperature (request :temperature)))
-  (when (request :reasoning) (put config :thinkingConfig (thinking-config (request :model) (request :reasoning))))
+  (def info (or (request :model-info) {}))
+  (def effort (request :reasoning))
+  (cond
+    (and effort (get info :reasoning true))
+    (put config :thinkingConfig (thinking-config info (request :model) effort))
+    (info :reasoning) (put config :thinkingConfig (thinking-off-config info (request :model))))
   (unless (empty? config) (put body :generationConfig config))
   {:path (string "/models/" (request :model) ":streamGenerateContent?alt=sse") :body body})
 
