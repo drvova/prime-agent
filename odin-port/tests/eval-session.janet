@@ -54,4 +54,17 @@
   (close-eval-session plain)
   (assert (fails? |(native/session-open @[] {:hosted ["bash"]})) "native operations cannot be hosted")
   (assert (fails? |(native/session-open @[] {:hosted ["Echo!"]})))
+
+  # A cell runs while its caller waits on the event loop: closing its session meanwhile
+  # ends it at once, and a second cell cannot start in a session whose cell runs.
+  (def busy (open-eval-session :timeout 5))
+  (eval-cell busy "1")
+  (def ended (ev/chan))
+  (def closing (os/clock :monotonic))
+  (ev/go (fn [] (ev/give ended (eval-cell busy "(forever)"))))
+  (ev/sleep 0)
+  (assert (fails? |(native/session-eval (busy :id) "2" 5)) "one cell per session")
+  (close-eval-session busy)
+  (def outcome (ev/take ended))
+  (assert (and (outcome :reset) (< (- (os/clock :monotonic) closing) 3)) (string/format "%q" outcome))
   (print "Persistent eval session fixtures passed"))

@@ -124,7 +124,27 @@
                                   (when (= 1 (length streamed))
                                     (http-stream {:url (string origin "/gate-open")} (fn [_ _] nil)))))))
     (assert (= "complete" (done :status)) (string/format "%q" done))
-    (assert (deep= @["first " "opened"] streamed) (string/format "%q" streamed)))
+    (assert (deep= @["first " "opened"] streamed) (string/format "%q" streamed))
+
+    # Sessions are served concurrently: each session's cell waits, in a native command,
+    # for a file the other session's cell creates, so both finish only if the daemon
+    # serves one while the other's cell runs.
+    (def finished (ev/chan))
+    (def results @{})
+    (each [mine theirs] [["pa" "pb"] ["pb" "pa"]]
+      (ev/go (fn []
+               (def code (string/format "((bash %j) :output)"
+                                        (string "PATH=" (os/getenv "PATH") "; touch " mine "; i=0; until [ -e " theirs " ]; do i=$((i+1)); "
+                                                "[ $i -gt 400 ] && exit 1; sleep 0.01; done; echo met")))
+               (def seen @[])
+               (def done (daemon-request socket {:type "prompt" :session mine :text (string "RUN:" code) :cwd work
+                                                 :provider "script" :model "m"}
+                                         |(when (= "tool-result" ($ :type)) (array/push seen ($ :text)))))
+               (put results mine [(done :status) seen])
+               (ev/give finished true))))
+    (repeat 2 (ev/take finished))
+    (each name ["pa" "pb"]
+      (assert (deep= ["complete" @["met\n"]] (results name)) (string/format "%q" results))))
 
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))

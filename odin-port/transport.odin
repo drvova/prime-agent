@@ -29,9 +29,10 @@ cancel_requested: bool
 @(private = "file")
 transfers_open: i32
 
-// SIGINT cancels every open transfer and the running cell; with neither it exits as usual.
+// SIGINT cancels every open transfer and all native work in flight (cells, helper
+// replies); with none it exits as usual.
 interrupt :: proc "c" (sig: c.int) {
-	if sync.atomic_load(&transfers_open) == 0 && !sync.atomic_load(&cell_active) {
+	if sync.atomic_load(&transfers_open) == 0 && sync.atomic_load(&natives_busy) == 0 {
 		terminal_restore()
 		libc._Exit(130)
 	}

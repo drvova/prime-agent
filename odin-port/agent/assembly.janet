@@ -108,7 +108,7 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
                  :system (or (config :system) default-system-prompt)
                  :budget (config :steps) :retries 3 :context-budget (config :context-budget)
-                 :deadline (config :deadline)
+                 :deadline (config :deadline) :nested (> depth 0)
                  :call (fn [request on-event] (provider-call (config :registry) (config :provider) request :on-event on-event))})
     @{:agent agent :context ctx :session session
       :run (fn [prompt &opt on-event] (agent-turn agent prompt :on-event on-event))

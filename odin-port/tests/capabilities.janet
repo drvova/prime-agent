@@ -156,4 +156,42 @@
   (def slow (run-tool tools {:id "t" :name "eval" :arguments {:code `(bash "sleep 3")` :timeout 1}}))
   (assert (and (slow :error) (string/find "time limit" (get-in slow [:content 0 :text]))))
   (close-eval-session tool-session)
+
+  # Cells run off the event loop: each of two sessions' cells waits, in a native command,
+  # for a file the other's cell creates, so both finish only if they overlap.
+  (def left (session :shell))
+  (def right (session :shell))
+  (def finished (ev/chan))
+  (def met @{})
+  (each [s mine theirs] [[left "left" "right"] [right "right" "left"]]
+    (ev/go (fn []
+             (put met mine (eval-cell s (string/format `((bash "touch %s; i=0; until [ -e %s ]; do i=$((i+1)); [ $i -gt 400 ] && exit 1; sleep 0.01; done; echo met") :output)` mine theirs)))
+             (ev/give finished true))))
+  (repeat 2 (ev/take finished))
+  (each side ["left" "right"]
+    (assert (= "met\n" (get-in met [side :value])) (string/format "%q" met)))
+
+  # SIGINT cancels every running cell (and does not exit the host while one runs); the
+  # next cell starts a fresh session once a new turn starts.
+  (def pid (first (string/split " " (slurp "/proc/self/stat"))))
+  (def interrupted @{})
+  (def started (os/clock :monotonic))
+  (each [s name] [[left "left"] [right "right"]]
+    (ev/go (fn []
+             (put interrupted name (eval-cell s (string `(bash "touch started-` name `; sleep 30")`)))
+             (ev/give finished true))))
+  (var waited 0)
+  (while (not (and (os/stat (string root "/started-left")) (os/stat (string root "/started-right"))))
+    (assert (< (++ waited) 1000) "cells did not start")
+    (ev/sleep 0.01))
+  (os/execute ["kill" "-INT" pid] :p)
+  (repeat 2 (ev/take finished))
+  (assert (< (- (os/clock :monotonic) started) 10) "cancelled cells end promptly")
+  (each name ["left" "right"]
+    (assert (and (get-in interrupted [name :cancelled]) (get-in interrupted [name :reset])) (string/format "%q" interrupted)))
+  (native/turn-start)
+  (def fresh (eval-cell left `(+ 1 2)`))
+  (assert (and (= "3" (fresh :value)) (fresh :notice)) (string/format "%q" fresh))
+  (close-eval-session left)
+  (close-eval-session right)
   (print "Cell capability fixtures passed"))

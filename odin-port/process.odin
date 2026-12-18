@@ -2,10 +2,12 @@ package main
 
 // Long-lived helper processes for host Janet (MCP stdio servers): started in their own
 // process group with the host environment (provider secrets were removed at startup)
-// plus the given variables, stdin and stdout piped, stderr discarded. Reads wait with
-// a timeout and observe SIGINT; closing kills the whole group.
+// plus the given variables, stdin and stdout piped, stderr discarded. Sends and reads
+// wait on their own thread (offload.odin), so the calling fiber is suspended and the
+// event loop runs on; they wait at most their timeout and observe SIGINT. One send or
+// read per process at a time; closing kills the whole group.
 //   (native/process-open argv env cwd)   -> id        env: {"NAME" "value"}, cwd: string or nil
-//   (native/process-send id bytes)       -> true      raises once the process is gone
+//   (native/process-send id bytes)       -> true | :timeout (not reading) | :closed | :cancelled
 //   (native/process-line id seconds)     -> line | :timeout | :closed | :cancelled
 //   (native/process-close id)            -> nil
 import "base:runtime"
@@ -26,6 +28,8 @@ Helper :: struct {
 	to:      posix.FD,
 	from:    posix.FD,
 	pending: [dynamic]u8,
+	busy:    bool, // a thread owns the helper until its result is delivered
+	closed:  bool, // closed while busy: the thread stops and the result frees it
 }
 
 @(private = "file")
@@ -138,23 +142,15 @@ native_process_send :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	h := helper_of(argv[0])
 	data, ok := jbytes(argv[1])
 	if h == nil || !ok do janet_panic("native/process-send: expected (id bytes) of an open process")
-	// A process that stops reading cannot hold the host: writes wait at most
+	if h.busy do janet_panic("native/process-send: the process is in use")
+	// A process that stops reading cannot hold the session: writes wait at most
 	// SEND_TIMEOUT and end on SIGINT.
-	rest := transmute([]u8)data
-	stop := time.time_add(time.now(), SEND_TIMEOUT)
-	sync.atomic_store(&cell_active, true)
-	defer sync.atomic_store(&cell_active, false)
-	for len(rest) > 0 {
-		if sync.atomic_load(&cancel_requested) do janet_panic("native/process-send: cancelled")
-		if time.diff(time.now(), stop) <= 0 do janet_panic("native/process-send: the process is not reading")
-		pfd := posix.pollfd{fd = h.to, events = {.OUT}}
-		if posix.poll(&pfd, 1, 100) <= 0 do continue
-		n := posix.write(h.to, raw_data(rest), c.size_t(len(rest)))
-		if n < 0 && (posix.errno() == .EINTR || posix.errno() == .EAGAIN) do continue
-		if n <= 0 do janet_panic("native/process-send: the process is gone")
-		rest = rest[n:]
-	}
-	return janet_wrap_boolean(1)
+	io := new(Helper_IO, runtime.heap_allocator())
+	io^ = {helper = h, send = true, deadline = time.time_add(time.now(), SEND_TIMEOUT)}
+	io.data = make([]u8, len(data), runtime.heap_allocator())
+	copy(io.data, data)
+	h.busy = true
+	await_thread(helper_io, helper_result, io)
 }
 
 native_process_line :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -162,27 +158,92 @@ native_process_line :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 2)
 	h := helper_of(argv[0])
 	if h == nil || !jis(argv[1], .Number) do janet_panic("native/process-line: expected (id seconds) of an open process")
-	deadline := time.time_add(time.now(), time.Duration(clamp(janet_unwrap_number(argv[1]), 0, 3600) * f64(time.Second)))
-	sync.atomic_store(&cell_active, true)
-	defer sync.atomic_store(&cell_active, false)
+	if h.busy do janet_panic("native/process-line: the process is in use")
+	io := new(Helper_IO, runtime.heap_allocator())
+	io^ = {helper = h, deadline = time.time_add(time.now(), time.Duration(clamp(janet_unwrap_number(argv[1]), 0, 3600) * f64(time.Second)))}
+	h.busy = true
+	await_thread(helper_io, helper_result, io)
+}
+
+// One send or line read, done on its own thread; data is what to send, then the line.
+@(private = "file")
+Helper_IO :: struct {
+	helper:   ^Helper,
+	send:     bool,
+	deadline: time.Time,
+	data:     []u8,
+	outcome:  string, // "" (sent, or a line in data) or timeout, closed, cancelled
+}
+
+@(private = "file")
+helper_io :: proc(raw: rawptr) {
+	io := (^Helper_IO)(raw)
+	h := io.helper
+	work_abort = &h.closed
+	defer work_abort = nil
+	if io.send {
+		rest := io.data
+		for len(rest) > 0 {
+			if interrupted() do io.outcome = "cancelled"
+			else if time.diff(time.now(), io.deadline) <= 0 do io.outcome = "timeout"
+			if io.outcome != "" do return
+			pfd := posix.pollfd{fd = h.to, events = {.OUT}}
+			if posix.poll(&pfd, 1, 100) <= 0 do continue
+			n := posix.write(h.to, raw_data(rest), c.size_t(len(rest)))
+			if n < 0 && (posix.errno() == .EINTR || posix.errno() == .EAGAIN) do continue
+			if n <= 0 {
+				io.outcome = "closed"
+				return
+			}
+			rest = rest[n:]
+		}
+		return
+	}
 	chunk: [64 * 1024]u8
 	for {
 		if newline := strings.index_byte(string(h.pending[:]), '\n'); newline >= 0 {
-			line := jstring(string(h.pending[:newline]))
+			io.data = make([]u8, newline, runtime.heap_allocator())
+			copy(io.data, h.pending[:newline])
 			remove_range(&h.pending, 0, newline + 1)
-			return line
+			return
 		}
-		if len(h.pending) > MAX_PROCESS_LINE do return jkeyword("closed")
-		if sync.atomic_load(&cancel_requested) do return jkeyword("cancelled")
-		remaining := time.diff(time.now(), deadline)
-		if remaining <= 0 do return jkeyword("timeout")
+		switch {
+		case len(h.pending) > MAX_PROCESS_LINE: io.outcome = "closed"
+		case interrupted(): io.outcome = "cancelled"
+		case time.diff(time.now(), io.deadline) <= 0: io.outcome = "timeout"
+		}
+		if io.outcome != "" do return
+		remaining := time.diff(time.now(), io.deadline)
 		pfd := posix.pollfd{fd = h.from, events = {.IN}}
 		if posix.poll(&pfd, 1, c.int(min(time.duration_milliseconds(remaining) + 1, 100))) <= 0 do continue
 		n := posix.read(h.from, &chunk[0], len(chunk))
 		if n < 0 && posix.errno() == .EINTR do continue
-		if n <= 0 do return jkeyword("closed")
+		if n <= 0 {
+			io.outcome = "closed"
+			return
+		}
 		append(&h.pending, ..chunk[:n])
 	}
+}
+
+@(private = "file")
+helper_result :: proc(raw: rawptr, resumed: bool) -> Janet {
+	io := (^Helper_IO)(raw)
+	h := io.helper
+	defer {
+		delete(io.data, runtime.heap_allocator())
+		free(io, runtime.heap_allocator())
+	}
+	h.busy = false
+	if sync.atomic_load(&h.closed) {
+		free_helper(h)
+		return jkeyword("closed")
+	}
+	switch {
+	case io.outcome != "": return jkeyword(strings.clone_to_cstring(io.outcome, context.temp_allocator))
+	case io.send: return janet_wrap_boolean(1)
+	}
+	return jstring(string(io.data))
 }
 
 native_process_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -191,12 +252,20 @@ native_process_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if h := helper_of(argv[0]); h != nil {
 		delete_key(&helpers, i32(janet_unwrap_number(argv[0])))
 		posix.kill(-h.pid, .SIGKILL)
-		posix.close(h.to)
-		posix.close(h.from)
-		status: c.int
-		for posix.waitpid(h.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
-		delete(h.pending)
-		free(h)
+		// A busy helper is freed when its thread's result arrives.
+		if h.busy do sync.atomic_store(&h.closed, true)
+		else do free_helper(h)
 	}
 	return janet_wrap_nil()
+}
+
+@(private = "file")
+free_helper :: proc(h: ^Helper) {
+	posix.kill(-h.pid, .SIGKILL)
+	posix.close(h.to)
+	posix.close(h.from)
+	status: c.int
+	for posix.waitpid(h.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	delete(h.pending)
+	free(h)
 }

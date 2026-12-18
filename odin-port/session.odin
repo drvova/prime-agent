@@ -16,7 +16,10 @@ package main
 //
 // While a cell runs, the worker may send capability requests (`cap/call` in the
 // worker); the host performs each under the session's policy (capabilities.odin)
-// within the cell's wall clock and answers on the worker's stdin.
+// within the cell's wall clock and answers on the worker's stdin. Eval and answer run
+// the cell, and the native requests it makes, on a thread of its own (offload.odin):
+// the calling fiber waits while the event loop serves others. That thread alone touches
+// the session until its outcome returns to the main thread; one cell per session.
 //   worker -> host  "<nonce> <len>\n<reply>"  or  "<nonce> call <len>\n<request>"
 //   host -> worker  "<len>\n<source>"         or  "ok|error <len>\n<result>"
 import "base:runtime"
@@ -43,20 +46,41 @@ Session :: struct {
 	nonce:    string,
 	policy:   Policy,
 	deadline: time.Time, // of the running cell
-	awaiting: bool,      // a hosted request waits for native/session-answer
+	awaiting: bool,      // a hosted request waits for native/session-answer (counts as busy)
+	running:  bool,      // a cell thread owns the session until its result is delivered
+	closed:   bool,      // closed while running: the thread stops and the result frees it
 }
 
 @(private = "file")
 sessions: map[i32]^Session
 @(private = "file")
 next_session: i32
-cell_active: bool
 
 @(private = "file")
 end_session :: proc(id: i32) {
 	s, found := sessions[id]
 	if !found do return
 	delete_key(&sessions, id)
+	_ = os.process_kill(s.process)
+	if s.running {
+		// The worker is gone, so the cell thread finishes promptly and frees the session.
+		sync.atomic_store(&s.closed, true)
+		return
+	}
+	free_session(s)
+}
+
+// A cell waiting for host Janet's answer is work in flight: SIGINT cancels it rather
+// than exiting while, say, its subagents run.
+@(private = "file")
+set_awaiting :: proc(s: ^Session, awaiting: bool) {
+	if s.awaiting != awaiting do sync.atomic_add(&natives_busy, 1 if awaiting else -1)
+	s.awaiting = awaiting
+}
+
+@(private = "file")
+free_session :: proc(s: ^Session) {
+	set_awaiting(s, false)
 	_ = os.process_kill(s.process)
 	os.close(s.to)
 	os.close(s.from)
@@ -175,7 +199,7 @@ read_frame :: proc(s: ^Session, deadline: time.Time) -> (body: string, request: 
 			if len(buffer) - start > want do return "", false, .Protocol
 			return string(buffer[start:start + want]), request, .None
 		}
-		if sync.atomic_load(&cancel_requested) do return "", false, .Cancelled
+		if interrupted() do return "", false, .Cancelled
 		remaining := time.diff(time.now(), deadline)
 		if remaining <= 0 do return "", false, .Timeout
 		pfd := posix.pollfd{fd = fd, events = {.IN}}
@@ -189,25 +213,21 @@ read_frame :: proc(s: ^Session, deadline: time.Time) -> (body: string, request: 
 
 native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
 	janet_fixarity(argc, 3)
 	id := i32(janet_unwrap_number(argv[0]))
 	source, source_ok := jbytes(argv[1])
 	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_LIMITS.wall_seconds)) : 10
 	s, found := sessions[id]
 	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
+	if found && s.running do janet_panic("native/session-eval: a cell is already running in this session")
 	if found && s.awaiting do janet_panic("native/session-eval: a hosted request is waiting for its answer")
 	if !found do return not_running()
-	header := strings.concatenate({strconv.write_int(make([]u8, 24, context.temp_allocator), i64(len(source)), 10), "\n"}, context.temp_allocator)
-	to := posix.FD(os.fd(s.to))
 	s.deadline = time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
-	if !write_all(to, transmute([]u8)header) || !write_all(to, transmute([]u8)source) do return failed(id, .Closed)
-	return continue_cell(id, s)
+	start_cell(id, s, "", source)
 }
 
 native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
 	janet_fixarity(argc, 3)
 	id := i32(janet_unwrap_number(argv[0]))
 	text, text_ok := jbytes(argv[2])
@@ -215,12 +235,11 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !text_ok || !jis(argv[0], .Number) do janet_panic("native/session-answer: expected (id ok text)")
 	if !found do return not_running()
 	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
-	s.awaiting = false
+	set_awaiting(s, false)
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
-	if !answer(s, ok, text) do return failed(id, .Closed)
-	return continue_cell(id, s)
+	start_cell(id, s, "ok " if ok else "error ", text)
 }
 
 @(private = "file")
@@ -238,34 +257,106 @@ not_running :: proc() -> Janet {
 	return janet_wrap_table(result)
 }
 
-// Serves the running cell's native requests until its reply, a failure, or a hosted
-// request, which returns to Janet with the cell's remaining seconds.
+// One stretch of a running cell, handed to its own thread: the frame to send (a cell's
+// source or a hosted answer), then the outcome. Strings are on the heap.
 @(private = "file")
-continue_cell :: proc(id: i32, s: ^Session) -> Janet {
-	sync.atomic_store(&cell_active, true)
-	defer sync.atomic_store(&cell_active, false)
+Cell_Run :: struct {
+	id:       i32,
+	session:  ^Session,
+	frame:    []u8,
+	failure:  Eval_Failure,
+	replied:  bool,
+	reply:    string,
+	request:  []string,
+}
+
+// Sends "<kind><len>\n<body>" and serves the cell on a thread; the calling fiber resumes
+// with the reply, a failure or a hosted request (see continue_cell).
+@(private = "file")
+start_cell :: proc(id: i32, s: ^Session, kind, body: string) -> ! {
+	digits: [24]u8
+	size := strconv.write_int(digits[:], i64(len(body)), 10)
+	run := new(Cell_Run, runtime.heap_allocator())
+	run.id, run.session = id, s
+	run.frame = make([]u8, len(kind) + len(size) + 1 + len(body), runtime.heap_allocator())
+	copy(run.frame, kind)
+	copy(run.frame[len(kind):], size)
+	run.frame[len(kind) + len(size)] = '\n'
+	copy(run.frame[len(kind) + len(size) + 1:], body)
+	s.running = true
+	await_thread(continue_cell, cell_result, run)
+}
+
+// On the cell's thread: serves its native requests until its reply, a failure, or a
+// hosted request. Only this thread touches the session until cell_result runs.
+@(private = "file")
+continue_cell :: proc(data: rawptr) {
+	run := (^Cell_Run)(data)
+	s := run.session
+	work_abort = &s.closed
+	defer work_abort = nil
+	if !write_all(posix.FD(os.fd(s.to)), run.frame) {
+		run.failure = .Closed
+		return
+	}
 	for {
 		// Each request's memory is released once it is answered.
 		scope := runtime.default_temp_allocator_temp_begin()
 		defer runtime.default_temp_allocator_temp_end(scope)
 		body, request, failure := read_frame(s, s.deadline)
-		if failure != .None do return failed(id, failure)
-		result := janet_table(2)
+		if failure != .None {
+			run.failure = failure
+			return
+		}
 		if !request {
-			janet_table_put(result, jkeyword("reply"), jstring(body))
-			return janet_wrap_table(result)
+			run.replied, run.reply = true, strings.clone(body, runtime.heap_allocator())
+			return
 		}
 		if fields := hosted_request(s.policy, body); fields != nil {
-			items := janet_array(i32(len(fields)))
-			for f in fields do janet_array_push(items, jstring(f))
-			janet_table_put(result, jkeyword("request"), janet_wrap_array(items))
-			janet_table_put(result, jkeyword("seconds"), janet_wrap_number(time.duration_seconds(time.diff(time.now(), s.deadline))))
-			s.awaiting = true
-			return janet_wrap_table(result)
+			run.request = make([]string, len(fields), runtime.heap_allocator())
+			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
+			return
 		}
 		ok, text := perform(&s.policy, body, &s.deadline)
-		if !answer(s, ok, text) do return failed(id, .Closed)
+		if !answer(s, ok, text) {
+			run.failure = .Closed
+			return
+		}
 	}
+}
+
+// On the main thread: the outcome as native/session-eval's value; a hosted request
+// returns with the cell's remaining seconds.
+@(private = "file")
+cell_result :: proc(data: rawptr, resumed: bool) -> Janet {
+	run := (^Cell_Run)(data)
+	s := run.session
+	defer {
+		delete(run.frame, runtime.heap_allocator())
+		delete(run.reply, runtime.heap_allocator())
+		for f in run.request do delete(f, runtime.heap_allocator())
+		delete(run.request, runtime.heap_allocator())
+		free(run, runtime.heap_allocator())
+	}
+	s.running = false
+	if sync.atomic_load(&s.closed) {
+		free_session(s)
+		return not_running()
+	}
+	// Nobody waits for this cell any more (its fiber was cancelled): the session ends.
+	if !resumed do return failed(run.id, .Cancelled)
+	if run.failure != .None do return failed(run.id, run.failure)
+	result := janet_table(2)
+	if run.replied {
+		janet_table_put(result, jkeyword("reply"), jstring(run.reply))
+		return janet_wrap_table(result)
+	}
+	items := janet_array(i32(len(run.request)))
+	for f in run.request do janet_array_push(items, jstring(f))
+	janet_table_put(result, jkeyword("request"), janet_wrap_array(items))
+	janet_table_put(result, jkeyword("seconds"), janet_wrap_number(time.duration_seconds(time.diff(time.now(), s.deadline))))
+	set_awaiting(s, true)
+	return janet_wrap_table(result)
 }
 
 @(private = "file")

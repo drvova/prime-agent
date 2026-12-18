@@ -1,7 +1,8 @@
 # The daemon: keeps named agents (their context and their eval session) alive between
 # prompts and serves turns to clients over a Unix socket that only the user can reach.
-# Turns (and closes) run one at a time; each model delta is written to the client as it
-# arrives. Protocol, one JSON object per line:
+# Turns of different sessions run concurrently (model streams, cells and their native work
+# all wait on the event loop); one session's turns and close take turns. Each model delta
+# is written to the client as it arrives. Protocol, one JSON object per line:
 #   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
 #       "access":"read|write|shell"?,"web":bool?}
 #   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
@@ -27,16 +28,22 @@
 (defn new-daemon [config]
   # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir} shared by every
   # session. Checkpoints are taken but not restored: the daemon has no way to ask the user.
-  # :turn holds a token while a turn or close runs; other connections wait for it.
-  @{:config config :agents @{} :turn (ev/chan 1)})
+  # :turns holds one token channel per session name while a turn or close of it runs.
+  @{:config config :agents @{} :turns @{}})
 
-(defn- one-at-a-time [daemon f]
-  (ev/give (daemon :turn) true)
-  (defer (ev/take (daemon :turn)) (f)))
-
-(defn- agent-for [daemon request]
+(defn- session-name [request]
   (def name (request :session))
   (assert (and (string? name) (peg/match session-name-peg name)) "session names use lowercase letters, digits and dashes")
+  name)
+
+(defn- one-at-a-time [daemon name f]
+  (unless (get-in daemon [:turns name]) (put (daemon :turns) name (ev/chan 1)))
+  (def turn (get-in daemon [:turns name]))
+  (ev/give turn true)
+  (defer (ev/take turn) (f)))
+
+(defn- agent-for [daemon request]
+  (def name (session-name request))
   (or (get-in daemon [:agents name])
       (let [access (keyword (or (request :access) "shell"))
             cwd (request :cwd)
@@ -56,7 +63,7 @@
 (defn daemon-handle [daemon request reply]
   (case (request :type)
     "prompt"
-    (one-at-a-time daemon
+    (one-at-a-time daemon (session-name request)
       (fn []
         (def agent (agent-for daemon request))
         (def result ((agent :run) (assert (request :text) "text is required")
@@ -68,7 +75,7 @@
             :sessions (seq [[name agent] :pairs (daemon :agents)]
                         {:name name :cwd (agent :cwd) :model (get-in agent [:agent :model])})})
     "close"
-    (one-at-a-time daemon
+    (one-at-a-time daemon (session-name request)
       (fn []
         (when-let [agent (get-in daemon [:agents (request :session)])]
           ((agent :close))

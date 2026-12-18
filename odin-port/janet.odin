@@ -14,6 +14,14 @@ Janet_KV :: struct {
 	key:   Janet,
 	value: Janet,
 }
+// JanetEVGenericMessage: carried to a thread and back to the event loop.
+Janet_EV_Message :: struct {
+	tag:   c.int,
+	argi:  c.int,
+	argp:  rawptr,
+	argj:  Janet,
+	fiber: rawptr,
+}
 Janet_CFunction :: #type proc "c" (argc: i32, argv: [^]Janet) -> Janet
 
 Janet_Type :: enum c.int {
@@ -46,6 +54,13 @@ foreign janet {
 	janet_wrap_array :: proc(x: rawptr) -> Janet ---
 	janet_unwrap_function :: proc(x: Janet) -> ^Janet_Function ---
 	janet_gcroot :: proc(root: Janet) ---
+	janet_gcunroot :: proc(root: Janet) -> c.int ---
+	janet_root_fiber :: proc() -> rawptr ---
+	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
+	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
+	janet_schedule :: proc(fiber: rawptr, value: Janet) ---
+	janet_await :: proc() -> ! ---
+	janet_ev_threaded_call :: proc(work: proc "c" (msg: Janet_EV_Message) -> Janet_EV_Message, msg: Janet_EV_Message, done: proc "c" (msg: Janet_EV_Message)) ---
 
 	janet_unwrap_number :: proc(x: Janet) -> f64 ---
 	janet_wrap_nil :: proc() -> Janet ---

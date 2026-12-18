@@ -12,7 +12,6 @@ import c "core:c"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:time"
 import curl "vendor:curl"
@@ -111,7 +110,7 @@ collect_body :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c
 @(private = "file")
 fetch_progress :: proc "c" (user: rawptr, dltotal, dlnow, ultotal, ulnow: curl.off_t) -> c.int {
 	f := (^Fetch)(user)
-	if sync.atomic_load(&cancel_requested) do return 1
+	if interrupted() do return 1
 	context = runtime.default_context()
 	return 1 if time.diff(time.now(), f.deadline) <= 0 else 0
 }
@@ -146,7 +145,7 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	code := curl.easy_perform(e)
 	switch {
 	case f.blocked: return false, "refused: the address is not on the public internet"
-	case sync.atomic_load(&cancel_requested): return false, "cancelled"
+	case interrupted(): return false, "cancelled"
 	case code == .E_ABORTED_BY_CALLBACK: return false, "the cell's time ran out"
 	case code == .E_WRITE_ERROR && f.too_large:
 	case code != .E_OK:

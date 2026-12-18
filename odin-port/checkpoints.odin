@@ -36,7 +36,6 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
-import "core:sync"
 import "core:sys/linux"
 import "core:sys/posix"
 import "core:time"
@@ -153,7 +152,7 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 			name := linux.dirent_name(entry)
 			if name == "." || name == ".." || name == ".git" do continue
 			switch {
-			case sync.atomic_load(&cancel_requested): c.failed = "cancelled"
+			case interrupted(): c.failed = "cancelled"
 			case time.diff(time.now(), c.deadline) <= 0: c.failed = TOO_LARGE
 			}
 			if c.failed != "" do return

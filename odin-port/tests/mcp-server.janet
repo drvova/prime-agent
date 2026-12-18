@@ -24,6 +24,12 @@
                      "add" (send {:id id :result {:content [{:type "text" :text "sum"}]
                                                   :structuredContent {:sum (+ (args :a) (args :b))}}})
                      "fail" (send {:id id :result {:isError true :content [{:type "text" :text "it broke"}]}})
+                     # Marks its arrival, then answers once the client opens the gate.
+                     "gate" (do
+                              (spit (args :started) "")
+                              (var waited 0)
+                              (while (and (not (os/stat (args :go))) (< (++ waited) 500)) (os/sleep 0.01))
+                              (send {:id id :result {:content [{:type "text" :text (if (os/stat (args :go)) "opened" "closed")}]}}))
                      "env" (send {:id id :result {:content [{:type "text" :text (or (os/getenv "MCP_FIXTURE") "unset")}]}})
                      (send {:id id :error {:code -32602 :message "unknown tool"}})))
     nil (when (= id "srv-ping") (set pinged true))

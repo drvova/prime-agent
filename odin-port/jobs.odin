@@ -157,7 +157,7 @@ job_wait :: proc(policy: ^Policy, id_text, ms_text: string, deadline: time.Time)
 	ms := clamp(strconv.parse_int(ms_text, 10) or_else 10_000, 0, 3_600_000)
 	stop := time.time_add(time.now(), time.Duration(ms) * time.Millisecond)
 	if time.diff(deadline, stop) > 0 do stop = deadline
-	for time.diff(time.now(), stop) > 0 && !sync.atomic_load(&cancel_requested) {
+	for time.diff(time.now(), stop) > 0 && !interrupted() {
 		sync.mutex_lock(&job.mutex)
 		done := job.done
 		sync.mutex_unlock(&job.mutex)

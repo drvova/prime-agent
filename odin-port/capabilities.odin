@@ -28,7 +28,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
-import "core:sync"
 import "core:sys/linux"
 import "core:sys/posix"
 import "core:text/regex"
@@ -415,7 +414,7 @@ should_stop :: proc(s: ^Search) -> bool {
 	s.visited += 1
 	switch {
 	case s.stopped != "":
-	case sync.atomic_load(&cancel_requested): s.stopped = "[stopped: cancelled]\n"
+	case interrupted(): s.stopped = "[stopped: cancelled]\n"
 	case s.visited > MAX_VISITED: s.stopped = "[stopped: too many entries; narrow the path]\n"
 	case s.visited % 256 == 0 && time.diff(time.now(), s.deadline) <= 0: s.stopped = "[stopped: the cell's time ran out]\n"
 	}
@@ -588,7 +587,7 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 			exited = true
 			posix.kill(-pid, .SIGKILL) // background jobs end with their command
 		}
-		if sync.atomic_load(&cancel_requested) do reason = "cancelled"
+		if interrupted() do reason = "cancelled"
 		else if time.diff(time.now(), stop) <= 0 do reason = "timed out"
 		if reason != "" do break
 		pfd := posix.pollfd{fd = fds[0], events = {.IN}}

@@ -123,9 +123,10 @@
 
   # Declined and nobody to ask: a host whose (startup-only) answer is "no", or none.
   (def script (string base "/restore.janet"))
-  (spit script (string/format `(def s (open-eval-session :timeout 10 :limits {:root %j :access :write :checkpoints %j :restore-checkpoints true}))
+  # One top-level form: eval-cell suspends its fiber while the cell runs.
+  (spit script (string/format `(do (def s (open-eval-session :timeout 10 :limits {:root %j :access :write :checkpoints %j :restore-checkpoints true}))
 (def r (eval-cell s "(fs-write \"src/a.txt\" \"again\") ((checkpoint :restore ((first (checkpoint :list true)) :id)) :status)"))
-(unless (= (r :value) (os/getenv "EXPECT")) (eprint (r :value) (r :error)) (os/exit 1))` root store))
+(unless (= (r :value) (os/getenv "EXPECT")) (eprint (r :value) (r :error)) (os/exit 1)))` root store))
   (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
   (each [answer expected] [["no" "declined"] [nil "no_user"]]
     (def env @{"PATH" (os/getenv "PATH") "EXPECT" expected})

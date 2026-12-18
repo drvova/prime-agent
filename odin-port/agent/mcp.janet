@@ -16,7 +16,11 @@
   (new-mcp (when (os/stat path) (get (json-decode (slurp path)) :mcpServers))))
 
 (defn- send [conn message]
-  (native/process-send (conn :process) (string (json-encode (merge {:jsonrpc "2.0"} message)) "\n")))
+  (def sent (native/process-send (conn :process) (string (json-encode (merge {:jsonrpc "2.0"} message)) "\n")))
+  (case sent
+    :cancelled (error "cancelled")
+    :timeout (error "the MCP server is not reading")
+    :closed (error "the MCP server is gone")))
 
 (defn- close-connection [mcp name]
   (when-let [conn (get-in mcp [:connections name])]
@@ -47,26 +51,36 @@
     (error (string "MCP server " name ": " (or (err :message) "error"))))
   (response :result))
 
-(defn- request [mcp name conn method params seconds]
+(defn- exchange [mcp name conn method params seconds]
   (def id (++ (mcp :next-id)))
   (send conn {:id id :method method :params params})
   (await-response mcp name conn id seconds))
+
+# Exchanges on one connection take turns (cells of concurrent subagents share it), so
+# each response is read by the request that awaits it.
+(defn- taking-turns [conn f]
+  (ev/give (conn :turn) true)
+  (defer (ev/take (conn :turn)) (f)))
+
+(defn- request [mcp name conn method params seconds]
+  (taking-turns conn |(exchange mcp name conn method params seconds)))
 
 (defn- connection [mcp name seconds]
   (or (get-in mcp [:connections name])
       (let [server (or (get-in mcp [:servers name] nil)
                        (get-in mcp [:servers (keyword name)] nil)
                        (error (string "unknown MCP server " name)))
-            conn @{:process (native/process-open [(server :command) ;(or (server :args) [])]
+            conn @{:turn (ev/chan 1)
+                   :process (native/process-open [(server :command) ;(or (server :args) [])]
                                                  (server :env) (server :cwd))}]
         (put (mcp :connections) name conn)
         (try
-          (do
-            (def info (request mcp name conn "initialize"
-                               {:protocolVersion mcp-protocol-version :capabilities {}
-                                :clientInfo {:name "prime-agent" :version "odin"}} seconds))
-            (put conn :info info)
-            (send conn {:method "notifications/initialized"}))
+          (taking-turns conn
+            (fn []
+              (put conn :info (exchange mcp name conn "initialize"
+                                        {:protocolVersion mcp-protocol-version :capabilities {}
+                                         :clientInfo {:name "prime-agent" :version "odin"}} seconds))
+              (send conn {:method "notifications/initialized"})))
           ([err] (close-connection mcp name) (error err)))
         conn)))
 

@@ -41,6 +41,18 @@
   (def [_ paired] (answer nil `RUN:(map |($ :answer) (rlm-spawn [{:name "a" :prompt "x" :model "pair"} {:name "b" :prompt "y" :model "pair"}]))`))
   (assert (= `saw: @["together" "together"]` paired) paired)
 
+  # Children's cells overlap as well: each child's cell waits, in a native command, for a
+  # file the other's creates.
+  (defn waiting-child [mine theirs]
+    {:name mine
+     :prompt (string/format "RUN:((bash %j) :output)"
+                            (string "touch " mine "; i=0; until [ -e " theirs " ]; do i=$((i+1)); "
+                                    "[ $i -gt 400 ] && exit 1; sleep 0.01; done; echo met"))})
+  (def [_ cells] (answer {:access :shell}
+                         (string/format "RUN:(map |($ :answer) (rlm-spawn %j))"
+                                        @[(waiting-child "ca" "cb") (waiting-child "cb" "ca")])))
+  (assert (= 2 (length (string/find-all "saw: met" cells))) cells)
+
   # Children have the parent's reach, never more, and stop at the depth limit.
   (def [_ write-child] (answer {:access :read} `RUN:((rlm-spawn "RUN:(fs-write \"made\" \"x\")" :name "w") :answer)`))
   (assert (string/find "may not write" write-child) write-child)

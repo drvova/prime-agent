@@ -17,6 +17,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:unicode/utf8"
 
@@ -98,6 +99,8 @@ approval_key_loaded: bool
 // terminal. Snapshotted at startup, so evaluated code cannot set it.
 @(private = "file")
 unattended_answer: string
+@(private = "file")
+asking: sync.Mutex
 
 load_approval_settings :: proc() {
 	unattended_answer = os.get_env("PRIME_APPROVE_WITHOUT_TTY", context.allocator)
@@ -170,6 +173,9 @@ Answer :: enum {
 
 // Asks the human on the controlling terminal; without one, the test-only answer or nobody.
 ask_human :: proc(summary: string) -> Answer {
+	// Cells run on their own threads: one question at a time.
+	sync.mutex_lock(&asking)
+	defer sync.mutex_unlock(&asking)
 	tty, err := os.open("/dev/tty", {.Read, .Write})
 	if err != nil {
 		switch unattended_answer {

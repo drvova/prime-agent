@@ -81,7 +81,8 @@
   (def ctx (agent :context))
   (def budget (agent :budget))
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
-  (native/turn-start)
+  # A subagent's turn is part of its parent's: it must not forget the parent's interrupt.
+  (unless (agent :nested) (native/turn-start))
   (record-entry ctx {:role :user :content [{:type :text :text prompt}]})
   (var result nil)
   (var total nil)
