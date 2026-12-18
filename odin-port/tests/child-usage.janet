@@ -50,6 +50,27 @@
       (def notice (find |(get-in $ [:meta :child]) ((a :context) :history)))
       (assert (= 20 (get-in notice [:meta :usage :input])) (string/format "%q" (notice :meta)))))
 
+  # rlm-query's call and a better helper's are billed to the turn whose cell made them.
+  (let [a (agent)]
+    (defer ((a :close))
+      (def r ((a :run) `RUN:(rlm-query "hello")`))
+      (assert (= :complete (r :status)))
+      (assert (= 30 (get-in r [:usage :input])) (string/format "%q" (r :usage)))
+      (def r ((a :run) `RUN:(get (job-wait (rlm-spawn "RUN:(+ 2 2)" :name "w" :better true) 30) :status)`))
+      (assert (= :complete (r :status)))
+      (assert (= 50 (get-in r [:usage :input])) (string/format "better: %q" (r :usage)))))
+
+  # A child the session's close stops: the close returns what it spent.
+  (let [a (agent)]
+    (var closed nil)
+    (defer (set closed ((a :close)))
+      (def r ((a :run) `RUN:(get (rlm-spawn "RUN:(while true)" :name "spin") :name)`))
+      (assert (= :complete (r :status)))
+      (assert (= 20 (get-in r [:usage :input])) (string/format "%q" (r :usage)))
+      (ev/sleep 0.5)
+      (assert (= 1 ((a :children-running))) "the child still runs its cell"))
+    (assert (= 10 (get closed :input)) (string/format "closed: %q" closed)))
+
   # A child left running: the turn and the settle after it together bill every call, the
   # child's included, whichever of them it settled in; the settle counts all its wake turns.
   (let [a (agent)]

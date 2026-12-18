@@ -20,4 +20,22 @@
 (assert (= "\"\xef\xbf\xbd\xef\xbf\xbd\"" (json-encode "\xed\xa0"))) # a surrogate's lead bytes
 (assert (= "\"\xf0\x9f\x98\x80\"" (json-encode "\xf0\x9f\x98\x80")))
 (assert (deep= @{:t "x\xef\xbf\xbd"} (json-decode (json-encode {:t (buffer "x" "\xfa")}))))
+# One U+FFFD per maximal subpart, as Rust's from_utf8_lossy (eighth review): a truncated
+# sequence is one, a byte that cannot continue it starts the next.
+(def fffd "\xef\xbf\xbd")
+(each [in expect] [["\xf0\x9f\x98A\xe1\x80B" (string fffd "A" fffd "B")]
+                   ["\xf1\x80\x80" fffd]
+                   ["\xf4\x90\x80\x80" (string fffd fffd fffd fffd)]
+                   ["\xc0\xaf" (string fffd fffd)]
+                   ["\xe0\x80" (string fffd fffd)]
+                   ["\xe0\xa0" fffd]
+                   ["\xed\x9f" fffd]]
+  (assert (= (string "\"" expect "\"") (json-encode in)) (string/format "%q -> %q" in (json-encode in))))
+# Keys that differ only in invalid bytes are both kept (documented in agent/json.janet).
+(assert (= (string "{\"a" fffd "\":1,\"a" fffd "\":2}") (json-encode @{"a\xfe" 1 "a\xff" 2})))
+# A long string's literal is cached: the same text again, and a buffer is not cached.
+(def long-binary (string (string/repeat "x\x01" 3000) "\xff"))
+(def literal (json-encode long-binary))
+(assert (= literal (json-encode long-binary) (json-encode (buffer long-binary))))
+(assert (string/has-suffix? (string fffd "\"") literal))
 (print "JSON codec fixtures passed")

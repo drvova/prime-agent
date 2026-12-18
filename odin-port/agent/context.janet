@@ -36,17 +36,22 @@
   (assert (and (int? id) (<= 0 id) (< id (length (ctx :history)))) "invalid history id")
   (get (ctx :history) id))
 
+# :changed-at is the history's length at the last hide or restore: a reply recorded before
+# it measured another projection (estimate-context).
+(defn- set-hidden [ctx id hidden]
+  (put (ctx :hidden) id hidden)
+  (put ctx :changed-at (length (ctx :history)))
+  id)
+
 (defn evict-entry [ctx id]
   (recall-entry ctx id)
   (persist ctx [:hide id])
-  (put (ctx :hidden) id true)
-  id)
+  (set-hidden ctx id true))
 
 (defn restore-entry [ctx id]
   (recall-entry ctx id)
   (persist ctx [:show id])
-  (put (ctx :hidden) id nil)
-  id)
+  (set-hidden ctx id nil))
 
 # The session todo list (agent/todo.janet): persisted before it takes effect.
 (def- max-todo-record (* 64 1024))
@@ -62,8 +67,8 @@
   (assert (indexed? record) "malformed history record")
   (match (tuple ;record)
     [:entry id message meta] (push-entry ctx id message meta)
-    [:hide id] (do (recall-entry ctx id) (put (ctx :hidden) id true))
-    [:show id] (do (recall-entry ctx id) (put (ctx :hidden) id nil))
+    [:hide id] (do (recall-entry ctx id) (set-hidden ctx id true))
+    [:show id] (do (recall-entry ctx id) (set-hidden ctx id nil))
     [:todos list] (do (assert (indexed? (get list :items)) "malformed history record") (put ctx :todos list))
     _ (error "malformed history record")))
 
@@ -127,34 +132,107 @@
               (array/push out (stub b (result :id)))))))))
   out)
 
-# Budget policy: a rough size estimate (JSON bytes / 4) is enough to keep the
-# projection under a model's window; providers report exact usage afterwards.
-# sizes (optional) caches each message's encoded length: recorded messages never change.
+# Budget policy, Rust's automatic compaction (pa-core session_engine/compaction.rs) mapped
+# onto eviction. The context estimate is anchored on what the provider reported
+# (estimate_context_tokens): the usage of the last assistant message that did not fail or
+# get cancelled (input, output and cache tokens: its reply is part of the next prompt), plus
+# a chars/4 estimate (estimate_tokens) of each message after it. With no usage yet it is
+# the chars/4 estimate of every message, and of the system prompt and tool specs (overhead,
+# which Rust leaves out). A visibility change makes the anchor stale until the next reply:
+# its usage measured a projection that no longer exists, so, as Rust's usage from before a
+# compaction, it never triggers another eviction (estimate-context returns nil).
+#
+# Crossing the budget (Rust's compaction threshold) hides, in one change, every visible tool
+# result older than the newest keep-recent tokens of messages (find_cut_point's cut, which
+# never falls on a tool result) but the step in progress's. Rust summarizes everything before
+# that cut; here only tool results go (each a recall stub), and user and assistant messages
+# stay. So an eviction brings the context down to a low-water mark (overhead, the kept
+# messages and the recent tail) well under the budget, and the prompt prefix stays
+# byte-stable, and cached, until the next crossing. keep-recent is Rust's default
+# keepRecentTokens (20,000), at most an eighth of the budget: about Rust's ratio both at its
+# default threshold for a 200k window (151,616) and in the benchmark's 60,000 / 8,000.
+(def- keep-recent-default 20000)
+
+(defn- keep-recent [budget] (min keep-recent-default (div budget 8)))
+
+# Rust's calculate_context_tokens: the total when reported, else the sum.
+(defn context-tokens [u]
+  (if (pos? (get u :total 0))
+    (u :total)
+    (+ (get u :input 0) (get u :output 0) (get u :cache-read 0) (get u :cache-write 0))))
+
+(defn- chars [text] (count |(not= 0x80 (band $ 0xC0)) text))
+(defn- div4 [n] (math/ceil (/ n 4)))
+(def- image-tokens 1200)
+
+# Rust's estimate_tokens: characters / 4 (rounded up) per message: text, thinking, a tool
+# call's name and JSON arguments; about 1,200 tokens an image.
+(defn estimate-message [message]
+  (var text 0)
+  (var images 0)
+  (each b (message :content)
+    (case (b :type)
+      :image (++ images)
+      :tool-call (+= text (+ (chars (b :name)) (chars (json-encode (b :arguments)))))
+      (+= text (chars (b :text)))))
+  (+ (div4 text) (* image-tokens images)))
+
+# sizes (optional) caches each message's estimate: recorded messages never change.
 (defn estimate-tokens [messages &opt sizes]
   (defn size [m]
     (or (and sizes (sizes m))
-        (let [n (length (json-encode m))] (when sizes (put sizes m n)) n)))
-  (math/ceil (/ (sum (map size messages)) 4)))
+        (let [n (estimate-message m)] (when sizes (put sizes m n)) n)))
+  (sum (map size messages)))
 
-# Hides the oldest visible tool results until the projection fits budget.
-# Results after the latest assistant message (the step in progress) are kept,
-# and nothing else is hidden: the history itself is never shortened.
-# Returns the ids hidden.
-(defn fit-context [ctx budget]
-  (def history (ctx :history))
-  (def current (or (find-index |(= :assistant (get-in $ [:message :role])) (reverse history)) 0))
-  (def protected-from (- (length history) current 1))
-  (def hidden @[])
-  (var candidates
-    (seq [entry :in (visible-entries ctx)
-          :when (and (= :tool-result (get-in entry [:message :role]))
-                     (< (entry :id) protected-from))]
-      (entry :id)))
+# The system prompt and tool specs of a request, as chars/4.
+(defn request-overhead [system tools]
+  (+ (if system (div4 (chars system)) 0) (if tools (div4 (chars (json-encode tools))) 0)))
+
+# A reply that reported no usage (some gateways, scripted models) anchors nothing.
+(defn- anchor [ctx]
+  (find |(and (= :assistant (get-in $ [:message :role]))
+              (pos? (context-tokens (get-in $ [:meta :usage] {})))
+              (not (index-of (get-in $ [:message :stop]) [:error :aborted])))
+        (reverse (ctx :history))))
+
+# The context's tokens as the next request would send them: see the policy above. nil when
+# a hide or restore came after the last usage (until the next reply measures the projection).
+(defn estimate-context [ctx &opt overhead]
   (unless (ctx :sizes) (put ctx :sizes @{}))
-  (while (and (not (empty? candidates)) (> (estimate-tokens (visible-messages ctx) (ctx :sizes)) budget))
-    (array/push hidden (evict-entry ctx (first candidates)))
-    (set candidates (slice candidates 1)))
-  hidden)
+  (def a (anchor ctx))
+  (cond
+    (nil? a) (+ (or overhead 0) (estimate-tokens (visible-messages ctx) (ctx :sizes)))
+    (< (a :id) (get ctx :changed-at 0)) nil
+    (+ (context-tokens (get-in a [:meta :usage]))
+       (estimate-tokens (map |($ :message) (slice (ctx :history) (+ 1 (a :id)))) (ctx :sizes)))))
+
+# Rust's find_cut_point over the visible entries: the first entry kept whole once the newest
+# messages add up to keep tokens, moved forward past tool results (to the end when only tool
+# results follow; fit-context keeps the step in progress anyway); nil when they never do.
+(defn- cut-point [ctx keep]
+  (def entries (visible-entries ctx))
+  (var kept 0)
+  (var at nil)
+  (loop [i :down-to [(- (length entries) 1) 0] :until at]
+    (when (>= (+= kept (estimate-message ((entries i) :message))) keep) (set at i)))
+  (when at
+    (def later (find |(not= :tool-result (get-in $ [:message :role])) (slice entries at)))
+    (if later (later :id) (length (ctx :history)))))
+
+# Evicts when the context estimate crosses budget (see the policy above). Results after the
+# latest assistant message (the step in progress) are kept, and nothing else is hidden: the
+# history itself is never shortened. Returns the ids hidden.
+(defn fit-context [ctx budget &opt overhead]
+  (def tokens (estimate-context ctx overhead))
+  (def cut (when (and tokens (> tokens budget)) (cut-point ctx (keep-recent budget))))
+  (if (nil? cut)
+    @[]
+    (let [history (ctx :history)
+          current (or (find-index |(= :assistant (get-in $ [:message :role])) (reverse history)) 0)
+          protected-from (min cut (- (length history) current 1))]
+      (seq [entry :in (visible-entries ctx)
+            :when (and (= :tool-result (get-in entry [:message :role])) (< (entry :id) protected-from))]
+        (evict-entry ctx (entry :id))))))
 
 # The model-facing way back to hidden content: the exact recorded message.
 (defn recall-tool [ctx]

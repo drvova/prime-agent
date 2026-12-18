@@ -69,8 +69,12 @@
 (def- common-bytes (string plain-bytes "\"\\\n\r\t"))
 
 # JSON text is UTF-8: a string that is not (a tool result with binary output, e.g. grep
-# over .pyc files) has each invalid byte replaced by U+FFFD, as Rust's from_utf8_lossy
-# does, instead of being sent raw (which providers reject as an invalid request body).
+# over .pyc files) has each maximal invalid subpart replaced by one U+FFFD, as Rust's
+# String::from_utf8_lossy does (Unicode's "U+FFFD substitution of maximal subparts"),
+# instead of being sent raw (which providers reject as an invalid request body).
+# Distinct object keys that differ only in invalid bytes are both kept, so the object then
+# has two members of the same name (JSON allows it; a reader keeps one); keys come from
+# Janet code, which does not build such keys.
 (def- ascii-bytes (string/from-bytes ;(range 0 128)))
 (def- utf8-char
   ~(+ (range "\0\x7f")
@@ -81,18 +85,29 @@
       (* "\xf0" (range "\x90\xbf") (range "\x80\xbf") (range "\x80\xbf"))
       (* (range "\xf1\xf3") (range "\x80\xbf") (range "\x80\xbf") (range "\x80\xbf"))
       (* "\xf4" (range "\x80\x8f") (range "\x80\xbf") (range "\x80\xbf"))))
+# Where no character starts: the longest prefix of one that the input breaks off (a lead
+# byte and the continuation bytes valid after it), else one byte.
+(def- maximal-subpart
+  ~(+ (* "\xe0" (range "\xa0\xbf"))
+      (* (+ (range "\xe1\xec") (range "\xee\xef")) (range "\x80\xbf"))
+      (* "\xed" (range "\x80\x9f"))
+      (* "\xf0" (range "\x90\xbf") (? (range "\x80\xbf")))
+      (* (range "\xf1\xf3") (range "\x80\xbf") (? (range "\x80\xbf")))
+      (* "\xf4" (range "\x80\x8f") (? (range "\x80\xbf")))
+      1))
 (def- valid-utf8-peg (peg/compile ~(* (any ,utf8-char) -1)))
-(def- lossy-utf8-peg (peg/compile ~(% (any (+ (<- (some ,utf8-char)) (/ 1 "\xef\xbf\xbd"))))))
+(def- lossy-utf8-peg
+  (peg/compile ~(% (any (+ (<- (some ,utf8-char)) (/ ,maximal-subpart "\xef\xbf\xbd"))))))
 
 (defn- valid-utf8 [s]
   (if (or (string/check-set ascii-bytes s) (peg/match valid-utf8-peg s))
     s
     (first (peg/match lossy-utf8-peg s))))
 
-(defn- encode-string [out s]
+(defn- string-literal [s]
   (def s (valid-utf8 s))
-  (buffer/push-string
-    out "\""
+  (string
+    "\""
     (cond
       (string/check-set plain-bytes s) s
       (string/check-set common-bytes s)
@@ -100,6 +115,19 @@
            (string/replace-all "\n" "\\n") (string/replace-all "\r" "\\r") (string/replace-all "\t" "\\t"))
       (first (peg/match string-peg s)))
     "\""))
+
+# Strings are immutable and a turn's history encodes the same ones at every step, so the
+# literal of a long one is kept, weakly: the entry goes with the string.
+(def- literal-cache (table/weak-keys 64))
+(def- cache-min 4096)
+
+(defn- encode-string [out s]
+  (buffer/push-string
+    out
+    (if (and (string? s) (>= (length s) cache-min))
+      (or (get literal-cache s)
+          (let [literal (string-literal s)] (put literal-cache s literal) literal))
+      (string-literal s))))
 
 (defn- encode-value [out value]
   (case (type value)

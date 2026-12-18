@@ -50,24 +50,48 @@
   (assert (fails? |(open-context log)))
   (os/rm log))
 
-# Budget: oldest tool results are hidden first, the step in progress never is,
-# and the recall tool returns the exact hidden message.
+# The estimate (Rust's estimate_tokens and estimate_context_tokens): chars/4 a message, and
+# once a reply reported usage, that usage plus chars/4 of what came after it.
+(let [ctx (new-context)]
+  (record-entry ctx (user "12345678"))
+  (assert (= 2 (estimate-context ctx)) "8 chars, 2 tokens")
+  (assert (= 7 (estimate-context ctx 5)) "with no usage yet, the system prompt and tools count too")
+  (record-entry ctx {:role :assistant :content [(call "u")] :stop :tool-use}
+                {:usage (usage :input 900 :cache-read 40 :cache-write 10 :output 50)})
+  (record-entry ctx (result "u" "12345678"))
+  (assert (= 1002 (estimate-context ctx 5)) "the reported 1,000 (output included) and 2 after it")
+  # A failed reply, or one that reported nothing, anchors nothing.
+  (record-entry ctx {:role :assistant :content [{:type :text :text "half"}] :stop :error} {:usage (usage :input 5000)})
+  (record-entry ctx {:role :assistant :content [{:type :text :text "none"}] :stop :stop} {:usage (usage)})
+  (assert (= 1004 (estimate-context ctx)))
+  # A hide makes the usage stale (it measured another projection): no estimate, so no
+  # eviction, until the next reply reports again.
+  (evict-entry ctx 2)
+  (assert (nil? (estimate-context ctx)))
+  (assert (empty? (fit-context ctx 1)))
+  (record-entry ctx {:role :assistant :content [{:type :text :text "ok"}] :stop :stop} {:usage (usage :input 300 :output 1)})
+  (assert (= 301 (estimate-context ctx))))
+
+# Eviction: crossing the budget hides, at once, every tool result older than the newest
+# keep-recent (budget / 8) tokens, keeping the step in progress; nothing below the budget.
 (def ctx (new-context))
 (record-entry ctx (user "start"))
-(each id ["a" "b" "c"]
-  (record-entry ctx {:role :assistant :content [(call id)]})
-  (record-entry ctx (result id (string/repeat "x" 400))))
-(def before (estimate-tokens (visible-messages ctx)))
-(assert (empty? (fit-context ctx (* 2 before))))
-(def hidden (fit-context ctx (- before 50)))
-(assert (deep= @[2] hidden) "only as much as needed, oldest first")
-(def all-hidden (fit-context ctx 1))
-(assert (deep= @[4] all-hidden) "the result of the latest step stays visible")
-(assert (= 7 (length (visible-messages ctx))) "hidden results become stubs, calls stay paired")
+(each id ["a" "b" "c" "d" "e" "f" "g" "h" "i" "j"]
+  (record-entry ctx {:role :assistant :content [(call id)] :stop :tool-use})
+  (record-entry ctx (result id (string/repeat "x" 4000))))
+(def before (estimate-context ctx))
+(assert (= 10042 before) "1,004 a step, 2 for the prompt")
+(assert (empty? (fit-context ctx before)) "not over the budget")
+(def hidden (fit-context ctx (- before 42)))
+(assert (deep= @[2 4 6 8 10 12 14 16 18] hidden)
+        "everything before the newest 1,250 tokens, the cut moved past a result to its step's end")
+(assert (< (estimate-context ctx) (* 0.15 before)) "well under the budget: the low-water mark")
+(assert (empty? (fit-context ctx 1)) "the result of the latest step stays visible")
+(assert (= 21 (length (visible-messages ctx))) "hidden results become stubs, calls stay paired")
 (def tools @{})
 (define-tool tools (recall-tool ctx))
 (def recalled (run-tool tools {:id "r" :name "recall" :arguments {:entry 2}}))
-(assert (same? (result "a" (string/repeat "x" 400)) (json-decode (get-in recalled [:content 0 :text]))))
+(assert (same? (result "a" (string/repeat "x" 4000)) (json-decode (get-in recalled [:content 0 :text]))))
 (assert ((run-tool tools {:id "r" :name "recall" :arguments {:entry 99}}) :error))
 
 # The agent applies the budget before each request.

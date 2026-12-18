@@ -80,17 +80,28 @@
       (d :id) (provider-cell (merge {:models (get model-catalog (d :id) {})} d)))))
 
 # A runtime whose registry holds the shared protocols and the providers its cells contribute:
-# every built-in cell, then one cell per extra declaration (a new provider id).
+# every built-in cell, then one cell per extra declaration (providers.jdn, a new provider id).
+# (runtime :base) keeps each of these base cells by id, with where it came from, so a
+# generation that replaces one is known to replace a provider and rollback returns to it;
+# (runtime :declarations) keeps the extra declarations, so validation builds the same base.
 (defn standard-runtime [&opt declarations]
   (def registry (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol registry id protocol))
   (def runtime (new-runtime registry))
-  (each cell [;(map builtin-cells (map |($ :id) provider-declarations))
-              ;(map provider-cell (or declarations []))]
+  (put runtime :base @{})
+  (put runtime :declarations (tuple ;(or declarations [])))
+  (each [cell origin] [;(map |[(builtin-cells ($ :id)) :built-in] provider-declarations)
+                       ;(map |[(provider-cell $) :providers.jdn] (or declarations []))]
     (assert (nil? (get-in runtime [:cells (cell :id)])) (string "duplicate provider " (cell :id)))
     (declare-cell runtime cell)
+    (put (runtime :base) (cell :id) {:cell cell :origin origin})
     (def started (start-cell runtime (cell :id)))
     (assert (nil? (started :error)) (started :error)))
   runtime)
+
+# What a base cell is, for a reviewer: nil when id names none.
+(defn base-cell-description [runtime id]
+  (when-let [base (get-in runtime [:base id])]
+    (string (if (= :built-in (base :origin)) "the built-in" "the providers.jdn") " provider cell " id)))
 
 (defn standard-registry [] ((standard-runtime) :registry))

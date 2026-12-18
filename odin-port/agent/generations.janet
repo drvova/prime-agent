@@ -106,10 +106,14 @@
 
 (def test-fields [[:name string? true] [:source string? true] [:expect (fn [_] true) true]])
 
-(defn open-generations [root &named regressions quota]
+# providers: the extra provider declarations of the live runtime (providers.jdn, see
+# standard-runtime), so validation starts a candidate over the same base cells and the
+# reviewer is told which provider cell it replaces.
+(defn open-generations [root &named regressions quota providers]
   (os/mkdir root)
   (each test (or regressions []) (contract-decode test-fields test))
-  @{:root root :regressions (or regressions []) :quota (merge default-quota (or quota {}))})
+  @{:root root :regressions (or regressions []) :quota (merge default-quota (or quota {}))
+    :providers (tuple ;(or providers []))})
 
 (defn- path [store & parts] (string/join [(store :root) ;parts] "/"))
 (defn- read-jdn [file] (when (os/stat file) (parse (slurp file))))
@@ -166,17 +170,26 @@
   (when (> (+ bytes (length (p :source)) (length (string/format "%j" tests))) (quota :bytes))
     (errorf "proposal refused: the store would exceed %d bytes" (quota :bytes))))
 
-# A generation of a built-in provider cell is that provider: it must say so, at staging and
-# again at activation.
-(defn- check-provider-cell [cell capabilities]
-  (when (get builtin-cells cell)
+# The base provider cell (built-in or providers.jdn) a generation of cell would replace, as
+# the store knows the base: a description, or nil.
+(defn- store-base-cell [store cell]
+  (cond
+    (get builtin-cells cell) (string "the built-in provider cell " cell)
+    (find |(= cell (get $ :id)) (or (store :providers) [])) (string "the providers.jdn provider cell " cell)))
+
+# A generation that replaces a provider cell is that provider: it must say so. Checked at
+# staging against the store's base, and against the live runtime when loaded (activation,
+# boot, rollback); activation also refuses to replace, without it, a running cell that
+# contributes a provider.
+(defn- check-provider-cell [replaced capabilities]
+  (when replaced
     (assert (has-value? (capability-list capabilities) :providers)
-            (string "a generation of the built-in provider cell " cell " needs the providers capability"))))
+            (string "a generation of " replaced " needs the providers capability"))))
 
 (defn stage-generation [store proposal]
   (def p (contract-decode proposal-fields proposal))
   (each test (or (p :tests) []) (contract-decode test-fields test))
-  (check-provider-cell (p :cell) (p :capabilities))
+  (check-provider-cell (store-base-cell store (p :cell)) (p :capabilities))
   (check-quota store p)
   (def hash (native/sha256 (p :source)))
   # Unique even for the same source staged twice in one second.
@@ -196,11 +209,11 @@
 # declaration that starts in a fresh runtime; the test source then runs with `cell` and
 # `runtime` bound and its value is reported. Judging happens in the host. A test runs
 # alone in its worker, so it cannot change what another test (a regression) observes.
-(defn observe-candidate [source capabilities test]
+(defn observe-candidate [source capabilities test &opt providers]
   (try
     (do
       (def cell (load-cell-source source capabilities))
-      (def runtime (standard-runtime))
+      (def runtime (standard-runtime providers))
       (def started (replace-cell runtime cell))
       (assert (nil? (started :error)) (started :error))
       (def env (table/setproto @{'cell @{:value cell} 'runtime @{:value runtime}} (curenv)))
@@ -220,9 +233,9 @@
 
 # One test in its own worker: {:name :value} or {:name :error}; a load failure is
 # reported under the test's name.
-(defn- observe [source capabilities test limits]
+(defn- observe [source capabilities test limits providers]
   (def probe {:name (test :name) :source (test :source)})
-  (def program (string/format "(observe-candidate %j %j %j)" source capabilities probe))
+  (def program (string/format "(observe-candidate %j %j %j '%j)" source capabilities probe providers))
   (def run (isolated-eval program :limits limits))
   (def o (and (run :ok) (try (json-decode (run :value)) ([_] nil))))
   (cond
@@ -239,7 +252,7 @@
   (def tests @[;(store :regressions) ;(manifest :tests)])
   (def source (verified-source store manifest))
   (def capabilities (or (manifest :capabilities) []))
-  (def observations (map |(observe source capabilities $ limits) tests))
+  (def observations (map |(observe source capabilities $ limits (store :providers)) tests))
   (def results (judge tests observations))
   (def passed (and (not (empty? results)) (all |($ :ok) results)))
   (update-manifest store id {:status (if passed :validated :rejected)
@@ -258,10 +271,12 @@
   (def capabilities (capability-list (manifest :capabilities)))
   (string "Activate generation " id " of cell " (manifest :cell) "?\n"
           "Proposed by: " (manifest :proposed-by) "\nRationale: " (manifest :rationale) "\n"
-          "Replaces: " (or (manifest :parent)
-                           (when (get builtin-cells (manifest :cell))
-                             (string "the built-in provider cell " (manifest :cell)))
-                           "nothing")
+          "Replaces: " (let [base (store-base-cell store (manifest :cell))]
+                         (cond
+                           (and (manifest :parent) base) (string "generation " (manifest :parent) " (over " base ")")
+                           (manifest :parent) (string "generation " (manifest :parent))
+                           base base
+                           "nothing"))
           "\nSHA-256: " (manifest :hash) "\n"
           "Capabilities: the cell core and contribute-tool"
           (if (empty? capabilities) " only" "")
@@ -284,48 +299,81 @@
                                           :by (or by "terminal") :at (os/time)}})
     (update-manifest store id {:status :declined})))
 
-(defn- load-cell [store id]
+(defn- load-cell [store id runtime]
   (def manifest (read-generation store id))
   (assert (= :approved (manifest :status)) (string "generation " id " is not approved"))
   (assert (native/approved? (approved-content manifest) (get-in manifest [:approval :token] ""))
           (string "generation " id " has no valid approval for its source and capabilities"))
   (def cell (load-cell-source (verified-source store manifest) (manifest :capabilities)))
   (assert (= (manifest :cell) (get cell :id)) "generation declares a different cell")
-  (check-provider-cell (manifest :cell) (manifest :capabilities))
+  (check-provider-cell (or (base-cell-description runtime (manifest :cell))
+                           (store-base-cell store (manifest :cell)))
+                       (manifest :capabilities))
   cell)
 
-# Replaces the running cell (a built-in one or an earlier generation) with generation id,
-# or with the built-in cell when id is nil; on failure the replaced cell is restarted.
+# Replaces the running cell (a base cell or an earlier generation) with generation id, or
+# with the base cell (built-in or providers.jdn, agent/cells/providers.janet) when id is nil;
+# on failure the replaced cell is restarted.
 (defn- switch-to [store runtime cell-id id]
-  (def cell (if id (load-cell store id) (get builtin-cells cell-id)))
+  (def cell (if id (load-cell store id runtime) (get-in runtime [:base cell-id :cell])))
   (def replaced (replace-cell runtime cell))
   (when (replaced :error) (error (replaced :error))))
 
+# What activating a generation of cell-id replaces in runtime, for the operator: the active
+# generation, else the base cell, else nil.
+(defn replaced-description [store runtime cell-id]
+  (def base (base-cell-description runtime cell-id))
+  (def active (and (get-in runtime [:active cell-id]) (active-generation store cell-id)))
+  (cond
+    (and active (not (get-in runtime [:failed cell-id]))) (string "generation " active (if base (string " (over " base ")") ""))
+    base base))
+
 (defn activate-generation [store runtime id]
   (def cell-id ((read-generation store id) :cell))
+  # A running cell that contributes a provider (a generation with the providers capability)
+  # is replaced only by one that declares it too.
+  (unless (empty? (cell-providers runtime cell-id))
+    (check-provider-cell (string "the provider cell " cell-id) ((read-generation store id) :capabilities)))
   (def history (active-history store))
   (switch-to store runtime cell-id id)
+  (when-let [failed (runtime :failed)] (put failed cell-id nil))
   (write-jdn (path store "active.jdn")
              (merge history {cell-id [;(get history cell-id []) id]}))
   id)
 
-# Returns the generation now active, or :built-in when the first generation of a built-in
-# provider cell rolls back to that cell.
+# Returns the generation now active, or :base when the first generation of a base provider
+# cell (built-in or providers.jdn) rolls back to that cell.
 (defn rollback-generation [store runtime cell-id]
   (def history (active-history store))
   (def stack (get history cell-id []))
-  (def built-in (and (= 1 (length stack)) (get builtin-cells cell-id)))
-  (assert (or built-in (>= (length stack) 2)) (string "no earlier generation of " cell-id))
-  (def previous (if built-in nil (stack (- (length stack) 2))))
+  (def base (and (= 1 (length stack)) (get-in runtime [:base cell-id])))
+  (assert (or base (>= (length stack) 2)) (string "no earlier generation of " cell-id))
+  (def previous (if base nil (stack (- (length stack) 2))))
   (switch-to store runtime cell-id previous)
+  (when-let [failed (runtime :failed)] (put failed cell-id nil))
   (write-jdn (path store "active.jdn") (merge history {cell-id (tuple/slice stack 0 -2)}))
-  (or previous :built-in))
+  (or previous :base))
 
-# At boot: start the active generation of every cell, verifying approval and hash.
-(defn restore-active [store runtime]
-  (seq [[cell-id stack] :pairs (active-history store) :when (not (empty? stack))]
-    (def id (last stack))
-    (replace-cell runtime (load-cell store id))))
+# At boot: start the active generation of every cell, verifying approval and hash. A
+# generation that cannot be loaded or started leaves the cell it would replace running (the
+# base cell, if any) and is recorded in (runtime :failed) as {cell-id {:id :error}}, with a
+# warning unless quiet; it stays active in active.jdn, so `generations rollback` still works.
+(defn restore-active [store runtime &named quiet]
+  (def failed (or (runtime :failed) @{}))
+  (put runtime :failed failed)
+  (eachp [cell-id stack] (active-history store)
+    (unless (empty? stack)
+      (def id (last stack))
+      (def err (try ((replace-cell runtime (load-cell store id runtime)) :error)
+                 ([e] (string e))))
+      (when err
+        (put failed cell-id {:id id :error err})
+        (unless quiet
+          (eprint "warning: generation " id " of cell " cell-id " was not started (" err "); "
+                  (if-let [base (base-cell-description runtime cell-id)]
+                    (string base " runs instead") "the cell is not running")
+                  ". `prime-odin generations rollback " cell-id "` returns to the one before it.")))))
+  failed)
 
 # Removes rejected and declined generations that no activation history names.
 (defn prune-generations [store]

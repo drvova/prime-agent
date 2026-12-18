@@ -169,7 +169,9 @@
    :access (string (turn :access)) :web (turn :web)
    :steps (when (options :steps) (turn :steps))
    :context-budget (when (options :context-budget) (turn :context-budget))
-   :restore-checkpoints (= "yes" (options :restore-checkpoints))})
+   :restore-checkpoints (= "yes" (options :restore-checkpoints))
+   # --thinking: the session's level from this turn on ("off" for none).
+   :reasoning (when (options :thinking) (string (or (turn :reasoning) :off)))})
 
 (defn- turn-config [options]
   (def access (keyword (or (options :access) "shell")))
@@ -182,7 +184,7 @@
    :session session-name :access access :web (not= "no" (options :web))
    :steps (integer-option options :steps 24)
    :context-budget (integer-option options :context-budget 100000)
-   # --thinking LEVEL (run/chat): the root session's reasoning level, as Rust's --thinking;
+   # --thinking LEVEL (run/chat/tui): the root session's reasoning level, as Rust's --thinking;
    # unset or off sends none, so the provider's default applies.
    :reasoning (when-let [level (options :thinking)]
                 (def level (keyword (string/ascii-lower level)))

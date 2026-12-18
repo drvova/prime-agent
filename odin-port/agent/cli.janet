@@ -36,35 +36,28 @@
 # only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
 #   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
 
-(def- usage-text
-  `usage:
-  prime-odin run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
-                 [--thinking off|minimal|low|medium|high|xhigh|max]
-                 [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]
-                 [--untrusted SOURCE] PROMPT...
-  prime-odin chat --provider ID --model M [run's options]
-  prime-odin serve [--socket PATH] [--question-timeout SECONDS]
-  prime-odin ask [--socket PATH] --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]
-                 [--access A] [--web yes|no] [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...
-  prime-odin sessions [--socket PATH]
-  prime-odin tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]
-                 [--restore-checkpoints yes|no]
-  prime-odin models --provider ID
-  prime-odin import [--session NAME] RUST-SESSION-FILE|SESSION-ID
-  prime-odin generations list | show ID | approve ID | activate ID | rollback CELL | prune
-  prime-odin mcp login SERVER | logout SERVER`)
+# The usage text; set from the command table (`commands`, at the end) with dispatch.
+(var- usage-text "")
 
-(defn- open-store [] (open-generations (data-dir "generations")))
+# providers.jdn: [provider cell declarations, model-only declarations].
+(defn- provider-config []
+  (def file (string (data-dir) "/providers.jdn"))
+  (def declarations (if (os/stat file) (parse (slurp file)) []))
+  (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
+  (defn models-only? [d] (and (dictionary? d) (d :models) (nil? (d :protocol))))
+  [(filter |(not (models-only? $)) declarations) (filter models-only? declarations)])
+
+# The generation store, knowing providers.jdn's cells (validation starts candidates over
+# them, and the reviewer is told when one is replaced).
+(defn- open-store []
+  (open-generations (data-dir "generations") :providers (first (provider-config))))
 
 # The standard runtime (agent/cells/providers.janet) with a cell for each provider
 # providers.jdn declares, then the model metadata it adds to existing providers.
 (defn- load-runtime []
-  (def file (string (data-dir) "/providers.jdn"))
-  (def declarations (if (os/stat file) (parse (slurp file)) []))
-  (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
-  (defn models-only? [d] (and (d :models) (nil? (d :protocol))))
-  (def runtime (standard-runtime (filter |(not (models-only? $)) declarations)))
-  (each d (filter models-only? declarations)
+  (def [cells models] (provider-config))
+  (def runtime (standard-runtime cells))
+  (each d models
     (define-models (runtime :registry) (d :id) (d :models)))
   runtime)
 
@@ -180,22 +173,34 @@
 
 (defn- generations-command [[action target]]
   (def store (open-store))
-  (defn runtime [] (def rt (load-runtime)) (restore-active store rt) rt)
+  # Starting the active generations here warns about none: list marks those that failed, and
+  # rollback works whether or not the generation it leaves could start.
+  (defn runtime [] (def rt (load-runtime)) (restore-active store rt :quiet true) rt)
   (case action
     "list" (do
              (each id (sort (filter |(peg/match '(* (some (+ (range "az" "09") "-")) -1) $)
                                     (os/dir (store :root))))
                (def m (read-generation store id))
                (print id "  " (m :status) "  " (m :cell) "  " (m :rationale)))
+             (def failed (if (empty? (active-history store)) {} ((runtime) :failed)))
              (each [cell stack] (pairs (active-history store))
-               (print "active " cell ": " (or (last stack) "none")))
+               (print "active " cell ": " (or (last stack) "none")
+                      (if-let [f (get failed cell)]
+                        (string " (failed to start: " (f :error) ")")
+                        "")))
              0)
     "show" (do (print (approval-summary store target)) 0)
     "approve" (if (= :approved ((approve-generation store target :by (or (os/getenv "USER") "operator")) :status))
                 (do (print "approved " target) 0)
                 (do (print "declined") 1))
-    "activate" (do (activate-generation store (runtime) target) (print "active " target) 0)
-    "rollback" (do (rollback-generation store (runtime) (keyword target)) (print "rolled back " target) 0)
+    "activate" (let [rt (runtime)
+                     replaced (replaced-description store rt ((read-generation store target) :cell))]
+                 (activate-generation store rt target)
+                 (print "active " target (if replaced (string " (replaces " replaced ")") ""))
+                 0)
+    "rollback" (let [now (rollback-generation store (runtime) (keyword target))]
+                 (print "rolled back " target ": " (if (= :base now) "the base cell runs" (string "generation " now " runs")))
+                 0)
     "prune" (do (each id (prune-generations store) (print "removed " id)) 0)
     (do (eprint usage-text) 2)))
 
@@ -212,18 +217,35 @@
                  (string "No login is stored for " server ".")))
       0)))
 
+# The command table: each command's usage and handler, the single source of dispatch and
+# of the usage text. (ask and sessions are routed natively to agent/client.janet's
+# client-main; they are here for the usage text and when cli-main gets them.)
+(def- continued "\n                 ")
+(def- commands
+  [["run" run-command
+    (string "run --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]" continued
+            "[--thinking off|minimal|low|medium|high|xhigh|max]" continued
+            "[--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]" continued
+            "[--untrusted SOURCE] PROMPT...")]
+   ["chat" chat-command "chat --provider ID --model M [run's options]"]
+   ["serve" serve-command "serve [--socket PATH] [--question-timeout SECONDS]"]
+   ["ask" |(client-main ["ask" ;$])
+    (string "ask [--socket PATH] --provider ID --model M [--session NAME] [--steps N] [--context-budget TOKENS]" continued
+            "[--thinking LEVEL] [--access A] [--web yes|no] [--restore-checkpoints yes|no] [--untrusted SOURCE] PROMPT...")]
+   ["sessions" |(client-main ["sessions" ;$]) "sessions [--socket PATH]"]
+   ["tui" tui-command
+    (string "tui [--socket PATH] --provider ID --model M [--session NAME] [--access A] [--web yes|no]" continued
+            "[--thinking LEVEL] [--restore-checkpoints yes|no]")]
+   ["models" models-command "models --provider ID"]
+   ["import" import-command "import [--session NAME] RUST-SESSION-FILE|SESSION-ID"]
+   ["generations" generations-command "generations list | show ID | approve ID | activate ID | rollback CELL | prune"]
+   ["mcp" mcp-command "mcp login SERVER | logout SERVER"]])
+
+(set usage-text (string "usage:\n" (string/join (map |(string "  prime-odin " ($ 2)) commands) "\n")))
+
 (defn cli-main [args]
   (try
-    (case (first args)
-      "run" (run-command (array/slice args 1))
-      "chat" (chat-command (array/slice args 1))
-      "serve" (serve-command (array/slice args 1))
-      "ask" (client-main args)
-      "sessions" (client-main args)
-      "tui" (tui-command (array/slice args 1))
-      "models" (models-command (array/slice args 1))
-      "import" (import-command (array/slice args 1))
-      "generations" (generations-command (array/slice args 1))
-      "mcp" (mcp-command (array/slice args 1))
+    (if-let [command (find |(= (first args) ($ 0)) commands)]
+      ((command 1) (array/slice args 1))
       (do (eprint usage-text) 2))
     ([err] (eprint "error: " err) 1)))

@@ -123,5 +123,25 @@
     (assert (find |(and (= "tool-result" ($ :type)) (string/find "refused for an untrusted turn: write" ($ :text))) seen)
             (string/format "%q" seen))
     (assert (nil? (os/stat (string root "/w.txt"))))
-    (assert (find |(= "error" ($ :type)) (send-prompt "x" 42)) "untrusted names a source"))
+    (assert (find |(= "error" ($ :type)) (send-prompt "x" 42)) "untrusted names a source")
+    # A prompt's thinking level (tui --thinking, eighth review) is validated and applies to
+    # the session from that turn on.
+    (defn effort [reasoning]
+      (def seen @[])
+      (daemon-local daemon {:type "prompt" :session "t" :text "ECHO-EFFORT" :cwd root :provider "script" :model "m"
+                            :reasoning reasoning}
+                    |(array/push seen $))
+      (or (when-let [e (find |(= "error" ($ :type)) seen)] (string "error: " (e :error)))
+          (string/join (map |($ :delta) (filter |(= "text" ($ :type)) seen)))))
+    (assert (= "effort: none" (effort nil)) "no level, none sent")
+    (assert (= "effort: high" (effort "high")) (effort "high"))
+    (assert (= "effort: high" (effort nil)) "the session keeps its level")
+    (assert (string/find "reasoning must be one of" (effort "bogus")))
+    (assert (string/find "reasoning must be one of" (effort 3)))
+    (assert (= "effort: none" (effort "off")))
+    # The client sends what --thinking names.
+    (def fields (prompt-fields (turn-config {:provider "script" :model "m" :thinking "XHigh"}) {:thinking "XHigh"}))
+    (assert (= "xhigh" (fields :reasoning)) (string/format "%j" fields))
+    (assert (= "off" ((prompt-fields (turn-config {:provider "p" :model "m" :thinking "off"}) {:thinking "off"}) :reasoning)))
+    (assert (nil? ((prompt-fields (turn-config {:provider "p" :model "m"}) {}) :reasoning))))
   (print "Trust gate fixtures passed"))

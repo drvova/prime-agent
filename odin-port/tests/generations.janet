@@ -263,7 +263,7 @@
   (def booted (standard-runtime))
   (restore-active store booted)
   (assert (= "http://127.0.0.1:3/v1" (get-in booted [:registry :providers :ollama :endpoint])) "restored at boot")
-  (assert (= :built-in (rollback-generation store runtime :ollama)))
+  (assert (= :base (rollback-generation store runtime :ollama)))
   (assert (= "http://localhost:11434/v1" (get-in runtime [:registry :providers :ollama :endpoint])))
   (assert (nil? (active-generation store :ollama)))
   (assert (fails? |(rollback-generation store runtime :ollama)) "nothing older than the built-in")
@@ -277,4 +277,75 @@
   (assert (fails? |(activate-generation store runtime failing)))
   (assert (= "https://api.groq.com/openai/v1" (get-in runtime [:registry :providers :groq :endpoint])))
   (assert (get-in runtime [:active :groq]))
+
+  # A providers.jdn provider cell is a base cell too (eighth review): replacing it needs the
+  # providers capability, validation starts the candidate over it, the reviewer is told, and
+  # rollback returns to it.
+  (def local-decl {:id :mylocal :protocol :openai-chat :endpoint "http://127.0.0.1:9/v1"})
+  (def jdn-store (open-generations (string root "/jdn") :providers [local-decl]))
+  (def jdn-runtime (standard-runtime [local-decl]))
+  (def tool-only "{:id :mylocal :start (fn [scope _] (contribute-tool scope {:name \"noop\" :description \"n\" :params [] :run (fn [_] 1)}))}")
+  (def sees-base [{:name "base" :expect "http://127.0.0.1:9/v1"
+                   :source "(get-in runtime [:registry :providers :mylocal :endpoint])"}])
+  (def refused-jdn (try (do (stage-generation jdn-store {:cell :mylocal :source tool-only :rationale "r"
+                                                         :proposed-by "model" :tests sees-base}) nil)
+                     ([e] (string e))))
+  (assert (and refused-jdn (string/find "providers.jdn provider cell mylocal needs the providers capability" refused-jdn))
+          refused-jdn)
+  (def local-source (string "{:id :mylocal :start (fn [scope _] (contribute-provider scope "
+                            "{:id :mylocal :protocol :openai-chat :endpoint \"http://127.0.0.1:10/v1\"}))}"))
+  # Validation starts the candidate in place of the providers.jdn cell, as activation will.
+  (def lid (stage-generation jdn-store {:cell :mylocal :source local-source :rationale "r" :proposed-by "model"
+                                        :capabilities ["providers"]
+                                        :tests [{:name "replaced" :expect ["http://127.0.0.1:10/v1" "providers.jdn"]
+                                                 :source "[(get-in runtime [:registry :providers :mylocal :endpoint]) (get-in runtime [:base :mylocal :origin])]"}]}))
+  (def lv (validate-generation jdn-store lid))
+  (assert (= :validated (lv :status)) (string/format "%j" lv))
+  (assert (string/find "Replaces: the providers.jdn provider cell mylocal" (approval-summary jdn-store lid)))
+  (approve-generation jdn-store lid)
+  (assert (= "the providers.jdn provider cell mylocal" (replaced-description jdn-store jdn-runtime :mylocal)))
+  (activate-generation jdn-store jdn-runtime lid)
+  (assert (= "http://127.0.0.1:10/v1" (get-in jdn-runtime [:registry :providers :mylocal :endpoint])))
+  (assert (= :base (rollback-generation jdn-store jdn-runtime :mylocal)) "back to the providers.jdn cell")
+  (assert (= "http://127.0.0.1:9/v1" (get-in jdn-runtime [:registry :providers :mylocal :endpoint])))
+  # A store that did not know the providers.jdn cell (staged, validated and approved without
+  # the capability) is still refused at activation, against the live runtime.
+  (def blind-store (open-generations (string root "/blind")))
+  (def blind (stage-generation blind-store {:cell :mylocal :source tool-only :rationale "r" :proposed-by "model"
+                                            :tests [{:name "t" :expect 1 :source "1"}]}))
+  (assert (= :validated ((validate-generation blind-store blind) :status)))
+  (assert (string/find "Replaces: nothing" (approval-summary blind-store blind)))
+  (approve-generation blind-store blind)
+  (def blind-refusal (try (do (activate-generation blind-store jdn-runtime blind) nil) ([e] (string e))))
+  (assert (and blind-refusal (string/find "needs the providers capability" blind-refusal)) blind-refusal)
+  (assert (= "http://127.0.0.1:9/v1" (get-in jdn-runtime [:registry :providers :mylocal :endpoint])) "still there")
+  # A running generation that contributes a provider is replaced only by one that says so.
+  (def extra (stage-generation blind-store {:cell :extra :rationale "r" :proposed-by "m" :capabilities ["providers"]
+                                            :tests [{:name "t" :expect 1 :source "1"}]
+                                            :source "{:id :extra :start (fn [scope _] (contribute-provider scope {:id :extra :protocol :openai-chat :endpoint \"http://127.0.0.1:11/v1\"}))}"}))
+  (validate-generation blind-store extra) (approve-generation blind-store extra)
+  (activate-generation blind-store jdn-runtime extra)
+  (def extra-tools (stage-generation blind-store {:cell :extra :rationale "r" :proposed-by "m"
+                                                  :tests [{:name "t" :expect 1 :source "1"}]
+                                                  :source "{:id :extra :start (fn [scope _] nil)}"}))
+  (validate-generation blind-store extra-tools) (approve-generation blind-store extra-tools)
+  (assert (fails? |(activate-generation blind-store jdn-runtime extra-tools)) "would drop provider extra")
+  (assert (get-in jdn-runtime [:registry :providers :extra]))
+
+  # A generation that cannot be restored at boot (tampered source) leaves the base cell
+  # running, is reported, and can be rolled back without being started.
+  (def again (stage-generation jdn-store {:cell :mylocal :source local-source :rationale "r" :proposed-by "model"
+                                          :capabilities ["providers"]
+                                          :tests [{:name "t" :expect 1 :source "1"}]}))
+  (validate-generation jdn-store again) (approve-generation jdn-store again)
+  (activate-generation jdn-store jdn-runtime again)
+  (spit (string root "/jdn/" again "/source.janet") (string local-source " "))
+  (def rebooted-jdn (standard-runtime [local-decl]))
+  (def failed (restore-active jdn-store rebooted-jdn :quiet true))
+  (assert (string/find "does not match its hash" (get-in failed [:mylocal :error])) (string/format "%j" failed))
+  (assert (= again (get-in rebooted-jdn [:failed :mylocal :id])))
+  (assert (= "http://127.0.0.1:9/v1" (get-in rebooted-jdn [:registry :providers :mylocal :endpoint])) "base runs")
+  (assert (= :base (rollback-generation jdn-store rebooted-jdn :mylocal)))
+  (assert (nil? (active-generation jdn-store :mylocal)))
+  (assert (nil? (get-in rebooted-jdn [:failed :mylocal])))
   (print "Generation lifecycle fixtures passed"))

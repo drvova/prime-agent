@@ -73,7 +73,11 @@
 (defn contribute-provider [scope declaration]
   (def providers (get-in (open-runtime scope) [:registry :providers]))
   (def id (define-provider ((open-runtime scope) :registry) declaration))
+  (array/push ((scope-of scope) :providers) id)
   (record scope |(put providers id nil)))
+
+# The provider ids the active cell id contributed (none when it is not active).
+(defn cell-providers [runtime id] (tuple ;(get-in runtime [:active id :providers] [])))
 
 (defn around [scope key wrapper]
   (def wrappers (get-in (open-runtime scope) [:hooks key]))
@@ -109,7 +113,7 @@
   # A fresh closure per activation: unforgeable, and calling it does nothing.
   (def handle (fn scope [] nil))
   (def scope @{:runtime runtime :id id :requires (or (cell :requires) []) :undo @[] :live true
-               :handle handle})
+               :handle handle :providers @[]})
   (put scopes handle scope)
   (try ((cell :start) handle settings)
     ([err] (unwind scope) (error (string id " failed to start: " err))))

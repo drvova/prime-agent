@@ -534,6 +534,7 @@ $6.04 for context-rules), and stopped context-rules after one rep.
      - `rlm-query` (`agent/assembly.janet:147`)
      - the `better` and hypotheses helpers
      - children stopped at session close
+   - **Since fixed** (not re-measured with the real model): all three are billed; see `LEDGER.md`, "Context budget on reported usage".
 3. **Port issue, not fixed: the context budget is under-counted.**
    - **Cause.** `estimate-tokens` (`agent/context.janet:133`) counts JSON bytes / 4 over the messages only: no system prompt, no tools, and dense code and numbers run at ~2.3 bytes/token here. `fit-context` (`:143`) never consults the usage the provider reported. Rust anchors its estimate on the last reported usage (`session_engine/compaction.rs:312` `estimate_context_tokens`).
    - **Effect.** With `--context-budget 60000`, the port first hid a result at a real context of 88–99k tokens (three runs) and peaked at 109k.
@@ -542,6 +543,7 @@ $6.04 for context-rules), and stopped context-rules after one rep.
    - **Effect.** In the matrix run, 3 hide events cost $0.48–0.61 each: $1.60 of that run's $3.00. In the trial run (`verify-ctx-port/`) this drove the port to $2.31 in 24 turns, before it fixed anything, and the $2 watchdog killed it.
    - **For comparison.** Rust compacts down to `keepRecentTokens` once per crossing. In context-rules it went further and delegated halves of the review to subagents, which compacted (2 compactions), keeping the root at 31k.
    - **Suggested fix.** Hysteresis (hide down to a low-water mark) plus usage anchoring. This is a policy change, so it is described here, not made.
+   - **Since fixed** (findings 3 and 4, tested with a fixture model, not re-measured with the real model): the estimate is anchored on reported usage, and a crossing hides every tool result before Rust's keep-recent cut at once; see `LEDGER.md`, "Context budget on reported usage".
 5. **Parity elsewhere.** Both agents solved all of feature, debug-trace, subagents, mcp-prices and codebase-qa (15/15 each).
    - **feature:** the port was slightly slower: 105 against 89 s, at the same 7 turns. The extra time is longer output: 13.7k against 11.9k tokens.
    - **subagents:** both delegated in every rep. The port was cheaper ($0.29 against $0.43 a run); Rust's children cost about two-thirds of its total.

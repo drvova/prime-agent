@@ -62,7 +62,15 @@
                                                                           :finish_reason "stop"}]}) "\n\n")
            "data: [DONE]\n\n"))
 
+# Model "sized" (tests/context-budget.janet) answers a tool result with "done" and reports
+# usage measured on the request: a prompt token per 3 bytes of its body (denser than the
+# agent's chars/4 estimate, as code is) and 4 completion tokens. Its request bodies are kept
+# for GET /sized-log, which returns them (a JSON list) and forgets them.
+(def- sized-log @[])
+
 (defn- scripted-turn [conn req]
+  (def sized (= "sized" ((json-decode (req :body)) :model)))
+  (when sized (array/push sized-log (req :body)))
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
   (def text (if (string? (last-message :content)) (last-message :content) ""))
@@ -72,7 +80,7 @@
   (def rewrite-to (peg/match ~(* (thru "REWRITE-TO:") (<- (to "\n"))) text))
   (def delta
     (cond
-      (= "tool" (last-message :role)) {:content (string "saw: " text)}
+      (= "tool" (last-message :role)) {:content (if sized "done" (string "saw: " text))}
       (string/find "ECHO-EFFORT" text)
       {:content (string "effort: " (or ((json-decode (req :body)) :reasoning_effort) "none"))}
       (string/has-prefix? "<prime_better" text)
@@ -94,8 +102,12 @@
            (string "data: " (json-encode {:id "s" :choices [{:index 0 :delta {}
                                           :finish_reason (if (delta :tool_calls) "tool_calls" "stop")}]}) "\n\n")
            # The model "metered" reports usage: 10 prompt and 1 completion token a call.
-           (if (= "metered" ((json-decode (req :body)) :model))
+           (cond
+             (= "metered" ((json-decode (req :body)) :model))
              (string "data: " (json-encode {:id "s" :choices [] :usage {:prompt_tokens 10 :completion_tokens 1}}) "\n\n")
+             sized
+             (string "data: " (json-encode {:id "s" :choices [] :usage {:prompt_tokens (math/ceil (/ (length (req :body)) 3))
+                                                                        :completion_tokens 4}}) "\n\n")
              "")
            "data: [DONE]\n\n"))
 
@@ -226,6 +238,8 @@
   (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
   (case (req :path)
     "/ready" (respond conn "200 OK" "text/plain" "ok")
+    "/sized-log" (do (def bodies (json-encode sized-log)) (array/clear sized-log)
+                   (respond conn "200 OK" "application/json" bodies))
     "/gate/chat/completions" (gated-turn conn)
     "/gate-open" (do (put gate :open true) (respond conn "200 OK" "text/plain" "ok"))
     "/v1/chat/completions"

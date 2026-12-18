@@ -4,7 +4,8 @@
 # An agent is {:context ctx :call (fn [request on-event] assistant-message) :model s
 #              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
 #              :runtime rt? :context-budget tokens?}.
-# With a :context-budget, old tool results are hidden (fit-context) before each request.
+# With a :context-budget, old tool results are hidden (fit-context) before each request
+# that would cross it (agent/context.janet has the policy).
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
 # With a :runtime, model calls and tool runs pass through its :model-request and
 # :tool hooks, and its tools are used when :tools is absent.
@@ -66,11 +67,13 @@
   (if-let [runtime (agent :runtime)] (run-hook runtime key base ;args) (base ;args)))
 
 (defn- request-for [agent]
-  (when-let [limit (agent :context-budget)] (fit-context (agent :context) limit))
+  (def tools (unless (empty? (tools-of agent)) (tool-specs (tools-of agent))))
+  (when-let [limit (agent :context-budget)]
+    (fit-context (agent :context) limit (request-overhead (agent :system) tools)))
   (def request @{:model (agent :model) :messages (visible-messages (agent :context))})
   (each key [:system :max-tokens :temperature :reasoning]
     (when (agent key) (put request key (agent key))))
-  (unless (empty? (tools-of agent)) (put request :tools (tool-specs (tools-of agent))))
+  (when tools (put request :tools tools))
   request)
 
 # Notices waiting in the agent's :inbox ({:text :meta}, a settled child's, agent/assembly.janet)
