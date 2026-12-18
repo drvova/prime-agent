@@ -34,9 +34,10 @@
                :content [{:type :text :text value}]})
   (if ok result (merge result {:error true})))
 
-# Costs (present for catalog models with prices) sum like the token counts.
-(defn- add-usage [total u]
-  (if total
+# Costs (present for catalog models with prices) sum like the token counts. Either side may
+# be nil (no usage yet).
+(defn add-usage [total u]
+  (if (and total u)
     (let [sum (usage :input (+ (total :input) (u :input)) :output (+ (total :output) (u :output))
                      :cache-read (+ (total :cache-read) (u :cache-read))
                      :cache-write (+ (total :cache-write) (u :cache-write))
@@ -45,7 +46,7 @@
       (when (or a b)
         (put sum :cost (if (and a b) (tabseq [[k v] :pairs a] k (+ v (b k))) (or a b))))
       sum)
-    u))
+    (or u total)))
 
 # Retryable failures that produced no content are retried with exponential backoff.
 (defn- call-model [agent request on-event]

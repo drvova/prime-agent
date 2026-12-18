@@ -88,6 +88,21 @@
   {:role :tool-result :id (call :id) :name (call :name) :error true
    :content [{:type :text :text (string "[result hidden; recall history entry " entry-id "]")}]})
 
+# A signed thinking block is bound to the conversation before it: once an earlier entry is
+# hidden (or stubbed), the provider rejects its signature ("Invalid `signature` in `thinking`
+# block. The block is bound to a different conversation"), so assistant messages after the
+# first hidden entry go without their thinking blocks (the provider's own advice: "Remove the
+# block"). Cached per message, so the size estimate's cache still hits.
+(defn- without-thinking [ctx message]
+  (unless (ctx :unthought) (put ctx :unthought @{}))
+  (or ((ctx :unthought) message)
+      (let [kept (filter |(not= :thinking ($ :type)) (message :content))
+            m (if (or (= (length kept) (length (message :content))) (empty? kept))
+                message
+                (merge message {:content (tuple/slice kept)}))]
+        (put (ctx :unthought) message m)
+        m)))
+
 (defn visible-messages [ctx]
   (def visible-calls @{})
   (each entry (visible-entries ctx) (each id (call-ids entry) (put visible-calls id true)))
@@ -95,13 +110,16 @@
   (each entry (ctx :history)
     (when (= :tool-result (get-in entry [:message :role]))
       (put result-entries (get-in entry [:message :id]) entry)))
+  (def first-hidden (min-of (keys (ctx :hidden))))
   (def out @[])
   (each entry (visible-entries ctx)
     (def message (entry :message))
     (if (= :tool-result (message :role))
       (when (visible-calls (message :id)) (array/push out message))
       (do
-        (array/push out message)
+        (array/push out (if (and first-hidden (> (entry :id) first-hidden) (= :assistant (message :role)))
+                          (without-thinking ctx message)
+                          message))
         (each b (message :content)
           (when (= :tool-call (b :type))
             (def result (result-entries (b :id)))

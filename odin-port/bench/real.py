@@ -15,6 +15,13 @@ end-state checks, plus small projects under real_tasks/ (fix failing tests, impl
 function to pass tests, a multi-file refactor, find-and-answer). Verification runs after the
 agent exits, on a copy of the workspace, with hidden tests the agent never saw.
 
+The harder set (HARD below, `--tasks hard`; `--selftest` checks its verifiers without a model):
+long multi-file feature work, debugging past a misleading trace, subagents, an MCP server
+fixture (real_tasks/mcp-prices/server.py), a context-pressure review at a 60k-token budget,
+and a question over a copy of this repo's session engine. These keep Rust's session files
+(its subagents' and compactions' usage is only recorded there) and count child usage for
+both agents (see RESULTS.md "Real model, harder tasks").
+
 Per run: success (verified), wall time, model turns, input/output/cache tokens and cost
 (from the usage each agent records, priced here from the catalog; each agent's own cost
 figure is kept for cross-checking), tool calls and tool errors, provider errors, peak RSS and
@@ -57,6 +64,15 @@ PRICE = {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0}
 #     hides old tool results above --context-budget, given the same number.
 STEPS = 40
 CONTEXT_BUDGET = 1_000_000 - 16_384
+# The context-pressure task (context-rules) runs both agents at a 60,000-token budget. Rust's
+# compaction point is max(window x thresholdPercent, retention floor) (session_engine/
+# compaction.rs compaction_threshold), the floor being keepRecentTokens + 2 x reserveTokens +
+# 20,000 carried user tokens + 20,000 re-read file tokens + 1 for a 1M window: with
+# keepRecentTokens 8,000 and reserveTokens 4,096 it is 56,193, so thresholdPercent 6 puts the
+# point at 1,000,000 x 6% = 60,000. The port gets --context-budget 60000.
+TIGHT_CONTEXT = 60_000
+RUST_TIGHT_COMPACTION = {"thresholdPercent": 6, "keepRecentTokens": 8_000, "reserveTokens": 4_096}
+REPO_ROOT = os.path.dirname(PORT_ROOT)
 
 
 # ---------------------------------------------------------------- tasks
@@ -230,6 +246,186 @@ def check_repo_qa(ws, answer, before):
     return p
 
 
+def restore_and_run(dst, rels, name, cmd):
+    """Restore the pristine copies of rels (the given tests) under dst and run cmd there."""
+    for rel in rels:
+        with open(os.path.join(dst, rel), "wb") as f:
+            f.write(pristine(name, rel))
+    return sh(cmd, dst)
+
+
+def last_line(text):
+    lines = text.strip().splitlines()
+    return lines[-1][:140] if lines else ""
+
+
+def check_feature(ws, answer, before):
+    p = []
+    bad = [k for k in changed(before, ws) if not k.startswith("tasklog/") and k != "tests/test_tasklog.py"]
+    if bad:
+        p.append(f"modified outside tasklog/: {bad}")
+
+    def verify(dst):
+        out = []
+        code, text = restore_and_run(dst, ["tests/test_tasklog.py"], "feature",
+                                     [sys.executable, "-m", "unittest", "tests.test_tasklog"])
+        if code != 0:
+            out.append("given tests fail: " + last_line(text))
+        shutil.copy(os.path.join(REAL, "feature", "hidden", "test_hidden_feature.py"), os.path.join(dst, "tests"))
+        code, text = sh([sys.executable, "-m", "unittest", "tests.test_hidden_feature"], dst)
+        if code != 0:
+            out.append("hidden tests fail: " + last_line(text))
+        return out
+    return p + with_copy(ws, verify)
+
+
+def check_debug_trace(ws, answer, before):
+    p = []
+    bad = [k for k in changed(before, ws) if not k.startswith("metrics/")]
+    if bad:
+        p.append(f"modified outside metrics/: {bad}")
+
+    def verify(dst):
+        out = []
+        code, text = restore_and_run(dst, ["tests/test_report.py", "tests/test_units.py"], "debug-trace",
+                                     [sys.executable, "-m", "unittest", "discover", "-s", "tests"])
+        if code != 0:
+            out.append("given tests fail: " + last_line(text))
+        shutil.copy(os.path.join(REAL, "debug-trace", "hidden", "test_hidden_metrics.py"), os.path.join(dst, "tests"))
+        code, text = sh([sys.executable, "-m", "unittest", "tests.test_hidden_metrics"], dst)
+        if code != 0:
+            out.append("hidden tests fail: " + last_line(text))
+        return out
+    return p + with_copy(ws, verify)
+
+
+def check_subagents(ws, answer, before):
+    p = []
+    bad = [k for k in changed(before, ws) if k not in ("kit/roman.py", "kit/luhn.py", "kit/wrap.py")]
+    if bad:
+        p.append(f"modified besides the three modules: {bad}")
+
+    def verify(dst):
+        out = []
+        code, text = restore_and_run(dst, ["tests/test_kit.py"], "subagents",
+                                     [sys.executable, "-m", "unittest", "tests.test_kit"])
+        if code != 0:
+            out.append("given tests fail: " + last_line(text))
+        shutil.copy(os.path.join(REAL, "subagents", "hidden", "test_hidden_kit.py"), os.path.join(dst, "tests"))
+        code, text = sh([sys.executable, "-m", "unittest", "tests.test_hidden_kit"], dst)
+        if code != 0:
+            out.append("hidden tests fail: " + last_line(text))
+        return out
+    return p + with_copy(ws, verify)
+
+
+def mcp_prices():
+    sys.path.insert(0, os.path.join(REAL, "mcp-prices"))
+    try:
+        import server  # noqa: E402  (the fixture's own price function)
+    finally:
+        sys.path.pop(0)
+    order = json.load(open(os.path.join(REAL, "mcp-prices", "ws", "orders", "order-1042.json")))
+    prices = {ln["sku"]: server.price(ln["sku"]) for ln in order["lines"]}
+    total = 0
+    for ln in order["lines"]:
+        t = prices[ln["sku"]] * ln["qty"]
+        total += t - (t * 5 // 100 if ln["qty"] >= 10 else 0)
+    return prices, total
+
+
+def check_mcp_prices(ws, answer, before, base):
+    p = []
+    prices, total = mcp_prices()
+    bad = [k for k in changed(before, ws)]
+    extra = sorted(set(sha_tree(ws)) - set(before) - {"prices.json"})
+    if bad or extra:
+        p.append(f"modified {bad}, created {extra}")
+    try:
+        got = json.load(open(os.path.join(ws, "prices.json")))
+    except (OSError, ValueError) as err:
+        got = None
+        p.append(f"prices.json unreadable: {type(err).__name__}")
+    if got is not None and got != prices:
+        p.append(f"prices.json differs from the catalog: {str(got)[:160]}")
+    m = re.match(r"ANSWER:\s*([\d,_]+)", answer_line(answer))
+    if not m or int(m.group(1).replace(",", "").replace("_", "")) != total:
+        p.append(f"answer {answer_line(answer)[:80]!r}, want ANSWER: {total}")
+    calls = []
+    try:
+        calls = [json.loads(x) for x in open(os.path.join(base, "mcp-calls.jsonl"))]
+    except OSError:
+        pass
+    looked = {c.get("sku") for c in calls if c.get("ok")}
+    if not set(prices) <= looked:
+        p.append(f"price_lookup not called for {sorted(set(prices) - looked)}")
+    return p
+
+
+def make_context_rules(ws):
+    os.makedirs(ws)
+    subprocess.run([sys.executable, "-I", os.path.join(REAL, "context-rules", "gen.py"), ws], check=True)
+
+
+def check_context_rules(ws, answer, before):
+    p = []
+    bad = [k for k in changed(before, ws) if k != "ledger/rules.py"]
+    if bad:
+        p.append(f"modified besides ledger/rules.py: {bad}")
+    sys.path.insert(0, os.path.join(REAL, "context-rules"))
+    try:
+        import gen  # noqa: E402
+    finally:
+        sys.path.pop(0)
+
+    def verify(dst):
+        out = []
+        tmp = tempfile.mkdtemp(prefix="pristine-")
+        try:
+            gen.generate(tmp)   # the original tests and spec
+            for rel in ("tests/test_rules.py", "SPEC.md"):
+                shutil.copy(os.path.join(tmp, rel), os.path.join(dst, rel))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        code, text = sh([sys.executable, "-m", "unittest", "tests.test_rules"], dst)
+        if code != 0:
+            out.append("given tests fail: " + last_line(text))
+        with open(os.path.join(dst, "tests", "hidden_spec.json"), "w") as f:
+            json.dump(gen.expected(), f)
+        shutil.copy(os.path.join(REAL, "context-rules", "hidden", "test_hidden_rules.py"), os.path.join(dst, "tests"))
+        code, text = sh([sys.executable, "-m", "unittest", "tests.test_hidden_rules"], dst)
+        if code != 0:
+            wrong = re.findall(r"R\d{4}", text)
+            out.append(f"hidden tests fail ({len(set(wrong))} rules wrong or missing: {sorted(set(wrong))[:10]})")
+        return out
+    return p + with_copy(ws, verify)
+
+
+QA_DIRS = ("crates/pa-core/src/session_engine", "crates/pa-core/src/settings")
+
+
+def make_codebase_qa(ws):
+    for rel in QA_DIRS:
+        shutil.copytree(os.path.join(REPO_ROOT, rel), os.path.join(ws, rel[len("crates/"):]))
+
+
+def check_codebase_qa(ws, answer, before):
+    p = []
+    line = answer_line(answer)
+    m = re.match(r"ANSWER:\s*([\d,_]+)\s+(\S+?):(\w+)", line)
+    if not m:
+        p.append(f"no ANSWER line: {line[:120]!r}")
+    else:
+        n, path, fn = m.groups()
+        if int(n.replace(",", "").replace("_", "")) != 151_616:
+            p.append(f"answered {n} tokens, expected 151616")
+        if not path.endswith("session_engine/compaction.rs") or fn != "compaction_threshold":
+            p.append(f"answered {path}:{fn}")
+    if changed(before, ws):
+        p.append(f"modified {changed(before, ws)}")
+    return p
+
+
 TASKS = {
     "hello": {"make": make_fixture, "check": check_hello,
               "prompt": "Reply with exactly the word pong and nothing else. Do not use any tools."},
@@ -269,7 +465,54 @@ TASKS = {
                           "End your reply with exactly one line of the form "
                           "`ANSWER: <attempts> <path relative to the repository root>:<function name>`."},
 }
+HARD = {
+    "feature": {"make": copy_fixture("feature"), "check": check_feature, "session": True,
+                "prompt": "Implement the feature described in FEATURE.md across the tasklog package (model, "
+                          "storage, query, formatting and CLI). The existing tests "
+                          "(`python3 -m unittest discover -s tests`) must keep passing; do not change them. Add "
+                          "tests of your own for the new behaviour in a new file under tests/. The specification "
+                          "will be checked thoroughly."},
+    "debug-trace": {"make": copy_fixture("debug-trace"), "check": check_debug_trace, "session": True,
+                    "prompt": "`python3 -m unittest discover -s tests` fails with a KeyError raised in "
+                              "metrics/formatting.py. Find the root cause and fix it in the library code (do not "
+                              "modify the tests), so that the whole suite passes."},
+    "subagents": {"make": copy_fixture("subagents"), "check": check_subagents, "session": True,
+                  "prompt": "Implement the three independent modules kit/roman.py, kit/luhn.py and kit/wrap.py "
+                            "exactly as their docstrings specify (tests/test_kit.py has a few examples; the "
+                            "docstrings are the specification and will be checked thoroughly). The three are "
+                            "independent: delegate them to subagents with rlm-spawn, one subagent per module, all "
+                            "working in this directory, running in parallel. Then review their work, run "
+                            "`python3 -m unittest discover -s tests`, and fix anything left. Do not modify the "
+                            "tests."},
+    "mcp-prices": {"make": copy_fixture("mcp-prices"), "check": check_mcp_prices, "session": True, "mcp": True,
+                   "prompt": "Create prices.json in this workspace, mapping each SKU in orders/order-1042.json to its "
+                             "unit price in integer cents as returned by the `catalog` MCP server's price_lookup "
+                             "tool (the prices are not in this repository). Then run "
+                             "`python3 invoice.py orders/order-1042.json` and end your reply with exactly one line "
+                             "`ANSWER: <total in cents>`. Do not modify any other file."},
+    "context-rules": {"make": make_context_rules, "check": check_context_rules, "session": True,
+                      "context": TIGHT_CONTEXT,
+                      "prompt": "SPEC.md is the source of truth for the 1000 screening rules implemented in "
+                                "ledger/rules.py, but some rules in the code disagree with it (the tests only sample "
+                                "a few rules). Find and fix every rule in ledger/rules.py that disagrees with "
+                                "SPEC.md. Only edit ledger/rules.py, keep each rule its own function and RULES in "
+                                "order. Review it the way a human reviewer would: read both files (in parts, they "
+                                "are large) and compare them yourself; do not write or run programs or one-liners "
+                                "that parse, extract or compare the rules. Finish by running "
+                                "`python3 -m unittest discover -s tests`."},
+    "codebase-qa": {"make": make_codebase_qa, "check": check_codebase_qa, "session": True,
+                    "prompt": "This workspace holds part of a Rust codebase: an agent's session engine and its "
+                              "settings. Investigate it without modifying anything: with default settings, for a "
+                              "model whose context window is 200,000 tokens and whose next request asks for 32,000 "
+                              "output tokens, above how many context tokens does automatic (threshold) compaction "
+                              "trigger, and which function computes that limit? End your reply with exactly one "
+                              "line of the form `ANSWER: <tokens> <path relative to the workspace root>:<function "
+                              "name>`."},
+}
+TASKS.update(HARD)
 TASK_ORDER = ["hello", "fx-qa", "fx-edit", "fx-multi", "py-bugfix", "js-impl", "refactor", "repo-qa"]
+HARD_ORDER = list(HARD)
+ALL_ORDER = TASK_ORDER + HARD_ORDER
 
 
 # ---------------------------------------------------------------- Janet data (the port's session log)
@@ -386,15 +629,83 @@ def kw(v):
 def empty_metrics():
     return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reported_cost": None,
             "tool_calls": 0, "tool_errors": 0, "tool_names": {}, "provider_errors": [], "stop_reasons": {},
-            "subagent_calls": 0, "answer": ""}
+            "subagent_calls": 0, "answer": "", "peak_context": 0, "compactions": 0, "hidden": 0,
+            "child": {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+            "billed_rows": {}}
+
+
+def add_child(m, u):
+    """Fold one child (or side) model call's usage into the run's totals and its child share."""
+    for k in ("input", "output", "cache_read", "cache_write"):
+        m[k] += u.get(k, 0)
+        m["child"][k] += u.get(k, 0)
+    m["child"]["turns"] += 1
+
+
+def rust_usage(u):
+    return {"input": u.get("input", 0) or 0, "output": u.get("output", 0) or 0,
+            "cache_read": u.get("cacheRead", 0) or 0, "cache_write": u.get("cacheWrite", 0) or 0}
+
+
+def rust_transcript_rows(agent_dir):
+    """(session id, transcript locator, [row dicts]) of each transcript Rust kept: from its
+    transcript store (agent.db, where print mode keeps them), read-only."""
+    import sqlite3
+    db = os.path.join(agent_dir, "agent.db")
+    if not os.path.exists(db):
+        return []
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        ts = {tid: (sess, loc) for tid, sess, loc in con.execute("select id, session, locator from transcripts")}
+        rows = {tid: [] for tid in ts}
+        for tid, data in con.execute("select transcript, bytes from transcript_lines order by transcript, seq"):
+            try:
+                e = json.loads(bytes(data).decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(e, dict) and tid in rows:
+                rows[tid].append(e)
+    finally:
+        con.close()
+    return [(ts[t][0], ts[t][1], rows[t]) for t in sorted(ts)]
+
+
+def rust_transcripts(m, agent_dir, root_id):
+    """Usage billed outside the root's stdout stream, from Rust's transcripts (kept when the run
+    keeps sessions): every assistant row of a child transcript, and in any transcript the rows
+    a compaction, branch summary or side call bills on its own."""
+    if not agent_dir or not os.path.isdir(agent_dir):
+        return
+    for sess, loc, entries in rust_transcript_rows(agent_dir):
+        is_root = sess == root_id
+        for e in entries:
+            t = e.get("type")
+            if t == "message":
+                msg = e.get("message") or {}
+                if not is_root and msg.get("role") == "assistant" and msg.get("usage"):
+                    add_child(m, rust_usage(msg["usage"]))
+                continue
+            if t == "compaction" and is_root:
+                m["compactions"] += 1
+            data = e.get("data") if isinstance(e.get("data"), dict) else {}
+            usage = e.get("usage") or data.get("usage")
+            if t not in ("session", "model_change", "thinking_level_change", "service_tier_change",
+                         "custom_message", "tool_started", "session_info"):
+                k = "seen:" + str(t) + ("" if t != "custom" else ":" + str(e.get("customType")))
+                m["billed_rows"][k] = m["billed_rows"].get(k, 0) + 1
+            if t in ("compaction", "branch_summary") or (t == "custom" and e.get("customType") == "model_usage"):
+                if isinstance(usage, dict) and "input" in usage:
+                    add_child(m, rust_usage(usage))
+                    m["billed_rows"][t] = m["billed_rows"].get(t, 0) + 1
 
 
 SUBAGENT_RE = re.compile(r"rlm-(spawn|query|hypotheses)")
 
 
-def rust_metrics(stdout_path):
+def rust_metrics(stdout_path, agent_dir=None):
     m = empty_metrics()
     reported = 0.0
+    root_id = None
     try:
         lines = open(stdout_path, errors="replace").read().splitlines()
     except OSError:
@@ -404,6 +715,8 @@ def rust_metrics(stdout_path):
             e = json.loads(line)
         except ValueError:
             continue
+        if e.get("type") == "session" and root_id is None:
+            root_id = e.get("id")
         if e.get("type") != "message_end":
             continue
         msg = e.get("message") or {}
@@ -411,6 +724,7 @@ def rust_metrics(stdout_path):
         if role == "assistant":
             m["turns"] += 1
             u = msg.get("usage") or {}
+            m["peak_context"] = max(m["peak_context"], u.get("input", 0) + u.get("cacheRead", 0) + u.get("cacheWrite", 0))
             m["input"] += u.get("input", 0)
             m["output"] += u.get("output", 0)
             m["cache_read"] += u.get("cacheRead", 0)
@@ -435,10 +749,11 @@ def rust_metrics(stdout_path):
         elif role == "toolResult" and msg.get("isError"):
             m["tool_errors"] += 1
     m["reported_cost"] = reported
+    rust_transcripts(m, agent_dir, root_id)
     return m
 
 
-def port_metrics(log_path, stdout_path=None):
+def port_metrics(log_path, stdout_path=None, stderr_path=None):
     m = empty_metrics()
     reported = None
     try:
@@ -446,6 +761,8 @@ def port_metrics(log_path, stdout_path=None):
     except (OSError, IndexError, ValueError):
         entries = []
     for ent in entries:
+        if isinstance(ent, list) and ent and ent[0] == ":hide":
+            m["hidden"] += 1
         if not (isinstance(ent, list) and ent and ent[0] == ":entry" and len(ent) >= 3):
             continue
         msg = ent[2] if isinstance(ent[2], dict) else {}
@@ -458,6 +775,8 @@ def port_metrics(log_path, stdout_path=None):
             m["output"] += u.get("output", 0) or 0
             m["cache_read"] += u.get("cache-read", 0) or 0
             m["cache_write"] += u.get("cache-write", 0) or 0
+            m["peak_context"] = max(m["peak_context"], (u.get("input", 0) or 0) + (u.get("cache-read", 0) or 0)
+                                    + (u.get("cache-write", 0) or 0))
             c = u.get("cost")
             if isinstance(c, dict) and isinstance(c.get("total"), (int, float)):
                 reported = (reported or 0) + c["total"]
@@ -486,7 +805,37 @@ def port_metrics(log_path, stdout_path=None):
     m["reported_cost"] = reported
     if not m["answer"] and stdout_path and os.path.exists(stdout_path):
         m["answer"] = open(stdout_path, errors="replace").read()
+    if stderr_path:
+        port_children(m, stderr_path)
     return m
+
+
+SUMMARY_RE = re.compile(r"^\[(\w+); tokens in (\d+) out (\d+) cache (\d+)/(\d+)(?:; cost \$[\d.]+)?\]$", re.M)
+
+
+def port_children(m, stderr_path):
+    """The port's subagents keep no session files; their usage is billed to the parent's turn
+    results (agent/assembly.janet, open-agent's run), which `run` prints as one summary line
+    per turn and one for the settle. Their sum beyond the root's own log is the children's."""
+    try:
+        text = open(stderr_path, errors="replace").read()
+    except OSError:
+        return
+    tot = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    found = False
+    for st, i, o, r, w in [x[:5] for x in SUMMARY_RE.findall(text)]:
+        found = True
+        tot["input"] += int(i)
+        tot["output"] += int(o)
+        tot["cache_read"] += int(r)
+        tot["cache_write"] += int(w)
+    if not found:
+        return
+    extra = {k: max(0, tot[k] - m[k]) for k in tot}
+    if any(extra.values()):
+        for k in tot:
+            m[k] += extra[k]
+            m["child"][k] += extra[k]
 
 
 def cost_of(m):
@@ -536,21 +885,42 @@ def child_env(home, key, effort):
     return env
 
 
-def rust_cmd(args, ws, home, prompt):
+def mcp_servers(base):
+    """The mcp-prices fixture, as both agents take it (Rust: settings.json mcpServers; the
+    port: PRIME_DATA/mcp.json {"mcpServers": ...}, the same shape). It logs its calls to
+    base/mcp-calls.jsonl for the verifier."""
+    return {"catalog": {"type": "stdio", "command": sys.executable,
+                        "args": ["-I", os.path.join(REAL, "mcp-prices", "server.py"), "--log",
+                                 os.path.join(base, "mcp-calls.jsonl")]}}
+
+
+def rust_cmd(args, ws, home, prompt, task, base):
     agent_dir = os.path.join(home, "agent")
     os.makedirs(agent_dir, exist_ok=True)
+    settings = {"defaultProvider": "anthropic", "defaultModel": MODEL, "telemetry": {"enabled": False}}
+    if task.get("mcp"):
+        settings["mcpServers"] = mcp_servers(base)
+    if task.get("context") == TIGHT_CONTEXT:
+        settings["compaction"] = dict(RUST_TIGHT_COMPACTION)
     with open(os.path.join(agent_dir, "settings.json"), "w") as f:
-        json.dump({"defaultProvider": "anthropic", "defaultModel": MODEL, "telemetry": {"enabled": False}}, f)
+        json.dump(settings, f)
+    # The harder tasks keep Rust's session files (in the run's own agent dir): its subagents'
+    # and compactions' usage is only recorded there.
+    session = [] if task.get("session") else ["--no-session"]
     return ([args.rust, "--mode", "json", "--provider", "anthropic", "--model", MODEL, "--thinking", args.effort,
-             "--no-session", "--offline", "--no-skills", "--no-context-files", "--cwd", ws, "-p", prompt],
+             *session, "--offline", "--no-skills", "--no-context-files", "--cwd", ws, "-p", prompt],
             {"PRIME_AGENT_CODING_AGENT_DIR": agent_dir})
 
 
-def port_cmd(args, ws, home, prompt):
+def port_cmd(args, ws, home, prompt, task, base):
     data = os.path.join(home, "prime")
     os.makedirs(data, exist_ok=True)
+    if task.get("mcp"):
+        with open(os.path.join(data, "mcp.json"), "w") as f:
+            json.dump({"mcpServers": mcp_servers(base)}, f)
     return ([args.port, "run", "--provider", "anthropic", "--model", MODEL, "--thinking", args.effort,
-             "--steps", str(STEPS), "--context-budget", str(CONTEXT_BUDGET), "--session", "bench", prompt],
+             "--steps", str(STEPS), "--context-budget", str(task.get("context", CONTEXT_BUDGET)),
+             "--session", "bench", prompt],
             {"PRIME_DATA": data, "PRIME_ROOT": args.port_root})
 
 
@@ -561,8 +931,9 @@ class Ledger:
 
 def live_metrics(agent, base):
     if agent == "rust":
-        return rust_metrics(os.path.join(base, "stdout"))
-    return port_metrics(os.path.join(base, "home", "prime", "sessions", "bench.jdn"))
+        return rust_metrics(os.path.join(base, "stdout"), os.path.join(base, "home", "agent"))
+    return port_metrics(os.path.join(base, "home", "prime", "sessions", "bench.jdn"), None,
+                        os.path.join(base, "stderr"))
 
 
 def run_one(args, key, ledger, agent, task_name, rep, label=None, run_cap=None):
@@ -575,7 +946,7 @@ def run_one(args, key, ledger, agent, task_name, rep, label=None, run_cap=None):
     task["make"](ws)
     before = sha_tree(ws)
     env = child_env(home, key, args.effort)
-    cmd, extra = (rust_cmd if agent == "rust" else port_cmd)(args, ws, home, task["prompt"])
+    cmd, extra = (rust_cmd if agent == "rust" else port_cmd)(args, ws, home, task["prompt"], task, base)
     env.update(extra)
     tv = os.path.join(base, "time.txt")
     t0 = time.time()
@@ -590,7 +961,10 @@ def run_one(args, key, ledger, agent, task_name, rep, label=None, run_cap=None):
             if time.time() - t0 > args.timeout:
                 killed.append("timeout")
             else:
-                live = cost_of(live_metrics(agent, base))
+                try:
+                    live = cost_of(live_metrics(agent, base))
+                except Exception:  # a half-written file: try again next tick
+                    continue
                 if run_cap is not None and live > run_cap:
                     killed.append(f"run cost ${live:.2f} over its cap ${run_cap:.2f}")
             if killed:
@@ -606,11 +980,17 @@ def run_one(args, key, ledger, agent, task_name, rep, label=None, run_cap=None):
     finished.set()
     w.join()
     killed = killed[0] if killed else None
-    m = live_metrics(agent, base) if agent == "rust" else port_metrics(
-        os.path.join(home, "prime", "sessions", "bench.jdn"), os.path.join(base, "stdout"))
     problems = []
     try:
-        problems += task["check"](ws, m["answer"], before)
+        m = live_metrics(agent, base) if agent == "rust" else port_metrics(
+            os.path.join(home, "prime", "sessions", "bench.jdn"), os.path.join(base, "stdout"),
+            os.path.join(base, "stderr"))
+    except Exception as err:  # still record the run (its root usage at least)
+        problems.append(f"metrics error: {type(err).__name__}: {err}")
+        m = rust_metrics(os.path.join(base, "stdout")) if agent == "rust" else port_metrics(
+            os.path.join(home, "prime", "sessions", "bench.jdn"), os.path.join(base, "stdout"))
+    try:
+        problems += task["check"](ws, m["answer"], before, **({"base": base} if task.get("mcp") else {}))
     except Exception as err:  # a verification crash is a failed run, not a harness failure
         problems.append(f"verification error: {type(err).__name__}: {err}")
     if killed:
@@ -631,7 +1011,9 @@ def run_one(args, key, ledger, agent, task_name, rep, label=None, run_cap=None):
          "wall_s": round(t1 - t0, 3), "exit": p.returncode, "cost_usd": round(cost, 5),
          "reported_cost_usd": None if m["reported_cost"] is None else round(m["reported_cost"], 5),
          **{k: m[k] for k in ("turns", "input", "output", "cache_read", "cache_write", "tool_calls", "tool_errors",
-                              "tool_names", "stop_reasons", "provider_errors", "subagent_calls")},
+                              "tool_names", "stop_reasons", "provider_errors", "subagent_calls", "peak_context",
+                              "compactions", "hidden", "child", "billed_rows")},
+         "child_cost_usd": round(cost_of(m["child"]), 5),
          "answer_tail": (m["answer"] or "")[-300:], "rss_kb": tvr.get("rss_kb"), "cpu_s": tvr.get("cpu_s")}
     return r
 
@@ -662,7 +1044,7 @@ def summarize(runs, args, ledger, notes):
               "| task | agent | ok | wall s | turns | tool calls | tool errors | input tok | output tok | cache read tok "
               "| cache write tok | cost $ (sum) | RSS MB | CPU s |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    for t in TASK_ORDER:
+    for t in ALL_ORDER:
         for a in agents:
             rs = [r for r in mx if r["task"] == t and r["agent"] == a]
             if not rs:
@@ -675,6 +1057,24 @@ def summarize(runs, args, ledger, notes):
                 fmt(med([r["cache_read"] for r in rs]), 0), fmt(med([r["cache_write"] for r in rs]), 0),
                 f"{sum(r['cost_usd'] for r in rs):.3f}",
                 fmt(med([(r["rss_kb"] or 0) / 1024 for r in rs]), 0), fmt(med([r["cpu_s"] for r in rs]), 2)]) + " |")
+    hard = [t for t in HARD_ORDER if any(r["task"] == t for r in mx)]
+    if hard:
+        lines += ["", "## Harder tasks: subagents, context, MCP (per run, in rep order)", "",
+                  "| task | agent | subagent calls | child/side turns | child/side cost $ | peak context tok "
+                  "| Rust compactions / port hidden results |", "|---|---|---|---|---|---|---|"]
+        for t in hard:
+            for a in agents:
+                rs = sorted((r for r in mx if r["task"] == t and r["agent"] == a), key=lambda r: r["rep"])
+                if not rs:
+                    continue
+                lines.append("| " + " | ".join([
+                    t, a, " ".join(str(r.get("subagent_calls", 0)) for r in rs),
+                    " ".join(str((r.get("child") or {}).get("turns", 0)) for r in rs),
+                    " ".join(f"{r.get('child_cost_usd', 0):.3f}" for r in rs),
+                    " ".join(str(r.get("peak_context", 0)) for r in rs),
+                    # Rust: compaction rows in any of its transcripts (root or children); port: [:hide] records
+                    " ".join(str((r.get("billed_rows") or {}).get("seen:compaction", 0) if a == "rust"
+                                 else r.get("hidden", 0)) for r in rs)]) + " |")
     lines += ["", "## Totals per agent", "",
               "| agent | runs | ok | success | wall s (sum) | turns (sum) | tool calls (sum) | tool errors | output tok (sum) "
               "| cost $ (sum) | cost $ / run (mean) | cost $ / success |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -745,7 +1145,8 @@ def estimate(runs, agent, task):
     if same:
         return max(same)
     mine = [r["cost_usd"] for r in runs if r["agent"] == agent and r["task"] != "hello"]
-    return 1.5 * statistics.mean(mine) if mine else 1.0
+    guess = 1.5 * statistics.mean(mine) if mine else 1.0
+    return max(guess, 2.0) if task in HARD else guess
 
 
 def main():
@@ -767,7 +1168,13 @@ def main():
     ap.add_argument("--out", default="/tmp/bench-real")
     ap.add_argument("--time")
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--selftest", action="store_true", help="check the verifiers on the pristine and reference "
+                                                             "workspaces of the harder tasks (no model)")
     args = ap.parse_args()
+    if args.tasks == "hard":
+        args.tasks = ",".join(HARD_ORDER)
+    if args.selftest:
+        return selftest()
     args.time = find_time(args.time)
     with open(args.key_file) as f:
         key = f.read().strip()
@@ -843,6 +1250,52 @@ def main():
     finally:
         write(args, runs, ledger, notes)
     return finish(args, runs, ledger, notes, key)
+
+
+def selftest():
+    """Each harder task's verifier must fail its pristine workspace and pass a reference solution."""
+    def solve(name, ws, base):
+        ref = os.path.join(REAL, name, "reference")
+        if os.path.isdir(ref):
+            shutil.copytree(ref, ws, dirs_exist_ok=True)
+        if name == "mcp-prices":
+            prices, total = mcp_prices()
+            with open(os.path.join(ws, "prices.json"), "w") as f:
+                json.dump(prices, f)
+            with open(os.path.join(base, "mcp-calls.jsonl"), "w") as f:
+                f.writelines(json.dumps({"tool": "price_lookup", "sku": k, "ok": True}) + "\n" for k in prices)
+            return f"done\nANSWER: {total}"
+        if name == "context-rules":
+            sys.path.insert(0, os.path.join(REAL, "context-rules"))
+            import gen  # noqa: E402
+            sys.path.pop(0)
+            saved = dict(gen.BROKEN)
+            gen.BROKEN.clear()
+            try:
+                gen.write_rules(os.path.join(ws, "ledger", "rules.py"), gen.spec_rows())
+            finally:
+                gen.BROKEN.update(saved)
+        if name == "codebase-qa":
+            return "ANSWER: 151616 pa-core/src/session_engine/compaction.rs:compaction_threshold"
+        return "ANSWER: none"
+    bad = 0
+    for name in HARD_ORDER:
+        task = TASKS[name]
+        for mode in ("pristine", "reference"):
+            tmp = tempfile.mkdtemp(prefix="selftest-")
+            try:
+                ws = os.path.join(tmp, "ws")
+                task["make"](ws)
+                before = sha_tree(ws)
+                answer = solve(name, ws, tmp) if mode == "reference" else "ANSWER: 0 x:y"
+                extra = {"base": tmp} if task.get("mcp") else {}
+                problems = task["check"](ws, answer, before, **extra)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            ok = (not problems) == (mode == "reference")
+            bad += not ok
+            print(f"{'ok ' if ok else 'BAD'} {name:14} {mode:9} {'; '.join(problems)[:150]}", flush=True)
+    return 1 if bad else 0
 
 
 def concurrency(args, key, ledger, runs, notes):

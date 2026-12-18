@@ -103,4 +103,27 @@
                            :retries 1 :backoff 0} "retry"))
 (assert (= :error (gave-up :status)))
 (assert (= :rate-limit (get-in gave-up [:failure :kind])))
+# A signed thinking block is bound to everything before it: after the first hidden entry,
+# assistant messages are projected without their thinking blocks (else Anthropic answers
+# 400 "Invalid `signature` in `thinking` block"); before it, and with nothing hidden, they
+# keep them. The benchmark's context-pressure task hit this (bench/RESULTS.md).
+(let [ctx (new-context)
+      think (fn [n] {:type :thinking :text (string "plan " n) :signature (string "sig" n)})
+      thoughts (fn [m] (length (filter |(= :thinking ($ :type)) (m :content))))]
+  (record-entry ctx (text-message "go"))
+  (record-entry ctx {:role :assistant :content [(think 1) (call "t1" "eval" {:code "1"})] :stop :tool-use})
+  (def r1 (record-entry ctx {:role :tool-result :id "t1" :name "eval" :content [{:type :text :text "big"}]}))
+  (record-entry ctx {:role :assistant :content [(think 2) (call "t2" "eval" {:code "2"})] :stop :tool-use})
+  (record-entry ctx {:role :tool-result :id "t2" :name "eval" :content [{:type :text :text "small"}]})
+  (record-entry ctx {:role :assistant :content [(think 3)] :stop :stop})
+  (assert (deep= @[0 1 0 1 0 1] (map |(if (= :assistant ($ :role)) (thoughts $) 0) (visible-messages ctx))))
+  (evict-entry ctx r1)
+  (def projected (visible-messages ctx))
+  (assert (deep= @[0 1 0 0 0 1] (map |(if (= :assistant ($ :role)) (thoughts $) 0) projected))
+          "thinking after the hidden result is dropped; a thinking-only message keeps its block")
+  (assert (= "t2" (get-in projected [3 :content 0 :id])) "the call itself stays")
+  (assert (= 1 (thoughts (get-in (recall-entry ctx 3) [:message]))) "the history keeps the block")
+  (assert (= (projected 3) ((visible-messages ctx) 3)) "the projection is stable (size cache)")
+  (restore-entry ctx r1)
+  (assert (deep= @[0 1 0 1 0 1] (map |(if (= :assistant ($ :role)) (thoughts $) 0) (visible-messages ctx)))))
 (print "Agent loop and exact recall tests passed")

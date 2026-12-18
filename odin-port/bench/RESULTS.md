@@ -404,3 +404,160 @@ Both fixes were then applied (the prompt sentence in `agent/assembly.janet`, rea
 - **js-impl:** the port went from 6–9 turns and $0.093 a run to 4 turns and $0.049.
 - **refactor:** the port's remaining extra turn in the inspected run was busybox `grep --exclude-dir` failing (see Caveats, Environment). It was no longer `print`.
 - **Overall:** the port was cheaper per run than Rust on both tasks.
+
+## Real model, harder tasks
+
+Six harder tasks for the same two agents and the same harness (`bench/real.py`), run on
+2026-12-18. Rust used the release binary; the port used the debug build of this tree
+(`/tmp/build.sh`, `--port-root odin-port`).
+
+    python3 -I odin-port/bench/real.py --selftest       # verifiers: pristine fails, reference passes
+    python3 -I odin-port/bench/real.py --rust /tmp/bench-target/release/prime-agent \
+        --port /tmp/prime-bench2 --port-root odin-port --tasks hard --reps 3 \
+        --cap-usd 15 --out /tmp/bench-real2/main
+
+`--tasks hard` selects the six tasks. Results are in `/tmp/bench-real2/` and are not
+committed: `smoke*/` and `verify-ctx-port/` hold the trial runs, `main/` the matrix. Key
+handling is unchanged: the key reaches each agent only as `ANTHROPIC_API_KEY`.
+
+### Tasks
+
+Every verifier runs on a copy of the workspace, with the original tests restored, and
+checks that nothing outside the allowed files changed. `--selftest` confirms that each
+verifier fails on the pristine workspace and passes on a reference solution (`real_tasks/*/reference`).
+
+| Task | What it exercises | Verified by |
+|---|---|---|
+| feature | `real_tasks/feature`: long-horizon multi-file work. `FEATURE.md` adds priority, tags and due dates to a small Python task tracker across 5 modules (model, storage with a v1→v2 file format, query, formatting, CLI) | original tests, plus 16 hidden tests of the spec |
+| debug-trace | `real_tasks/debug-trace`: the suite fails with `KeyError: 'max'` in `metrics/formatting.py`. A stale TODO there invites a fallback, but the cause is in `config.py`: `cfg["columns"] += ...` mutates the shared `DEFAULTS` list, so a test's override leaks into the next test | original tests; hidden tests (DEFAULTS untouched, render order-independent, unknown units still raise) |
+| subagents | `real_tasks/subagents`: three independent modules (roman numerals, Luhn, word wrap) specified by docstrings. The prompt asks for one `rlm-spawn` subagent per module, in parallel | original and hidden tests; subagent use is recorded |
+| mcp-prices | `real_tasks/mcp-prices`: unit prices exist only behind a local stdio MCP server (`server.py`, tool `price_lookup`, salted-hash prices). The agent writes `prices.json`, runs `invoice.py` and reports the total | exact `prices.json`; `ANSWER: 682211`; the server's call log shows a lookup for every SKU |
+| context-rules | `real_tasks/context-rules/gen.py`: 1,000 screening rules. Code is 153 KB in four styles; `SPEC.md` is 83 KB of varied English sentences. Eight rules disagree with the spec (threshold, comparison, category, action, a named constant, a helper flag, a rule missing from `RULES`) | all 1,000 rules at their boundaries against the spec; only `rules.py` changed |
+| codebase-qa | A copy of this repo's `crates/pa-core/src/session_engine` and `settings` (219 Rust files, ~94k lines). Question: with default settings, a 200k window and a 32k output request, above how many context tokens does compaction trigger, and which function computes it? | `ANSWER: 151616 …/session_engine/compaction.rs:compaction_threshold` (min(95% = 190,000, 200,000 − 32,000 − 16,384)) |
+
+The first version of context-rules let the agents read however they liked. Both then wrote
+a comparison script, solved the task in 6–11 turns and never passed ~22k tokens of
+context (`smoke/`, `smoke-ctx/`). That put no pressure on context, so the prompt now says
+to read both files and compare them by hand, without programs that parse or compare the
+rules. This makes the task an artificial stress test of context management.
+
+### Settings and budget mapping
+
+Settings are as in "Real model" above (model, `--thinking medium`, 40-step port budget,
+Rust unlimited, interleaved order), with these additions:
+
+| Setting | Rust | Port |
+|---|---|---|
+| Sessions | Kept, in the run's own agent dir (no `--no-session`). Subagent transcripts and compaction rows are only recorded there (`agent.db`). | `--session bench` under a fresh `PRIME_DATA`, as before |
+| MCP (mcp-prices) | `mcpServers.catalog` in `$PRIME_AGENT_CODING_AGENT_DIR/settings.json`: `{"type":"stdio","command":python3,"args":["-I",server.py,"--log",…]}` | The same object in `$PRIME_DATA/mcp.json` (`{"mcpServers": …}`) |
+| Context budget, context-rules | `compaction: {thresholdPercent: 6, keepRecentTokens: 8000, reserveTokens: 4096}`. `compaction_threshold` is max(1M × 6% = 60,000, floor 8,000 + 2 × 4,096 + 20,000 + 20,000 + 1 = 56,193) = 60,000 | `--context-budget 60000` |
+| Context budget, other tasks | default (see note) | `--context-budget 983616`, as before |
+| Watchdog | $4 per run; $3 for context-rules | same |
+
+Note on the earlier section: Rust's default compaction point for a 1M window is
+min(95% × 1M, 1M − max output − 16,384) = 950,000 (`compaction_threshold`), not
+1M − 16,384. No run came near either.
+
+**Cost metering.** Costs now include subagents and side calls:
+- **Rust:** the root's stdout usage, plus every assistant row of child transcripts and every compaction, branch-summary or `model_usage` row, read from `agent.db`.
+- **Port:** its log, plus children from the `run` summary lines, which include children after fix 2 below.
+
+The token columns below include children.
+
+### Results
+
+Three reps per task, except context-rules: one rep per agent, because the cap stopped the
+next rep (projected $6.04 per rep against $3.10 left). Values are medians; cost is the sum
+over reps.
+
+| Task | Agent | OK | Wall s | Turns | Tool calls | Output tok | Cache read tok | Cache write tok | Cost $ (sum) | RSS MB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| feature | rust | 3/3 | 89.3 | 7 | 6 | 11907 | 116830 | 18886 | 1.085 | 136 |
+| feature | port | 3/3 | 105.4 | 7 | 6 | 13701 | 65192 | 18954 | 1.156 | 25 |
+| debug-trace | rust | 3/3 | 9.8 | 4 | 3 | 987 | 47053 | 6417 | 0.178 | 135 |
+| debug-trace | port | 3/3 | 10.1 | 4 | 3 | 1005 | 15044 | 4756 | 0.137 | 25 |
+| subagents | rust | 3/3 | 68.0 | 7 | 6 | 12047 | 267837 | 31573 | 1.304 | 164 |
+| subagents | port | 3/3 | 53.9 | 5 | 4 | 9715 | 60333 | 14699 | 0.873 | 28 |
+| mcp-prices | rust | 3/3 | 7.3 | 4 | 3 | 718 | 44541 | 3741 | 0.138 | 132 |
+| mcp-prices | port | 3/3 | 10.4 | 5 | 4 | 781 | 15212 | 1853 | 0.084 | 25 |
+| context-rules | rust | 1/1 | 126.0 | 9 | 8 | 46373 | 2744538 | 311749 | 3.036 | 219 |
+| context-rules | port | 1/1 | 293.7 | 23 | 22 | 35146 | 1114445 | 415539 | 3.004 | 32 |
+| codebase-qa | rust | 3/3 | 15.7 | 5 | 4 | 1622 | 78860 | 18856 | 0.438 | 134 |
+| codebase-qa | port | 3/3 | 26.4 | 8 | 7 | 2003 | 86851 | 20597 | 0.470 | 26 |
+
+Turns are the root session's own.
+
+| Task | Agent | Subagents used (per rep) | Child cost $ (per rep) | Peak root context tok | Compactions (Rust) / hidden results (port) |
+|---|---|---|---|---|---|
+| subagents | rust | yes, yes, yes (14 child turns each) | 0.246 0.327 0.299 | 19.6k–20.8k | 0 |
+| subagents | port | yes, yes, yes (task list, 3 children) | 0.163 0.192 0.166 | 7.8k–13.8k | 0 |
+| context-rules | rust | yes: the root split the review across subagents (76 child turns) | 2.797 | 30.8k | 2, both in children |
+| context-rules | port | no | 0 | **109.2k** (budget 60k) | 4 |
+
+| Agent | Runs | Success | Wall s (sum) | Turns (sum) | Output tok | Cost $ | $/run |
+|---|---|---|---|---|---|---|---|
+| rust | 16 | 16/16 | 678 | 90 | 126164 | 6.18 | 0.386 |
+| port | 16 | 16/16 | 923 | 112 | 118495 | 5.72 | 0.358 |
+
+**Spend: $21.70 in total against the $25 cap.**
+
+| Pass | Spend |
+|---|---|
+| Probes (MCP and subagent wiring) | $0.15 |
+| Smoke of all six tasks | $2.19 |
+| A smoke run whose record a harness crash lost (cost recomputed from its output) | $0.37 |
+| context-rules trials | $0.36 + $4.42 + $2.31 |
+| Matrix | $11.90 |
+
+The harness projected each rep from the runs so far ($1.82–2.04 per rep for five tasks,
+$6.04 for context-rules), and stopped context-rules after one rep.
+
+### Findings
+
+1. **Port defect, fixed: a hidden tool result invalidates the signed thinking after it.**
+   - **Symptom.** In the first context-pressure smoke (`smoke-ctx2/`), the port's first hide made the next request fail with Anthropic's 400 "Invalid `signature` in `thinking` block. The block is bound to a different conversation… Content before this block differs". The run ended `exit 1` after 20 turns.
+   - **Root cause.** `agent/context.janet` `visible-messages` replaced hidden results with stubs but replayed later assistant messages' thinking blocks unchanged, and a signature covers everything before its block. Any session with thinking on that crossed `--context-budget` would fail this way.
+   - **Fix.** After the first hidden entry, assistant messages are projected without their thinking blocks, which is the provider's own advice ("Remove the block"). See `agent/context.janet:96` `without-thinking` (cached per message, so the size cache still hits) and `:113`; the history keeps the blocks.
+   - **Test.** `tests/agent.janet`, the block before its final line.
+   - **Verified.** The matrix run hid 4 results and finished correctly.
+2. **Port defect, fixed: subagent spend was not billed.**
+   - **Root cause.** Port children keep no session files. A turn's result, the `run` summary and the daemon's `done` counted only the parent's own model calls. `drive-to-rest` (`agent/assembly.janet:509`) also returned only the last wake turn's usage. Rust folds a child's usage into its parent (`session_engine/rlm_usage.rs` `attribute_child_usage`).
+   - **Demonstrated.** The probe's port stderr reported $0.0063 for a session whose child had also made model calls.
+   - **Fix:**
+     - `agent/loop.janet:39`: `add-usage` is public and accepts nil.
+     - `run-child` returns the child's total usage (`agent/assembly.janet:252`).
+     - `settle-child` bills it to the family and keeps it in the notice's meta (`:360`).
+     - `drive-to-rest` sums all wake turns (`:509`).
+     - `run` folds unbilled child usage into its turn result (`:861`).
+   - **Test.** `tests/child-usage.janet`, with a fixture model `metered` in `tests/http-server.janet`. It covers task lists, a waited-for child with its notice meta, and a background child across `settle`.
+   - **Still unbilled:**
+     - `rlm-query` (`agent/assembly.janet:147`)
+     - the `better` and hypotheses helpers
+     - children stopped at session close
+3. **Port issue, not fixed: the context budget is under-counted.**
+   - **Cause.** `estimate-tokens` (`agent/context.janet:133`) counts JSON bytes / 4 over the messages only: no system prompt, no tools, and dense code and numbers run at ~2.3 bytes/token here. `fit-context` (`:143`) never consults the usage the provider reported. Rust anchors its estimate on the last reported usage (`session_engine/compaction.rs:312` `estimate_context_tokens`).
+   - **Effect.** With `--context-budget 60000`, the port first hid a result at a real context of 88–99k tokens (three runs) and peaked at 109k.
+4. **Port issue, not fixed: each hide rewrites the prompt cache.**
+   - **Cause.** `fit-context` hides only as many results as needed to fit. This is a tested design ("only as much as needed, oldest first"). The context therefore crosses the budget again a few turns later. Each hide changes the prefix from that entry on, so the next request writes ~95–107k tokens of cache.
+   - **Effect.** In the matrix run, 3 hide events cost $0.48–0.61 each: $1.60 of that run's $3.00. In the trial run (`verify-ctx-port/`) this drove the port to $2.31 in 24 turns, before it fixed anything, and the $2 watchdog killed it.
+   - **For comparison.** Rust compacts down to `keepRecentTokens` once per crossing. In context-rules it went further and delegated halves of the review to subagents, which compacted (2 compactions), keeping the root at 31k.
+   - **Suggested fix.** Hysteresis (hide down to a low-water mark) plus usage anchoring. This is a policy change, so it is described here, not made.
+5. **Parity elsewhere.** Both agents solved all of feature, debug-trace, subagents, mcp-prices and codebase-qa (15/15 each).
+   - **feature:** the port was slightly slower: 105 against 89 s, at the same 7 turns. The extra time is longer output: 13.7k against 11.9k tokens.
+   - **subagents:** both delegated in every rep. The port was cheaper ($0.29 against $0.43 a run); Rust's children cost about two-thirds of its total.
+   - **mcp-prices:** the port takes one more turn, listing the server's tools (`mcp-list`) before calling. It is still cheaper ($0.028 against $0.046).
+   - **codebase-qa:** the port took 7–8 turns against 5–6, with more verification greps. No port-specific trap appeared.
+   - **Tool errors:** the port had two in subagents. The model wrote `select-keys` (not Janet) in one run, and another run tried a path outside the root. Neither is a port defect.
+6. **Harness and task fixes made during the smoke run:**
+   - Rust's transcripts live in `agent.db`, not in `.jsonl` files.
+   - A non-object JSON line crashed metrics and lost one run's record; metrics errors now still record the run.
+   - The watchdog tolerates half-written files.
+   - debug-trace's hidden test that "the returned config is independent of DEFAULTS" was dropped. Rust's minimal and correct fix (`cfg["columns"] = cfg["columns"] + …`) failed it, and the task never asked for it.
+
+### Caveats
+
+- **Sample size.** n = 3 per cell, and n = 1 for context-rules. The context-rules prompt forbids scripting, so it measures context handling under an artificial constraint.
+- **Port child turns.** They are not counted: only their tokens are known, from the summary line.
+- **Rust's kept sessions.** Rust ran with sessions kept, unlike the first set, so its numbers are not directly comparable with the "Real model" table.
+- **Rust's own cost figure** stays ~2.9× the catalog price for the root. The port's log covers the root only, so its own figure ($5.20) is below the harness's $5.72.
+- **Key-leak scan.** The scan found neither the key nor its first 20 characters in `/tmp/bench-real2` (all passes), `/tmp/probe`, `odin-port/` or `git diff`.

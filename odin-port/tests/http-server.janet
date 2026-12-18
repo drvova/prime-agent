@@ -93,6 +93,10 @@
            (string "data: " (json-encode {:id "s" :model "m" :choices [{:index 0 :delta delta}]}) "\n\n")
            (string "data: " (json-encode {:id "s" :choices [{:index 0 :delta {}
                                           :finish_reason (if (delta :tool_calls) "tool_calls" "stop")}]}) "\n\n")
+           # The model "metered" reports usage: 10 prompt and 1 completion token a call.
+           (if (= "metered" ((json-decode (req :body)) :model))
+             (string "data: " (json-encode {:id "s" :choices [] :usage {:prompt_tokens 10 :completion_tokens 1}}) "\n\n")
+             "")
            "data: [DONE]\n\n"))
 
 # A response held open after its first delta until /gate-open arrives (or ~5 s pass),
