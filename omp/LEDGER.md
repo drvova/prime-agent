@@ -14,6 +14,12 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 30 — Python eval removed (decision: the runtime is Odin + Janet only). Slices 25/26
+  (OMP's `python_runner.py`/`python_prelude.py` run in the user's python3, `kernel.odin`, the
+  `py-run`/`py-reply` ops, `agent/omp-eval.janet`, the cell `py` and the policy's
+  `:python`/`:python-env`) are deleted; the eval tool is Janet only again (`code`, `timeout`).
+  OMP sessions whose model asks for `language: "py"` get a contract error. Python remains
+  only in build/bench tooling (`tools/gen-catalog.py`, `bench/`), never at runtime.
 - Slice 29 — one OMP directory resolver, Prime names retired (tests `omp-config.janet`,
   `generations.janet`, `worktree.janet`, `checkpoint-store.janet`). `omp-config.janet`
   `omp-dirs` is the only resolver of OMP's directories. The new `omp-agent-dir` is just its
@@ -88,40 +94,6 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   only used by tests. (Fixed in slice 28: the daemon socket, MCP expansion and models.yml keys
   reaching Janet; in slice 29: the two agent-dir resolvers and the Prime names.)
 
-- Slice 26 — Python eval prelude and tool bridge (`kernel.odin`, `python_prelude.py` (OMP's
-  prelude.py verbatim, MIT), `capabilities.odin` `py-reply`/`:python-env`, `agent/omp-eval.janet`,
-  `cell-api.janet` `py`, `assembly.janet`; test `eval-python.janet`): a new kernel runs OMP's init
-  and prelude (read/write/sh/env/output/tool.*/agent/completion/wait/log/phase/@tool...), then a
-  native transport for its `_bridge_call` instead of OMP's loopback HTTP server: a call goes out as
-  a `bridge` frame through the runner's own frame writer and its reply comes back on the control
-  channel. `py-run`/`py-reply` hand each call to the cell (`call <n>`), which runs it through
-  `omp-eval-py-bridge`: `tool.<name>` on the very cell functions the model's tools run (same
-  contracts, edit mode, web-search options, limited to the session's tool names; refusals are the
-  native policy's, untrusted turns are refused at `py-run`/`py-reply`), `sh()` on the bash
-  capability, an in-root `write()` on the native write (outside the root the kernel writes it
-  itself, as its own authority), `agent()`/`completion()` on `rlm-spawn`/`rlm-query` as settled
-  handles for `wait()`; OMP's per-run check (a stale thread's call is refused) and "eval cell was
-  interrupted" after a timeout/cancel. Bridged time pauses the cell's timeout (OMP's
-  withBridgeTimeoutPause) within the 300 s cell cap (the model's py cell now gets the full cap as
-  its worker deadline; the kernel keeps the call's timeout). `log()` lines come back as OMP's
-  `log():` block (200 kept, 50 KB budget, omitted notice). The kernel's environment is OMP's
-  filterEnv (allowlist, LC_/XDG_/PI_, `eval.envPassthrough.names/prefixes`, provider keys denied).
-- Slice 25 — Python eval (`kernel.odin`, `python_runner.py`, `capabilities.odin`, `agent/omp-eval.janet`,
-  `loop.janet` `eval-tool`, `cell-api.janet` `py`, `assembly.janet`; test `eval-python.janet`): OMP's
-  eval contract (`language`, `code`, `title`, `timeout`, `reset`) on the one eval tool; Janet stays the
-  default language, `py` is offered to `:shell` sessions with a Python (`python.interpreter`, else
-  `python3` from the project venv or PATH via the LSP resolver; `eval.py: false`/`PI_PY=0` off). The
-  kernel is OMP's `runner.py` verbatim (magics, `!cmd`, top-level await, trailing-expression echo,
-  tracebacks without runner frames, matplotlib/`_repr_png_` images) on the user's Python, owned
-  natively by the session policy like its jobs: started by the first py cell through the one
-  `spawn_grouped` (bash and jobs use it too; own process group, user env, root cwd), state kept
-  between cells, killed with the session; capability op `py-run` needs `:shell` and is refused on
-  untrusted turns; the interpreter is fixed at session open (`{:python path}`, absolute). Timeouts
-  as OMP (default 30 s, clamp 1–3600 with OMP's clamp notice, 0 the ceiling) under the 300 s cell
-  cap (ceiling 290 s); a timeout or cancel sends the runner's interrupt, a kernel not settling in
-  5 s is killed. Result text as OMP's `#runCell`/kernel sink (timeout annotations, restart notice,
-  `[exit code 1]`, `[aborted]`, `(no output)`, image counts); images return as session attachments.
-  Bash's head/tail capture is now one `Capture` shared with the kernel.
 
 - Slice 24 — hosted web search, Claude Code OAuth attribution, MCP server lists
   (`agent/omp-web-search.janet`, `assembly.janet`, `cell-api.janet`, `model.janet`,
@@ -471,9 +443,8 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Remaining (ordered)
 
-1. JS eval (Janet and Python, with its prelude and tool bridge, are ported).
-2. Live verification against real providers (the sandbox gateway was rate-limited).
-3. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
+1. Live verification against real providers (the sandbox gateway was rate-limited).
+2. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
 
 ## Compatibility gaps (known)
 
@@ -571,20 +542,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   or OpenAI error `type/code/param` details; the system instructions travel as one block;
   family names of `provider/model` entries are the provider, not the model's grounding.
   No keyless Parallel/Exa, scraped engines or per-provider timeouts.
-- Python eval: no auto-backgrounding or live streaming (output arrives with the result), no venv
-  provisioning/`%environment`, `python.kernelMode` per-call or memory guard; `%load` is the
-  runner's (no internal URLs); views and status frames other than `log` are dropped (`phase()`
-  is not displayed); images on a failed cell are dropped and images are not resized; a timeout is
-  capped at 290 s (the native cell cap) and `timeout: 0` means that ceiling; Janet cells take no
-  `reset`. Prelude bridge: `workpool`, `judge`, `judge_batch`, `budget`, prelude capabilities
-  (browser/computer/archive/disasm) and MCP namespaces fail with their reason; `agent()` and
-  `completion()` run to completion inside the cell (handles are settled, `cancel()` is a no-op),
-  without `schema`/`tools`/`apply`/`merge` or `system`; bridged tool results are text (no images,
-  `details` or `hasError` dicts: a failing tool raises); `sh()` is the bash capability (no ANSI
-  stripping, interception or tool commands); `write()` is not journaled; no `PI_SESSION_FILE`/
-  `PI_ARTIFACTS_DIR`/`PI_EVAL_LOCAL_ROOTS`, so `output()` has no artifacts and `scheme://` paths go
-  to the read tool. JS eval is not ported: OMP's JS kernel is Bun (Bun.file/Bun.$, `%bun add`, its
-  JS prelude), so an embedded QuickJS would be a different runtime behind the same contract.
+- eval: Janet only — OMP's Python and JS kernels are intentionally not ported (slice 30).
 - Codex: SSE only (no WebSocket transport, Responses Lite, `x-codex-turn-state`/models-etag
   sticky routing — response headers are not exposed — or attestation); the client version is
   the pin or the variable (no npm/disk record); no `/models?client_version=` discovery, so

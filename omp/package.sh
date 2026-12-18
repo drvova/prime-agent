@@ -75,7 +75,7 @@ omp (native) — Odin host with embedded Janet. LICENSE is this project's MIT li
 
 Included in bin/omp:
 - Prompts, bundled agent definitions (task, scout, reviewer, security-reviewer, sonic), the
-  LSP server table, the model catalog and the Python eval runner are adapted from oh-my-pi (OMP),
+  LSP server table, and the model catalog are adapted from oh-my-pi (OMP),
   https://github.com/can1357/oh-my-pi, MIT License, Copyright (c) 2025 Mario Zechner,
   (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc. (licenses/oh-my-pi.LICENSE).
 - Janet v1.43.1, statically linked, MIT License, Copyright (c) Calvin Rose and contributors

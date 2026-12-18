@@ -16,10 +16,6 @@ package main
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in
 //           dir (checkpoints.odin); taking and restoring need :write, listing :read.
 //           {:checkpoint-count n :checkpoint-bytes n} lower the store's quota
-//   python  {:python interpreter}: the session's persistent Python kernel runs that absolute
-//           path (kernel.odin, OMP's eval py); it needs :shell, as a command does, and has the
-//           same authority. Without it py cells are refused. {:python-env {:names [..]
-//           :prefixes [..]}} (OMP's eval.envPassthrough) adds variables the kernel inherits.
 //   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
 //           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
 //   ask     a question or form for the user (question.odin), allowed at any access: answered through a daemon
@@ -55,10 +51,6 @@ Policy :: struct {
 	access:  Access,
 	hosted:  [dynamic]string,
 	jobs:    [dynamic]^Job, // background commands (jobs.odin)
-	kernel:  Kernel,        // the Python kernel (kernel.odin)
-	python:  string,        // {:python path}: its interpreter, or "" (no kernel)
-	python_env_names:    [dynamic]string, // {:python-env {:names :prefixes}} (kernel.odin)
-	python_env_prefixes: [dynamic]string,
 	web:     bool,          // {:web true}: public web reads (web.odin)
 	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
 	no_checkpoints:      string, // why checkpoint requests are refused, when there is no store
@@ -85,7 +77,7 @@ untrusted_refusal :: proc(policy: Policy, op: string) -> string {
 	return strings.concatenate({"refused for an untrusted turn: ", op}, context.temp_allocator)
 }
 
-NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "py-run", "py-reply", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
+NATIVE_OPS :: [?]string{"read", "write", "edit", "find", "grep", "lines", "walk", "search", "image", "ast", "syntax", "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "fetch", "web-api", "web-key", "checkpoint-create", "checkpoint-list", "checkpoint-restore", "ask", "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove"}
 
 MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
@@ -111,25 +103,6 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 			if !ok || !operation_name(name) do return policy, "hosted operation names use lowercase letters and dashes"
 			for native in NATIVE_OPS do if name == native do return policy, "a native operation cannot be hosted"
 			append(&policy.hosted, strings.clone(name))
-		}
-	}
-	if python, has_python := jbytes(jfield(limits, "python")); has_python && python != "" {
-		if !strings.has_prefix(python, "/") || strings.index_byte(python, 0) >= 0 do return policy, "the Python interpreter must be an absolute path"
-		policy.python = strings.clone(python)
-	}
-	if passthrough := jfield(limits, "python-env"); janet_type(passthrough) == .Struct || janet_type(passthrough) == .Table {
-		fields := [2]cstring{"names", "prefixes"}
-		for field, i in fields {
-			target := &policy.python_env_names if i == 0 else &policy.python_env_prefixes
-			entries: [^]Janet
-			count: i32
-			if janet_indexed_view(jfield(passthrough, field), &entries, &count) == 0 do continue
-			for j in 0 ..< count {
-				name, ok := jbytes(entries[j])
-				name = strings.trim_space(name)
-				if !ok || name == "" do continue
-				append(target, strings.clone(name))
-			}
 		}
 	}
 	root, has_root := jbytes(jfield(limits, "root"))
@@ -178,7 +151,6 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 release_policy :: proc(policy: Policy) {
 	end_jobs(policy.jobs)
 	attached := policy
-	kernel_end(&attached.kernel, false)
 	clear_attachments(&attached)
 	delete(attached.attachments)
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
@@ -186,11 +158,6 @@ release_policy :: proc(policy: Policy) {
 	delete(policy.checkpoints)
 	delete(policy.worktrees)
 	delete(policy.worktree_session)
-	delete(policy.python)
-	for name in policy.python_env_names do delete(name)
-	delete(policy.python_env_names)
-	for prefix in policy.python_env_prefixes do delete(prefix)
-	delete(policy.python_env_prefixes)
 	for name in policy.hosted do delete(name)
 	delete(policy.hosted)
 }
@@ -366,9 +333,8 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	switch op {
 	case "job-list", "checkpoint-list", "worktree-list": want = 0
 	case "job-start", "job-cancel", "checkpoint-create", "checkpoint-restore", "ask", "worktree-diff", "image", "web-key": want = 1
-	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove", "py-reply": want = 2
+	case "write", "find", "bash", "job-status", "job-wait", "fetch", "worktree-remove": want = 2
 	case "read", "edit", "grep", "worktree-create", "worktree-merge", "lines", "syntax": want = 3
-	case "py-run": want = 3
 	case "walk", "search": want = 6
 	case "ast", "web-api": want = 7
 	}
@@ -376,7 +342,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	level: Access = .Read
 	switch op {
 	case "write", "edit", "checkpoint-create", "checkpoint-restore": level = .Write
-	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list", "py-run", "py-reply": level = .Shell
+	case "bash", "job-start", "job-status", "job-wait", "job-cancel", "job-list": level = .Shell
 	case "worktree-create", "worktree-list", "worktree-diff", "worktree-merge", "worktree-remove": level = .Shell
 	}
 	// A question to the user (Rust's kernel `ask`) needs no access: a daemon client answers
@@ -431,8 +397,6 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	case "job-wait": return job_wait(policy, args[0], args[1], deadline)
 	case "job-cancel": return job_cancel(policy, args[0])
 	case "job-list": return job_list(policy)
-	case "py-run": return kernel_run(policy, args[0], args[1], args[2] == "true", deadline)
-	case "py-reply": return kernel_reply(policy, args[0], args[1])
 	case "checkpoint-create": return checkpoint_create(policy^, args[0], deadline)
 	case "checkpoint-list": return checkpoint_list(policy^)
 	case "checkpoint-restore": return checkpoint_restore(policy^, args[0], clock, asking)
@@ -695,8 +659,8 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 	return pid, fds[0]
 }
 
-// The one way the host starts a command with the user's authority (commands, jobs, the
-// Python kernel, helper processes, git): path with argv and envp as the leader of a new session (process group)
+// The one way the host starts a command with the user's authority (commands, jobs,
+// helper processes, git): path with argv and envp as the leader of a new session (process group)
 // in dir, the given stdin (-1: /dev/null), stdout and stderr (-1: /dev/null), no other
 // descriptor; dir "" keeps the host's working directory. The pid, or -1.
 spawn_grouped :: proc(path: cstring, argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD) -> posix.pid_t {
@@ -778,8 +742,7 @@ foreign spawn_libc {
 }
 
 // Command output as a reply keeps it: the first and the last MAX_CAP_OUTPUT/2 bytes, and what
-// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash,
-// and the Python kernel's cell output, kernel.odin). Temporary memory.
+// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash). Temporary memory.
 Capture :: struct {
 	head:         strings.Builder,
 	tail:         [dynamic]u8,

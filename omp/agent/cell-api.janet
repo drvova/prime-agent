@@ -98,8 +98,7 @@
         (error err)))))
 
 # :fetch is added below, where fetch is defined.
-(def- tool-io @{:py (fn [code timeout-ms reset] (request "py-run" code timeout-ms (if reset "true" "false")))
-                :lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
+(def- tool-io @{:lines snapshot :walk walk :search search :write (fn [path text] (request "write" path text))
                 :bash run-command :tags shown-tags :registers registers
                 :syntax (fn [path text query] (request "syntax" path text query))
                 :image (fn [path] (request "image" path))
@@ -121,25 +120,6 @@
   [& args] (tool-call "edit" args))
 (defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call "grep" args))
 (defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call "glob" args))
-# The Python prelude's bridge (agent/omp-eval.janet omp-eval-py-bridge): the session tools a
-# py cell's tool.<name>(...) reaches, the very functions the model's tools run, and the
-# subagents and model queries its agent()/completion() start (set at the end of this file,
-# where they are all defined); the handles those made.
-(var- py-bridge-io nil)
-(def- py-handles @{})
-
-(defn py
-  "OMP's eval of Python: runs code in the session's persistent Python kernel (sessions with
-  shell access and a Python) -> OMP's result text, or {:content blocks} with its images; a
-  failed cell raises. :timeout seconds (default 30, 0 the ceiling), :reset true restarts the
-  kernel first. The prelude's tool.<name>(...), sh(), write(), agent() and completion() run
-  here, on this session's tools and capabilities; :tools limits the tools to those names."
-  [code &named timeout reset tools]
-  (omp-eval-py {:code code :timeout timeout :reset reset}
-               (merge tool-io py-bridge-io
-                      {:py-reply (fn [call reply] (request "py-reply" call reply))
-                       :tools tools :handles py-handles :shell run-command
-                       :write (fn [path text] (request "write" path text))})))
 (defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call "bash" args))
 (defn tool/ast_grep
   "OMP's ast_grep: (tool/ast_grep \"foo($A)\" :path \"src\" :lang \"typescript\" :skip n) -> text."
@@ -805,13 +785,3 @@
                  :merge (fn [wt] (worktree-merge wt))
                  :remove (fn [wt] (job-cancel wt))}))
 
-(def- py-tools
-  {"read" tool/read "write" tool/write "edit" tool/edit "grep" tool/grep "glob" tool/glob
-   "bash" tool/bash "ast_grep" tool/ast_grep "ast_edit" tool/ast_edit "lsp" tool/lsp
-   "debug" tool/debug "web_search" tool/web_search "todo" tool/todo "ask" tool/ask "task" tool/task})
-(set py-bridge-io
-  {:tool (fn [name args]
-           (def f (or (py-tools name) (error (string "Unknown tool from py runtime: " name))))
-           (f ;(kvs args)))
-   :spawn (fn [tasks] (rlm-spawn tasks))
-   :query (fn [prompt model] (rlm-query prompt :model model))})

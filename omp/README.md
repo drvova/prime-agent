@@ -39,9 +39,9 @@ libsqlite3 and zlib.
     main.odin, janet.odin            host entry, the Janet embedding, the native ABI table
     transport.odin, credentials.odin, oauth.odin, omp_data.odin
                                      libcurl transport, credential bindings, OAuth, OMP keys
-    capabilities.odin, worker.odin, process.odin, jobs.odin, kernel.odin
+    capabilities.odin, worker.odin, process.odin, jobs.odin
                                      the sandboxed eval worker, its native capabilities,
-                                     processes, background jobs, the Python kernel
+                                     processes, background jobs
     store.odin, session.odin, checkpoints.odin, sqlite.odin, worktree.odin
                                      approvals, durable storage, checkpoints, git worktrees
     terminal.odin, question.odin, image.odin, treesitter.odin, web*.odin, ...

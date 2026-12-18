@@ -19,38 +19,14 @@
 # model is asked again; nil lets the turn end.
 
 # The model-facing evaluator; isolation is the injected evaluate function's job.
-# languages adds OMP's other eval runtimes beside Janet: [[token label description run] ...], run
-# (fn [args] result) taking the call's {:code :timeout :reset :title} (agent/omp-eval.janet's
-# py). With them the contract is OMP's eval (language, code, title, timeout, reset), the
-# language defaulting to Janet.
-(defn eval-tool [evaluate &named languages]
-  (defn run-janet [args]
-    (if-let [t (args :timeout)]
-      (evaluate (args :code) (min 600 (max 1 t)))
-      (evaluate (args :code))))
-  (if (empty? (or languages []))
-    {:name "eval" :description "Evaluate Janet source and return the result."
-     :params [[:code :string true "Janet source to evaluate"]
-              [:timeout :integer false "seconds this cell may run (1-600)"]]
-     :run run-janet}
-    (let [tokens ["janet" ;(map first languages)]]
-      {:name "eval"
-       :description (string/join ["Evaluate a cell and return its output. Janet (language \"janet\", the default): the session's sandboxed Janet runtime; definitions persist between cells."
-                                  ;(map |($ 2) languages)] "\n")
-       :params [[:language |(index-of $ tokens) false
-                 (string/join (map |(string/format "%j: %s" ($ 0) ($ 1)) [["janet" "Janet (default)"] ;languages]) "; ")
-                 {:type "string" :enum tokens}]
-                [:code :string true "Code or standalone % command."]
-                [:title :string false "Short transcript label."]
-                [:timeout :number false "Cell deadline in seconds (py: default 30; nonzero values clamp to 1–3600, 0 means the ceiling; cells stop at 300 natively)."]
-                [:reset :boolean false "Wipe only this kernel (py)."]]
-       :run (fn [args]
-              (def language (or (args :language) "janet"))
-              (if (= language "janet")
-                (do
-                  (when (args :reset) (error "reset applies to the py kernel; the Janet session keeps its definitions"))
-                  (run-janet (if-let [t (args :timeout)] (merge args {:timeout (math/ceil t)}) args)))
-                ((get (find |(= language ($ 0)) languages) 3) args)))})))
+(defn eval-tool [evaluate]
+  {:name "eval" :description "Evaluate Janet source and return the result."
+   :params [[:code :string true "Janet source to evaluate"]
+            [:timeout :integer false "seconds this cell may run (1-600)"]]
+   :run (fn [args]
+          (if-let [t (args :timeout)]
+            (evaluate (args :code) (min 600 (max 1 t)))
+            (evaluate (args :code))))})
 
 (defn tool-specs [tools]
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]

@@ -60,8 +60,6 @@ cell these functions reach the system (paths are relative to the working directo
   (rlm-spawn prompt :name n :cwd dir) or (rlm-spawn [{:name n :prompt p} ...] :worktree true)
   -> subagents' results; with :worktree each child works in its own worktree, its row
   carries :worktree and :diff, and (worktree-merge (row :worktree)) brings it home
-  (py code :timeout s :reset b) -> a cell of the session's Python kernel (shell sessions with a
-  Python; the eval tool's language "py" runs the same kernel)
   (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
   (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
   server's tools are functions too: (server/tool :arg value); (mcp-reload server)
@@ -345,17 +343,12 @@ you may only read files.`)
     (def own-dap (when (and (= :shell (config :access)) (nil? (config :dap))) (new-dap)))
     (when own-dap (put config :dap own-dap))
     (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
-    # OMP's Python eval (agent/omp-eval.janet): a kernel per session, natively owned, for
-    # sessions that may run commands (it has a command's authority) and have a Python.
-    (def python (when (= :shell (config :access)) (omp-eval-python (config :root) (or (config :settings) @{}))))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
                                              :checkpoints (config :checkpoints)
                                              :restore-checkpoints (config :restore-checkpoints)
-                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)
-                                             :python python
-                                             :python-env (when python (omp-eval-env-passthrough (or (config :settings) @{})))}))
+                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
     (put (cancel :sessions) session true)
     # Background task results: an isolated job's worktree comes home through a cell (the
     # session's native worktree policy); the notice is OMP's async-result.
@@ -379,13 +372,7 @@ you may only read files.`)
     (def tools @{})
     (define-tool tools (eval-tool (if (handlers "mcp-call")
                                     (mcp-evaluator (config :mcp) session (session-evaluator session))
-                                    (session-evaluator session))
-                                  :languages (when python
-                                               [["py" "Python" omp-eval-py-description
-                                                 (omp-eval-py-runner (session-evaluator session)
-                                                                     |(native/session-attachment (session :id) $)
-                                                                     :edit-mode (config :edit-mode) :tools |(keys tools)
-                                                                     :web-search (when (config :web) (omp-web-search-options (or (config :settings) @{}))))]])))
+                                    (session-evaluator session))))
     (define-tool tools (recall-tool ctx))
     (when (= :omp (or (config :tools) :omp))
       # A read's images come back as the session's attachments (agent/omp-tools.janet).
