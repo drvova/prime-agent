@@ -4,9 +4,12 @@ package main
 //   (native/http-open request) -> id; policy violations (bad URL, unbound credential,
 //        unsafe header or method) raise a Janet error.
 //        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}}
-//   (native/http-read id) -> {:status n :data bytes :done bool :error s? :cancelled bool?}
+//   (native/http-read id) -> {:status n :data bytes :done bool :headers {name value}?
+//        :error s? :cancelled bool?}
 //        advances the transfer without blocking and returns the bytes received since the
 //        last read; a finished transfer reports its outcome once and is released.
+//        :headers holds only the response headers in RESPONSE_HEADERS (lowercase names)
+//        the final response sent so far.
 //   (native/http-close id) -> nil; aborts and releases (idempotent).
 // agent/transport.janet drives these from a fiber, so other fibers run while it streams.
 import "base:runtime"
@@ -22,6 +25,9 @@ MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
 RESERVED_HEADERS :: [?]string{"host", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
 METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
+// The response headers Janet may read (MCP's content type and session id); nothing else.
+RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id"}
+MAX_RESPONSE_HEADER :: 1024
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window
 
@@ -49,6 +55,7 @@ Transfer :: struct {
 	pending:      [dynamic]u8, // received since the last read
 	too_large:    bool,
 	error_buffer: [curl.ERROR_SIZE]u8,
+	kept:         [len(RESPONSE_HEADERS)]string, // values of RESPONSE_HEADERS, heap-owned
 }
 
 @(private = "file")
@@ -67,6 +74,35 @@ receive :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size
 		return 0
 	}
 	append(&t.pending, ..data[:n])
+	return c.size_t(n)
+}
+
+// Keeps the allowlisted headers of the latest response (an interim 1xx response's
+// headers are replaced by the final one's).
+@(private = "file")
+receive_header :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size_t {
+	context = runtime.default_context()
+	t := (^Transfer)(user)
+	n := int(size * count)
+	line := string(data[:n])
+	if strings.has_prefix(line, "HTTP/") {
+		for &v in t.kept {
+			delete(v)
+			v = ""
+		}
+		return c.size_t(n)
+	}
+	name, sep, value := strings.partition(line, ":")
+	if sep == "" do return c.size_t(n)
+	value = strings.trim_space(value)
+	if len(value) > MAX_RESPONSE_HEADER do return c.size_t(n)
+	lower := strings.to_lower(strings.trim_space(name), context.temp_allocator)
+	for h, i in RESPONSE_HEADERS {
+		if lower == h {
+			delete(t.kept[i])
+			t.kept[i] = strings.clone(value)
+		}
+	}
 	return c.size_t(n)
 }
 
@@ -107,6 +143,7 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		auth_header = strings.to_lower(header, context.temp_allocator)
 		allowed := false
 		for h in AUTH_HEADERS do allowed ||= h == auth_header
+		if bound, has := credential_header(name); has do allowed = bound == auth_header
 		if !allowed || !header_safe(prefix) do return list, refuse("credential header not allowed", header)
 		secret, found := credential_secret(name)
 		if !found do return list, refuse("credential is not set", name)
@@ -156,6 +193,7 @@ release :: proc(id: i32) {
 	curl.multi_cleanup(t.multi)
 	curl.slist_free_all(t.headers)
 	delete(t.pending)
+	for v in t.kept do delete(v)
 	free(t)
 	sync.atomic_sub(&transfers_open, 1)
 }
@@ -213,6 +251,8 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .ERRORBUFFER, &t.error_buffer[0])
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
 			curl.easy_setopt(e, .WRITEDATA, t)
+			curl.easy_setopt(e, .HEADERFUNCTION, receive_header)
+			curl.easy_setopt(e, .HEADERDATA, t)
 			curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 			curl.easy_setopt(e, .XFERINFOFUNCTION, progress)
 			if has_body {
@@ -251,8 +291,16 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		}
 	}
 	if t.status == 0 do curl.easy_getinfo(t.easy, .RESPONSE_CODE, &t.status)
-	result := janet_table(6)
+	result := janet_table(7)
 	janet_table_put(result, jkeyword("status"), janet_wrap_integer(i32(t.status)))
+	headers := janet_table(i32(len(RESPONSE_HEADERS)))
+	any_header := false
+	for h, i in RESPONSE_HEADERS {
+		if t.kept[i] == "" do continue
+		any_header = true
+		janet_table_put(headers, jstring(h), jstring(t.kept[i]))
+	}
+	if any_header do janet_table_put(result, jkeyword("headers"), janet_wrap_table(headers))
 	janet_table_put(result, jkeyword("data"), janet_wrap_string(janet_string(raw_data(t.pending), i32(len(t.pending)))))
 	clear(&t.pending)
 	janet_table_put(result, jkeyword("done"), janet_wrap_boolean(done ? 1 : 0))

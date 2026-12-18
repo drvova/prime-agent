@@ -3,10 +3,14 @@
 (defn send [message] (print (json-encode (merge {:jsonrpc "2.0"} message))) (flush))
 (def tools [{:name "add" :description "Add" :inputSchema {:type "object" :properties {:a {:type "number"} :b {:type "number"}}}}
             {:name "fail" :description "Always fails" :inputSchema {:type "object"}}
-            {:name "env" :description "Reads MCP_FIXTURE" :inputSchema {:type "object"}}])
+            {:name "env" :description "Reads MCP_FIXTURE" :inputSchema {:type "object"}}
+            {:name "gate" :description "Answers once a file appears" :inputSchema {:type "object"}}
+            {:name "hold" :description "Never answers" :inputSchema {:type "object"}}
+            {:name "cancelled" :description "The cancellations received" :inputSchema {:type "object"}}])
 (print "starting fixture server")
 (flush)
 (var pinged false)
+(def cancelled @[])
 (while (def line (file/read stdin :line))
   (def message (json-decode line))
   (def id (message :id))
@@ -30,7 +34,11 @@
                               (var waited 0)
                               (while (and (not (os/stat (args :go))) (< (++ waited) 500)) (os/sleep 0.01))
                               (send {:id id :result {:content [{:type "text" :text (if (os/stat (args :go)) "opened" "closed")}]}}))
+                     # Never answered: the client cancels it (notifications/cancelled).
+                     "hold" nil
+                     "cancelled" (send {:id id :result {:content [{:type "text" :text (json-encode cancelled)}]}})
                      "env" (send {:id id :result {:content [{:type "text" :text (or (os/getenv "MCP_FIXTURE") "unset")}]}})
                      (send {:id id :error {:code -32602 :message "unknown tool"}})))
+    "notifications/cancelled" (array/push cancelled (message :params))
     nil (when (= id "srv-ping") (set pinged true))
     nil))

@@ -308,17 +308,114 @@
   (def rows (json-decode (request "rlm-spawn" (json-encode tasks))))
   (if single (first rows) rows))
 
+# MCP (Rust's kernel mcp-list / mcp-call / mcp-reload and server namespaces). Each sends
+# one JSON payload to the host's MCP client; failures start with the function's name.
+(defn- mcp-request [who op payload]
+  (try (json-decode (request op (json-encode payload)))
+    ([err] (error (if (string/has-prefix? (string who ": ") err) err (string who ": " err))))))
+
+# [positional options]: an optional leading value, then keyword options.
+(defn- leading-and-options [who args]
+  (def [lead pairs] (if (odd? (length args)) [(first args) (slice args 1)] [nil args]))
+  (def options @{})
+  (each [k v] (partition 2 pairs)
+    (unless (keyword? k) (errorf "%s: expected keyword options, got %j" who k))
+    (put options k v))
+  [lead options])
+
+(def- mcp-list-takes
+  {"tools" [:tool :search :limit] "resources" [:uri] "templates" [] "prompts" [:name :arguments]
+   "connections" [:timeout-ms]})
+
 (defn mcp-list
-  "What MCP servers offer. Without a server: the configured server names
-  (:kind \"connections\"). With one: its tools, or one tool's schema with :tool."
-  [&opt server &named kind tool]
-  (json-decode (request "mcp-list" server (or kind (if server "tools" "connections")) tool)))
+  "What an MCP server (or the MCP setup) offers: (mcp-list [server] :kind k ...).
+  :kind \"tools\" (default): the server's tools [{:name :description :inputSchema}]; :tool
+  name gives one tool (read its schema before calling); :search query matches live tool
+  names and descriptions instead ({:tools [{:connectionId :name :description}] :searched
+  :unavailable :truncated}, in server or up to 8 open connections; :limit default 20).
+  \"resources\": the server's resources; :uri u reads one ({:contents}). \"templates\": its
+  resource templates. \"prompts\": its prompts; :name n renders one with :arguments
+  {strings} ({:description :messages}). \"connections\": the configured servers
+  [{:connectionId :transport :status}]; with server (a name or a list) opens and lists
+  each within :timeout-ms (default 10000): [{:server :tools :error}]."
+  [& args]
+  (def [server options] (leading-and-options "mcp-list" args))
+  (def kind (string (or (options :kind) "tools")))
+  (def takes (or (mcp-list-takes kind)
+                 (error "mcp-list: :kind is \"tools\", \"resources\", \"templates\", \"prompts\" or \"connections\"")))
+  (eachk option options
+    (unless (or (= option :kind) (index-of option takes))
+      (errorf "mcp-list: %j does not apply to :kind %j%s" option kind
+              (if (empty? takes) ", which takes no options" (string ", which takes " (string/join (map |(string $) takes) " "))))))
+  (when (and (nil? server) (index-of kind ["resources" "templates" "prompts"]))
+    (errorf "mcp-list: :kind %j needs a server" kind))
+  (def {:tool tool :search search :limit limit :uri uri :name name :arguments arguments :timeout-ms timeout-ms} options)
+  (defn ask [op & fields] (mcp-request "mcp-list" "mcp-list" (struct :op op ;fields)))
+  (case kind
+    "tools" (cond
+              (and tool search) (error "mcp-list: pass :tool or :search, not both")
+              (and limit (not search)) (error "mcp-list: :limit bounds a :search")
+              search (ask "search_tools" :query search :connection_id server :limit (or limit 20))
+              (nil? server) (error "mcp-list: name a server, or pass :search")
+              tool (ask "describe_tool" :server server :tool tool)
+              (ask "list_tools" :server server))
+    "resources" (if uri (ask "read_resource" :server server :uri uri) (ask "list_resources" :server server))
+    "templates" (ask "list_resource_templates" :server server)
+    "prompts" (cond
+                (and arguments (not name)) (error "mcp-list: :arguments render the prompt :name names")
+                name (ask "get_prompt" :server server :name name :arguments (or arguments {}))
+                (ask "list_prompts" :server server))
+    "connections" (cond
+                    server (ask "status" :servers (if (indexed? server) server [server]) :timeout_ms (or timeout-ms 10000))
+                    timeout-ms (error "mcp-list: :timeout-ms bounds opening the servers named")
+                    (ask "list_connections"))))
 
 (defn mcp-call
-  "Calls an MCP tool with arguments (a struct/table); returns its structured content,
-  text or content blocks. A result the server flags as an error raises."
+  "Calls an MCP tool with arguments (a struct/table): its structured content when it has
+  any, else its text, else its content blocks. A result the server flags as an error
+  raises; so does an argument a closed schema does not declare."
   [server tool &opt arguments]
-  (json-decode (request "mcp-call" server tool (json-encode (or arguments {})))))
+  (mcp-request "mcp-call" "mcp-call" {:server server :tool tool :arguments (or arguments {})}))
+
+(defn mcp-reload
+  "Closes the connection to server, or every connection; the next call opens it again."
+  [&opt server]
+  (mcp-request "mcp-reload" "mcp-reload" {:server server}))
+
+# What a namespace function (server/tool) does: (server/tool [arguments] :option value ...),
+# each option one of the tool's schema properties, winning over the same key in arguments.
+(defn mcp-namespace-call [who server tool options args]
+  (def [given pairs] (leading-and-options who args))
+  (unless (or (nil? given) (dictionary? given))
+    (errorf "%s: the optional argument is a struct or table of the tool's arguments" who))
+  (def arguments @{})
+  (eachp [k v] (or given {}) (put arguments (string k) v))
+  (eachp [k v] pairs
+    (unless (index-of (string k) options)
+      (errorf "%s: %j is not an option of this tool; it takes %s" who k
+              (if (empty? options) "none (pass a struct of arguments)" (string/join (map |(string ":" $) options) " "))))
+    (put arguments (string k) v))
+  (mcp-request who "mcp-call" {:server server :tool tool :arguments arguments :via "namespace"}))
+
+(defmacro mcp-mount
+  "Defines one MCP namespace function (the host mounts a server's tools between cells).
+  A name already bound to anything else is left alone."
+  [sym server tool options doc]
+  (def binding (dyn sym))
+  (when (or (nil? binding) (get binding :mcp-tool))
+    ~(def ,sym :mcp-tool ,doc (fn ,sym [& args] (,mcp-namespace-call ,(string sym) ,server ,tool ,options args)))))
+
+(defmacro mcp-mounted
+  "The names among syms bound to MCP namespace functions, as one string."
+  [syms]
+  (string/join (map string (filter |(get (dyn $) :mcp-tool) syms)) " "))
+
+(defmacro mcp-retire
+  "Makes a namespace function whose tool is gone raise that it is gone."
+  [sym]
+  (def binding (dyn sym))
+  (when (and binding (get binding :mcp-tool))
+    ~(def ,sym :mcp-tool (fn ,sym [& _] (error ,(string sym ": the MCP tool is no longer offered; see (mcp-list server)"))))))
 
 (defn todo
   "The session todo list, {:items [{:id :text :status :note :phase}]}. Without items:

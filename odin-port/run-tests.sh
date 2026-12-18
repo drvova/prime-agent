@@ -14,7 +14,7 @@ mapfile -t MODULES < agent/MODULES  # the single declaration of load order
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(tests/*.janet)
 for test in "${tests[@]}"; do
-  case "$test" in tests/support.janet|tests/http-server.janet|tests/mcp-server.janet) continue ;; esac
+  case "$test" in tests/support.janet|tests/http-server.janet|tests/mcp-server.janet|tests/mcp-http-server.janet) continue ;; esac
   # An error in a fiber that yielded is reported without changing the exit status,
   # so any uncaught error on stderr fails the test too.
   status=0

@@ -33,12 +33,61 @@ cell these functions reach the system (paths are relative to the working directo
   (ask question :choices ["a" "b"] :default d :timeout s) -> {:status "answered"|... :answer a}
   (rlm-query prompt :context text :max-tokens n) -> one stateless answer from your model
   (rlm-spawn prompt :name n) or (rlm-spawn [{:name n :prompt p} ...]) -> subagents' results
-  (mcp-list) -> MCP servers; (mcp-list server) -> its tools; (mcp-call server tool {args})
+  (mcp-list :kind "connections") -> MCP servers; (mcp-list server) -> its tools;
+  (mcp-list server :tool name) -> its schema; (mcp-call server tool {args}); once listed, a
+  server's tools are functions too: (server/tool :arg value); (mcp-reload server)
 A refusal means the session's access does not allow the call. Earlier tool results may be
 hidden to save context; the recall tool returns one by its entry id. To improve your own
 behaviour, use propose-improvement; a human reviews every proposal.`)
 
 (var open-agent nil)
+
+# MCP namespaces (Rust's server/tool functions): between cells, each server whose tools
+# the client has listed since the session last looked is mounted in it by a cell of
+# mcp-mount forms; the cell that mounts reports the functions in an [mcp] line.
+(def- mcp-listed-functions 40)
+
+(defn- mount-namespaces [mcp session]
+  (def mounted (or (session :mcp-mounted) @{}))
+  # A reset session lost its definitions.
+  (unless (and (session :id) (= (session :id) (session :mcp-session))) (table/clear mounted))
+  (put session :mcp-mounted mounted)
+  (def forms @[])
+  (def names @[])
+  (eachp [server version] (mcp :versions)
+    (def [seen old] (or (mounted server) [0 []]))
+    (unless (= seen version)
+      (def functions (mcp-namespace mcp server))
+      (each f functions
+        (array/push names (f :symbol))
+        (array/push forms (string/format "(mcp-mount %s %j %j %j %j)" (f :symbol) server (f :tool)
+                                         (array ;(f :options)) (f :doc))))
+      (each sym old
+        (unless (find |(= sym ($ :symbol)) functions) (array/push forms (string "(mcp-retire " sym ")"))))
+      (put mounted server [version (map |($ :symbol) functions)])))
+  (unless (empty? forms)
+    (array/push forms (string "(mcp-mounted [" (string/join names " ") "])"))
+    (def reply (eval-cell session (string/join forms "\n") 10))
+    (put session :mcp-session (session :id))
+    (when (reply :cancelled) (table/clear mounted))
+    (def defined (if (reply :ok) (filter |(not (empty? $)) (string/split " " (reply :value))) @[]))
+    (string (if (reply :notice) (string "\n[" (reply :notice) "]") "")
+            (cond
+              (reply :cancelled) ""
+              (not (reply :ok)) (string "\n[mcp] mounting MCP functions failed: " (reply :error))
+              (empty? defined) ""
+              (string "\n[mcp] MCP tools callable as functions now: "
+                      (string/join (take mcp-listed-functions defined) " ")
+                      (if (> (length defined) mcp-listed-functions) (string " (and " (- (length defined) mcp-listed-functions) " more)") "")
+                      " -- (server/tool :option value ...) or (server/tool {args})")))))
+
+(defn- mcp-evaluator [mcp session evaluate]
+  (fn [code &opt timeout]
+    (def before (mount-namespaces mcp session))
+    (def [ok text] (try [true (evaluate code timeout)] ([err] [false (string err)])))
+    (def after (mount-namespaces mcp session))
+    (def text (string text (or before "") (or after "")))
+    (if ok text (error text))))
 
 (defn- remaining [config seconds]
   (def until (+ (os/clock :monotonic) (max 1 (- seconds 1))))
@@ -108,7 +157,7 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (def ctx (or (config :context) (if (config :log) (open-context (config :log)) (new-context))))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
-    (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp))))
+    (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp) cancel)))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
@@ -118,7 +167,9 @@ behaviour, use propose-improvement; a human reviews every proposal.`)
     (put (cancel :sessions) session true)
     (def runtime (config :runtime))
     (def tools (merge (if runtime (runtime :tools) {}) @{}))
-    (define-tool tools (eval-tool (session-evaluator session)))
+    (define-tool tools (eval-tool (if (handlers "mcp-call")
+                                    (mcp-evaluator (config :mcp) session (session-evaluator session))
+                                    (session-evaluator session))))
     (define-tool tools (recall-tool ctx))
     (when (config :store) (define-tool tools (proposal-tool (config :store) :proposed-by (string "model, depth " depth))))
     (def agent @{:context ctx :model (config :model) :tools tools :runtime runtime
