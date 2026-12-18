@@ -282,7 +282,7 @@
       (set up true) (break))
     (ev/sleep 0.05))
   (unless up (error "model server did not start"))
-  @{:port port :log log :proc proc :offset 0 :by-run @{} :pending @""})
+  @{:port port :log log :proc proc :err err :offset 0 :by-run @{} :pending @""})
 
 (defn- server-sync
   "Waits until the server has logged every request it received."
@@ -327,7 +327,8 @@
   (sort-by |($ :t_recv) out))
 
 (defn stop-server [server]
-  (os/proc-kill (server :proc) true :term))
+  (os/proc-kill (server :proc) true :term)
+  (:close (server :err)))
 
 # ------------------------------------------------------------ processes
 

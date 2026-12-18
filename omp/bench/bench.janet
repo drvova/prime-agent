@@ -20,7 +20,7 @@
 # default the harness re-executes itself inside `unshare -rn` (loopback only). Peak RSS and
 # CPU come from GNU time (`--time`, /usr/bin/time or `time` on PATH; BusyBox time also works),
 # else (or with `--time none`) from /proc samples; tree RSS is sampled from /proc every 5 ms.
-# Nothing outside --out is written.
+# Nothing outside --out is written (except a probe file in /tmp, removed at once).
 #
 # OMP scenarios:
 #   startup    `--version`, `--help`; cold = fresh HOME, warm = reused HOME

@@ -502,8 +502,6 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 1. Live verification against real providers (the sandbox gateway was rate-limited).
 2. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
-3. Subagents scenario: the parent sometimes sends one more model request after its final
-   answer (`bench.janet omp --only subagents`, 1-3 of 5 runs; slice 32 QA).
 
 ## Compatibility gaps (known)
 

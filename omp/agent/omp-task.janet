@@ -507,7 +507,8 @@ Results auto-deliver.")
   "Waits until a job is deliverable (true), the cancel is set or the deadline passes (false).
   With settle (seconds: the wait tool's omp-wait-settle), a job deliverable while others still
   run keeps the wait until they all settle or settle elapses (OMP's wait), so near-simultaneous
-  completions share one report instead of the late ones re-opening the turn (:hold)."
+  completions share one report. Only the wait tool settles; the :hold path does not, as in OMP,
+  so a model that answers without waiting can still get late results as a separate notice."
   [jobs cancel &opt deadline settle]
   (defn live? [] (and (not (and cancel (cancel :cancelled)))
                       (or (nil? deadline) (< (os/clock :monotonic) deadline))))
