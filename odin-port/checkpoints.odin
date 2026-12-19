@@ -18,7 +18,9 @@ package main
 // descriptor without following symlinks. Restoring is off unless the session was opened
 // with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
 // only after a human answers yes: through the asking daemon client (questions_to_host,
-// store.odin: serve, run, chat, tui), else (file mode) on the terminal; restore writes and removes only
+// store.odin: serve, run, chat, tui; the in-process client of run, chat and tui only from a
+// terminal, answers_on_stdin: piped stdin settles no_user), else (file mode) on the
+// terminal; restore writes and removes only
 // beneath the root descriptor. .gitignore files are always captured, and a path the
 // checkpoint holds is restored even if ignored now; an ignored path the checkpoint lacks
 // is never removed, and those changed since the checkpoint are named in the question.

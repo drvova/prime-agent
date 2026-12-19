@@ -331,6 +331,31 @@
     (assert (string/find "saw: restored 1" (run-restore :out)) (string (run-restore :out) (run-restore :err)))
     (assert (and (string/find "Type yes to approve" (run-restore :err)) (not (string/find "\e[2J" (run-restore :err)))))
     (assert (= "original" (string (slurp (string work "/a.txt")))))
+    # Ninth review: without the test-only switch a confirmation is answered only on a
+    # terminal: a piped "yes" (here not even read) restores nothing, natively no_user.
+    (defn piped [env input & args]
+      (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "PRIME_ODIN") ;args]
+                          :pe (merge child-env env {:in :pipe :out :pipe :err :pipe})))
+      (:write (proc :in) input)
+      (:close (proc :in))
+      (def out (string (:read (proc :out) :all)))
+      (def err (string (:read (proc :err) :all)))
+      {:exit (os/proc-wait proc) :out out :err err})
+    (spit (string work "/a.txt") "original")
+    (def run-piped (piped {"PRIME_APPROVE_WITHOUT_TTY" "no"} "yes\n" "run" "--provider" "script" "--model" "m"
+                          "--session" "r" "--access" "write" "--restore-checkpoints" "yes" restore-cell))
+    (assert (string/find "saw: no_user 0" (run-piped :out)) (string (run-piped :out) (run-piped :err)))
+    (assert (string/find "[not a terminal: nobody to approve]" (run-piped :err)) (run-piped :err))
+    (assert (= "changed" (string (slurp (string work "/a.txt")))))
+    # chat's queued prompt lines stay prompts: the "yes" after the restore is the next prompt.
+    (spit (string work "/a.txt") "original")
+    (def chat-piped (piped {"PRIME_APPROVE_WITHOUT_TTY" "no"} (string restore-cell "\nyes\n/exit\n")
+                           "chat" "--provider" "script" "--model" "m" "--session" "c" "--access" "write"
+                           "--restore-checkpoints" "yes"))
+    (assert (string/find "saw: no_user 0" (chat-piped :out)) (string (chat-piped :out) (chat-piped :err)))
+    (assert (string/find "echo: yes" (chat-piped :out)) (chat-piped :out))
+    (assert (= "changed" (string (slurp (string work "/a.txt")))))
+    (spit (string work "/a.txt") "original")
     # At the end of input nobody is there: no_user, the recommended answer, and later
     # questions of the turn are not asked; the test-only unattended "yes" restores nothing.
     (def run-eof (run-with nil "--session" "r" (ask-cell `"Which store?" :choices ["sqlite" "pg"] :default "pg"`)))

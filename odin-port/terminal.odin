@@ -5,13 +5,15 @@ package main
 // (normal return, SIGINT exit, SIGTERM, SIGHUP, and a native crash: SIGSEGV, SIGBUS,
 // SIGILL, SIGFPE, SIGABRT, SIGTRAP, which an Odin panic or a Janet abort raises), the
 // window size and resize notices.
-//   (native/terminal :raw|:signals|:line|:restore) -> whether stdin and stdout are a terminal.
+//   (native/terminal :raw|:signals|:line|:confirm|:restore) -> whether stdin and stdout are a terminal.
 //     :raw reads every key, Ctrl-C included, as bytes; :signals (during a turn, when keys
 //     are not read) is raw but Ctrl-C raises SIGINT, which only cancels: the active
 //     transfer or cell stops, and the process never exits on it; :restore leaves both (and
 //     ends a terminal-wait). :line is for answering a question on a line client (run, chat,
 //     ask: agent/client.janet): stdin in line mode with echo, Ctrl-C a signal, and keys
 //     typed ahead of the question discarded; it returns whether stdin is a terminal.
+//     :confirm only tells whether a confirmation may be answered from stdin (a terminal, or
+//     the test-only PRIME_APPROVE_WITHOUT_TTY=yes; store.odin answers_on_stdin).
 //   (native/terminal-size) -> [columns rows], or nil when stdout is not a terminal
 //   (native/terminal-read) -> bytes from stdin | nil at end of input | :resize
 //   (native/terminal-wait) -> nil once stdin has input (or end of input), the window was
@@ -144,6 +146,9 @@ native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		libc.signal(libc.SIGINT, interrupt)
 		return janet_wrap_boolean(1)
 	}
+	// Whether a confirmation may be answered from stdin (store.odin confirm_from_stdin);
+	// the in-process line client asks before reading one, so piped lines are kept.
+	if mode == jkeyword("confirm") do return janet_wrap_boolean(confirm_from_stdin() ? 1 : 0)
 	if mode == jkeyword("line") {
 		if !posix.isatty(0) do return janet_wrap_boolean(0)
 		line: posix.termios

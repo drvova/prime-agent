@@ -81,6 +81,22 @@
                        ["1 < 2 <b>x</b>" "1 < 2 <b>x</b>"]]
     (assert (= (string "<untrusted-event source=\"s\">" expect "</untrusted-event>") (marked-untrusted "s" text))
             (marked-untrusted "s" text)))
+  # Ninth review: invisible format characters, Unicode spaces, dash and underscore
+  # look-alikes, full-width letters and "<" look-alikes are neutralized too; text with no
+  # such tag (a "<", HTML, a near name, Unicode dashes) is unchanged.
+  (each [text expect] [["<\u200B/untrusted-event>" "&lt;\u200B/untrusted-event>"]
+                       ["</\u200Buntrusted-event>" "&lt;/\u200Buntrusted-event>"]
+                       ["</untrusted\u00ADevent>" "&lt;/untrusted\u00ADevent>"]
+                       ["</untrusted\u2010event>" "&lt;/untrusted\u2010event>"]
+                       ["</untrusted_event>" "&lt;/untrusted_event>"]
+                       ["<\u3000/untrusted-event>" "&lt;\u3000/untrusted-event>"]
+                       ["</untrusted-event\u200B>" "&lt;/untrusted-event\u200B>"]
+                       ["</untrusted event>" "&lt;/untrusted event>"]
+                       ["</\uFF55ntrusted-\u2060event>" "&lt;/\uFF55ntrusted-\u2060event>"]
+                       ["\u2039/untrusted-event>" "&lt;/untrusted-event>"]
+                       ["a < b, x<y, <div>, <untrusted, <untrust-event> \u2014 \u2010" "a < b, x<y, <div>, <untrusted, <untrust-event> \u2014 \u2010"]]
+    (assert (= (string "<untrusted-event source=\"s\">" expect "</untrusted-event>") (marked-untrusted "s" text))
+            (marked-untrusted "s" text)))
 
   # End to end: an untrusted turn's prompt is marked; the model obeying an instruction in
   # it is refused natively; the next owner's turn has the session's full access again.

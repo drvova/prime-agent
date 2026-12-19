@@ -563,6 +563,9 @@ ask_user :: proc(asking: ^Asking, clock: ^time.Time, q: User_Question) -> (answe
 	if given, answered := asking.answer.?; answered {
 		credit(asking, clock, asking.asked_at)
 		if asking.digest != q.digest do return "", .Refused, q.changed
+		// A confirmation read on this process's piped stdin approves nothing (store.odin
+		// answers_on_stdin).
+		if q.kind == "confirm" && answers_on_stdin && !confirm_from_stdin() do return "no_user", .Answered, ""
 		return given, .Answered, ""
 	}
 	if !questions_to_host && q.terminal == nil do return "", .Nobody, ""

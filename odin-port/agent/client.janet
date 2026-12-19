@@ -269,7 +269,8 @@
 # A question's lines (agent/daemon.janet "question"), answered on stdin, every agent text
 # sanitized and shown quoted under a header so it cannot pass for the client's own prompts:
 # an ask question by question (one line each in the shared syntax, a line that does not fit
-# asked again), a confirmation as one line (only "yes" approves, decided natively). Ends
+# asked again), a confirmation as one line (only "yes" approves, decided natively; in
+# process only on a terminal, else it settles no_user unread). Ends
 # when stop? holds. Without a line: at end of input nobody is there (:no-user, where the
 # connection can say so: in process; else declined); Ctrl-C cancels the turn with cancel
 # (in process), else declines.
@@ -311,10 +312,16 @@
                                         (when note (array/push notes {:item i :choice (first values) :note note}))
                                         (set done true)))))))
       (unless ended (send (ask-answer-request message answers notes))))
-    (do
-      (eprin "\n" (tui-sanitize (message :text))
-             (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
-      (when-let [text (line)] (send {:type "answer" :id id :answer text})))))
+    (if (and cancel (= "confirm" (message :kind)) (not (native/terminal :confirm)))
+      # In process (run, chat), a confirmation is answered only on a terminal (natively
+      # too, store.odin answers_on_stdin): piped stdin is not read for it, so a chat's
+      # queued prompt lines stay prompts.
+      (do (eprint "\n" (tui-sanitize (message :text)) "\n[not a terminal: nobody to approve]")
+        (send {:type "answer" :id id :answer "no_user"}))
+      (do
+        (eprin "\n" (tui-sanitize (message :text))
+               (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
+        (when-let [text (line)] (send {:type "answer" :id id :answer text}))))))
 
 # Shows a turn's protocol messages (agent/daemon.janet event-message) on the terminal, for
 # the line clients (ask, run, chat): the answer on stdout, tool activity, questions and the

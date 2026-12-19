@@ -320,7 +320,9 @@
     "cancel"
     # It reaches the session's running turn and its children, also those running on after
     # their turn.
-    (let [agent (get-in daemon [:agents (request :session)])
+    # Named like every request's session: a client's, never a child's key (a child is its
+    # parent's to stop: job-cancel, or this session's cancel).
+    (let [agent (get-in daemon [:agents (session-name request)])
           asker (when agent (agent :asker))
           hit (truthy? (and asker (or (asker :running) (pos? ((agent :children-running))))))]
       (when hit

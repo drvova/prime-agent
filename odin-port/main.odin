@@ -34,6 +34,8 @@ main :: proc() {
 	// Every command whose turns run cells serves them through the daemon (serve's socket, or
 	// in process for run, chat and tui), whose client answers questions.
 	questions_to_host = !file_mode && slice.contains(SESSION_COMMANDS, os.args[1])
+	// run, chat and tui: the client is this process, answering on its own stdin.
+	answers_on_stdin = questions_to_host && os.args[1] != "serve"
 	load_web_settings()
 	load_settings()
 	if !load_credential_bindings() {
@@ -188,7 +190,7 @@ NATIVES :: [?]Native {
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/error-kind", native_error_kind, "(native/error-kind err)\n\nThe kind of a native error Janet branches on (errors.odin): :refused, :cancelled, :timeout, :browser, :url-refused, :credential-unbound, :credential-unset, :address-refused or :other."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
-	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
+	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:line|:confirm|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},
 	{"native/terminal-wait", native_terminal_wait, "(native/terminal-wait)\n\nWaits (without polling) until stdin has input, the window is resized or the terminal is restored."},
 	{"native/terminal-read", native_terminal_read, "(native/terminal-read &opt seconds)\n\nBytes from stdin, nil at end of input, :resize, or :timeout after seconds."},

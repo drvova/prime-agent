@@ -477,6 +477,18 @@ Answer :: enum {
 // connection. Evaluated code cannot change the mode.
 questions_to_host: bool
 
+// Set at startup for run, chat and tui, whose daemon's client is this process reading its
+// own stdin: a confirmation it answers (a checkpoint restore, an MCP login) counts only
+// when stdin is a terminal (or under the test-only PRIME_APPROVE_WITHOUT_TTY=yes); else
+// the answer settles as no_user, so piped input (a chat's queued prompts, a script's
+// stdin) cannot approve. A cell's `ask` is answered from piped stdin as before.
+answers_on_stdin: bool
+
+// Whether a confirmation read on this process's stdin may approve (answers_on_stdin).
+confirm_from_stdin :: proc() -> bool {
+	return bool(posix.isatty(0)) || unattended_answer == "yes"
+}
+
 // How a confirmation's host answer reads: only "yes" approves; "no_user" is nobody to ask;
 // anything else (no, timed_out, cancelled) declines.
 host_answer :: proc(text: string) -> Answer {
