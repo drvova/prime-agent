@@ -129,6 +129,18 @@
 # code-points decodes with client.janet's strict utf8-at: each byte of an overlong or
 # truncated sequence is U+FFFD.
 (assert (deep= @[0x41 0xe9 0x1f600 0xfffd 0xfffd 0xfffd] (code-points "A\u00e9\U01f600\xc0\x80\xe2")))
+# Characters are counted and cut one way (client.janet): one per byte that is not a UTF-8
+# continuation byte, as Rust's chars() counts valid text. The context estimate (chars/4,
+# rounded up) counts them so, as does the todo limit (tests/todo.janet).
+(def mixed "a\u00e9\u6f22\U01f600b") # 1 + 2 + 3 + 4 + 1 bytes, 5 characters
+(assert (= 5 (utf8-length mixed)))
+(assert (= "a\u00e9\u6f22" (take-chars mixed 3)))
+(assert (= mixed (take-chars mixed 9)))
+(assert (= "\U01f600b" (utf8-tail mixed 2)))
+(assert (= mixed (utf8-tail mixed 5)))
+(assert (= mixed (utf8-tail mixed 9)))
+(assert (= "" (utf8-tail mixed 0)))
+(assert (= 2 (estimate-message {:content [{:type :text :text (string/repeat "\u00e9" 5)}]})) "5 characters, not 10 bytes")
 
 # The system prompt's function block lists exactly cell-api.janet's public functions (but
 # those it deliberately leaves out), and README.md names each one it lists.

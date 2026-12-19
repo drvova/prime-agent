@@ -13,6 +13,14 @@
 (assert (= "http://h.com/c" (resolve-url "HTTP://h.com/a" "/c")))
 (assert (deep= ["https" "h.com:8" "?q"] (http-url-parts "HTTPS://h.com:8?q#f")))
 (assert (nil? (http-url-parts "ftp://h.com/x")))
+(assert (nil? (http-url-parts 42)) "not text: no URL")
+# It is MCP's OAuth URL split too: :origin gives the authority as the origin has it.
+(assert (deep= ["https" "H.com:443" "/p?q"] (http-url-parts "https://H.com:443/p?q")))
+(assert (deep= ["https" "h.com" "/p?q"] (http-url-parts "https://H.com:443/p?q#f" :origin true)))
+(assert (deep= ["http" "h.com" "/"] (http-url-parts "HTTP://h.com:80" :origin true)))
+(assert (deep= ["http" "h.com:443" "/"] (http-url-parts "http://h.com:443" :origin true)) "only the scheme's own port")
+(assert (deep= ["https" "h.com:8443" "/"] (http-url-parts "https://h.com:8443" :origin true)))
+(assert (deep= ["https" "[::1]" "/"] (http-url-parts "https://[::1]:443/" :origin true)))
 # Entities decode with the JSON codec's UTF-8 encoder; past U+10FFFF is U+FFFD.
 (assert (= "\u00e9\U01f600\ufffd" (decode-entities "&#xe9;&#128512;&#x110000;")))
 (assert (= "a%20b%26c" (url-encode "a b&c")))

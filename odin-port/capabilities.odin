@@ -120,7 +120,7 @@ UNTRUSTED_HOSTED :: "todo"
 untrusted_refusal :: proc(policy: Policy, name: string) -> string {
 	if !policy.untrusted || name == UNTRUSTED_HOSTED do return ""
 	if op := op_named(name); op != nil && op.untrusted do return ""
-	return strings.concatenate({"refused for an untrusted turn: ", name}, context.temp_allocator)
+	return strings.concatenate({REFUSED_UNTRUSTED, name}, context.temp_allocator)
 }
 
 MAX_READ_FILE :: 64 * 1024 * 1024
@@ -338,9 +338,9 @@ encode_fields :: proc(fields: []string) -> string {
 needs :: proc(policy: Policy, level: Access) -> string {
 	if policy.access >= level do return ""
 	switch level {
-	case .None, .Read: return "refused: this session may not read files"
-	case .Write: return "refused: this session may not write files"
-	case .Shell: return "refused: this session may not run commands"
+	case .None, .Read: return REFUSED_SESSION + "may not read files"
+	case .Write: return REFUSED_SESSION + "may not write files"
+	case .Shell: return REFUSED_SESSION + "may not run commands"
 	}
 	return "refused"
 }
@@ -358,7 +358,7 @@ perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^As
 	if refusal := untrusted_refusal(policy^, name); refusal != "" do return false, refusal
 	op := op_named(name)
 	if op == nil || op.arity != len(args) do return false, "unknown capability request"
-	if op.web && !policy.web do return false, "refused: this session may not use the web"
+	if op.web && !policy.web do return false, REFUSED_SESSION + "may not use the web"
 	if refusal := needs(policy^, op.level); refusal != "" do return false, refusal
 	return op.run(policy, args, clock, asking)
 }
@@ -617,8 +617,8 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	status, stopped, truncated := wait_group(pid, stop, output, &out, MAX_CAP_OUTPUT)
 	if truncated do strings.write_string(&out, "\n[output truncated]")
 	switch stopped {
-	case .Cancelled: return false, strings.concatenate({"command cancelled:\n", strings.to_string(out)}, context.temp_allocator)
-	case .Timed_Out: return false, strings.concatenate({"command timed out:\n", strings.to_string(out)}, context.temp_allocator)
+	case .Cancelled: return false, strings.concatenate({COMMAND_CANCELLED, strings.to_string(out)}, context.temp_allocator)
+	case .Timed_Out: return false, strings.concatenate({COMMAND_TIMED_OUT, strings.to_string(out)}, context.temp_allocator)
 	case .No:
 	}
 	code := int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status))

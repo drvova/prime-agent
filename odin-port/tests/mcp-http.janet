@@ -53,6 +53,17 @@
     (assert (string/find "not bound" (try (mcp-tools mcp "stealer") ([e] e))))
     (assert (string/find "credentials for 'unset' are not available" (try (mcp-tools mcp "unset") ([e] e))))
     (assert (string/find "carries a secret" (try (mcp-tools mcp "literal") ([e] e))))
+    # Those words come from native/http-open's refusals by their kind (native/error-kind),
+    # never by wording.
+    (defn open-kind [request] (native/error-kind (try (native/http-open request) ([e] e))))
+    (assert (= :url-refused (open-kind {:url "http://example.com/mcp"})))
+    (assert (= :credential-unbound (open-kind {:url (string "http://localhost:" port "/sse") :credential "mcp:remote"
+                                               :auth {:header "authorization" :prefix "Bearer "}})))
+    (def unset (get-in (native/mcp-servers) [:credentials "unset"]))
+    (assert (= :credential-unset (open-kind {:url (string origin "/sse") :credential (unset :credential)
+                                             :auth unset}))
+            (string/format "%q" unset))
+    (assert (= :other (open-kind {:url (string origin "/sse") :method "BREW"})) "a refusal Janet does not branch on")
     # The credential schema is read natively once (credentials.odin): what it refuses binds
     # nothing and Janet reports the native reason.
     (assert (string/find "takes one credential" (try (mcp-tools mcp "ambiguous") ([e] e))))

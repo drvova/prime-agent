@@ -213,54 +213,38 @@
   (string "MCP credentials for '" name "' are not available: ask the user to log in "
           "((mcp-reload \"" name "\" :login true), or prime-odin mcp login " name ")"))
 
-# A transport refusal without the URL (a URL can carry a credential).
+# A transport refusal (native/http-open's, by its kind) without the URL (a URL can carry a
+# credential).
 (defn- refusal [name err oauth]
-  (def err (string err))
-  (cond
-    (string/has-prefix? "URL not allowed" err)
+  (case (native/error-kind err)
+    :url-refused
     (string "MCP server '" name "' URL is not allowed: HTTPS, or plain HTTP to this machine only")
-    (string/has-prefix? "credential is not bound" err)
+    :credential-unbound
     (string "MCP server '" name "' credential is not bound to its URL's origin (bound at startup from mcp.json or settings.json)")
-    (and oauth (string/has-prefix? "credential is not set" err)) (login-needed name)
-    (string/has-prefix? "credential is not set" err)
-    (string "MCP credentials for '" name "' are not available: set the variable its configuration names before starting")
-    (string "MCP server '" name "': " (first (string/split ":" err)))))
+    :credential-unset
+    (if oauth
+      (login-needed name)
+      (string "MCP credentials for '" name "' are not available: set the variable its configuration names before starting"))
+    (string "MCP server '" name "': " (first (string/split ":" (string err))))))
 
 # --- OAuth discovery and registration (public metadata only) -----------------------------
 
 (def- oauth-fetch-seconds 30)
 
-# An absolute http(s) URL's parts (origin without a default port), or nil.
-(defn- url-parts [url]
-  (when-let [at (and (string? url) (string/find "://" url))]
-    (def scheme (string/ascii-lower (string/slice url 0 at)))
-    (def rest (string/slice url (+ at 3)))
-    (def hash (string/find "#" rest))
-    (def rest (if hash (string/slice rest 0 hash) rest))
-    (def end (or (find-index |(or (= $ (chr "/")) (= $ (chr "?"))) rest) (length rest)))
-    (def authority (string/ascii-lower (string/slice rest 0 end)))
-    (def tail (string/slice rest end))
-    (def q (string/find "?" tail))
-    (def path (if q (string/slice tail 0 q) tail))
-    (def default-port (case scheme "https" ":443" "http" ":80"))
-    (def host-port (if (and default-port (string/has-suffix? default-port authority))
-                     (string/slice authority 0 (- (length authority) (length default-port)))
-                     authority))
-    (def colon (last (string/find-all ":" host-port)))
-    (def host (if (and colon (not (string/has-suffix? "]" host-port))) (string/slice host-port 0 colon) host-port))
-    {:scheme scheme :host host :path (if (empty? path) "/" path) :query (when q (string/slice tail (+ q 1)))
-     :fragment (truthy? hash) :userinfo (truthy? (string/find "@" authority))
-     :origin (string scheme "://" host-port)}))
-
-# An absolute http(s) URL without credentials or a fragment (Rust's validated_https_url);
-# which origins may be reached (HTTPS, or plain HTTP to this machine) the native side
-# decides wherever the URL is used (transport.odin, oauth.odin).
+# An absolute http(s) URL without credentials or a fragment (Rust's validated_https_url),
+# as {:origin (without a default port) :path :query}; which origins may be reached (HTTPS,
+# or plain HTTP to this machine) the native side decides wherever the URL is used
+# (transport.odin, oauth.odin).
 (defn- oauth-url [value what]
-  (def u (url-parts value))
-  (unless (and u (not (empty? (u :host))) (not (u :userinfo)) (not (u :fragment))
-               (index-of (u :scheme) ["https" "http"]))
+  (def [scheme authority target] (or (http-url-parts value :origin true) []))
+  (def colon (when authority (last (string/find-all ":" authority))))
+  (def host (if (and colon (not (string/has-suffix? "]" authority))) (string/slice authority 0 colon) authority))
+  (unless (and scheme (not (empty? host)) (not (string/find "@" authority)) (not (string/find "#" value)))
     (errorf "%s must be an absolute HTTPS URL without credentials or a fragment" what))
-  u)
+  (def q (string/find "?" target))
+  (def path (if q (string/slice target 0 q) target))
+  {:origin (string scheme "://" authority) :path (if (empty? path) "/" path)
+   :query (when q (string/slice target (+ q 1)))})
 
 (defn- canonical-resource [u]
   (if (and (= "/" (u :path)) (nil? (u :query)))
@@ -281,7 +265,7 @@
   (when (r :timeout) (errorf "%s did not answer in time" url))
   (when (r :error)
     (errorf "%s could not be reached%s" url
-            (if (string/has-prefix? "address not allowed" (r :error)) (string " (" (r :error) ")") "")))
+            (if (= :address-refused (native/error-kind (r :error))) (string " (" (r :error) ")") "")))
   {:status (r :status) :headers (r :headers) :body (string buf)})
 
 # A JSON metadata document: 200 with an application/json body.

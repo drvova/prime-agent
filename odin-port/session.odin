@@ -560,7 +560,7 @@ failed :: proc(id: i32, failure: Eval_Failure) -> Janet {
 	switch failure {
 	case .None:
 	case .Timeout: message = "cell exceeded its time limit"
-	case .Cancelled: message = "cancelled"
+	case .Cancelled: message = CANCELLED
 	case .Closed: message = "session worker ended (crash or resource limit)"
 	case .Protocol: message = "cell wrote to the session channel"
 	case .Too_Large: message = "cell reply exceeds the size limit"

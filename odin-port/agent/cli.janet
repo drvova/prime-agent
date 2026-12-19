@@ -168,8 +168,7 @@
   (defn runtime [] (def rt (load-runtime)) (restore-active store rt :quiet true) rt)
   (case action
     "list" (do
-             (each id (sort (filter |(peg/match '(* (some (+ (range "az" "09") "-")) -1) $)
-                                    (os/dir (store :root))))
+             (each id (sort (generation-ids store))
                (def m (read-generation store id))
                (print id "  " (m :status) "  " (m :cell) "  " (m :rationale)))
              (def failed (if (empty? (active-history store)) {} ((runtime) :failed)))

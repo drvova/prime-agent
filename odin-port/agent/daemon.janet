@@ -79,7 +79,7 @@
     "the cells' reach (agent/client.janet access-levels); default shell"]
    [:web :boolean false "whether cells reach the web; default true"]
    [:restore-checkpoints :boolean false]
-   [:untrusted (must |(and (string? $) (<= 1 (length $) 200)) "untrusted names the outside source, 1 to 200 characters")
+   [:untrusted (must |(and (string? $) (<= 1 (utf8-length $) 200)) "untrusted names the outside source, 1 to 200 characters")
     false (string "the outside source of the text (e.g. a relayed webhook): the turn runs untrusted "
                   "(agent/assembly.janet, Rust's trust gate); a client can only lower trust")]
    [:steps (positive-int "steps must be a positive integer") false "this turn's model calls" default-turn-steps]

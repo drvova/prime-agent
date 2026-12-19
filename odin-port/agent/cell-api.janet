@@ -376,10 +376,13 @@
     (when-let [[_ a _] (http-url-parts url)]
       (def h (site-host a))
       (or (= h host) (and subdomains (string/has-suffix? (string "." host) h)))))
-  # Errors that end the crawl rather than one page: a refused session, cancellation.
+  # Errors that end the crawl rather than one page, by their kind (native/error-kind): a
+  # refused session, cancellation and, rendering, a missing or unusable browser.
+  (defn page-or-error [err ending]
+    (if (index-of (native/error-kind err) ending) (error err) err))
   (defn fetch-page [url]
     (try (fetch url crawl-page-bytes)
-      ([err] (if (or (string/has-prefix? "refused: this session" err) (= err "cancelled")) (error err) err))))
+      ([err] (page-or-error err [:refused :cancelled]))))
   (def notes @[])
   (when render
     (browser-open "web-crawl" :viewport viewport :javascript javascript :init-script init-script))
@@ -395,9 +398,7 @@
         (when (and ran (ran :error)) (array/push notes (string url ": actions stopped: " (ran :error))))
         {:status (if (zero? (state :status)) (opened :status) (state :status)) :content-type "text/html"
          :final-url (state :url) :whole (not (state :truncated)) :body (state :html)})
-      ([err] (if (or (string/has-prefix? "refused: this session" err) (= err "cancelled")
-                     (string/has-prefix? "no browser" err) (string/has-prefix? "the browser" err))
-               (error err) err))))
+      ([err] (page-or-error err [:refused :cancelled :browser]))))
   (def get-page (if render render-page fetch-page))
   (def robots (let [page (fetch-page (string scheme "://" authority "/robots.txt"))]
                 (if (and (dictionary? page) (= 200 (page :status))) (robots-rules (page :body)) [])))
@@ -414,7 +415,7 @@
     (when (robots-allow? robots ((http-url-parts url) 2))
       (def page (get-page url))
       (cond
-        (= page "the cell's time ran out") (do (set deadline-hit true) (break))
+        (= :timeout (native/error-kind page)) (do (set deadline-hit true) (break))
         (string? page) (array/push notes (string url ": " page))
         (not (<= 200 (page :status) 299)) (array/push failed {:url url :status (page :status)})
         (not (on-site? (page :final-url)))

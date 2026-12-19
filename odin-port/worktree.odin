@@ -152,7 +152,7 @@ valid_name :: proc(name: string) -> bool {
 
 @(private = "file")
 repository :: proc(policy: Policy, deadline: time.Time) -> (string, string) {
-	if policy.worktrees == "" do return "", "refused: this session has no worktree store"
+	if policy.worktrees == "" do return "", REFUSED_SESSION + "has no worktree store"
 	top, failure := git_text(policy.root, {"rev-parse", "--show-toplevel"}, deadline)
 	if failure != "" do return "", strings.concatenate({"worktree needs a git repository at the session root: ", failure}, context.temp_allocator)
 	resolved := posix.realpath(strings.clone_to_cstring(top, context.temp_allocator))

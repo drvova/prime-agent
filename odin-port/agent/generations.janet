@@ -140,7 +140,8 @@
 
 (defn active-generation [store cell] (last (get (active-history store) cell [])))
 
-(defn- generation-ids [store]
+# The ids of the store's generations (directories named as ids, holding a manifest).
+(defn generation-ids [store]
   (filter |(and (peg/match id-peg $) (os/stat (path store $ "manifest.jdn")))
           (or (os/dir (store :root)) [])))
 

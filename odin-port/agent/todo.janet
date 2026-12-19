@@ -18,8 +18,8 @@
 (defn- checked-text [text name]
   (def text (string/trim text))
   (when (empty? text) (errorf "todo %s must not be empty" name))
-  # Characters, not bytes: count UTF-8 lead bytes.
-  (when (> (count |(not= 0x80 (band $ 0xC0)) text) max-text-chars)
+  # Characters, not bytes (client.janet utf8-length).
+  (when (> (utf8-length text) max-text-chars)
     (errorf "todo %s is longer than %d characters" name max-text-chars))
   text)
 

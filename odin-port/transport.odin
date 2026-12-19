@@ -210,7 +210,7 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 	credential := jfield(request, "credential")
 	if !jis(credential, .Nil) {
 		name, _ := jbytes(credential)
-		if !credential_bound(name, origin) do return list, refuse("credential is not bound to origin", name, origin)
+		if !credential_bound(name, origin) do return list, refuse(CREDENTIAL_NOT_BOUND, name, origin)
 		auth := jfield(request, "auth")
 		header, _ := jbytes(jfield(auth, "header"))
 		prefix, _ := jbytes(jfield(auth, "prefix"))
@@ -220,7 +220,7 @@ build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, ref
 		if bound, has := credential_header(name); has do allowed = bound == auth_header
 		if !allowed || !header_safe(prefix) do return list, refuse("credential header not allowed", header)
 		secret, found := credential_secret(name)
-		if !found do return list, refuse("credential is not set", name)
+		if !found do return list, refuse(CREDENTIAL_NOT_SET, name)
 		if !header_safe(secret) do return list, refuse("credential contains a line break", name)
 		line := strings.concatenate({auth_header, ": ", prefix, secret}, context.temp_allocator)
 		cline := strings.clone_to_cstring(line, context.temp_allocator)
@@ -326,7 +326,7 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		body, has_body := jbytes(jfield(request, "body"))
 		origin, origin_ok := url_origin(url)
 		if !url_ok || !origin_ok || !origin_allowed(origin) {
-			refusal = refuse("URL not allowed", url)
+			refusal = refuse(URL_NOT_ALLOWED, url)
 		}
 		if method == "" do method = has_body ? "POST" : "GET"
 		known := false
@@ -423,10 +423,10 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		case t.too_large:
 			message = "response exceeds the native size limit"
 		case t.policy.blocked:
-			message = "address not allowed: a private, link-local or loopback address"
+			message = ADDRESS_NOT_ALLOWED + ": a private, link-local or loopback address"
 		case code == .E_ABORTED_BY_CALLBACK:
 			cancelled = true
-			message = "cancelled"
+			message = CANCELLED
 		case:
 			detail := string(cstring(&t.error_buffer[0]))
 			message = detail != "" ? detail : string(curl.easy_strerror(code))

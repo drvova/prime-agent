@@ -308,9 +308,12 @@ move_fd_high :: proc "contextless" (fd: posix.FD) -> posix.FD {
 	return posix.FD(posix.fcntl(fd, .DUPFD, c.int(16)))
 }
 
+// Errors about the browser itself (missing, failed to start, broken, at a limit) start with
+// NO_BROWSER or THE_BROWSER (errors.odin): their kind, :browser, ends a crawl that renders
+// (agent/cell-api.janet), where an error about one page does not.
 @(private = "file")
 launch_browser :: proc(viewport: [2]int, deadline: time.Time) -> (^Browser, string) {
-	if browser_path == "" do return nil, "no browser: install Chromium or Chrome, or name one with PRIME_BROWSER (read at startup)"
+	if browser_path == "" do return nil, NO_BROWSER + ": install Chromium or Chrome, or name one with PRIME_BROWSER (read at startup)"
 	if sync.atomic_add(&browsers_open, 1) >= MAX_BROWSERS {
 		sync.atomic_sub(&browsers_open, 1)
 		return nil, "too many browsers are open in this host; try again when another cell's browser has closed"
@@ -418,7 +421,7 @@ receive_listener :: proc(fd: linux.Fd, deadline: time.Time) -> (linux.Fd, string
 	limit := time.time_add(time.now(), 20 * time.Second)
 	if time.diff(deadline, limit) > 0 do limit = deadline
 	for {
-		if interrupted() do return -1, "cancelled"
+		if interrupted() do return -1, CANCELLED
 		remaining := time.diff(time.now(), limit)
 		if remaining <= 0 do return -1, "the browser's isolation did not start in time"
 		pfd := posix.pollfd{fd = posix.FD(fd), events = {.IN}}
@@ -890,7 +893,7 @@ bool_of :: proc(v: json.Value) -> bool {
 cdp_send :: proc(b: ^Browser, message: string, deadline: time.Time) -> string {
 	data := transmute([]u8)strings.concatenate({message, "\x00"}, context.temp_allocator)
 	for len(data) > 0 {
-		if interrupted() do return "cancelled"
+		if interrupted() do return CANCELLED
 		if time.diff(time.now(), deadline) <= 0 do return "the browser did not answer in time"
 		pfd := posix.pollfd{fd = b.to, events = {.OUT}}
 		if posix.poll(&pfd, 1, 100) <= 0 do continue
@@ -916,7 +919,7 @@ cdp_receive :: proc(b: ^Browser, until: time.Time) -> (message: json.Value, err:
 			return value, "", true
 		}
 		if len(b.inbox) > MAX_CDP_MESSAGE do return nil, "the browser sent too much data", false
-		if interrupted() do return nil, "cancelled", false
+		if interrupted() do return nil, CANCELLED, false
 		remaining := time.diff(time.now(), until)
 		if remaining <= 0 do return nil, "", false
 		pfd := posix.pollfd{fd = b.from, events = {.IN}}
@@ -1005,7 +1008,7 @@ broken :: proc(b: ^Browser, err: string) -> string {
 	} else if b.crashed {
 		reason = "the page crashed"
 	}
-	if err != "cancelled" && b.broken == "" do b.broken = strings.clone(reason, heap())
+	if err != CANCELLED && b.broken == "" do b.broken = strings.clone(reason, heap())
 	return reason
 }
 
@@ -1476,7 +1479,7 @@ browser_perform :: proc(policy: ^Policy, command_text: string, deadline: time.Ti
 			strings.write_string(&out, strings.to_string(values))
 			strings.write_string(&out, `,"shots":`)
 			strings.write_string(&out, strings.to_string(shots))
-			if err != "" && b.broken == "" && err != "cancelled" {
+			if err != "" && b.broken == "" && err != CANCELLED {
 				// A step that failed is reported with what ran; the browser stays usable.
 				strings.write_string(&out, `,"error":`)
 				json_quote(&out, err)
@@ -1494,7 +1497,7 @@ browser_perform :: proc(policy: ^Policy, command_text: string, deadline: time.Ti
 		if err == "" do err = reason
 	}
 	if err != "" {
-		if err == "cancelled" do end_policy_browser(policy)
+		if err == CANCELLED do end_policy_browser(policy)
 		return false, err
 	}
 	if strings.builder_len(out) > 1 do strings.write_byte(&out, ',')

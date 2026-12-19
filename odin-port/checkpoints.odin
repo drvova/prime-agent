@@ -202,7 +202,7 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 			name := linux.dirent_name(entry)
 			if name == "." || name == ".." || name == ".git" do continue
 			switch {
-			case interrupted(): c.failed = "cancelled"
+			case interrupted(): c.failed = CANCELLED
 			case time.diff(time.now(), c.deadline) <= 0: c.failed = TOO_LARGE
 			}
 			if c.failed != "" do return
@@ -216,7 +216,7 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 			if (linux.S_ISDIR(st.mode) || linux.S_ISREG(st.mode)) && name != ".gitignore" {
 				skip := ignored(c.ignores[:], shown, name, linux.S_ISDIR(st.mode))
 				if match_limits.stopped {
-					c.failed = "cancelled" if interrupted() else IGNORE_TOO_SLOW
+					c.failed = CANCELLED if interrupted() else IGNORE_TOO_SLOW
 					return
 				}
 				if skip {
@@ -543,7 +543,7 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		if !present && under_ignored(skipped, path) {
 			// Ignored now, but the checkpoint holds it: an ignore rule never hides a path
 			// from its restore, so it is compared as it is.
-			if interrupted() do return false, "cancelled"
+			if interrupted() do return false, CANCELLED
 			if time.diff(time.now(), deadline^) <= 0 do return false, TOO_LARGE
 			now, present = entry_at(policy, path)
 		}

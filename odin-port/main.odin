@@ -186,6 +186,7 @@ NATIVES :: [?]Native {
 	{"native/ask-check", native_ask_check, "(native/ask-check question reply)\n\nnil when a client's reply fits the ask's question, else why not."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
+	{"native/error-kind", native_error_kind, "(native/error-kind err)\n\nThe kind of a native error Janet branches on (errors.odin): :refused, :cancelled, :timeout, :browser, :url-refused, :credential-unbound, :credential-unset, :address-refused or :other."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
 	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},

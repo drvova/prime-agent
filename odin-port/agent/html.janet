@@ -111,12 +111,21 @@
 
 (defn http-url-parts
   "[scheme authority path] of an absolute http(s) URL (the scheme lowercased, the path
-  \"/\" when empty), or nil; the fragment is dropped."
-  [url]
+  \"/\" when empty, the query kept in it), or nil; the fragment is dropped. With :origin
+  true the authority is as the URL's origin has it: lowercased, without the scheme's
+  default port (:443, :80)."
+  [url &named origin]
   (when-let [[scheme authority path]
-             (peg/match ~(* (/ (<- (* (set "hH") (set "tT") (set "tT") (set "pP") (? (set "sS")))) ,string/ascii-lower)
-                            "://" (<- (some (if-not (set "/?#") 1))) (<- (any (if-not "#" 1))))
-                        url)]
+             (and (bytes? url)
+                  (peg/match ~(* (/ (<- (* (set "hH") (set "tT") (set "tT") (set "pP") (? (set "sS")))) ,string/ascii-lower)
+                                 "://" (<- (some (if-not (set "/?#") 1))) (<- (any (if-not "#" 1))))
+                             url))]
+    (def authority
+      (if origin
+        (let [lower (string/ascii-lower authority)
+              port (if (= scheme "https") ":443" ":80")]
+          (if (string/has-suffix? port lower) (string/slice lower 0 (- (length lower) (length port))) lower))
+        authority))
     [scheme authority (if (empty? path) "/" path)]))
 
 # An href resolved against the http(s) page it appeared on.

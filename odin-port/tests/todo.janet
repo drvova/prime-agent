@@ -37,6 +37,8 @@
   (assert (string/find "duplicate todo id" (refusal `(todo [{:id "x" :text "a"} {:id "x" :text "b"}])`)))
   (assert (string/find "at most 100" (refusal `(todo (seq [i :range [0 101]] (string i)))`)))
   (assert (string/find "longer than 500" (refusal `(todo [(string/repeat "x" 501)])`)))
+  (assert (= "1000" (value `(length ((((todo [(string/repeat "\u00e9" 500)]) :items) 0) :text))`))
+          "500 characters (1000 bytes) fit")
   (assert (string/find "more than one todo" (refusal `(todo ["same" "same"]) (todo {:task "same" :status "done"} :merge true)`)))
   (assert (string/find "not :phase" (refusal `(todo {:id "1" :phase "x"} :merge true)`)))
   (assert (string/find "needs at least one" (refusal `(todo [] :merge true)`)))

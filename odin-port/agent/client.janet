@@ -150,6 +150,31 @@
         (if (= 0x80 (band c 0xc0)) (set cp (bor (blshift cp 6) (band c 0x3f))) (set ok false)))
       (when (and ok (>= cp low) (<= cp 0x10ffff) (not (<= 0xd800 cp 0xdfff))) [cp n]))))
 
+# Characters of UTF-8 text, counted and cut the one way every module does: a character
+# starts at each byte that is not a continuation byte (Rust's chars() on valid text).
+(defn utf8-length [s] (count |(not= 0x80 (band $ 0xC0)) s))
+
+# The first n characters of s.
+(defn take-chars [s n]
+  (var seen 0)
+  (var end (length s))
+  (for i 0 (length s)
+    (when (not= 0x80 (band (s i) 0xC0))
+      (when (= seen n) (set end i) (break))
+      (++ seen)))
+  (string/slice s 0 end))
+
+# The last n characters of s (all of it when it has at most n).
+(defn utf8-tail [s n]
+  (var seen 0)
+  (var start (length s))
+  (var cut 0)
+  (loop [i :down-to [(- (length s) 1) 0] :when (not= 0x80 (band (s i) 0xC0))]
+    (when (= seen n) (set cut start) (break))
+    (++ seen)
+    (set start i))
+  (string/slice s cut))
+
 # Bidirectional marks (U+200E, U+200F), embeddings, overrides and isolates are shown
 # escaped, as the native printable (store.odin) shows them.
 (defn- escaped? [cp]

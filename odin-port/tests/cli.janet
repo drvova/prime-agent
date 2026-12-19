@@ -162,6 +162,12 @@
     (assert (and (= "error" (unknown :type)) (string/find "unknown or null field colour" (unknown :error))) (string/format "%q" unknown))
     (def untyped (daemon-request socket {:type "prompt" :session "d" :text "hi" :web "no"} (fn [_] nil)))
     (assert (and (= "error" (untyped :type)) (string/find "invalid field web" (untyped :error))) (string/format "%q" untyped))
+    # The untrusted source name is 1 to 200 characters, not bytes.
+    (def wide (daemon-request socket {:type "prompt" :session "u" :text "hi" :cwd work :provider "script" :model "m"
+                                      :untrusted (string/repeat "\xC3\xA9" 150)} (fn [_] nil)))
+    (assert (not= "error" (wide :type)) (string/format "%q" wide))
+    (def long-source (daemon-request socket {:type "prompt" :session "u" :text "hi" :untrusted (string/repeat "\xC3\xA9" 201)} (fn [_] nil)))
+    (assert (and (= "error" (long-source :type)) (string/find "1 to 200 characters" (long-source :error))) (string/format "%q" long-source))
     (def listed-sessions (prime "sessions" "--socket" socket))
     (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
     (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit)))
@@ -249,8 +255,13 @@
         (string/format "%j" {:id "ollama-1-abc" :cell :ollama :hash (native/sha256 gen-source) :status :approved
                              :capabilities [:providers] :approval {:token (string/repeat "0" 64)}}))
   (spit (string data "/generations/active.jdn") (string/format "%j" {:ollama ["ollama-1-abc"]}))
+  # list shows the store's generations as generations.janet names them (generation-ids):
+  # not active.jdn, nor a directory without a manifest.
+  (os/mkdir (string data "/generations/stray-1"))
   (def broken (prime "generations" "list"))
   (assert (= 0 (broken :exit)) (broken :err))
+  (assert (string/has-prefix? "ollama-1-abc  approved  ollama" (broken :out)) (broken :out))
+  (assert (not (string/find "stray-1" (broken :out))) (broken :out))
   (assert (string/find "active ollama: ollama-1-abc (failed to start: generation ollama-1-abc has no valid approval" (broken :out))
           (broken :out))
   (def booted (prime "run" "--provider" "script" "--model" "m" "--session" "broken-gen" "hi"))

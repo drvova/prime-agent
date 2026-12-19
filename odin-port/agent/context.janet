@@ -162,7 +162,6 @@
     (u :total)
     (+ (get u :input 0) (get u :output 0) (get u :cache-read 0) (get u :cache-write 0))))
 
-(defn- chars [text] (count |(not= 0x80 (band $ 0xC0)) text))
 (defn- div4 [n] (math/ceil (/ n 4)))
 (def- image-tokens 1200)
 
@@ -174,8 +173,8 @@
   (each b (message :content)
     (case (b :type)
       :image (++ images)
-      :tool-call (+= text (+ (chars (b :name)) (chars (json-encode (b :arguments)))))
-      (+= text (chars (b :text)))))
+      :tool-call (+= text (+ (utf8-length (b :name)) (utf8-length (json-encode (b :arguments)))))
+      (+= text (utf8-length (b :text)))))
   (+ (div4 text) (* image-tokens images)))
 
 # sizes (optional) caches each message's estimate: recorded messages never change.
@@ -187,7 +186,7 @@
 
 # The system prompt and tool specs of a request, as chars/4.
 (defn request-overhead [system tools]
-  (+ (if system (div4 (chars system)) 0) (if tools (div4 (chars (json-encode tools))) 0)))
+  (+ (if system (div4 (utf8-length system)) 0) (if tools (div4 (utf8-length (json-encode tools))) 0)))
 
 # A reply that reported no usage (some gateways, scripted models) anchors nothing.
 (defn- anchor [ctx]

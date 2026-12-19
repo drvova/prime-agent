@@ -186,16 +186,6 @@
                 (mul32 (bxor h1 (brushift h1 13)) 3266489909)))
   (string (base36 h2) (base36 h1)))
 
-# The first n characters of a UTF-8 string.
-(defn take-chars [s n]
-  (var seen 0)
-  (var end (length s))
-  (for i 0 (length s)
-    (when (not= 0x80 (band (s i) 0xC0))
-      (when (= seen n) (set end i) (break))
-      (++ seen)))
-  (string/slice s 0 end))
-
 # Tool-call ids as strict providers accept them (Rust normalize_tool_call_id): every
 # character but ASCII letters, digits, "_" and "-" becomes "_", at most limit characters.
 (defn sanitize-id [id limit]

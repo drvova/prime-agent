@@ -155,8 +155,8 @@ web_fetch :: proc(url, max_text: string, deadline: time.Time) -> (bool, string) 
 	code := curl.easy_perform(e)
 	switch {
 	case policy.blocked: return false, "refused: the address is not on the public internet"
-	case interrupted(): return false, "cancelled"
-	case code == .E_ABORTED_BY_CALLBACK: return false, "the cell's time ran out"
+	case interrupted(): return false, CANCELLED
+	case code == .E_ABORTED_BY_CALLBACK: return false, CELL_TIME_RAN_OUT
 	case code == .E_WRITE_ERROR && f.too_large:
 	case code != .E_OK:
 		detail := string(cstring(&error_buffer[0]))

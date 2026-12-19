@@ -47,6 +47,12 @@
   (assert (string/find "may not write" (refusal reader `(fs-write "new.txt" "x")`)))
   (assert (string/find "may not write" (refusal reader `(fs-edit "src/a.txt" "one" "1")`)))
   (assert (string/find "may not run" (refusal reader `(bash "true")`)))
+  # Native errors carry a kind (native/error-kind, errors.odin), in a worker as in the host:
+  # the cell sees the text, trusted code branches on the kind (a cell shows a keyword bare).
+  (defn kind-of [s code] (value s (string "(native/error-kind (try " code " ([e] e)))")))
+  (assert (= "refused" (kind-of reader `(fs-write "new.txt" "x")`)))
+  (assert (= "refused" (kind-of reader `(bash "true")`)))
+  (assert (= "other" (kind-of reader `(fs-read "../x")`)))
   (assert (string/find "unknown capability" (refusal reader `(cap/call "chmod" "x")`)))
   (assert (string/find "unavailable" (refusal reader `(native/session-open @[] {:root "/" :access :shell})`)))
   (close-eval-session reader)
@@ -80,6 +86,7 @@
           "secrets are not readable through /proc")
   (def started (os/clock))
   (assert (string/find "timed out" (refusal shell `(bash "sleep 30" :timeout 200)`)))
+  (assert (= "timeout" (kind-of shell `(bash "sleep 30" :timeout 200)`)))
   (value shell `(bash "sleep 30 & echo started")`)
   (assert (< (- (os/clock) started) 5) "timeouts and background jobs do not hold the cell")
   (assert (string/find "[output truncated]" (value shell `(bash "head -c 400000 /dev/zero | tr '\\0' x")`)))
@@ -194,4 +201,11 @@
   (assert (and (= "3" (fresh :value)) (fresh :notice)) (string/format "%q" fresh))
   (close-eval-session left)
   (close-eval-session right)
+  # Kinds are exact: cancellation is the whole message, the others how it starts.
+  (each [text kind] [["cancelled" :cancelled] ["command cancelled:\nout" :cancelled] ["cancelled!" :other]
+                     ["the cell's time ran out" :timeout] ["no browser: install one" :browser]
+                     ["the browser closed" :browser] ["address not allowed: private" :address-refused]
+                     ["refused for an untrusted turn: bash" :refused]
+                     [@"cancelled" :cancelled] [{:message "cancelled"} :other] [:cancelled :other]]
+    (assert (= kind (native/error-kind text)) (string/format "%q" text)))
   (print "Cell capability fixtures passed"))
