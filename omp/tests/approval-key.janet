@@ -12,7 +12,7 @@
 (defn refused? [f]
   (try (do (f) false) ([err] (truthy? (string/find "approval key" (string err))))))
 
-# One top-level form: eval-cell suspends its fiber.
+# One top-level form: eval-in-session suspends its fiber.
 (do
 (def token (native/confirm "test approval" "h"))
 (assert (and token (native/approved? "h" token)))
@@ -44,12 +44,12 @@
       (each name (if (= root dir) ["via-symlink" "via-link"] [key-name])
         (each code [(string/format `(fs-read %j)` name) (string/format `(fs-write %j "forged")` name)
                     (string/format `(fs-edit %j "a" "b")` name)]
-          (def reply (eval-cell session code))
+          (def reply (eval-in-session session code))
           # A symlink out of the root is refused as outside it before the key check.
           (assert (and (not (reply :ok)) (or (string/find "approval key" (reply :error))
                                              (and (= name "via-symlink") (string/find "outside" (reply :error)))))
                   (string/format "%s: %q" code reply))))
-      (def grep (eval-cell session `(fs-grep "." :glob "*")`))
+      (def grep (eval-in-session session `(fs-grep "." :glob "*")`))
       (assert (grep :ok))
       (assert (not (string/find key-name (grep :value))) (grep :value))))
   # Checkpoints: a capture passes over the key (any link to it, even one named .gitignore)
@@ -59,7 +59,7 @@
   (os/link key (string dir "/sub/.gitignore"))
   (def session (open-eval-session :timeout 10 :limits {:root dir :access :write :checkpoints store}))
   (defer (do (close-eval-session session) (remove-tree store))
-    (def reply (eval-cell session `((checkpoint "k") :id)`))
+    (def reply (eval-in-session session `((checkpoint "k") :id)`))
     (assert (reply :ok) (string/format "%q" reply))
     (def tree (string (slurp (string store "/trees/" (reply :value)))))
     (assert (string/find "plain" tree) tree)
@@ -76,11 +76,11 @@
   (def restorer (open-eval-session :timeout 10 :limits {:root old-root :access :write :checkpoints store
                                                         :restore-checkpoints true}))
   (defer (do (close-eval-session restorer) (remove-tree old-root) (remove-tree store))
-    (def taken (eval-cell restorer `((checkpoint "old") :id)`))
+    (def taken (eval-in-session restorer `((checkpoint "old") :id)`))
     (assert (taken :ok) (string/format "%q" taken))
     (os/rm (string old-root "/copied"))
     (spit (string old-root "/plain") "changed")
-    (def refused (eval-cell restorer (string/format `(checkpoint :restore %j)` (taken :value))))
+    (def refused (eval-in-session restorer (string/format `(checkpoint :restore %j)` (taken :value))))
     (assert (not (refused :ok)) (string/format "%q" refused))
     (assert (string/find "copied" (refused :error)) (refused :error))
     (assert (string/find "guarded" (refused :error)) (refused :error))

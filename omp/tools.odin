@@ -1,6 +1,6 @@
 package main
 
-// The native side of OMP's coding tools (agent/omp-tools.janet, run in eval workers):
+// The native side of OMP's coding tools (agent/coding-tools.janet, run in eval workers):
 //   - pure natives any worker may call: (native/hashline-tag text), the 4-hex snapshot tag
 //     of a text (XXH32, seed 0, over the text with trailing spaces, tabs and CRs stripped
 //     from every line, low 16 bits), and (native/similarity a b), 1 - Levenshtein distance

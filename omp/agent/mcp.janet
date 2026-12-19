@@ -15,7 +15,7 @@
 # redirects, limits. Every message is one POST answered with JSON or an SSE stream; the
 # session id the server assigns is sent back and released with a DELETE on close.
 #
-# Config files: OMP's (agent/omp-config.janet omp-mcp-files, in OMP's precedence) and then
+# Config files: OMP's (agent/config.janet mcp-files, in OMP's precedence) and then
 # $OMP_DATA/mcp.json, the list the host read at startup ((native/mcp-config-files));
 # load-mcp-files merges them, the first file defining a server winning. As OMP does,
 # ${NAME} and ${NAME:-default} in commands, args, env, cwd, URLs and header values are
@@ -644,7 +644,7 @@
 # (when cells load, and on /reload) opens the server and lists its tools; each becomes the
 # model tool mcp-tool-name names, with the server's description and input schema (without
 # its top-level $schema, as OMP's normalizeSchemaForMCP). The tool runs tool/mcp in the
-# calling session's worker (agent/cell-api.janet), the same path as (mcp-call server tool
+# calling session's worker (agent/worker-api.janet), the same path as (mcp-call server tool
 # args) in eval: the hosted mcp-call, which a session hosts only with :shell access (the
 # tool is offered only there) and the native gate refuses for an untrusted turn. Stopping
 # the cell removes its tools; a server that does not open or list is the cell's refusal.

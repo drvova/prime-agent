@@ -15,7 +15,7 @@
 #                                         prime-agent/worktree/<name>, and not yet to the new
 #                                         name, keeps updating that branch)
 #   git-worktree-remove name force        unmerged changes refuse removal unless force
-# They run in the session's eval worker (agent/cell-api.janet), call being its request to
+# They run in the session's eval worker (agent/worker-api.janet), call being its request to
 # the host: git and the store's files through `run` (capabilities.odin: a program as argv
 # with the cell's :shell access, in its own process group, ended with the cell), and where
 # the store is through the host's `worktree-dir` (worktree-handlers, granted by the

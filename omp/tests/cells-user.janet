@@ -18,7 +18,7 @@
   (mkdirs user-dir)
   (mkdirs (string project-dir "/beta"))
   (spit (string proj "/notes.txt") "one two\nthree\n")
-  (def dirs (omp-dirs :env {"HOME" home} :cwd proj))
+  (def dirs (data-dirs :env {"HOME" home} :cwd proj))
 
   # alpha (user dir) contributes a host tool, a command, a provider and hooks; beta (a
   # project directory) needs alpha >= 1.0 though it is discovered first.
@@ -58,12 +58,12 @@
         "extensions:\n  - ../extra.janet\ndisabledExtensions:\n  - extension-module:off\ncells:\n  alpha:\n    greeting: hi\n")
 
   # Discovery: project first, then the user dir, then `extensions:`; disabled ones dropped.
-  (def [sources missing] (user-cell-sources dirs (omp-settings dirs)))
+  (def [sources missing] (user-cell-sources dirs (load-settings dirs)))
   (assert (empty? missing))
   (assert (deep= @[["beta" :project] ["alpha" :user] ["escape" :user] ["follower" :user] ["greedy" :user]
                    ["thief" :user] ["extra" :settings]]
                  (map |[($ :name) ($ :origin)] sources)) (string/format "%q" sources))
-  (def [only refused] (user-cell-sources dirs (omp-settings dirs) :no-extensions true
+  (def [only refused] (user-cell-sources dirs (load-settings dirs) :no-extensions true
                                          :extensions [(string user-dir "/off.janet") "nowhere.janet"]))
   (assert (deep= @["off"] (map |($ :name) only)) "--no-extensions keeps only -e paths, unfiltered")
   (assert (string/find "no such extension path" ((first refused) :error)))

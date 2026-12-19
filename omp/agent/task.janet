@@ -35,8 +35,8 @@
 # bounded by depth: the task tool is offered while depth < :task-depth, default 1), yield
 # schema validation or incremental sections; at most 6 tasks per call.
 
-(def omp-task-default-agent "task")
-(def omp-task-max-tasks 6)
+(def task-default-agent "task")
+(def task-max-tasks 6)
 
 (def- name-peg (peg/compile '(* (some (+ :w (set "_-"))) -1)))
 
@@ -52,13 +52,13 @@
 (defn- item? [v]
   (and (dictionary? v) (try (do (contract-decode item-fields v) true) ([_] false))))
 
-(def omp-task-params
+(def task-params
   [[:context :string true "Shared context (# Goal, # Contract); NEVER repeated per task"]
    [:wake |(index-of $ ["each" "all"]) false nil {:type "string" :enum ["each" "all"]}]
    [:tasks |(and (indexed? $) (all item? $)) true "Tasks to run concurrently"
     {:type "array" :items (contract-schema item-fields)}]])
 
-(def omp-task-single-params
+(def task-single-params
   [[:name :string false] [:agent :string false] [:task :string true] [:solutionSpace :string true]
    [:isolated :boolean false]])
 
@@ -70,7 +70,7 @@
     (string? v) (filter |(not (empty? $)) (map string/trim (string/split "," v)))
     (strings? v) (map string/trim v)))
 
-(defn omp-parse-agent
+(defn parse-agent
   "An agent definition from markdown with frontmatter, or nil when it has no name or
   description: {:name :description :system-prompt :tools :spawns :model :output :source :path}."
   [text source &opt path]
@@ -94,16 +94,16 @@
 (defn- agents-in [dir source &opt texts]
   (seq [[f text] :in (or texts (md-texts dir))
         :let [path (string dir "/" f)
-              a (when text (try (omp-parse-agent text source path) ([_] nil)))]
+              a (when text (try (parse-agent text source path) ([_] nil)))]
         :when a]
     a))
 
-(defn omp-bundled-agents-dir []
+(defn bundled-agents-dir []
   (string (or (get-in (curenv) ['omp/root :value]) ".") "/agent/agents"))
 
 # The bundled definitions ([file text] pairs), read as the module loads in the host
 # (workers have no omp/root), so a precompiled agent carries them (agent_image.odin).
-(def- bundled-agent-texts (when (get-in (curenv) ['omp/root :value]) (md-texts (omp-bundled-agents-dir))))
+(def- bundled-agent-texts (when (get-in (curenv) ['omp/root :value]) (md-texts (bundled-agents-dir))))
 
 # The nearest .omp/agents directory from cwd up to the repository root (or home).
 (defn- project-agents-dir [cwd]
@@ -118,13 +118,13 @@
     (set dir (if (or (nil? i) (zero? i)) "/" (string/slice dir 0 i))))
   found)
 
-(defn omp-discover-agents
+(defn discover-agents
   "The agent definitions a session in cwd sees, by name: bundled, then the user's, then
   the project's (each shadowing the earlier by name), in name order."
   [cwd &named bundled-dir]
   (def by-name @{})
-  (each [dir source texts] [[(or bundled-dir (omp-bundled-agents-dir)) "bundled" (unless bundled-dir bundled-agent-texts)]
-                            [(string (omp-agent-dir) "/agents") "user"]
+  (each [dir source texts] [[(or bundled-dir (bundled-agents-dir)) "bundled" (unless bundled-dir bundled-agent-texts)]
+                            [(string (current-agent-dir) "/agents") "user"]
                             [(project-agents-dir (try (os/realpath cwd) ([_] cwd))) "project"]]
     (when dir (each a (agents-in dir source texts) (put by-name (a :name) a))))
   (sort-by |($ :name) (values by-name)))
@@ -136,7 +136,7 @@
 # ---------------------------------------------------------------------------
 # The tool description (prompts/tools/task.md, rendered for this runtime)
 
-(defn omp-task-description
+(defn task-description
   "OMP's task.md for the batch form and the given agents: with async, background spawns
   (task-async-contract.md, `wake`), else synchronous completion; isolation is offered when
   the session can make worktrees."
@@ -179,10 +179,10 @@
 # ---------------------------------------------------------------------------
 # A child's prompts (subagent-system-prompt.md, subagent-user-prompt.md)
 
-(defn omp-task-user-prompt [assignment]
+(defn task-user-prompt [assignment]
   (string "Complete assignment thoroughly:\n\n" (string/trim (string/replace-all "\r" "" assignment))))
 
-(defn omp-task-system-prompt
+(defn task-system-prompt
   "The role section a child's system prompt ends with: the agent body, the shared
   context, where it works and how it finishes (yield when structured)."
   [definition &named context worktree cwd]
@@ -220,18 +220,18 @@
   [[:data (fn [_] true) false "Your output (success)" {}]
    [:error :string false "Failure reason"]])
 
-(defn omp-task-child-config
+(defn task-child-config
   "child-config adjusted for definition: the role appended to the parent's system prompt,
   and read access for an agent whose tools cannot change files."
   [child-config definition task parent-system]
   (merge child-config
          {:system (string parent-system "\n\n"
-                          (omp-task-system-prompt definition :context (task :context)
+                          (task-system-prompt definition :context (task :context)
                                                   :worktree (when (task :isolated) (task :root))
                                                   :cwd (unless (task :isolated) (task :root))))
           :access (if (read-only? definition) :read (child-config :access))}))
 
-(defn omp-task-prepare-child
+(defn task-prepare-child
   "Restricts an opened child (open-agent) to its definition's tools (eval and recall stay;
   the child's eval runs under its access) and gives a structured agent the yield tool,
   which ends its run: the next model request is answered without calling the model."
@@ -262,7 +262,7 @@
     (put agent :hooks (merge (or (agent :hooks) {})
                              {:model-request [;(get-in agent [:hooks :model-request] []) stop]}))))
 
-(defn omp-task-child-outcome
+(defn task-child-outcome
   "A yielded child's [answer error] (nil when it did not yield)."
   [child]
   (when-let [y (get-in child [:agent :yielded])]
@@ -271,7 +271,7 @@
 # ---------------------------------------------------------------------------
 # The call (cell side): validation, worktrees, spawning, merging, <task-result> blocks
 
-(defn omp-format-duration
+(defn format-duration
   "pi-utils formatDuration: 350ms, 1.2s, 2m5s, 1h3m."
   [ms]
   (cond
@@ -287,7 +287,7 @@
 (defn- escape-harness-tags [text]
   (peg/replace-all ~(* "<" (> 0 (* (any :s) (? "/") (any :s) (+ "irc" (* "system-" (range "az")))))) "&lt;" text))
 
-(defn omp-task-result-block
+(defn task-result-block
   "OMP's <task-result> envelope (task-summary.md) for one settled task."
   [r]
   (def output (let [o (string/trim (or (r :answer) ""))
@@ -298,14 +298,14 @@
                (r :error)))
   (string "<task-result id=\"" (r :id) "\" agent=\"" (r :agent) "\" status=\"" (r :status) "\""
           (if (r :model) (string " model=\"" (r :model) "\"") "")
-          " duration=\"" (omp-format-duration (or (r :duration) 0)) "\">\n"
+          " duration=\"" (format-duration (or (r :duration) 0)) "\">\n"
           (if (= "cancelled" (r :status)) (string "<abort-reason>" (escape-harness-tags (or (r :error) "cancelled")) "</abort-reason>\n") "")
           (if error (string "<error>" (escape-harness-tags error) "</error>\n") "")
           "<output>\n" (escape-harness-tags output) "\n</output>\n"
           (if (r :merge) (string "<merge-summary>\n" (escape-harness-tags (r :merge)) "\n</merge-summary>\n") "")
           "</task-result>"))
 
-(defn omp-task-status
+(defn task-status
   "A child's row status as a <task-result> status: completed, cancelled or failed (exit 1)."
   [row]
   (case (row :status)
@@ -313,9 +313,9 @@
     "cancelled" "cancelled"
     "failed (exit 1)"))
 
-(defn omp-task-merge-summary
+(defn task-merge-summary
   "What became of a finished row's worktree (:worktree, absent without isolation): applied
-  home (then removed) when it completed, else retained; io {:merge :remove} as omp-task-run's."
+  home (then removed) when it completed, else retained; io {:merge :remove} as run-task's."
   [io row]
   (def wt (row :worktree))
   (cond
@@ -334,14 +334,14 @@
         (string "Isolation: applying the changes failed (" (or (merged :error) (merged :status)) "); they remain in worktree `"
                 (wt :name) "` at `" (wt :path) "`.")))))
 
-(defn omp-task-block
+(defn task-block
   "The <task-result> block of a spawned row and its child's result row, merge the merge summary."
   [row result merge]
-  (omp-task-result-block
-    {:id (row :name) :agent (row :agent) :status (omp-task-status result) :model (result :model)
+  (task-result-block
+    {:id (row :name) :agent (row :agent) :status (task-status result) :model (result :model)
      :duration (result :duration) :answer (result :answer) :error (result :error) :merge merge}))
 
-(defn omp-task-rows
+(defn task-rows
   "A task call's rows to spawn, from args as the model gives them (batch or single form):
   validated, names given or generated (<Agent><n>), each unique; wake is the item's, else the call's."
   [args]
@@ -349,16 +349,16 @@
   (when (and batch (has-key? args :agent))
     (error "a batch with `agent` specified in `tasks[].agent`, not at the top level"))
   (def call (if batch
-              (contract-decode omp-task-params args)
-              (contract-decode omp-task-single-params args)))
+              (contract-decode task-params args)
+              (contract-decode task-single-params args)))
   (def items (if batch (map |(contract-decode item-fields $) (call :tasks)) [call]))
   (when (empty? items) (error "`tasks` must hold at least one task"))
-  (when (> (length items) omp-task-max-tasks) (errorf "at most %d tasks per call" omp-task-max-tasks))
+  (when (> (length items) task-max-tasks) (errorf "at most %d tasks per call" task-max-tasks))
   (def taken @{})
   (each item items (when (item :name) (put taken (item :name) true)))
   (var n 0)
   (seq [item :in items]
-    (def agent (or (item :agent) omp-task-default-agent))
+    (def agent (or (item :agent) task-default-agent))
     (def name (or (item :name)
                   (do (var candidate nil)
                     (while (or (nil? candidate) (taken candidate))
@@ -370,29 +370,29 @@
       :solution-space (item :solutionSpace) :isolated (true? (item :isolated)) :worktree (true? (item :isolated))
       :wake (or (item :wake) (call :wake) "each")}))
 
-(defn omp-task-run
+(defn run-task
   "Runs one task call synchronously: args as the model gives them (batch or single form),
   io the session's {:spawn (fn [rows]) -> result rows (the cell's rlm-spawn with :worktree
   per row), :merge (fn [worktree]) -> worktree-merge, :remove (fn [worktree])}. Returns the
   <task-result> blocks."
   [args io]
-  (def rows (omp-task-rows args))
+  (def rows (task-rows args))
   (def results ((io :spawn) rows))
   (string/join
     (seq [[row result] :in (map tuple rows results)]
-      (omp-task-block row result (omp-task-merge-summary io result)))
+      (task-block row result (task-merge-summary io result)))
     "\n\n"))
 
 # ---------------------------------------------------------------------------
 # Background spawns (task-spawn-feedback.md); their jobs, the wait tool and the async-result
 # notice are agent/jobs.janet's.
 
-(defn omp-task-spawn
+(defn spawn-task
   "Spawns one task call in the background: io {:spawn (fn [rows]) -> a row per task,
   {:name :job} when it started, else {:name :status \"refused\" :error why}}. Returns OMP's
   spawn feedback."
   [args io]
-  (def rows (omp-task-rows args))
+  (def rows (task-rows args))
   (def replies ((io :spawn) rows))
   (def started (seq [[row reply] :in (map tuple rows replies) :when (reply :job)] [row reply]))
   (def failed (seq [[row reply] :in (map tuple rows replies) :unless (reply :job)]
@@ -413,11 +413,11 @@
               (string "\n" waves " of them share one wave (`wake: \"all\"`): results that land close together deliver as one batch.")
               ""))))
 
-(defn omp-task-tool
+(defn task-tool
   "The model's task tool over agents, running tool/task in the session (a worker tool,
   agent/worker-tool.janet); children share the cell's time (seconds). With async,
   tool/task-spawn returns at once (background jobs)."
   [agents &named isolation seconds async]
   {:name "task" :fn (if async "tool/task-spawn" "tool/task")
-   :description (omp-task-description agents :isolation isolation :async async)
-   :params omp-task-params :timeout (if async 120 (or seconds 600))})
+   :description (task-description agents :isolation isolation :async async)
+   :params task-params :timeout (if async 120 (or seconds 600))})

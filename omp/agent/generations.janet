@@ -258,7 +258,7 @@
     (if (and (not (empty? rows)) (empty? (last rows))) (array/slice rows 0 -2) rows))
   (def a (lines old))
   (def b (lines new))
-  (def runs (or (omp-diff-runs a b 250000)
+  (def runs (or (diff-runs a b 250000)
                 [{:count (length a) :removed true} {:count (length b) :added true}]))
   (def out @[(string "--- " (or base-id "(no earlier generation)")) (string "+++ " id)])
   (unless (some |(or ($ :added) ($ :removed)) runs)

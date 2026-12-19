@@ -162,8 +162,14 @@ Messages (daemon to client):
                                      approvals, durable storage, checkpoints
     terminal.odin, image.odin, treesitter.odin, web*.odin, ...
     agent/MODULES                    the load order of the Janet modules (the one declaration)
-    agent/*.janet                    the agent: loop, protocols, tools, sessions, TUI, daemon
-    agent/cells/                     built-in cells (providers, the model catalog)
+    agent/*.janet                    the agent: loop, protocols, tools, sessions, TUI, daemon;
+                                     e.g. config (OMP's dirs, config.yml, models.yml),
+                                     session (OMP's session files), coding-tools (read, write,
+                                     edit, grep, glob, bash), ast, web-search, task, ask-tool,
+                                     providers (the registry), catalog and catalog-data (the
+                                     generated model catalog), standard-providers,
+                                     custom-providers (models.yml), worker-api (what eval
+                                     code calls in a session's worker)
     tests/                           Janet suites run in the host; fixtures in tests/fixtures
     bench/                           end-to-end benchmarks against OMP and the Rust release
                                      (Janet: `janet omp/bench/bench.janet omp|rust ...`)
@@ -180,7 +186,7 @@ boundary.
 
 ## Data
 
-- OMP's data stays where OMP keeps it. `agent/omp-config.janet` `omp-dirs` is the one resolver
+- OMP's data stays where OMP keeps it. `agent/config.janet` `data-dirs` is the one resolver
   for it, and the host runs the same code at startup. The config root is `~/.omp`;
   `$PI_CONFIG_DIR` renames it, still under HOME. A profile (`$OMP_PROFILE`, else `$PI_PROFILE`)
   lives at `~/.omp/profiles/<name>`. The agent dir is `<root>/agent`, which

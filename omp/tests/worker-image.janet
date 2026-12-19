@@ -9,10 +9,10 @@
                (spit copy (slurp path))
                copy))
 
-(defn first-cell [code]
+(defn first-snippet [code]
   (def session (open-eval-session :modules modules :timeout 10))
   (defer (close-eval-session session)
-    (def reply (eval-cell session code))
+    (def reply (eval-in-session session code))
     (assert (reply :ok) (reply :error))
     (parse (reply :value))))
 
@@ -20,14 +20,14 @@
   (var found nil)
   (for _ 0 100
     (unless found
-      (def [image value] (first-cell (string "[omp/worker-image " code "]")))
+      (def [image value] (first-snippet (string "[omp/worker-image " code "]")))
       (if image (set found [value]) (os/sleep 0.05))))
   (assert found "a later worker loads the image")
   (first found))
 
 (defer (os/rm dir)
   (defer (each m modules (os/rm m))
-    (assert (= false (first (first-cell "[omp/worker-image]"))) "the first worker loads the sources")
+    (assert (= false (first (first-snippet "[omp/worker-image]"))) "the first worker loads the sources")
     # The image holds what the sources define, and the sandbox still follows it.
     (assert (= `{"a":1}` (imaged `(json-encode {:a 1})`)))
     (assert (string/find "forbidden by sandbox" (imaged `(try (slurp "agent/MODULES") ([e] e))`)))
@@ -37,7 +37,7 @@
     (assert (= false (imaged `(has-key? (table/getproto (curenv)) 'image-poison)`)))
     # A changed file is loaded from source until the image is rebuilt from it.
     (spit (last modules) "\n(def image-probe 7)\n" :a)
-    (assert (deep= [false 7] (first-cell "[omp/worker-image image-probe]")) "a stale image is not used")
+    (assert (deep= [false 7] (first-snippet "[omp/worker-image image-probe]")) "a stale image is not used")
     (assert (= 7 (imaged "image-probe")) "the image is rebuilt from the changed file")
     # Isolated evaluation (a capability-free session) uses the image too.
     (var isolated nil)

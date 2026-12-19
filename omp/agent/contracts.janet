@@ -44,7 +44,7 @@
   {:type "object" :properties properties :additionalProperties false
    :required (seq [[name _ required] :in fields :when required] name)})
 
-# OMP settings (config.yml, agent/omp-config.janet omp-settings) declared once by their
+# OMP settings (config.yml, agent/config.janet load-settings) declared once by their
 # owner: (settings-section owner prefix rows), each row [path check default doc], path
 # OMP's dotted key, check as a field's. settings-read gives the owner its values by key:
 # the path after prefix in kebab case ("compaction.thresholdPercent" under "compaction" is
@@ -57,7 +57,7 @@
   (put settings-sections owner section)
   section)
 
-# One setting by its dotted path ("compaction.enabled") in settings (omp-settings, or a
+# One setting by its dotted path ("compaction.enabled") in settings (load-settings, or a
 # merged map): the nested value, else a key written with the dots in it, else default.
 (defn setting [settings path &opt default]
   (def root (or (get settings :merged) settings))

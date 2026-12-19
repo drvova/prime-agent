@@ -11,7 +11,7 @@
 #     OMP's v3 shape and its default directory is OMP's own;
 #   - $OMP_DATA/providers.jdn, into models.yml when that is lossless.
 # Each session is replayed through the context API (agent/context.janet) into a new OMP
-# session (open-omp-context), so the OMP session writer is the only serializer. A dry run
+# session (open-session-context), so the OMP session writer is the only serializer. A dry run
 # replays into memory: it checks and counts everything and writes nothing. Done
 # migrations are recorded in $OMP_DATA/migrated.json (source -> session); a recorded
 # source whose session still exists is skipped.
@@ -376,13 +376,13 @@
 # Writes records as a new OMP session of dirs' cwd: {:id :path}, or nil when there is
 # nothing to write. A failed write removes its own partial file.
 (defn- write-session [records dirs title]
-  (def ctx (open-omp-context nil :dirs dirs))
+  (def ctx (open-session-context nil :dirs dirs))
   (def writer (get-in ctx [:omp :writer]))
   (def written |(and (nil? (writer :pending)) (os/stat (writer :path))))
   (try (do (replay ctx records) (sync-context ctx))
     ([err] (when (written) (os/rm (writer :path))) (error err)))
   (when (written)
-    (omp-set-title writer title)
+    (set-session-title writer title)
     (native/sync (writer :path))
     {:id (get-in writer [:header :id]) :path (writer :path)}))
 
@@ -486,7 +486,7 @@
   (each a named (assert (not (string/has-prefix? "-" a)) (string "usage: " migrate-usage)))
   (def marker (read-marker))
   (def cwd (os/cwd))
-  (def dirs (omp-dirs :cwd cwd))
+  (def dirs (data-dirs :cwd cwd))
   (def sessions-dir (string (data-dir) "/sessions"))
   # Each source: {:kind :source :read (fn [] [records report]) :cwd? :title?}.
   (def sessions
@@ -510,7 +510,7 @@
           (def messages (length ((replay (new-context) records) :history)))
           (def title (or (s :title) (string "rust " (report :session))))
           (if apply
-            (let [written (write-session records (omp-dirs :cwd target-cwd) title)]
+            (let [written (write-session records (data-dirs :cwd target-cwd) title)]
               (put marker (keyword source) {:kind (s :kind) :session (get written :id) :path (get written :path)})
               (write-marker marker)
               (print "  " (s :kind) " " source " -> " (if written (string (written :id) " (" (written :path) ")") "nothing (empty)")))

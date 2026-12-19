@@ -130,7 +130,7 @@ prebuild_session_image :: proc(root: string) {
 	for line in strings.split_lines(strings.trim_space(string(modules)), context.temp_allocator) {
 		append(&files, strings.concatenate({root, "/", line}, context.temp_allocator))
 	}
-	append(&files, strings.concatenate({root, "/agent/cell-api.janet"}, context.temp_allocator))
+	append(&files, strings.concatenate({root, "/agent/worker-api.janet"}, context.temp_allocator))
 	worker_image(files[:])
 }
 
@@ -181,7 +181,7 @@ NATIVES :: [?]Native {
 	{"native/daemon-listen", native_daemon_listen, "(native/daemon-listen path)\n\nThe daemon's listening Unix socket at path, created user-only (0600); a stale socket of this user is replaced, anything else refused (daemon_socket.odin)."},
 	{"native/daemon-connect", native_daemon_connect, "(native/daemon-connect path)\n\nA stream connected to the daemon's socket at path: only a socket this user owns, served by a process of this user."},
 	{"native/daemon-peer-ok?", native_daemon_peer_ok, "(native/daemon-peer-ok? stream)\n\nWhether the process at the other end of an accepted daemon connection runs as this user."},
-	{"native/omp-models", native_omp_models, "(native/omp-models path)\n\nOMP's models.yml (or models.yaml, models.json) at path, read natively and parsed with every apiKey replaced by its credential name (\"omp:<id>\"); nil when absent."},
+	{"native/read-models", native_read_models, "(native/read-models path)\n\nOMP's models.yml (or models.yaml, models.json) at path, read natively and parsed with every apiKey replaced by its credential name (\"omp:<id>\"); nil when absent."},
 	{"native/credential-info", native_credential_info, "(native/credential-info name &opt url)\n\nWhat the host knows of a credential, never its secret: :available :origins :header? :bound? (url), an OMP key's :source :kind :gaps, a login's :expires :account, a Codex token's :claims; nil when unknown (credentials.odin)."},
 	{"native/credential-fresh", native_credential_fresh, "(native/credential-fresh name &opt refused)\n\nRenews an OAuth login's token natively when it is due (oauth.odin): nil, or why an expired one could not be renewed. refused: the provider answered 401, renew now (nil: retry)."},
 	{"native/oauth-login-start", native_oauth_login_start, "(native/oauth-login-start provider)\n\nStarts OMP's PKCE login: {:provider :name :url :redirect-uri :listening :instructions}."},

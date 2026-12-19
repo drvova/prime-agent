@@ -1,5 +1,5 @@
-# OMP's model catalog as provider cells, model resolution and the default model.
-# The data is agent/cells/omp-catalog.janet (quoted data), generated offline from oh-my-pi's
+# OMP's model catalog as providers, model resolution and the default model.
+# The data is agent/catalog-data.janet (quoted data), generated offline from oh-my-pi's
 # packages/catalog (models.json + rules/providers/*.kdl) by omp/tools/gen-catalog.janet:
 # every provider on the four wire protocols spoken here, its endpoint (and further
 # lanes for models on another protocol), key variables, default model, and per model the
@@ -8,10 +8,10 @@
 # key variables are generated alongside (catalog_bindings.odin), so a cell names its
 # variable and the host sends that key only to the provider's origins.
 
-(defn omp-catalog
-  "The generated catalog data (agent/cells/omp-catalog.janet)."
+(defn model-catalog
+  "The generated catalog data (agent/catalog-data.janet)."
   []
-  omp-catalog-data)
+  catalog-data)
 
 (defn- row-info [data provider row web-search]
   (def [id name context max-output flags cost thinking compat lane wire] row)
@@ -40,7 +40,7 @@
   "Model metadata of a catalog provider: {model-id info} (shared, immutable)."
   [id]
   (unless expanded
-    (def data (omp-catalog))
+    (def data (model-catalog))
     (set expanded @{})
     (each p (data :providers)
       (def web-search (tabseq [[grounding swap ids] :in (or (p :web-search) []) id :in ids] id [grounding swap]))
@@ -64,10 +64,10 @@
     {:endpoint base :auth {:header "authorization" :prefix "Bearer "}}
     {}))
 
-# A provider cell for each catalog provider. Its credential is the first of its key
+# A provider for each catalog provider. Its credential is the first of its key
 # variables the host holds, else the first (a request then fails as unset).
-(defn catalog-cells []
-  (def data (omp-catalog))
+(defn catalog-providers []
+  (def data (model-catalog))
   (seq [p :in (data :providers)]
     (def env (p :env))
     (merge {:id (keyword (p :id)) :protocol (p :protocol) :endpoint (p :endpoint)
@@ -176,7 +176,7 @@
 
 # The settings of the starting model (agent/contracts.janet settings-section); the launch
 # (agent/cli.janet) reads them.
-(def omp-model-settings
+(def model-settings
   (settings-section :model nil
     [["modelRoles.default" :string nil "The model to start with (provider/id or a search), unless --model"]
      ["defaultThinkingLevel" :string (string default-thinking)

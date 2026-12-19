@@ -21,7 +21,7 @@
     (dictionary? x) (struct ;(mapcat (fn [[k v]] (if (and (= k :error) (= v false)) [] [k (canon v)])) (pairs x)))
     (indexed? x) (tuple ;(map canon x))
     x))
-(defn message-count [path] (count |(= "message" ($ :type)) ((omp-read-session path) :entries)))
+(defn message-count [path] (count |(= "message" ($ :type)) ((read-session path) :entries)))
 (defn same-context? [a b] (deep= (canon (visible-messages a)) (canon (visible-messages b))))
 # Every file under root with its contents.
 (defn tree [root]
@@ -36,7 +36,7 @@
 (def server (os/spawn [(os/getenv "OMP_BIN") "agent/json.janet" "tests/http-server.janet"] :p))
 (defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree dir))
   (os/mkdir dir)
-  (def dirs (merge (omp-dirs :env {"HOME" dir} :cwd dir) {:session-dir-override (string dir "/scratch")}))
+  (def dirs (merge (data-dirs :env {"HOME" dir} :cwd dir) {:session-dir-override (string dir "/scratch")}))
 
   # --- a Rust session: the context the model saw in Rust ---------------------------------
   (def [records report] (rust-records (fixture "compacted")))
@@ -89,12 +89,12 @@
   # Written as an OMP session, it reopens as the same context: the writer is the one
   # serializer, and nothing is lost on the way.
   (def written (write-session records dirs "rust test"))
-  (def reopened (open-omp-context (written :path) :dirs dirs))
+  (def reopened (open-session-context (written :path) :dirs dirs))
   (assert (= (written :id) (get-in reopened [:omp :session-id])))
   (assert (same-context? ctx reopened)
           (string/format "the OMP session changes the context:\n%j\n%j" (visible-messages ctx) (visible-messages reopened)))
-  (assert (= rust-todos (json-encode {:phases (omp-todo-phases (reopened :todos))})))
-  (assert (= "rust test" (get-in (omp-read-session (written :path)) [:header :title])))
+  (assert (= rust-todos (json-encode {:phases (todo-phases-of (reopened :todos))})))
+  (assert (= "rust test" (get-in (read-session (written :path)) [:header :title])))
 
   # Replay from the migrated session: the Responses reasoning item, the hashed text id with
   # its phase and the call|item id reach OpenAI as Rust sends them.
@@ -135,7 +135,7 @@
                         "not json\n"
                         `{"type":"message","id":"3","parentId":"2","timestamp":"t","message":{"role":"user","content":"ok","timestamp":3}}` "\n"))
   (def [hostile-records h] (rust-records hostile))
-  (def hostile-written (open-omp-context ((write-session hostile-records dirs "h") :path) :dirs dirs))
+  (def hostile-written (open-session-context ((write-session hostile-records dirs "h") :path) :dirs dirs))
   (assert (= "(os/exit 7) ~,(error \"x\")" (get-in hostile-written [:history 0 :message :content 0 :text])))
   (def odd-args (get-in hostile-written [:history 1 :message :content 0 :arguments]))
   (assert (deep= @["a b)(os/exit 3"] (map string (keys odd-args))) (string/format "%q" odd-args))
@@ -156,7 +156,7 @@
                         [:entry 3 {:role :assistant :content [{:type :text :text "done"}]} {:provider :local :model "glm" :stop :stop}]
                         [:todos {:items [{:id "1" :text "old" :status "done" :phase "Q"}]}]
                         [:entry 4 (user "next") nil]
-                        [:compaction 3 (omp-compaction-summary-message "SUMMARY") {:summary "SUMMARY" :tokensBefore 99}]
+                        [:compaction 3 (compaction-summary-message "SUMMARY") {:summary "SUMMARY" :tokensBefore 99}]
                         [:entry 5 {:role :assistant :content [{:type :text :text "after"}]} {:provider :local :model "glm" :stop :stop}]])
                   # A torn final append (a crash mid-write) is ignored.
                   "[:entry 6 {:role :user :con"))
@@ -165,11 +165,11 @@
   (def jdn-ctx (replay (new-context) jdn-recs))
   (assert (= 6 (length (jdn-ctx :history))))
   (def jdn-written (write-session jdn-recs dirs "demo"))
-  (def jdn-reopened (open-omp-context (jdn-written :path) :dirs dirs))
+  (def jdn-reopened (open-session-context (jdn-written :path) :dirs dirs))
   (assert (same-context? jdn-ctx jdn-reopened)
           (string/format "%j\n%j" (visible-messages jdn-ctx) (visible-messages jdn-reopened)))
   # The file holds every record: all six messages (exact bytes), the eviction, the compaction.
-  (def file-entries ((omp-read-session (jdn-written :path)) :entries))
+  (def file-entries ((read-session (jdn-written :path)) :entries))
   (def file-messages (seq [e :in file-entries :when (= "message" (e :type))] (e :message)))
   (assert (= 6 (length file-messages)))
   (assert (= "exact: \"q\"\nnul \x00" (get-in file-messages [0 :content])))
@@ -188,7 +188,7 @@
                                   :headers {"x-a" "b"}}
                                  {:id :local :models {"glm" {:context 1000 :max-output 100 :reasoning false :cost [1 2 0 0]}}}]))
   (assert (deep= @[:local] (lossless :ids)) (string/format "%q" lossless))
-  (def decls (omp-provider-declarations (omp-models-redacted "models.yml" (lossless :yaml))))
+  (def decls (custom-provider-declarations (redacted-models "models.yml" (lossless :yaml))))
   (assert (= (json-encode decls)
              (json-encode [{:id :local :protocol :openai-chat :endpoint (string origin "/v1") :credential "omp:local"
                             :headers {"x-a" "b"} :models {"glm" {:context 1000 :max-output 100 :reasoning false :cost [1 2 0 0]}}}]))
@@ -232,8 +232,8 @@
 
   (def applied (omp "migrate" "--apply" "0197a3c2"))
   (assert (= 0 (applied :exit)) (string (applied :out) (applied :err)))
-  (def omp-dirs-here (omp-dirs :cwd project :env {"HOME" home}))
-  (def sessions (omp-list-sessions omp-dirs-here))
+  (def dirs-here (data-dirs :cwd project :env {"HOME" home}))
+  (def sessions (list-sessions dirs-here))
   (assert (= 2 (length sessions)) (string/format "%q\n%s" sessions (applied :out)))
   (def by-title (tabseq [s :in sessions] (s :title) s))
   (assert (= 6 (message-count ((by-title "demo") :path))))
@@ -247,7 +247,7 @@
   (def rerun (omp "migrate" "--apply" "0197a3c2"))
   (assert (= 0 (rerun :exit)) (rerun :out))
   (assert (= 3 (length (string/find-all "  skip " (rerun :out)))) (rerun :out))
-  (assert (= 2 (length (omp-list-sessions omp-dirs-here))))
+  (assert (= 2 (length (list-sessions dirs-here))))
   (assert (deep= after-apply (tree home)) "a re-run writes nothing")
 
   # A migrated session resumes on OMP's launch path with the migrated provider.

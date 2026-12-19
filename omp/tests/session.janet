@@ -1,4 +1,4 @@
-# OMP session files (agent/omp-session.janet): reading, the context rebuild, appending in
+# OMP session files (agent/session.janet): reading, the context rebuild, appending in
 # OMP's v3 format, and the runtime's context persisted as the OMP session itself.
 # Fixtures (tests/fixtures/omp/sessions) are written as OMP's SessionManager writes them:
 # JSON.stringify key order, the 256-byte title slot, v3 headers and 8-hex entry ids.
@@ -16,14 +16,14 @@
 
 # --- reading and rebuilding ----------------------------------------------------------
 
-(def basic (omp-read-session (fixture "basic")))
+(def basic (read-session (fixture "basic")))
 (assert (= "019adf80-5c00-7000-8000-0000000000a1" (get-in basic [:header :id])))
 (assert (= "Fix the parser" (get-in basic [:header :title])) "the title slot names the session")
 (assert (= "user" (get-in basic [:header :titleSource])))
 (assert (not (basic :migrated)))
-(assert (= "a0000008" (omp-leaf-id basic)))
-(assert (= 8 (length (omp-branch basic))) "the abandoned branch is not on the path")
-(def ctx1 (omp-session-context basic))
+(assert (= "a0000008" (session-leaf-id basic)))
+(assert (= 8 (length (session-branch basic))) "the abandoned branch is not on the path")
+(def ctx1 (session-context basic))
 (assert (= "anthropic/claude-sonnet-4-5" (get-in ctx1 [:models "default"])))
 (assert (= "high" (ctx1 :thinking-level)))
 (def m (map |($ :message) (ctx1 :entries)))
@@ -41,7 +41,7 @@
 (assert (empty? (ctx1 :gaps)))
 
 # The latest compaction: its summary first, then the entries it kept and those after it.
-(def compacted (omp-session-context (omp-read-session (fixture "compaction"))))
+(def compacted (session-context (read-session (fixture "compaction"))))
 (assert (= 4 (length (compacted :entries))))
 (assert (= (string "Prior model work/tool state available.\nMUST build on prior work; NEVER duplicate prior work.\n\n"
                    "<summary>\nSteps one and two are done.\n</summary>")
@@ -51,9 +51,9 @@
 
 # A reset boundary after the compaction hides both; branch summaries, custom messages and
 # bash rows become user text; aborted turns go with their results; dangling calls go.
-(def reset-session (omp-read-session (fixture "reset")))
+(def reset-session (read-session (fixture "reset")))
 (assert (= 2 (reset-session :malformed)) "malformed lines are skipped and counted")
-(def reset (omp-session-context reset-session))
+(def reset (session-context reset-session))
 (assert (deep= @["Branch-return summary:\n\n<summary>\nTried approach A; it failed.\n</summary>"
                  "Remember the style guide."
                  "Ran `ls`\n```\na.txt\n```\n\n[exit code 2]"
@@ -71,38 +71,38 @@
 
 # Version 1: ids and parents are assigned in memory, the compaction's index becomes an id
 # and hookMessage is read as custom.
-(def v1 (omp-read-session (fixture "v1")))
+(def v1 (read-session (fixture "v1")))
 (assert (v1 :migrated))
 (assert (= 3 (get-in v1 [:header :version])))
 (assert (all |(peg/match '(* (repeat 8 :h) -1) ($ :id)) (v1 :entries)))
-(def v1-context (omp-session-context v1))
+(def v1-context (session-context v1))
 (assert (deep= @["Prior model work/tool state available.\nMUST build on prior work; NEVER duplicate prior work.\n\n<summary>\nv1 summary\n</summary>"
                  "old two" "from a hook"]
                (texts (v1-context :entries))))
 
 # An off-branch last entry keeps the leaf it recorded.
-(def side (omp-read-session (fixture "active-leaf")))
-(assert (= "f0000002" (omp-leaf-id side)))
-(assert (deep= @["main" "main answer"] (texts ((omp-session-context side) :entries))))
+(def side (read-session (fixture "active-leaf")))
+(assert (= "f0000002" (session-leaf-id side)))
+(assert (deep= @["main" "main answer"] (texts ((session-context side) :entries))))
 
-(assert (try (do (omp-read-session "tests/fixtures/omp/sessions/../../../yaml.janet") false) ([_] true))
+(assert (try (do (read-session "tests/fixtures/omp/sessions/../../../yaml.janet") false) ([_] true))
         "a file without a session header is refused")
 
 # --- names, ids, lines ---------------------------------------------------------------
 
-(assert (= "-work-demo" (omp-session-dir-name "/home/u/work/demo" :home "/home/u" :tmp "/nonexistent-tmp")))
-(assert (= "-" (omp-session-dir-name "/home/u" :home "/home/u" :tmp "/nonexistent-tmp")))
-(assert (= "-tmp-x-y" (omp-session-dir-name "/nonexistent-tmp/x/y" :home "/home/u" :tmp "/nonexistent-tmp")))
-(assert (= "-tmp" (omp-session-dir-name "/nonexistent-tmp" :home "/" :tmp "/nonexistent-tmp")) "temp is checked before home")
-(assert (= "--srv-repo-a--" (omp-session-dir-name "/srv/repo/a" :home "/home/u" :tmp "/nonexistent-tmp")))
+(assert (= "-work-demo" (session-dir-name "/home/u/work/demo" :home "/home/u" :tmp "/nonexistent-tmp")))
+(assert (= "-" (session-dir-name "/home/u" :home "/home/u" :tmp "/nonexistent-tmp")))
+(assert (= "-tmp-x-y" (session-dir-name "/nonexistent-tmp/x/y" :home "/home/u" :tmp "/nonexistent-tmp")))
+(assert (= "-tmp" (session-dir-name "/nonexistent-tmp" :home "/" :tmp "/nonexistent-tmp")) "temp is checked before home")
+(assert (= "--srv-repo-a--" (session-dir-name "/srv/repo/a" :home "/home/u" :tmp "/nonexistent-tmp")))
 (assert (peg/match '(* (repeat 8 :h) "-" (repeat 4 :h) "-7" (repeat 3 :h) "-" (set "89ab") (repeat 3 :h) "-" (repeat 12 :h) -1)
-                   (omp-session-id)))
-(assert (string/has-prefix? "019ad95a-d500-7" (omp-session-id 1764583200000)) "UUIDv7 leads with the time")
-(assert (= "2025-12-01T10:00:00.000Z" (omp-iso-time 1764583200000)))
-(assert (= 256 (length (omp-title-slot "2026-12-01T10:00:00.000Z"))))
-(assert (= 256 (length (omp-title-slot "2026-12-01T10:00:00.000Z" (string/repeat "é" 300) "auto"))) "long titles are cut")
-(assert (= "QUJD" (omp-base64 "ABC")))
-(assert (= "QUI=" (omp-base64 "AB")))
+                   (new-session-id)))
+(assert (string/has-prefix? "019ad95a-d500-7" (new-session-id 1764583200000)) "UUIDv7 leads with the time")
+(assert (= "2025-12-01T10:00:00.000Z" (iso-time 1764583200000)))
+(assert (= 256 (length (title-slot "2026-12-01T10:00:00.000Z"))))
+(assert (= 256 (length (title-slot "2026-12-01T10:00:00.000Z" (string/repeat "é" 300) "auto"))) "long titles are cut")
+(assert (= "QUJD" (base64-encode "ABC")))
+(assert (= "QUI=" (base64-encode "AB")))
 
 # --- writing: the runtime's context as the OMP session --------------------------------
 
@@ -110,13 +110,13 @@
   (os/mkdir dir)
   (def home (string dir "/home"))
   (os/mkdir home)
-  (def dirs (omp-dirs :env {"HOME" home "TMPDIR" "/nonexistent-tmp"} :cwd (string home "/project")))
+  (def dirs (data-dirs :env {"HOME" home "TMPDIR" "/nonexistent-tmp"} :cwd (string home "/project")))
 
   # Continue an existing session: the context is its model context, appends chain under
   # the leaf, and the file stays OMP's.
   (def path (copy "basic" (string dir "/basic.jsonl")))
   (def before (slurp path))
-  (def ctx (open-omp-context path :dirs dirs :model {:provider "openai" :api :openai-responses}))
+  (def ctx (open-session-context path :dirs dirs :model {:provider "openai" :api :openai-responses}))
   (assert (= 5 (length (ctx :history))))
   (assert (= "a0000006" (get-in ctx [:history 3 :meta :entry])))
   (record-entry ctx {:role :user :content [{:type :text :text "next"}]})
@@ -158,12 +158,12 @@
 
   # Read back: OMP's rebuild sees the appended turn; the runtime reopens the same context,
   # with the eviction and the todo list.
-  (def reread (omp-read-session path))
-  (assert (= (get-in new-entries [5 :id]) (omp-leaf-id reread)))
-  (def rebuilt (omp-session-context reread))
+  (def reread (read-session path))
+  (assert (= (get-in new-entries [5 :id]) (session-leaf-id reread)))
+  (def rebuilt (session-context reread))
   (assert (= 8 (length (rebuilt :entries))))
   (assert (= "openai/gpt-5" (get-in rebuilt [:models "default"])))
-  (def again (open-omp-context path :dirs dirs))
+  (def again (open-session-context path :dirs dirs))
   (assert (= (json-encode (map |($ :message) (ctx :history))) (json-encode (map |($ :message) (again :history))))
           "the reopened history is the one recorded")
   (assert (get-in again [:hidden 2]))
@@ -172,17 +172,17 @@
              (get-in (visible-messages again) [2 :content 0 :text])) "selective eviction survives the reopen")
   (assert (= "export const x = 1;" (get-in (recall-entry again 2) [:message :content 0 :text])) "exact recall")
   (restore-entry again 2)
-  (assert (not (get-in (open-omp-context path :dirs dirs) [:hidden 2])))
+  (assert (not (get-in (open-session-context path :dirs dirs) [:hidden 2])))
 
   # Another writer (OMP itself) appended: the runtime refuses to interleave.
-  (def stale (open-omp-context path :dirs dirs))
+  (def stale (open-session-context path :dirs dirs))
   (spit path "{\"type\":\"label\",\"id\":\"e0000001\",\"parentId\":null,\"timestamp\":\"2026-12-01T10:00:00.000Z\"}\n" :a)
   (assert (try (do (record-entry stale {:role :user :content [{:type :text :text "x"}]}) false) ([_] true)))
 
   # A new session for the working directory: nothing is written until the first entry,
   # then the title slot, the header and the entry.
-  (def fresh (open-omp-context nil :dirs dirs :model {:provider "anthropic" :api :anthropic-messages}))
-  (def fresh-path (omp-context-path fresh))
+  (def fresh (open-session-context nil :dirs dirs :model {:provider "anthropic" :api :anthropic-messages}))
+  (def fresh-path (session-path-of fresh))
   (assert (string/has-prefix? (string home "/.omp/agent/sessions/-project/") fresh-path))
   (assert (peg/match '(* (thru "/-project/") :d :d :d :d "-" :d :d "-" :d :d "T" :d :d "-" :d :d "-" :d :d "-" :d :d :d "Z_"
                          (thru ".jsonl") -1) fresh-path))
@@ -202,37 +202,37 @@
   (assert (= (get-in fresh [:omp :session-id]) (header :id)))
   (assert (string/has-prefix? "{\"type\":\"message\"" (fresh-lines 2)))
   (assert (string/find "\"parentId\":null" (fresh-lines 2)) "the root entry's parentId is null")
-  (def fresh-session (omp-read-session fresh-path))
-  (def fresh-context (omp-session-context fresh-session))
+  (def fresh-session (read-session fresh-path))
+  (def fresh-context (session-context fresh-session))
   (assert (= (json-encode (map |($ :message) (fresh :history))) (json-encode (map |($ :message) (fresh-context :entries))))
           "round trip")
   (assert (= "anthropic/claude-opus-5-5" (get-in fresh-context [:models "default"])))
   (assert (deep= @{:type "redactedThinking" :data "enc"}
                  (get-in fresh-session [:entries 2 :message :content 0])))
-  (assert (= fresh-path (omp-latest-session dirs)))
-  (assert (= (header :id) (get-in (omp-list-sessions dirs) [0 :id])))
+  (assert (= fresh-path (latest-session dirs)))
+  (assert (= (header :id) (get-in (list-sessions dirs) [0 :id])))
 
   # A file that needed migration is continued in a new v3 file; the old one is untouched.
   (def old (copy "v1" (string dir "/v1.jsonl")))
   (def old-bytes (slurp old))
-  (def migrated (open-omp-context old :dirs dirs))
+  (def migrated (open-session-context old :dirs dirs))
   (assert (= 3 (length (migrated :history))))
   (record-entry migrated {:role :user :content [{:type :text :text "continue"}]})
   (sync-context migrated)
   (assert (deep= old-bytes (slurp old)))
-  (def continued (omp-read-session (omp-context-path migrated)))
+  (def continued (read-session (session-path-of migrated)))
   (assert (not (continued :migrated)))
   (assert (= "019adf80-5c00-7000-8000-0000000000a4" (get-in continued [:header :parentSession])))
   (assert (deep= @["Prior model work/tool state available.\nMUST build on prior work; NEVER duplicate prior work.\n\n<summary>\nv1 summary\n</summary>"
                    "old two" "from a hook" "continue"]
-                 (texts ((omp-session-context continued) :entries))))
+                 (texts ((session-context continued) :entries))))
 
   # The agent loop runs on an OMP-backed context unchanged.
-  (def looped (open-omp-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
+  (def looped (open-session-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
   (def agent @{:context looped :model "gpt-5" :budget 3 :tools {} :nested true
                :call (fn [request on-event]
                        {:role :assistant :content [{:type :text :text "done"}] :stop :stop
                         :usage (usage :input 3 :output 1) :model "gpt-5"})})
   (assert (= :complete ((agent-turn agent "do it") :status)))
-  (def looped-context (omp-session-context (omp-read-session (omp-context-path looped))))
+  (def looped-context (session-context (read-session (session-path-of looped))))
   (assert (deep= @["do it" "done"] (texts (looped-context :entries)))))

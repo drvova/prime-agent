@@ -1,4 +1,4 @@
-# Shared protocol registry. A protocol implements one wire dialect; a provider cell
+# Shared protocol registry. A protocol implements one wire dialect; a provider
 # names an endpoint, a credential reference and the narrowest overrides it needs.
 # Janet never holds secrets: requests carry a credential reference and the auth
 # header shape, and the native transport injects the secret.
@@ -52,7 +52,7 @@
 #     :requires-skip-thought-signature :requires-skip-thought-signature-on-first-function-call
 # A model's :compat, else its provider's, reaches the protocol as the request's :compat.
 
-# Model metadata a provider cell declares per model id. Protocols read it from the
+# Model metadata a provider declares per model id. Protocols read it from the
 # request's :model-info; a model without an entry gets {} and each protocol's
 # conservative default.
 (def model-fields
@@ -70,7 +70,7 @@
    # Chat thinking dialect (Rust ThinkingFormat), detected from the provider when absent.
    [:thinking-format |(has-value? [:openai :deepseek :zai] $) false]
    [:reasoning-content boolean? false]  # Chat: assistant turns must carry reasoning_content
-   # From OMP's catalog (agent/omp-catalog.janet):
+   # From OMP's catalog (agent/catalog.janet):
    [:name string? false]
    [:input |(and (indexed? $) (all keyword? $)) false]   # [:text :image]
    [:thinking dictionary? false]        # thinking ladder (agent/model.janet model-efforts)
@@ -78,7 +78,7 @@
    [:protocol keyword? false]           # a model served on another lane of its provider
    [:endpoint string? false]
    [:wire-id model-id? false]           # the id sent when it differs from the catalog id
-   # Hosted web search (agent/omp-web-search.janet): the grounding ("anthropic", "openai")
+   # Hosted web search (agent/web-search.janet): the grounding ("anthropic", "openai")
    # and the cheaper model of the same provider OMP swaps in for it.
    [:web-search string? false]
    [:web-search-model string? false]])
@@ -146,7 +146,7 @@
                 :cache-read (part read (u :cache-read)) :cache-write (part write (u :cache-write))})
     (put cost :total (+ (cost :input) (cost :output) (cost :cache-read) (cost :cache-write)))))
 
-(defn- provider-cell [registry id]
+(defn- provider-and-protocol [registry id]
   (def cell (get (registry :providers) id))
   (assert cell (string "unknown provider " id))
   [cell (get (registry :protocols) (cell :protocol))])
@@ -169,7 +169,7 @@
 # Transport-ready streaming request for a validated model request.
 (defn provider-request [registry id input]
   (assert (model-id? (get input :model)) "invalid model id")
-  (def [cell base-protocol] (provider-cell registry id))
+  (def [cell base-protocol] (provider-and-protocol registry id))
   (def request (model-request input))
   (def info (or (provider-model registry id (request :model)) {}))
   # A model on another lane of its provider (OMP rows of one provider on several apis).
@@ -199,14 +199,14 @@
   (put shaped :body (encode (shaped :body))))
 
 (defn provider-stream [registry id]
-  (def [_ protocol] (provider-cell registry id))
+  (def [_ protocol] (provider-and-protocol registry id))
   (new-stream (protocol :decode)))
 
 (defn provider-models-request [registry id]
-  (def [cell protocol] (provider-cell registry id))
+  (def [cell protocol] (provider-and-protocol registry id))
   (assert (protocol :models-path) "protocol has no model discovery")
   (http-request cell protocol "GET" (protocol :models-path) nil))
 
 (defn provider-models [registry id body]
-  (def [_ protocol] (provider-cell registry id))
+  (def [_ protocol] (provider-and-protocol registry id))
   ((protocol :parse-models) (json-decode body)))

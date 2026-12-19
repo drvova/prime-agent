@@ -1,4 +1,4 @@
-# OMP's coding tools (agent/omp-tools.janet): pure parts in the host, the tools themselves
+# OMP's coding tools (agent/coding-tools.janet): pure parts in the host, the tools themselves
 # in a sandboxed session under the native policy, and as model tools.
 
 # Hashline snapshot tags: XXH32 (seed 0) of the text without trailing blanks, low 16 bits.
@@ -12,7 +12,7 @@
 (assert (= 0.5 (native/similarity "éa" "éb")) "code points, not bytes")
 
 # Selectors.
-(defn sel [s] (omp-parse-selector s))
+(defn sel [s] (parse-selector s))
 (assert (deep= @[{:start 50 :end 50}] ((sel "50") :ranges)))
 (assert (deep= @[{:start 50 :end nil}] ((sel "50-") :ranges)))
 (assert (deep= @[{:start 50 :end 200}] ((sel "50-200") :ranges)))
@@ -30,23 +30,23 @@
 (assert (= "Invalid range 9-3: end must be >= start." (sel-error "9-3")))
 (assert (= "Invalid range 4+0: count must be >= 1." (sel-error "4+0")))
 (assert (string/has-prefix? "Invalid selector ':1-2:3'" (sel-error "1-2:3")))
-(assert (deep= ["a.txt" "50-60"] (omp-split-read-path "a.txt:50-60")))
-(assert (deep= ["a.txt" "1-5:raw"] (omp-split-read-path "a.txt:1-5:raw")))
-(assert (deep= ["a.txt" "raw:-9"] (omp-split-read-path "a.txt:raw:-9")))
-(assert (deep= ["a:b.txt" nil] (omp-split-read-path "a:b.txt")) "a colon in a name is not a selector")
+(assert (deep= ["a.txt" "50-60"] (split-read-path "a.txt:50-60")))
+(assert (deep= ["a.txt" "1-5:raw"] (split-read-path "a.txt:1-5:raw")))
+(assert (deep= ["a.txt" "raw:-9"] (split-read-path "a.txt:raw:-9")))
+(assert (deep= ["a:b.txt" nil] (split-read-path "a:b.txt")) "a colon in a name is not a selector")
 
-(assert (= "512B" (omp-format-bytes 512)))
-(assert (= "1.5KB" (omp-format-bytes 1536)))
-(assert (= "1.0MB" (omp-format-bytes (- (* 1024 1024) 1))) "never 1024.0KB")
-(assert (= "just now" (omp-format-age 1)))
-(assert (= "3h ago" (omp-format-age (* 3 3600))))
+(assert (= "512B" (format-bytes 512)))
+(assert (= "1.5KB" (format-bytes 1536)))
+(assert (= "1.0MB" (format-bytes (- (* 1024 1024) 1))) "never 1024.0KB")
+(assert (= "just now" (format-age 1)))
+(assert (= "3h ago" (format-age (* 3 3600))))
 
 # Replace-mode matching.
-(assert (= "  baz()\n  qux()\n" (omp-replace-text "  foo()\n  bar()\n" "foo()\nbar()" "baz()\nqux()" false "a.txt"))
+(assert (= "  baz()\n  qux()\n" (replace-text "  foo()\n  bar()\n" "foo()\nbar()" "baz()\nqux()" false "a.txt"))
         "a fuzzy match at another depth is re-indented")
-(assert (= "x = “a”\ny = 2\n" (omp-replace-text "x = “a”\ny = 1\n" "x = “a”\ny = 1" "x = “a”\ny = 2" false "a.txt")))
-(assert (= "b b b" (omp-replace-text "a a a" "a" "b" true "a.txt")))
-(defn replace-error [& args] (try (do (omp-replace-text ;args) nil) ([err] err)))
+(assert (= "x = “a”\ny = 2\n" (replace-text "x = “a”\ny = 1\n" "x = “a”\ny = 1" "x = “a”\ny = 2" false "a.txt")))
+(assert (= "b b b" (replace-text "a a a" "a" "b" true "a.txt")))
+(defn replace-error [& args] (try (do (replace-text ;args) nil) ([err] err)))
 (def dup (replace-error "one\ntwo\none\n" "one" "1" false "f.txt"))
 (assert (string/has-prefix? "Found 2 occurrences in f.txt:\n\n  1 | one\n" dup) dup)
 (assert (string/has-suffix? "\n\nAdd more context lines to disambiguate." dup))
@@ -56,20 +56,20 @@
 (assert (string/has-suffix? "Closest match was below the 95% similarity threshold." miss))
 (assert (= "Could not find a close enough match in f.txt." (replace-error "a\n" "zzz\nyyy\nxxx" "q" false "f.txt")))
 (assert (= "old_string must not be empty." (replace-error "a" "" "b" false "f.txt")))
-(assert (= "\tbar()\n\t\tbaz()" (omp-adjust-indentation "\tfoo()" "\tfoo()" "\tbar()\n\t\tbaz()")))
-(assert (= "    bar()\n        baz()" (omp-adjust-indentation "\tfoo()" "    foo()" "\tbar()\n\t\tbaz()")))
-(assert (= "a b \"x-y\"" (omp-normalize-for-fuzzy "  a \t b „x—y‟  ")))
+(assert (= "\tbar()\n\t\tbaz()" (adjust-indentation "\tfoo()" "\tfoo()" "\tbar()\n\t\tbaz()")))
+(assert (= "    bar()\n        baz()" (adjust-indentation "\tfoo()" "    foo()" "\tbar()\n\t\tbaz()")))
+(assert (= "a b \"x-y\"" (normalize-for-fuzzy "  a \t b „x—y‟  ")))
 
 # Hashline input and application.
-(def parsed (omp-parse-hashline "*** Begin Patch\n[a.txt#ab12]\nPUT 2.=3:\n+two\nPUT <1:\n+head\nPUT >$:\n+tail\nCUT 5.=5\n*** End Patch"))
+(def parsed (parse-hashline "*** Begin Patch\n[a.txt#ab12]\nPUT 2.=3:\n+two\nPUT <1:\n+head\nPUT >$:\n+tail\nCUT 5.=5\n*** End Patch"))
 (def section (get-in parsed [:sections 0]))
 (assert (and (= "a.txt" (section :path)) (= "AB12" (section :tag)) (= 4 (length (section :ops)))))
 (def warnings @[])
 (assert (deep= @["head" "1" "two" "4" "6" "tail"]
-               (omp-apply-hashline ["1" "2" "3" "4" "5" "6"] (section :ops) warnings)))
-(assert (deep= @["x"] (omp-apply-hashline [] ((get-in (omp-parse-hashline "[e#0000]\nPUT >$:\n+x") [:sections 0]) :ops) @[])))
+               (apply-hashline ["1" "2" "3" "4" "5" "6"] (section :ops) warnings)))
+(assert (deep= @["x"] (apply-hashline [] ((get-in (parse-hashline "[e#0000]\nPUT >$:\n+x") [:sections 0]) :ops) @[])))
 (defn hashline-error [input &opt lines env]
-  (try (do (omp-apply-hashline (or lines ["a" "b"]) ((get-in (omp-parse-hashline input) [:sections 0]) :ops) @[] env) nil)
+  (try (do (apply-hashline (or lines ["a" "b"]) ((get-in (parse-hashline input) [:sections 0]) :ops) @[] env) nil)
     ([err] err)))
 (assert (string/has-prefix? "line 1: `REM` and `MV`" (hashline-error "[a#0000]\nREM")))
 (assert (string/has-prefix? "line 2: `-` rows are not valid" (hashline-error "[a#0000]\nPUT 1.=1:\n-a\n+b")))
@@ -80,7 +80,7 @@
 (assert (string/has-prefix? "line 3: anchor line 2 is already targeted" (hashline-error "[a#0000]\nPUT 1.=2:\n+x\nCUT 2.=2")))
 (assert (string/has-prefix? "line 1: `PUT <N:` / `PUT >N:` promises body rows" (hashline-error "[a#0000]\nPUT >1:")))
 # Locator forms (tokenizer.rs): N-M, N..M and a single N are ranges too; <N* drops the star.
-(defn ops-of [input] ((get-in (omp-parse-hashline input) [:sections 0]) :ops))
+(defn ops-of [input] ((get-in (parse-hashline input) [:sections 0]) :ops))
 (assert (deep= @[[:put :range 2 3] [:put :range 4 4] [:put :block 5 nil] [:put :after-block 6 nil] [:put :before 7 nil]
                 [:cut :block 8 nil] [:paste :after nil :eof] [:paste :range 9 9]]
                (map |[($ :op) ($ :at) ($ :start) ($ :end)]
@@ -96,19 +96,19 @@
 (assert (string/has-prefix? "line 2: `CUT` deletes (and captures)" (hashline-error "[a#0000]\nCUT 1.=1\n+x")))
 (assert (string/has-prefix? "line 1: Colonless `PUT` is clipboard-backed, and span targets need a named register" (hashline-error "[a#0000]\nPUT 1.=2")))
 (let [w @[]]
-  (assert (deep= @["b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT 1.=1:") w)))
+  (assert (deep= @["b"] (apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT 1.=1:") w)))
   (assert (deep= @["Interpreted an empty `PUT` body as deletion. Use `CUT N.=M` or `CUT N*` for bodyless deletes."]
-                 ((omp-parse-hashline "[a#0000]\nPUT 1.=1:") :warnings))))
+                 ((parse-hashline "[a#0000]\nPUT 1.=1:") :warnings))))
 # Registers (clipboard.rs): an anonymous CUT moves to a colonless PUT; named registers
 # outlive the call through the clipboard they are kept in.
-(assert (deep= @["b" "c" "a"] (omp-apply-hashline ["a" "b" "c"] (ops-of "[a#0000]\nCUT 1.=1\nPUT >3") @[])))
-(assert (deep= @["gamma" "alpha" "beta"] (omp-apply-hashline ["alpha" "beta" "gamma"] (ops-of "[r#0000]\nCUT 3.=3 @g\nPUT <1 @g") @[])))
-(def clip (omp-new-clipboard))
-(assert (deep= @["b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nCUT 1.=1 @keep") @[] {:clipboard clip})))
-(assert (deep= @["x" "a" "y"] (omp-apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @keep") @[] {:clipboard clip})))
-(assert (deep= @["a" "z"] (omp-apply-hashline ["y" "z"] (ops-of "[b#0000]\nPUT 1 @keep") @[] {:clipboard clip})) "a named paste over a span")
+(assert (deep= @["b" "c" "a"] (apply-hashline ["a" "b" "c"] (ops-of "[a#0000]\nCUT 1.=1\nPUT >3") @[])))
+(assert (deep= @["gamma" "alpha" "beta"] (apply-hashline ["alpha" "beta" "gamma"] (ops-of "[r#0000]\nCUT 3.=3 @g\nPUT <1 @g") @[])))
+(def clip (new-clipboard))
+(assert (deep= @["b"] (apply-hashline ["a" "b"] (ops-of "[a#0000]\nCUT 1.=1 @keep") @[] {:clipboard clip})))
+(assert (deep= @["x" "a" "y"] (apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @keep") @[] {:clipboard clip})))
+(assert (deep= @["a" "z"] (apply-hashline ["y" "z"] (ops-of "[b#0000]\nPUT 1 @keep") @[] {:clipboard clip})) "a named paste over a span")
 (let [w @[]]
-  (assert (deep= @["x" "y"] (omp-apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @nope") w {:clipboard clip})))
+  (assert (deep= @["x" "y"] (apply-hashline ["x" "y"] (ops-of "[b#0000]\nPUT >1 @nope") w {:clipboard clip})))
   (assert (deep= @["line 1: `@nope` was empty — no `CUT … @nope` precedes this op in this call and no persisted register has that name — so nothing was pasted. Available registers: `@keep`."] w)))
 (assert (string/has-prefix? "line 1: `@nope` is empty — no `CUT … @nope` precedes this op in this call" (hashline-error "[a#0000]\nPUT 1.=1 @nope")))
 (assert (string/has-prefix? "line 1: Nothing to paste: no unlabeled `CUT` precedes this `PUT` in this call" (hashline-error "[a#0000]\nPUT >1")))
@@ -120,48 +120,48 @@
            (hashline-error "[a#0000]\nPUT 1*:\n+x")))
 (assert (string/has-prefix? "line 1: `CUT 2* @r` could not resolve" (hashline-error "[a#0000]\nCUT 2* @r")))
 (let [w @[]]
-  (assert (deep= @["a" "x" "b"] (omp-apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT >1*:\n+x") w)))
+  (assert (deep= @["a" "x" "b"] (apply-hashline ["a" "b"] (ops-of "[a#0000]\nPUT >1*:\n+x") w)))
   (assert (deep= @["`PUT >1*:` could not resolve a syntactic block on line 1, so it was applied as plain `PUT >1:`. Verify the landing line; anchor on a line that OPENS a construct."] w)))
 (let [w @[]]
-  (omp-apply-hashline ["f() {" "}"] (ops-of "[a#0000]\nPUT >2*:\n+x") w)
+  (apply-hashline ["f() {" "}"] (ops-of "[a#0000]\nPUT >2*:\n+x") w)
   (assert (deep= @["`PUT >2*:` anchors on a closing delimiter, so it was applied as plain `PUT >2:`. Anchor on the line that OPENS the construct."] w)))
 
 # The post-edit preview (diff_string.rs): jsdiff runs, 2 context lines, no elision between
 # distant hunks, enclosing brackets past the window, long added runs collapsed.
 (assert (deep= @[{:count 1 :added false :removed false} {:count 1 :added false :removed true} {:count 2 :added true :removed false}]
-               (omp-diff-runs ["a\n" "b"] ["a\n" "b\n" "c"])))
+               (diff-runs ["a\n" "b"] ["a\n" "b\n" "c"])))
 (assert (= "1:a\n2:b\n3:X\n4:d\n5:e\n9:i\n10:j\n11:Y\n12:l"
-           (omp-edit-preview "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n" "a\nb\nX\nd\ne\nf\ng\nh\ni\nj\nY\nl\n")))
-(assert (= "1:new" (omp-edit-preview "" "new\n")))
-(assert (= "1:one\n2:two\n3:three\n4:four" (omp-edit-preview "one\ntwo\nthree" "one\ntwo\nthree\nfour" "n.txt"))
+           (edit-preview "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n" "a\nb\nX\nd\ne\nf\ng\nh\ni\nj\nY\nl\n")))
+(assert (= "1:new" (edit-preview "" "new\n")))
+(assert (= "1:one\n2:two\n3:three\n4:four" (edit-preview "one\ntwo\nthree" "one\ntwo\nthree\nfour" "n.txt"))
         "bench no-final-newline: the unterminated last line is changed too")
 (def body (string/join (map |(string "  v" $ ";") (range 1 9)) "\n"))
 (assert (= "1:function renamed() {\n2:  v1;\n3:  v2;\n…\n10:}"
-           (omp-edit-preview (string "function outer() {\n" body "\n}\n") (string "function renamed() {\n" body "\n}\n")))
+           (edit-preview (string "function outer() {\n" body "\n}\n") (string "function renamed() {\n" body "\n}\n")))
         "lexical scan: the closing brace of the changed opener")
 (def added (string/join (map |(string "n" $) (range 1 46)) "\n"))
 (assert (= (string/join [;(map |(string $ ":n" $) (range 1 21)) "…" ;(map |(string $ ":n" $) (range 26 46))] "\n")
-           (omp-edit-preview "" (string added "\n"))) "45 added rows keep 20 on each side")
-(def rewrite (omp-edit-preview (string/join (map |(string "old " $) (range 800)) "\n")
+           (edit-preview "" (string added "\n"))) "45 added rows keep 20 on each side")
+(def rewrite (edit-preview (string/join (map |(string "old " $) (range 800)) "\n")
                                (string/join (map |(string "new " $) (range 800)) "\n")))
 (assert (and (string/has-prefix? "1:new 0\n" rewrite) (string/find "\n20:new 19\n…\n781:new 780\n" rewrite)
              (string/has-suffix? "\n800:new 799" rewrite))
         "a rewrite past the diff budget: one removed and one added run")
 
 # Path entries and grouped listings.
-(def entries (omp-path-entries "src/**/*.ts;*.md;!**/*.test.ts;lib"))
+(def entries (path-entries "src/**/*.ts;*.md;!**/*.test.ts;lib"))
 (assert (deep= @[{:base "src" :globs @["**/*.ts"]} {:base "." :globs @["**/*.md"]} {:base "lib" :globs []}]
                (entries :targets)))
 (assert (deep= @["**/*.test.ts"] (entries :excludes)))
-(assert (deep= @["a.ts" "b.ts" "c{x}.ts"] @[;(omp-expand-braces "{a,b}.ts") ;(omp-expand-braces "c{x}.ts")]))
+(assert (deep= @["a.ts" "b.ts" "c{x}.ts"] @[;(expand-braces "{a,b}.ts") ;(expand-braces "c{x}.ts")]))
 (assert (= "top.md\n# src/a/\nx.ts\n## b/\ny.ts\n# lib/\nz.ts"
-           (omp-grouped-paths ["top.md" "src/a/x.ts" "src/a/b/y.ts" "lib/z.ts"])))
+           (glob-grouped-paths ["top.md" "src/a/x.ts" "src/a/b/y.ts" "lib/z.ts"])))
 
 # Middle elision of long command output.
-(def [cut notice] (omp-truncate-middle (string/join (map string (range 5000)) "\n")))
+(def [cut notice] (truncate-middle (string/join (map string (range 5000)) "\n")))
 (assert (string/find "\n[…2000ln elided…]\n" cut))
 (assert (= "Showing lines 1-1500 and 3501-5000 of 5000; 2000 middle lines (9.8KB) elided" notice) notice)
-(assert (deep= ["short" nil] (omp-truncate-middle "short")))
+(assert (deep= ["short" nil] (truncate-middle "short")))
 
 # The tools in a sandboxed session, under the native policy.
 (def root (string (or (os/getenv "TMPDIR") "/tmp") "/omp-tools-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
@@ -172,11 +172,11 @@
   (when (os/lstat p) (os/rm p)))
 (defn session [access] (open-eval-session :timeout 20 :limits {:root root :access access}))
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 (defn failure [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail: " (reply :value)))
   (reply :error))
 (defn file [name] (string (slurp (string root "/" name))))
@@ -407,7 +407,7 @@
   # The whole tool schema list of OMP sessions, as the first request sends it, against a
   # snapshot (OMP_BLESS=1 rewrites it): read/write access; shell with the web, questions,
   # worktrees, proposals and hashline; a synchronous task.
-  (def bundled (filter |(= "bundled" ($ :source)) (omp-discover-agents root)))
+  (def bundled (filter |(= "bundled" ($ :source)) (discover-agents root)))
   (def schemas
     (seq [config :in [{:access :write}
                       {:access :shell :web true :ask (fn [_ _] nil) :worktrees (string root "/wt") :edit-mode :hashline
@@ -425,7 +425,7 @@
   (def image-tools (coding-tools (session-evaluator image-session) :attachment |(native/session-attachment (image-session :id) $)))
   (def image-read (run-tool image-tools {:id "i" :name "read" :arguments {:path "pixel.png"}}))
   (assert (not (image-read :error)) (get-in image-read [:content 0 :text]))
-  (assert (deep= [{:type :text :text "Read image file [image/png]"} {:type :image :mime "image/png" :data (omp-base64 png)}]
+  (assert (deep= [{:type :text :text "Read image file [image/png]"} {:type :image :mime "image/png" :data (base64-encode png)}]
                  (tuple ;(image-read :content))) (string/format "%q" image-read))
   (assert (nil? (native/session-attachment (image-session :id) 1)) "an attachment is taken once")
   (assert (= "\x89PNG\r\n" (value image-session `(tool/read "pixel.png:1:raw")`)) "a raw read is the bytes")
@@ -435,9 +435,9 @@
                        (failure image-session `(tool/read "huge.png")`)))
   (os/rm (string root "/huge.png"))
   (close-eval-session image-session)
-  (assert (= "aGk=" (omp-base64 "hi")))
-  (assert (= "YWJj" (omp-base64 "abc")))
-  (assert (= "" (omp-base64 "")))
+  (assert (= "aGk=" (base64-encode "hi")))
+  (assert (= "YWJj" (base64-encode "abc")))
+  (assert (= "" (base64-encode "")))
 
   # read of a URL: reader-mode text under a header, :raw as sent, line windows (served on
   # loopback, which run-tests.sh allows with OMP_WEB_ALLOW_LOOPBACK).
@@ -472,7 +472,7 @@
     (def web-tools (coding-tools (session-evaluator web) :attachment |(native/session-attachment (web :id) $)))
     (def fetched (run-tool web-tools {:id "u" :name "read" :arguments {:path (string origin "/pixel.png")}}))
     (assert (deep= [{:type :text :text (string "URL: " origin "/pixel.png\nContent-Type: image/png\nMethod: image\n---\n\nFetched image content (image/png).")}
-                    {:type :image :mime "image/png" :data (omp-base64 "\x89PNG\r\n\x1A\nfixture")}]
+                    {:type :image :mime "image/png" :data (base64-encode "\x89PNG\r\n\x1A\nfixture")}]
                    (tuple ;(fetched :content))) (string/format "%q" fetched))
     (failure web `(tool/read "https://")`)
     (close-eval-session web)

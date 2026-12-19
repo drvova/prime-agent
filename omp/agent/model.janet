@@ -58,7 +58,7 @@
    # :none offers the tools but forbids calling one (OMP's handoff request).
    [:tool-choice |(= :none $) false]
    # The provider's hosted web search (Anthropic's server tool, OpenAI's Responses tool)
-   # for this request only, as OMP's web_search runs it (agent/omp-web-search.janet):
+   # for this request only, as OMP's web_search runs it (agent/web-search.janet):
    # {:allowed-domains [host] :blocked-domains [host] :external-web-access false?}.
    [:hosted-search dictionary? false]
    # Claude Code's request attribution (agent/loop.janet agent-request; read by the

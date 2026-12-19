@@ -11,11 +11,11 @@
 (defn session [access]
   (open-eval-session :timeout 10 :limits (if access {:root root :access access} {})))
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 (defn refusal [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail"))
   (assert (not (reply :reset)) (string code " should not reset the session: " (reply :error)))
   (reply :error))
@@ -164,7 +164,7 @@
   # Walks stop at the cell's deadline; commands get no host descriptors.
   (def wide (open-eval-session :timeout 2 :limits {:root "/" :access :shell}))
   (def walked (os/clock))
-  (eval-cell wide `(length (fs-grep "zzqq-no-such-text-qqzz"))`)
+  (eval-in-session wide `(length (fs-grep "zzqq-no-such-text-qqzz"))`)
   (assert (< (- (os/clock) walked) 6) "a walk of the whole filesystem ends with the cell")
   (def fds (value wide `((bash "ls -l /proc/$$/fd") :output)`))
   (assert (= 2 (length (string/find-all "pipe:" fds))) fds)
@@ -190,7 +190,7 @@
   (def met @{})
   (each [s mine theirs] [[left "left" "right"] [right "right" "left"]]
     (ev/go (fn []
-             (put met mine (eval-cell s (string/format `((bash "touch %s; i=0; until [ -e %s ]; do i=$((i+1)); [ $i -gt 400 ] && exit 1; sleep 0.01; done; echo met") :output)` mine theirs)))
+             (put met mine (eval-in-session s (string/format `((bash "touch %s; i=0; until [ -e %s ]; do i=$((i+1)); [ $i -gt 400 ] && exit 1; sleep 0.01; done; echo met") :output)` mine theirs)))
              (ev/give finished true))))
   (repeat 2 (ev/take finished))
   (each side ["left" "right"]
@@ -203,7 +203,7 @@
   (def started (os/clock :monotonic))
   (each [s name] [[left "left"] [right "right"]]
     (ev/go (fn []
-             (put interrupted name (eval-cell s (string `(bash "touch started-` name `; sleep 30")`)))
+             (put interrupted name (eval-in-session s (string `(bash "touch started-` name `; sleep 30")`)))
              (ev/give finished true))))
   (var waited 0)
   (while (not (and (os/stat (string root "/started-left")) (os/stat (string root "/started-right"))))
@@ -215,7 +215,7 @@
   (each name ["left" "right"]
     (assert (and (get-in interrupted [name :cancelled]) (get-in interrupted [name :reset])) (string/format "%q" interrupted)))
   (native/turn-start)
-  (def fresh (eval-cell left `(+ 1 2)`))
+  (def fresh (eval-in-session left `(+ 1 2)`))
   (assert (and (= "3" (fresh :value)) (fresh :notice)) (string/format "%q" fresh))
   (close-eval-session left)
   (close-eval-session right)

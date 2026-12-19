@@ -27,7 +27,7 @@
   (def session (open-eval-session :timeout 10 :handlers handlers
                                   :limits {:root root :access :shell :web true :checkpoints (string root "-ck")
                                            :restore-checkpoints true :untrusted-hosted ["todo"]}))
-  (defn cell [code] (eval-cell session code))
+  (defn cell [code] (eval-in-session session code))
   (put session :untrusted true)
   (assert (= "seed\n" ((cell `(fs-read "seed.txt")`) :value)))
   (assert (string/find "seed.txt" ((cell `(fs-find)`) :value)))

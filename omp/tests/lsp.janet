@@ -217,11 +217,11 @@
     (def owner (open-eval-session :timeout 60 :handlers (lsp-handlers lsp project) :limits {:root project :access :shell}))
     (defer (close-eval-session owner)
       (defn value [code]
-        (def reply (eval-cell owner code))
+        (def reply (eval-in-session owner code))
         (assert (reply :ok) (string code " => " (reply :error)))
         (reply :value))
       (defn failure [code]
-        (def reply (eval-cell owner code))
+        (def reply (eval-in-session owner code))
         (assert (not (reply :ok)) (string code " should fail"))
         (reply :error))
       (assert (= "Applied rename:\n  Applied 2 edit(s) to lib.toy\n  Applied 3 edit(s) to main.toy"
@@ -248,7 +248,7 @@
       (assert (string/find "unknown or null field color" (failure `(tool/lsp "status" :color 1)`))))
     (def reader (open-eval-session :timeout 10 :limits {:root project :access :write}))
     (defer (close-eval-session reader)
-      (assert (string/find "unknown capability request" ((eval-cell reader `(tool/lsp "status")`) :error))))
+      (assert (string/find "unknown capability request" ((eval-in-session reader `(tool/lsp "status")`) :error))))
 
     # Assembly: the tool and the hosted operation come with :shell access only.
     (each [access granted] [[:shell true] [:write false]]

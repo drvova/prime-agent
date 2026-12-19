@@ -1,4 +1,4 @@
-# OMP's hosted web search (agent/omp-web-search.janet hosted engines, agent/assembly.janet
+# OMP's hosted web search (agent/web-search.janet hosted engines, agent/assembly.janet
 # web-hosted-handler): web/hosted and provider/model entries of the `web` chain search
 # through the session's own model path, Anthropic's server tool on Messages and OpenAI's
 # web_search tool on Responses, against a loopback fake of both (credential OMP_TEST_KEY,
@@ -104,7 +104,7 @@
 (defn search [args options]
   (def code (string "(with-dyns [:omp-web-search '" (string/format "%j" options) "] (tool/web_search"
                     (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
-  (def reply (eval-cell (agent :session) code 60))
+  (def reply (eval-in-session (agent :session) code 60))
   (assert (reply :ok) (string "search failed: " (reply :error)))
   (reply :value))
 

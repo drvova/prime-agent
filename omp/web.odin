@@ -7,8 +7,8 @@ package main
 // for every hop, so a page cannot steer a session into the local network.
 //   fetch url max-bytes -> "<status>\n<content-type>\n<final url>\n<whole|cut>\n<body>"
 // Only the tests' OMP_WEB_ALLOW_LOOPBACK (main.odin) admits 127.0.0.0/8 and ::1.
-// Web search providers (agent/omp-web-search.janet) use web_request: a GET or POST with
-// headers and a body, and optionally one search credential (credentials.odin CELL_KEYS)
+// Web search providers (agent/web-search.janet) use web_request: a GET or POST with
+// headers and a body, and optionally one search credential (credentials.odin SEARCH_KEYS)
 // bound to the URL's origin, injected in the header its binding names (transport.odin
 // request_headers, the one header policy). A request that carries a credential, or goes to
 // a self-hosted search origin the user configured, follows no redirect; only such an
@@ -120,7 +120,7 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 		if sep == "" do return false, "unsafe header"
 		append(&given, Header{strings.trim_space(name), strings.trim_prefix(value, " ")})
 	}
-	list, refusal := request_headers(origin, given[:], credential, prefix = prefix, from_cell = true)
+	list, refusal := request_headers(origin, given[:], credential, prefix = prefix, from_worker = true)
 	defer curl.slist_free_all(list)
 	if refusal != "" do return false, refusal
 	error_buffer: [curl.ERROR_SIZE]u8

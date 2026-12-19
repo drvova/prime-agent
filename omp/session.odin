@@ -43,11 +43,11 @@ import "core:sys/linux"
 import "core:sys/posix"
 import "core:time"
 
-MAX_CELL_SOURCE :: 4 * 1024 * 1024
+MAX_EVAL_SOURCE :: 4 * 1024 * 1024
 MAX_REPLY :: 1024 * 1024
 SESSION_CPU_SECONDS :: 3600 // per worker lifetime by default; cells are bounded by wall clock
 MAX_MEMORY_MB :: 4096
-MAX_CELL_SECONDS :: 300 // a cell's wall clock
+MAX_EVAL_SECONDS :: 300 // a cell's wall clock
 
 @(private = "file")
 Session :: struct {
@@ -68,14 +68,14 @@ Session :: struct {
 	digest:   string,    // what its question showed (heap)
 	human:    bool,      // the awaited hosted request waits for the human (human-hosted)
 	asked_at: time.Time,
-	questions: int,          // asked by the running cell (at most MAX_CELL_QUESTIONS)
+	questions: int,          // asked by the running cell (at most MAX_EVAL_QUESTIONS)
 	credited:  time.Duration, // asking time given back to the running cell's deadline
 }
 
 // A cell may ask the human this many questions (confirmations and human-hosted requests,
 // such as `ask`), and the time they take to answer is given back to its wall clock up to
 // this much: asking cannot keep a cell alive indefinitely.
-MAX_CELL_QUESTIONS :: 16
+MAX_EVAL_QUESTIONS :: 16
 MAX_QUESTION_CREDIT :: 15 * time.Minute
 
 @(private = "file")
@@ -222,7 +222,7 @@ Eval_Failure :: enum {
 	None, Timeout, Cancelled, Closed, Protocol, Too_Large,
 }
 
-MAX_REQUEST :: 2 * MAX_CELL_SOURCE
+MAX_REQUEST :: 2 * MAX_EVAL_SOURCE
 
 // Reads one reply or capability request frame from the worker before the deadline.
 @(private = "file")
@@ -272,9 +272,9 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id := i32(janet_unwrap_number(argv[0]))
 	source, source_ok := jbytes(argv[1])
 	untrusted := argc == 4 && janet_truthy(argv[3]) != 0
-	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, MAX_CELL_SECONDS) : 10
+	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, MAX_EVAL_SECONDS) : 10
 	s, found := sessions[id]
-	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
+	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_EVAL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
 	if found && s.running do janet_panic("native/session-eval: a cell is already running in this session")
 	if found && s.awaiting do janet_panic("native/session-eval: a hosted request is waiting for its answer")
 	if !found do return not_running()
@@ -282,7 +282,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	s.questions, s.credited = 0, 0
 	s.policy.untrusted = untrusted
 	clear_attachments(&s.policy)
-	start_cell(id, s, "", source)
+	start_eval(id, s, "", source)
 }
 
 native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
@@ -303,11 +303,11 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		s.human = false
 	}
 	// A waiting confirmation is performed again, on the cell's thread, with the human's answer.
-	if s.question != "" do start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
+	if s.question != "" do start_eval(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
-	start_cell(id, s, "ok " if ok else "error ", text)
+	start_eval(id, s, "ok " if ok else "error ", text)
 }
 
 // (native/session-attachment id n): image n the session's last cell read (tools.odin),
@@ -399,10 +399,10 @@ Cell_Run :: struct {
 }
 
 // Sends "<kind><len>\n<body>" and serves the cell on a thread; the calling fiber resumes
-// with the reply, a failure or a hosted request (see continue_cell).
+// with the reply, a failure or a hosted request (see continue_eval).
 @(private = "file")
 // With a confirmation, the session's waiting one is answered instead of sending a frame.
-start_cell :: proc(id: i32, s: ^Session, kind, body: string, confirmation: Maybe(string) = nil) -> ! {
+start_eval :: proc(id: i32, s: ^Session, kind, body: string, confirmation: Maybe(string) = nil) -> ! {
 	run := new(Cell_Run, runtime.heap_allocator())
 	run.id, run.session = id, s
 	if text, given := confirmation.?; given {
@@ -417,13 +417,13 @@ start_cell :: proc(id: i32, s: ^Session, kind, body: string, confirmation: Maybe
 		copy(run.frame[len(kind) + len(size) + 1:], body)
 	}
 	s.running = true
-	await_thread(continue_cell, cell_result, run)
+	await_thread(continue_eval, eval_result, run)
 }
 
 // On the cell's thread: serves its native requests until its reply, a failure, or a
-// hosted request. Only this thread touches the session until cell_result runs.
+// hosted request. Only this thread touches the session until eval_result runs.
 @(private = "file")
-continue_cell :: proc(data: rawptr) {
+continue_eval :: proc(data: rawptr) {
 	run := (^Cell_Run)(data)
 	s := run.session
 	work_abort, work_cancel = &s.closed, &s.cancelled
@@ -472,7 +472,7 @@ continue_cell :: proc(data: rawptr) {
 		asking: Asking
 		fields, human := hosted_request(s.policy, body)
 		if fields == nil do ok, text = perform(&s.policy, body, &s.deadline, &asking)
-		if (human || asking.question != "") && s.questions >= MAX_CELL_QUESTIONS {
+		if (human || asking.question != "") && s.questions >= MAX_EVAL_QUESTIONS {
 			ok, text = false, "too many questions to the user in one cell"
 		} else if fields != nil {
 			s.questions += 1 if human else 0
@@ -499,7 +499,7 @@ continue_cell :: proc(data: rawptr) {
 // On the main thread: the outcome as native/session-eval's value; a hosted request
 // returns with the cell's remaining seconds.
 @(private = "file")
-cell_result :: proc(data: rawptr, resumed: bool) -> Janet {
+eval_result :: proc(data: rawptr, resumed: bool) -> Janet {
 	run := (^Cell_Run)(data)
 	s := run.session
 	defer {
@@ -678,7 +678,7 @@ session_main :: proc(args: []string) -> int {
 		header, more := read_line(0, 32)
 		if !more do return 0
 		n, n_ok := strconv.parse_int(header, 10)
-		if !n_ok || n < 0 || n > MAX_CELL_SOURCE do return 2
+		if !n_ok || n < 0 || n > MAX_EVAL_SOURCE do return 2
 		source, source_ok := read_exact(0, n)
 		if !source_ok do return 2
 		arg := jstring(string(source))

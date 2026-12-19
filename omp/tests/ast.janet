@@ -1,4 +1,4 @@
-# OMP's ast_grep and ast_edit (agent/omp-ast.janet over treesitter.odin): structural search
+# OMP's ast_grep and ast_edit (agent/ast.janet over treesitter.odin): structural search
 # and rewrite per language, metavariables, paging, errors, and the model tools.
 # Grammars are loaded at run time (OMP_GRAMMAR_PATH); a language without one is skipped,
 # unless OMP_TEST_REQUIRE_GRAMMARS=yes (CI) makes its absence a failure.
@@ -26,11 +26,11 @@
 (defn file [name] (string (slurp (string root "/" name))))
 
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 (defn failure [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail: " (reply :value)))
   (reply :error))
 (defn check [s code expected]
@@ -170,17 +170,17 @@
       (def bad (run-tool tools {:id "b" :name "ast_edit" :arguments {:ops @[] :paths @["."]}}))
       (assert (and (bad :error) (= "invalid field ops" (get-in bad [:content 0 :text]))))))
   (close-eval-session tool-session)
-  # Syntax rules of the edit tool (omp-tools.janet over the "syntax" capability's tree),
+  # Syntax rules of the edit tool (coding-tools.janet over the "syntax" capability's tree),
   # cases from crates/ast block.rs: the block a hashline `N*` locator names ("ok" then
   # "START END" or "-" per line), and the boundary lines an edit preview adds.
   (value s `(def syntax-io {:syntax (fn [path text lines] (cap/call "syntax" path text lines))})`)
   (defn spans [path code & lines]
-    (value s (string/format ``(if-let [found (omp-syntax-blocks syntax-io %j %j %j)]
+    (value s (string/format ``(if-let [found (syntax-blocks syntax-io %j %j %j)]
                                 (string/join ["ok" ;(map |(if $ (string/join (map string $) " ") "-") found)] "\n")
                                 "none")`` path code (array ;lines))))
   (defn bounds [path code & ranges]
     (def spans (map |(map scan-number (string/split "-" $)) ranges))
-    (value s (string/format ``(if-let [found (omp-syntax-bounds syntax-io %j %j %j)]
+    (value s (string/format ``(if-let [found (syntax-bounds syntax-io %j %j %j)]
                                 (string "ok\n" (string/join (map string found) " "))
                                 "none")`` path code spans)))
   (assert (= "none" (spans "x.unknownext" "function x() {\n}\n" 1)))

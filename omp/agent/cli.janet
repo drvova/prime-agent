@@ -23,7 +23,7 @@
 # continues that session (of the request's cwd); any other name starts a new one.
 # Native state lives under $OMP_DATA (default ~/.omp/native): checkpoints/, worktrees/,
 # generations/ (versioned behaviour) and mcp.json ({"mcpServers": {...}}, read after OMP's
-# own MCP files, agent/omp-config.janet omp-mcp-files).
+# own MCP files, agent/config.janet mcp-files).
 
 (defn- open-store [] (open-generations (data-dir "generations")))
 
@@ -34,9 +34,9 @@
 
 # Every model a session can use: OMP's catalog and models.yml, with the keys the host
 # bound natively.
-(defn- omp-registry [dirs]
+(defn- provider-registry [dirs]
   (def r (standard-registry))
-  (omp-apply-providers r (omp-models dirs))
+  (apply-custom-providers r (load-models dirs))
   r)
 
 # Runs (f daemon base) on a daemon with the one base every command shares: the registry,
@@ -48,7 +48,7 @@
 # commands, which only a :shell session may), and false loads none. Each refusal is
 # reported, the rest run.
 (defn- with-daemon [dirs extra cell-options f]
-  (def registry (or (get extra :registry) (omp-registry dirs)))
+  (def registry (or (get extra :registry) (provider-registry dirs)))
   (def base (merge {:registry registry :store (open-store) :runtime (new-runtime registry)
                     :mcp (load-mcp-files (mcp-config-files) :user (string (dirs :agent-dir) "/mcp.json"))
                     :checkpoints-dir (data-dir "checkpoints") :worktrees (data-dir "worktrees")}
@@ -66,7 +66,7 @@
 
 (defn- serve-command [args]
   (def [options _] (parse-options args [:socket :question-timeout]))
-  (with-daemon (omp-dirs) {:question-timeout (integer-option options :question-timeout 300)} nil
+  (with-daemon (data-dirs) {:question-timeout (integer-option options :question-timeout 300)} nil
     (fn [daemon _]
       (def path (socket-path options))
       (eprint "serving on " path)
@@ -80,10 +80,10 @@
 (defn- tui-command [args]
   (def [options _] (parse-options args [:socket ;local-option-names]))
   (def turn (turn-config options))
-  (def dirs (omp-dirs))
+  (def dirs (data-dirs))
   (def ui {:session (turn :session) :provider (string (turn :provider)) :model (turn :model) :omp true
            :prompt (prompt-fields turn options)
-           :saved-sessions (fn [] (map |($ :id) (omp-list-sessions dirs)))})
+           :saved-sessions (fn [] (map |($ :id) (list-sessions dirs)))})
   (if (options :socket)
     (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))}))
     (with-daemon dirs {} nil
@@ -92,21 +92,21 @@
                             :request (fn [request on-message] (daemon-local daemon request on-message))}))))))
 
 (defn- models-command [args]
-  (def dirs (omp-dirs))
+  (def dirs (data-dirs))
   (if (= "--provider" (first args))
     (let [[options _] (parse-options args [:provider])
-          models (provider-list-models (omp-registry dirs) (keyword (assert (options :provider) "--provider required")))]
+          models (provider-list-models (provider-registry dirs) (keyword (assert (options :provider) "--provider required")))]
       (if (models :failure)
         (do (eprint "error: " (get-in models [:failure :message])) 1)
         (do (each m (models :models) (print (if (dictionary? m) (m :id) m))) 0)))
-    (do (print (format-models (list-models (omp-registry dirs) :search (first args)))) 0)))
+    (do (print (format-models (list-models (provider-registry dirs) :search (first args)))) 0)))
 
 # `omp generations ...` is /generations (agent/daemon.janet), run on this terminal: its
 # approval asks here, natively, as it does for the in-process TUI. Cells load only for a
 # verb that runs them (daemon.janet generation-verbs), so a cell that hangs or fails on
 # start does not block the verbs that inspect, approve or prune the store.
 (defn- generations-command [args]
-  (with-daemon (omp-dirs) {} (if (generation-verb-runs-cells? (get args 0 "list")) nil false)
+  (with-daemon (data-dirs) {} (if (generation-verb-runs-cells? (get args 0 "list")) nil false)
     (fn [daemon _]
       (def result (daemon-command daemon (string/join ["/generations" ;args] " ")
                                   |(when (= "text" ($ :type)) (print ($ :delta)))))
@@ -114,15 +114,15 @@
         (do (eprint "error: " (get-in result [:failure :message])) 1)))))
 
 (defn- config-command [[action key]]
-  (def dirs (omp-dirs :cwd (os/cwd)))
+  (def dirs (data-dirs :cwd (os/cwd)))
   (case action
     "path" (do (print (dirs :agent-dir) "/config.yml") 0)
-    "get" (do (print (json-encode (setting (omp-settings dirs) (assert key "config get KEY")))) 0)
-    "list" (do (print (json-encode (omp-settings dirs))) 0)
+    "get" (do (print (json-encode (setting (load-settings dirs) (assert key "config get KEY")))) 0)
+    "list" (do (print (json-encode (load-settings dirs))) 0)
     (do (eprint "usage: omp config list | get KEY | path") 2)))
 
 (defn- sessions-list-command [_]
-  (each s (omp-list-sessions (omp-dirs :cwd (os/cwd)))
+  (each s (list-sessions (data-dirs :cwd (os/cwd)))
     (print (s :id) "  " (s :timestamp) "  " (or (s :title) "")))
   0)
 
@@ -222,7 +222,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
 (defn- launch-help []
   (def rows (seq [[name aliases value help] :in launch-flags]
               [(string/join [;aliases (string "--" name)] ", ") (or value "") help]))
-  (string "omp " omp-version " — native coding agent (Odin + Janet)\n\n"
+  (string "omp " build-version " — native coding agent (Odin + Janet)\n\n"
           "usage: omp [flags] [@file...] [prompt...]\n"
           (string/join (seq [v :in verbs] (string/join ["       omp" (v :name) ;(if (empty? (v :args)) [] [(v :args)])] " ")) "\n")
           "\n"
@@ -269,7 +269,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
         (string (string/join files "\n") "\n\n" prompt)))
 
 (defn- pick-model [registry settings options]
-  (def configured (settings-read omp-model-settings settings))
+  (def configured (settings-read model-settings settings))
   (def selector (or (options :model) (configured :model-roles-default)))
   (def picked (if selector
                 (let [selector (if (and (options :provider) (not (string/find "/" selector)))
@@ -289,23 +289,23 @@ Logged in to " (login :name) (if who (string " as " who) "")
 (defn- launch-command [args]
   (def [options words] (parse-launch args))
   (cond
-    (options :version) (do (print "omp " omp-version) 0)
+    (options :version) (do (print "omp " build-version) 0)
     (options :help) (do (print (launch-help)) 0)
     (do
       (when (options :cwd) (os/cd (options :cwd)))
       (def cwd (os/cwd))
-      (def dirs (omp-dirs :cwd cwd))
-      (def settings (omp-settings dirs))
-      (def registry (omp-registry dirs))
+      (def dirs (data-dirs :cwd cwd))
+      (def settings (load-settings dirs))
+      (def registry (provider-registry dirs))
       (def model (pick-model registry settings options))
       (def access (keyword (or (options :access) "shell")))
       (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
       (def resume (or (options :resume) (options :session)))
-      (def session-file (cond resume (or (omp-session-file dirs resume) (errorf "no session %s in %s" resume cwd))
-                              (options :continue) (omp-latest-session dirs)))
+      (def session-file (cond resume (or (find-session-file dirs resume) (errorf "no session %s in %s" resume cwd))
+                              (options :continue) (latest-session dirs)))
       # The daemon names sessions; an OMP session is named by its id.
       (def name (if session-file
-                  (get-in (omp-read-session session-file) [:header :id])
+                  (get-in (read-session session-file) [:header :id])
                   (string "new-" (math/floor (os/time)))))
       (def tty (native/terminal-size))
       (def print-mode (or (options :print) (nil? tty)))
@@ -341,13 +341,13 @@ Logged in to " (login :name) (if who (string " as " who) "")
                       :theme (merge (settings-read tui-settings settings) {:dir (string (dirs :agent-dir) "/themes")})
                       :prompt fields :signals true :initial (unless (empty? prompt) prompt)
                       :request (fn [request on-message] (daemon-local daemon request on-message))
-                      :saved-sessions (fn [] (map |($ :id) (omp-list-sessions dirs)))})))))))
+                      :saved-sessions (fn [] (map |($ :id) (list-sessions dirs)))})))))))
 
 (defn cli-main [args]
   (try
     (do
       # An invalid OMP_PROFILE/PI_PROFILE is reported before anything runs (OMP's runCli).
-      (omp-profile)
+      (config-profile)
       (if-let [verb (find |(= (first args) ($ :name)) verbs)]
         ((verb :run) (array/slice args 1))
         (launch-command args)))

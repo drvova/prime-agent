@@ -24,8 +24,8 @@
 # $/cancelRequest. The DAP client (agent/dap.janet) reuses the frame sender and reader
 # (framed-send, framed-pump) and the turn-taking (taking-turns).
 #
-# Tool: (tool/lsp ...) in a cell (agent/cell-api.janet) and the model's `lsp` tool (lsp-tool)
-# are one function, omp-lsp: the host answers with text, or with workspace edits that the
+# Tool: (tool/lsp ...) in a cell (agent/worker-api.janet) and the model's `lsp` tool (lsp-tool)
+# are one function, run-lsp: the host answers with text, or with workspace edits that the
 # cell applies itself through the native write path, so every file it changes passes the
 # session's policy.
 
@@ -315,7 +315,7 @@
       (array/push ungrouped m)))
   (if (empty? order)
     (string/join ungrouped "\n")
-    (let [out (omp-grouped-files order (fn [path] ["" (by-file path)]))]
+    (let [out (grouped-files order (fn [path] ["" (by-file path)]))]
       (unless (empty? ungrouped) (array/concat out [""] ungrouped))
       (string/join out "\n"))))
 
@@ -503,7 +503,7 @@
   :nested {name server} (markers elsewhere), :unresolved {name server}, :errors [..]}."
   [cwd &named home agent-dir defaults-file]
   (def home (or home (os/getenv "HOME") "/"))
-  (def agent-dir (or agent-dir (try (omp-agent-dir) ([_] nil))))
+  (def agent-dir (or agent-dir (try (current-agent-dir) ([_] nil))))
   (def merged @{})
   (def errors @[])
   (defn layer [servers]
@@ -514,7 +514,7 @@
   (layer (raw-servers (json-decode (if defaults-file (slurp defaults-file)
                                       (or lsp-defaults-text (slurp lsp-defaults-file))))))
   (each path (reverse (lsp-config-files cwd home agent-dir))
-    (when-let [file (omp-read-config-file path)]
+    (when-let [file (read-config-file path)]
       (if (file :error) (array/push errors (string path ": " (file :error))) (layer (raw-servers (file :value))))))
   (def config @{:cwd cwd :servers @{} :nested @{} :unresolved @{} :errors errors})
   (eachp [name raw] merged
@@ -1395,7 +1395,7 @@ Default: whole call 20s; project-aware diagnostics wait 20s. `timeout` sets both
   (each path order ((io :write) path (final path)))
   applied)
 
-(defn omp-lsp
+(defn run-lsp
   "OMP's lsp tool: args checked against lsp-params; io as the coding tools' plus
   :lsp (fn [payload]) -> the host's reply."
   [args io]
@@ -1408,7 +1408,7 @@ Default: whole call 20s; project-aware diagnostics wait 20s. `timeout` sets both
   # Globs are expanded here, under the session's policy (the tools' walk).
   (def file (args :file))
   (when (and (= action "diagnostics") file (not= file "*") (some |(string/find $ file) ["*" "?" "[" "{"]))
-    (def {:targets targets :excludes excludes} (omp-path-entries file))
+    (def {:targets targets :excludes excludes} (path-entries file))
     (def found @[])
     (each {:base base :globs globs} targets
       (if (empty? globs)

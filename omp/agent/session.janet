@@ -12,23 +12,23 @@
 # that needed migration is continued in a new v3 file naming it as parentSession, so an
 # OMP file is never rewritten.
 #
-# The runtime's durable history IS the OMP session (open-omp-context): context.janet's
+# The runtime's durable history IS the OMP session (open-session-context): context.janet's
 # records become OMP entries: messages as "message" entries, evictions, restores and the
 # todo list as "custom" entries (customType omp-native/context, and OMP's own user_todo_edit
 # with {phases}, from which OMP restores its todo list too), which OMP keeps in the tree but
 # never sends to a model.
 
-(def omp-session-version 3)
+(def session-version 3)
 (def- title-slot-bytes 256)
-(def omp-context-custom-type "omp-native/context")
-(def omp-todos-custom-type "user_todo_edit")
+(def context-custom-type "omp-native/context")
+(def todos-custom-type "user_todo_edit")
 (def- legacy-todos-custom-type "omp-native/todos")
 
 # --- time, ids, JSON lines -----------------------------------------------------------
 
 (defn- now-ms [] (math/floor (* 1000 (os/clock :realtime))))
 
-(defn omp-iso-time [&opt ms]
+(defn iso-time [&opt ms]
   (def ms (or ms (now-ms)))
   (def d (os/date (math/floor (/ ms 1000))))
   (string/format "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (d :year) (+ 1 (d :month)) (+ 1 (d :month-day))
@@ -37,13 +37,13 @@
 (defn- hex [bytes] (string/join (map |(string/format "%02x" $) bytes)))
 
 # An 8-hex entry id no entry of the session has (OMP: randomUUID().slice(-8)).
-(defn omp-entry-id [taken]
+(defn new-entry-id [taken]
   (var id (hex (os/cryptorand 4)))
   (while (get taken id) (set id (hex (os/cryptorand 4))))
   id)
 
 # A UUIDv7 session id (OMP: Bun.randomUUIDv7()).
-(defn omp-session-id [&opt ms]
+(defn new-session-id [&opt ms]
   (def ms (or ms (now-ms)))
   (def r (os/cryptorand 10))
   (def t (string/format "%012x" (int/u64 ms)))
@@ -66,7 +66,7 @@
 (defn- utf8-length [s] (length s))
 
 # The title slot line: exactly 256 bytes including its newline (serializeTitleSlot).
-(defn omp-title-slot [updated-at &opt title source]
+(defn title-slot [updated-at &opt title source]
   (defn line [title pad] (string (ordered-json "type" "title" "v" 1 "title" title "source" source
                                                "updatedAt" updated-at "pad" pad) "\n"))
   # Cut the title by characters until the slot fits.
@@ -94,7 +94,7 @@
 # The directory name OMP keeps a working directory's sessions under (session-paths.ts):
 # "-tmp-<rel>" below the temp root (checked first), "-<rel>" below home, else "--<abs>--",
 # with / \ : written as -.
-(defn omp-session-dir-name [cwd &named home tmp]
+(defn session-dir-name [cwd &named home tmp]
   (def cwd (real-path cwd))
   (def tmp-rel (relative-within (real-path (or tmp "/tmp")) cwd))
   (def home-rel (when home (relative-within (real-path home) cwd)))
@@ -104,10 +104,10 @@
     (string "--" (->> (string/triml cwd "/") (string/replace-all "/" "-") (string/replace-all "\\" "-")
                       (string/replace-all ":" "-")) "--")))
 
-# The directory new sessions of dirs' working directory go to (agent/omp-config.janet omp-dirs).
-(defn omp-session-dir [dirs]
+# The directory new sessions of dirs' working directory go to (agent/config.janet data-dirs).
+(defn session-dir [dirs]
   (or (dirs :session-dir-override)
-      (string (dirs :sessions-root) "/" (omp-session-dir-name (dirs :cwd) :home (dirs :home) :tmp (dirs :tmp)))))
+      (string (dirs :sessions-root) "/" (session-dir-name (dirs :cwd) :home (dirs :home) :tmp (dirs :tmp)))))
 
 (defn- mkdirs [dir]
   (unless (os/stat dir)
@@ -124,14 +124,14 @@
 (defn- migrate [header entries]
   (def version (or (header :version) 1))
   (def unindexed (and (not (empty? entries)) (all |(not (and (string? ($ :id)) (not (empty? ($ :id))))) entries)))
-  (when (and (>= version omp-session-version) (not unindexed)) (break false))
+  (when (and (>= version session-version) (not unindexed)) (break false))
   (when (or (< version 2) unindexed)
     # v1 -> v2: ids and a parent chain in file order; compactions name their first kept
     # entry by id instead of by index.
     (def ids @{})
     (var previous nil)
     (each e entries
-      (def id (omp-entry-id ids))
+      (def id (new-entry-id ids))
       (put ids id true)
       (put e :id id)
       (put e :parentId previous)
@@ -147,12 +147,12 @@
     (each e entries
       (when (and (= "message" (e :type)) (= "hookMessage" (get-in e [:message :role])))
         (put (e :message) :role "custom"))))
-  (put header :version omp-session-version)
+  (put header :version session-version)
   true)
 
 # A session file as data: @{:path :header :title :entries [..] :by-id {..} :malformed n
 # :migrated bool :size bytes}. Errors when the file has no session header.
-(defn omp-read-session [path]
+(defn read-session [path]
   (def text (string (slurp path)))
   (def lines (string/split "\n" text))
   (def session @{:path path :malformed 0 :migrated false :size (length text) :entries @[] :by-id @{}})
@@ -192,7 +192,7 @@
   session)
 
 # The active leaf (resolveSessionLeafId): the last entry, or the leaf it recorded.
-(defn omp-leaf-id [session]
+(defn session-leaf-id [session]
   (def entries (session :entries))
   (def last-entry (last entries))
   (when last-entry
@@ -208,10 +208,10 @@
         found))))
 
 # The entries from the root to the leaf (a parent cycle ends the walk).
-(defn omp-branch [session &opt leaf]
+(defn session-branch [session &opt leaf]
   (def path @[])
   (def seen @{})
-  (var at (get-in session [:by-id (if (nil? leaf) (omp-leaf-id session) leaf)]))
+  (var at (get-in session [:by-id (if (nil? leaf) (session-leaf-id session) leaf)]))
   (while (and at (not (seen (at :id))))
     (put seen (at :id) true)
     (array/push path at)
@@ -231,7 +231,7 @@
 
 # The OMP-level messages of a branch, each [entry-id message], plus the session state the
 # branch sets: {:items :models :thinking-level :mode :report}.
-(defn omp-branch-messages [path report]
+(defn branch-messages [path report]
   (var thinking "off")
   (var thinking-set false)
   (def models @{})
@@ -347,7 +347,7 @@
 
 # The user message a compaction summary becomes (compaction-summary-context.md, or
 # handoff-summary-context.md for method "handoff").
-(defn omp-compaction-summary-message [summary &opt method]
+(defn compaction-summary-message [summary &opt method]
   {:role :user :content [{:type :text :text (string ;(interpose summary (if (= "handoff" method) handoff-summary-template
                                                                           compaction-summary-template)))}]})
 
@@ -357,7 +357,7 @@
 (defn- image-data [data blobs-dir report]
   (if-let [[hash] (and (string? data) (peg/match blob-ref-peg data))]
     (let [bytes (when blobs-dir (try (slurp (string blobs-dir "/" hash)) ([_] nil)))]
-      (if bytes (omp-base64 bytes) (do (gap report "images whose blob is missing (left out)") nil)))
+      (if bytes (base64-encode bytes) (do (gap report "images whose blob is missing (left out)") nil)))
     data))
 
 
@@ -428,7 +428,7 @@
     "hookMessage" (user (content-blocks (m :content) opts report "custom message"))
     "branchSummary" (user [(text-content (string ;(interpose (m :summary) branch-summary-template)))])
     "compactionSummary"
-    [[(omp-compaction-summary-message (m :summary) (m :method))
+    [[(compaction-summary-message (m :summary) (m :method))
       {:compaction-summary {:summary (m :summary) :details (m :details) :method (m :method)}}]]
     "bashExecution"
     (if (m :excludeFromContext) []
@@ -459,9 +459,9 @@
 
 # The model context of a session's active branch (or of leaf) in this runtime's messages:
 # @{:entries [{:entry omp-id :message m :meta meta}] :models :thinking-level :mode :gaps}.
-(defn omp-session-context [session &named leaf blobs-dir]
+(defn session-context [session &named leaf blobs-dir]
   (def report @{:gaps @{}})
-  (def branch (omp-branch-messages (omp-branch session leaf) report))
+  (def branch (branch-messages (session-branch session leaf) report))
   (def entries @[])
   (each [id m] (branch :items)
     (each [message meta] (convert-message m {:blobs-dir blobs-dir} report)
@@ -474,19 +474,19 @@
 
 # --- this runtime's messages -> OMP ---------------------------------------------------
 
-(def omp-api-names
+(def protocol-api-names
   {:openai-chat "openai-completions" :openai-responses "openai-responses"
    :anthropic-messages "anthropic-messages" :gemini "google-generative-ai"})
 
 (def- stop-names {:stop "stop" :length "length" :tool-use "toolUse" :error "error" :aborted "aborted"})
 
-(defn- omp-blocks [blocks]
+(defn- session-blocks [blocks]
   (seq [b :in blocks]
     (case (b :type)
       :text {:type "text" :text (b :text)}
       :image {:type "image" :data (b :data) :mimeType (b :mime)})))
 
-(defn- omp-usage [u]
+(defn- session-usage [u]
   (def u (or u (usage)))
   (def c (or (u :cost) {}))
   {:input (or (u :input) 0) :output (or (u :output) 0) :cacheRead (or (u :cache-read) 0)
@@ -496,7 +496,7 @@
 
 # A message of this runtime as OMP's AgentMessage. meta: {:usage :stop :model} from the
 # loop; model: {:provider :api :model} defaults for assistant turns.
-(defn omp-message [message &opt meta model ms]
+(defn session-message [message &opt meta model ms]
   (def meta (or meta {}))
   (def model (or model {}))
   (def ms (or ms (meta :timestamp) (now-ms)))
@@ -505,7 +505,7 @@
             {:role "user"
              :content (if (and (one? (length content)) (= :text ((first content) :type)))
                         ((first content) :text)
-                        (omp-blocks content))
+                        (session-blocks content))
              :timestamp ms})
     :assistant
     {:role "assistant"
@@ -518,17 +518,17 @@
                                      (if (b :signature) {:thinkingSignature (b :signature)} {})))
                   :tool-call (merge {:type "toolCall" :id (b :id) :name (b :name) :arguments (b :arguments)}
                                     (if (b :signature) {:thoughtSignature (b :signature)} {}))))
-     :api (let [api (or (meta :api) (model :api) "unknown")] (string (get omp-api-names api api)))
+     :api (let [api (or (meta :api) (model :api) "unknown")] (string (get protocol-api-names api api)))
      :provider (string (or (meta :provider) (model :provider) "unknown"))
      :model (string (or (meta :model) (model :model) "unknown"))
-     :usage (omp-usage (meta :usage))
+     :usage (session-usage (meta :usage))
      :stopReason (get stop-names (meta :stop) "stop")
      :errorMessage (meta :error-message)
      :responseId (meta :response-id)
      :requestId (meta :request-id)
      :timestamp ms}
     :tool-result {:role "toolResult" :toolCallId (message :id) :toolName (message :name)
-                  :content (omp-blocks (message :content)) :isError (truthy? (message :error)) :timestamp ms}))
+                  :content (session-blocks (message :content)) :isError (truthy? (message :error)) :timestamp ms}))
 
 # --- writing -------------------------------------------------------------------------
 
@@ -546,7 +546,7 @@
 
 # One entry as OMP writes it: type, id, parentId (null at the root), timestamp, then the
 # entry's own fields.
-(defn omp-entry-line [entry]
+(defn entry-line [entry]
   (def ordered (filter |(has-key? entry $) (get entry-field-order (entry :type) [])))
   (def rest [;ordered ;(sort (filter |(not (or (has-value? entry-head-keys $) (has-value? ordered $) (= :omp/cleared-leaf $)))
                                      (keys entry)))])
@@ -558,33 +558,33 @@
 # A writer appends entries under the current leaf. For a new session (or one continued
 # from a migrated file) the title slot, header and copied entries are written with the
 # first entry, so a session nobody wrote to leaves no file.
-(defn omp-new-writer [dir cwd &named parent copy-entries leaf title title-source]
+(defn new-session-writer [dir cwd &named parent copy-entries leaf title title-source]
   (def ms (now-ms))
-  (def iso (omp-iso-time ms))
-  (def id (omp-session-id ms))
-  (def header @{:type "session" :version omp-session-version :id id :timestamp iso :cwd cwd
+  (def iso (iso-time ms))
+  (def id (new-session-id ms))
+  (def header @{:type "session" :version session-version :id id :timestamp iso :cwd cwd
                 :title title :titleSource (when title title-source)})
   (when parent (put header :parentSession parent) (put header :forkTrigger "fork"))
   (def taken @{})
   (each e (or copy-entries []) (put taken (e :id) true))
   @{:path (string dir "/" (file-safe iso) "_" id ".jsonl") :dir dir :header header :ids taken
-    :leaf leaf :pending (string (omp-title-slot iso title (when title title-source)) (header-line header)
-                                ;(map omp-entry-line (or copy-entries [])))
+    :leaf leaf :pending (string (title-slot iso title (when title title-source)) (header-line header)
+                                ;(map entry-line (or copy-entries [])))
     :size nil})
 
-(defn omp-session-writer [session]
+(defn session-writer [session]
   (def taken @{})
   (each e (session :entries) (put taken (e :id) true))
-  @{:path (session :path) :header (session :header) :ids taken :leaf (omp-leaf-id session)
+  @{:path (session :path) :header (session :header) :ids taken :leaf (session-leaf-id session)
     :size (session :size)})
 
 # Appends one entry (fields beyond type/id/parentId/timestamp) under the leaf; the new
 # entry becomes the leaf. Refuses when the file changed since it was read or last written
 # (another omp process writes it): OMP then continues in a new file too.
-(defn omp-append [writer type fields &opt ms]
-  (def id (omp-entry-id (writer :ids)))
-  (def entry (merge fields {:type type :id id :parentId (writer :leaf) :timestamp (omp-iso-time ms)}))
-  (def line (omp-entry-line entry))
+(defn session-append [writer type fields &opt ms]
+  (def id (new-entry-id (writer :ids)))
+  (def entry (merge fields {:type type :id id :parentId (writer :leaf) :timestamp (iso-time ms)}))
+  (def line (entry-line entry))
   (def path (writer :path))
   (if-let [pending (writer :pending)]
     (do
@@ -603,7 +603,7 @@
   entry)
 
 # Writes a new writer's title slot and header (and copied entries) now, without an entry.
-(defn omp-writer-flush [writer]
+(defn writer-flush [writer]
   (when-let [pending (writer :pending)]
     (assert (not (os/stat (writer :path))) (string "session file already exists: " (writer :path)))
     (mkdirs (writer :dir))
@@ -612,24 +612,24 @@
     (put writer :size (length pending)))
   writer)
 
-(def omp-leaf-custom-type "omp-native/leaf")
+(def leaf-custom-type "omp-native/leaf")
 
 # Moves the writer's leaf to leaf (an entry id, or nil for before the root) as OMP's
 # branch()/resetLeaf() do, so the next append starts a branch there. The move is made
 # durable at once with an off-branch marker under the leaf that records it as activeLeafId
 # (resolveSessionLeafId replays it), as OMP's off-branch entries record the leaf they left.
-(defn omp-move-leaf [writer leaf]
+(defn move-leaf [writer leaf]
   (put writer :leaf leaf)
-  (omp-append writer "custom" {:customType omp-leaf-custom-type :activeLeafId (if (nil? leaf) :null leaf)})
+  (session-append writer "custom" {:customType leaf-custom-type :activeLeafId (if (nil? leaf) :null leaf)})
   (put writer :leaf leaf))
 
 # Renames the session (setSessionName with source "user"): a title_change entry, then the
 # fixed 256-byte title slot rewritten in place when the file starts with one (the file's
 # size does not change, so appends continue). Returns true when the slot was rewritten.
-(defn omp-set-title [writer title &opt previous]
-  (def entry (omp-append writer "title_change" {:title title :previousTitle previous :source "user"}))
+(defn set-session-title [writer title &opt previous]
+  (def entry (session-append writer "title_change" {:title title :previousTitle previous :source "user"}))
   (def path (writer :path))
-  (def slot (omp-title-slot (entry :timestamp) title "user"))
+  (def slot (title-slot (entry :timestamp) title "user"))
   (def head (with [f (file/open path :rb)] (file/read f title-slot-bytes)))
   (if (and head (= title-slot-bytes (length head)) (= title-slot-bytes (length slot))
            (= (- title-slot-bytes 1) (string/find "\n" head))
@@ -645,21 +645,21 @@
 # A new session file holding the path from the root to leaf (createBranchedSession with
 # trigger "fork"): labels dropped, recorded leaves cleared, the header naming the source
 # file as parentSession. Written at once; returns the writer.
-(defn omp-fork-session [session leaf dir cwd]
-  (def path (omp-branch session leaf))
+(defn fork-session [session leaf dir cwd]
+  (def path (session-branch session leaf))
   (def kept (seq [e :in path :when (not= "label" (e :type))]
               (if (or (has-key? e :activeLeafId) (e :omp/cleared-leaf))
                 (let [copy (merge e {})] (put copy :activeLeafId nil) (put copy :omp/cleared-leaf nil) copy)
                 e)))
   (def h (session :header))
-  (def writer (omp-new-writer dir cwd :parent (session :path) :copy-entries kept
+  (def writer (new-session-writer dir cwd :parent (session :path) :copy-entries kept
                               :leaf (get (last kept) :id) :title (h :title) :title-source (h :titleSource)))
-  (omp-writer-flush writer))
+  (writer-flush writer))
 
 # The user messages of the whole tree in file order (OMP's /tree and /branch selectors):
 # [{:id :parent :text :on-branch}].
-(defn omp-user-messages [session]
-  (def branch (tabseq [e :in (omp-branch session)] (e :id) true))
+(defn session-user-messages [session]
+  (def branch (tabseq [e :in (session-branch session)] (e :id) true))
   (seq [e :in (session :entries)
         :when (and (= "message" (e :type)) (= "user" (get-in e [:message :role])))
         :let [c (get-in e [:message :content])
@@ -700,7 +700,7 @@
 # first in file order: [{:id :depth :text :user :on-branch :leaf}]. A line of entries
 # stays at its depth; the branches of a fork go one deeper. Entries the filter hides
 # (settings, empty assistant turns other than the leaf) pass their children up.
-(defn omp-tree-rows [session]
+(defn session-tree-rows [session]
   (def by-id (session :by-id))
   (def children @{})
   (def roots @[])
@@ -709,8 +709,8 @@
       (if (and (e :parentId) (by-id (e :parentId)))
         (array/push (or (children (e :parentId)) (let [a @[]] (put children (e :parentId) a) a)) e)
         (array/push roots e))))
-  (def leaf (omp-leaf-id session))
-  (def branch (tabseq [e :in (omp-branch session)] (e :id) true))
+  (def leaf (session-leaf-id session))
+  (def branch (tabseq [e :in (session-branch session)] (e :id) true))
   (defn shown? [e]
     (def m (e :message))
     (cond
@@ -759,7 +759,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
 # The page for a session's active branch: user, assistant (text, thinking, tool calls),
 # tool results, bash runs, compaction and branch summaries and custom messages; every
 # text escaped.
-(defn omp-session-html [session]
+(defn session-html [session]
   (def h (session :header))
   (def out @"")
   (defn put-block [class role & parts]
@@ -770,7 +770,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
                "<h1>" (html-escape (or (h :title) "Session")) "</h1>\n<div class=\"meta\">session "
                (html-escape (h :id)) " · " (html-escape (or (h :cwd) "")) " · " (html-escape (or (h :timestamp) ""))
                "</div>\n")
-  (each e (omp-branch session)
+  (each e (session-branch session)
     (def m (e :message))
     (if (and (= "message" (e :type)) m)
       (case (m :role)
@@ -803,7 +803,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
 
 (defn- context-backend [writer ctx-ids model]
   (def state @{:writer writer :ids ctx-ids :model model})
-  (defn append [type fields] (omp-append writer type fields))
+  (defn append [type fields] (session-append writer type fields))
   (defn model-change [meta]
     (def m (state :model))
     (def provider (or (meta :provider) (m :provider)))
@@ -819,11 +819,11 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
            [:entry id message meta]
            (do
              (when (= :assistant (message :role)) (model-change (or meta {})))
-             (def entry (append "message" {:message (omp-message message meta (state :model))}))
+             (def entry (append "message" {:message (session-message message meta (state :model))}))
              (put ctx-ids id (entry :id)))
-           [:hide id] (append "custom" {:customType omp-context-custom-type :data {:hide (ctx-ids id)}})
-           [:show id] (append "custom" {:customType omp-context-custom-type :data {:show (ctx-ids id)}})
-           [:todos list] (append "custom" {:customType omp-todos-custom-type :data {:phases (get list :phases [])}})
+           [:hide id] (append "custom" {:customType context-custom-type :data {:hide (ctx-ids id)}})
+           [:show id] (append "custom" {:customType context-custom-type :data {:show (ctx-ids id)}})
+           [:todos list] (append "custom" {:customType todos-custom-type :data {:phases (get list :phases [])}})
            [:compaction first-kept _ fields]
            (append "compaction" (merge fields {:firstKeptEntryId (ctx-ids first-kept)})))))
   (put state :sync (fn [] (when (os/stat (writer :path)) (native/sync (writer :path)))))
@@ -831,22 +831,22 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
 
 # A context (agent/context.janet) whose durable history is an OMP session file.
 #   path: an existing session to continue, or nil for a new session of dirs' cwd
-#   dirs: agent/omp-config.janet omp-dirs (session directory and blob store)
+#   dirs: agent/config.janet data-dirs (session directory and blob store)
 #   model: {:provider :api :model} recorded on assistant turns that carry none
 # The context holds the active branch's model context (compaction summaries, branch
 # summaries and custom messages included) with each entry's OMP id in its meta (:entry);
 # appends chain under the leaf. Evictions, restores and todos written by an earlier run are
 # replayed. (ctx :omp) holds {:path :session-id :gaps :migrated-from}.
-(defn open-omp-context [path &named dirs model]
-  (def dirs (or dirs (omp-dirs)))
+(defn open-session-context [path &named dirs model]
+  (def dirs (or dirs (data-dirs)))
   (def model (merge (or model {}) @{}))
   (def ctx (new-context))
   (def ctx-ids @[])
   (var writer nil)
   (def info @{:gaps @{}})
   (if (and path (os/stat path))
-    (let [session (omp-read-session path)
-          rebuilt (omp-session-context session :blobs-dir (dirs :blobs-dir))]
+    (let [session (read-session path)
+          rebuilt (session-context session :blobs-dir (dirs :blobs-dir))]
       (put info :gaps (rebuilt :gaps))
       (when (pos? (session :malformed)) (put (info :gaps) "malformed lines (skipped)" (session :malformed)))
       (put model :current (get-in rebuilt [:models "default"]))
@@ -858,66 +858,66 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
         (array/push (ctx :history) {:id (length (ctx :history)) :message (item :message) :meta (item :meta)}))
       # Evictions, restores and the todo list, as recorded on this branch.
       (def position (tabseq [[i id] :pairs ctx-ids] id i))
-      (each e (omp-branch session)
+      (each e (session-branch session)
         (def m (if (= "message" (e :type)) (or (e :message) {}) {}))
         (cond
-          (and (= "custom" (e :type)) (= omp-context-custom-type (e :customType)))
+          (and (= "custom" (e :type)) (= context-custom-type (e :customType)))
           (let [d (or (e :data) {})]
             (when-let [i (position (d :hide))] (put (ctx :hidden) i true))
             (when-let [i (position (d :show))] (put (ctx :hidden) i nil)))
           # OMP's own list snapshots (tools/todo.ts canonicalTodoPhases: user_todo_edit
           # entries and its todo tool's results) and this port's earlier record;
           # agent/todo.janet reads either shape.
-          (and (= "custom" (e :type)) (index-of (e :customType) [omp-todos-custom-type legacy-todos-custom-type]))
+          (and (= "custom" (e :type)) (index-of (e :customType) [todos-custom-type legacy-todos-custom-type]))
           (when (dictionary? (e :data)) (put ctx :todos (e :data)))
           (and (= "toolResult" (m :role)) (= "todo" (m :toolName)) (not (m :isError))
                (not= "view" (get-in m [:details :op])) (indexed? (get-in m [:details :phases])))
           (put ctx :todos {:phases (get-in m [:details :phases])})))
       (if (session :migrated)
         (do
-          (set writer (omp-new-writer (string/slice path 0 (last (string/find-all "/" path)))
+          (set writer (new-session-writer (string/slice path 0 (last (string/find-all "/" path)))
                                       (or (get-in session [:header :cwd]) (dirs :cwd))
                                       :parent (get-in session [:header :id])
-                                      :copy-entries (session :entries) :leaf (omp-leaf-id session)))
+                                      :copy-entries (session :entries) :leaf (session-leaf-id session)))
           (put info :migrated-from path))
-        (set writer (omp-session-writer session))))
+        (set writer (session-writer session))))
     (set writer (if path
-                  (merge (omp-new-writer (string/slice path 0 (or (last (string/find-all "/" path)) 0)) (dirs :cwd))
+                  (merge (new-session-writer (string/slice path 0 (or (last (string/find-all "/" path)) 0)) (dirs :cwd))
                          {:path path})
-                  (omp-new-writer (omp-session-dir dirs) (dirs :cwd)))))
+                  (new-session-writer (session-dir dirs) (dirs :cwd)))))
   (put info :session-id (get-in writer [:header :id]))
   (put info :writer writer)
   (put ctx :omp info)
   (put ctx :backend (context-backend writer ctx-ids model))
   ctx)
 
-(defn omp-context-path [ctx] (get-in ctx [:omp :writer :path]))
+(defn session-path-of [ctx] (get-in ctx [:omp :writer :path]))
 
 # --- listing -------------------------------------------------------------------------
 
 # The sessions of dirs' working directory, newest first: [{:path :id :timestamp :cwd :title}].
-(defn omp-list-sessions [dirs]
-  (def dir (omp-session-dir dirs))
+(defn list-sessions [dirs]
+  (def dir (session-dir dirs))
   (def out @[])
   (each name (or (try (os/dir dir) ([_] nil)) [])
     (when (string/has-suffix? ".jsonl" name)
       (def path (string dir "/" name))
-      (when-let [s (try (omp-read-session path) ([_] nil))]
+      (when-let [s (try (read-session path) ([_] nil))]
         (def h (s :header))
         (array/push out {:path path :id (h :id) :timestamp (h :timestamp) :cwd (h :cwd) :title (h :title)
                          :mtime (os/stat path :modified)}))))
   (sort-by |(- ($ :mtime)) out))
 
 # The most recently written session of the working directory (omp -c), or nil.
-(defn omp-latest-session [dirs] (get (first (omp-list-sessions dirs)) :path))
+(defn latest-session [dirs] (get (first (list-sessions dirs)) :path))
 
 # The session of dirs' working directory whose id is id (or starts with it, as OMP's
 # --resume matches), or a path to a session file itself; nil when there is none.
-(defn omp-session-file [dirs id]
+(defn find-session-file [dirs id]
   (cond
     (nil? id) nil
     (and (string/has-suffix? ".jsonl" id) (os/stat id)) id
-    (let [rows (omp-list-sessions dirs)]
+    (let [rows (list-sessions dirs)]
       (get (or (find |(= id ($ :id)) rows)
                (let [hits (filter |(and ($ :id) (string/has-prefix? id ($ :id))) rows)]
                  (when (one? (length hits)) (first hits))))

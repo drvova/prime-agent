@@ -14,7 +14,7 @@
 # missing, handoff only when pinned (/compact handoff); `/compact <mode>` pins OMP's chain.
 #
 # The result is one context record (agent/context.janet compact-history): in the OMP
-# session (agent/omp-session.janet) it is a real OMP `compaction` entry {summary,
+# session (agent/session.janet) it is a real OMP `compaction` entry {summary,
 # shortSummary?, firstKeptEntryId, tokensBefore, tokensAfter, method "soft"|"handoff",
 # details {readFiles, modifiedFiles}}, so OMP rebuilds the same context (a handoff
 # through handoff-summary-context.md).
@@ -30,7 +30,7 @@
 # Async compaction (compaction.asyncEnabled, OMP's speculation): when the context enters
 # the band [threshold - lead, threshold) the first configured LLM-backed method (handoff or
 # soft) summarizes a snapshot in the background, as a job of the session's job machinery
-# (agent/omp-task.janet omp-jobs-start, under the agent's cancel); the armed result is
+# (agent/task.janet jobs-start, under the agent's cancel); the armed result is
 # committed at once when the threshold is crossed, and the entries recorded after the
 # snapshot stay after it verbatim. Over the threshold while a run is still summarizing,
 # requests go out uncompacted up to a grace cap (threshold + lead, at least the minimum lead
@@ -82,7 +82,7 @@
     (each m value (when (and (has-value? compaction-methods m) (not (has-value? out m))) (array/push out m))))
   out)
 
-# Compaction settings from OMP settings (agent/omp-config.janet omp-settings).
+# Compaction settings from OMP settings (agent/config.janet load-settings).
 (defn compaction-settings [settings]
   (def s (merge compaction-defaults (settings-read compaction-settings-section settings)))
   (put s :method-order (compaction-method-order (s :method-order))))
@@ -136,7 +136,7 @@
 (defn- message-tokens [ctx m] (estimate-tokens [m] (sizes-of ctx)))
 
 # The first history id whose usage was recorded after the latest compaction: the in-memory
-# one, else the summary and kept tail of a session OMP compacted (agent/omp-session.janet).
+# one, else the summary and kept tail of a session OMP compacted (agent/session.janet).
 (defn- usage-mark [ctx]
   (if-let [c (ctx :compaction)]
     (c :at)
@@ -209,13 +209,13 @@
         (def path (get-in b [:arguments :path]))
         (when (and (string? path) (not (empty? path)) (not (url-path? path)))
           (case (b :name)
-            "read" (put (ops :read) (first (omp-split-read-path path)) true)
+            "read" (put (ops :read) (first (split-read-path path)) true)
             "write" (put (ops :written) path true)
             "edit" (put (ops :edited) path true)))))))
 
 (defn- add-summary-file-ops [ops details]
   (when (dictionary? details)
-    (each f (or (get details :readFiles) []) (when (string? f) (put (ops :read) (first (omp-split-read-path f)) true)))
+    (each f (or (get details :readFiles) []) (when (string? f) (put (ops :read) (first (split-read-path f)) true)))
     (each f (or (get details :modifiedFiles) []) (when (string? f) (put (ops :edited) f true)))))
 
 (defn- file-lists [ops]
@@ -745,7 +745,7 @@ Use exactly this structure:
 # Records result as the context's compaction (OMP's `compaction` entry); tokens-before is
 # raised to the live trigger size when known.
 (defn- commit [ctx result &opt trigger]
-  (def message (omp-compaction-summary-message (result :summary) (result :method)))
+  (def message (compaction-summary-message (result :summary) (result :method)))
   (def tokens-after (projected-tokens ctx (result :first-kept) message))
   (def before (max (result :tokens-before) (or trigger 0)))
   (compact-history ctx (result :first-kept) message
@@ -806,7 +806,7 @@ Use exactly this structure:
 (defn compaction-hooks [agent &named settings window]
   (def s (merge compaction-defaults (or settings {})))
   (defn window-now [] (if (function? window) (window) window))
-  (def jobs (omp-jobs-new :parallelism 1))
+  (def jobs (jobs-new :parallelism 1))
   (var spec nil)
   (defn spec-job [] (when spec (find |(= spec ($ :id)) (jobs :jobs))))
   (defn running? [] (= :running (get (spec-job) :status)))
@@ -822,7 +822,7 @@ Use exactly this structure:
   (defn valid? [a trigger]
     (def ctx (agent :context))
     (and (= (a :mark) (prefix-mark))
-         (let [projected (projected-tokens ctx (a :first-kept) (omp-compaction-summary-message (a :summary) (a :method)))
+         (let [projected (projected-tokens ctx (a :first-kept) (compaction-summary-message (a :summary) (a :method)))
                current (estimate-tokens (visible-messages ctx) (sizes-of ctx))
                w (window-now)]
            (and (< projected current)
@@ -835,7 +835,7 @@ Use exactly this structure:
     (def ctx (agent :context))
     (when-let [prep (prepare-compaction ctx s (window-now))]
       (def snapshot {:mark (prefix-mark) :leaf (- (length (ctx :history)) 1) :at-start tokens})
-      (set spec (omp-jobs-start jobs {:name "compaction"}
+      (set spec (jobs-start jobs {:name "compaction"}
                   (fn [job-cancel]
                     (def runner (if-let [caller (agent :caller)]
                                   (merge agent {:call (caller job-cancel) :cancel job-cancel})

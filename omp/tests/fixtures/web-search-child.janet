@@ -11,7 +11,7 @@
 (defn search [args options]
   (def code (string "(with-dyns [:omp-web-search '" (string/format "%j" (merge {:endpoints endpoints} options))
                     "] (tool/web_search" (string/join (seq [[k v] :pairs args] (string/format " %j %j" k v))) "))"))
-  (def reply (eval-cell web code 60))
+  (def reply (eval-in-session web code 60))
   (assert (reply :ok) (string "search failed: " (reply :error)))
   (reply :value))
 (defn expect [text & parts]
@@ -64,10 +64,10 @@
   (expect (search {:query "janet" :provider "tavily"} {:providers-web-search-provider-choice true :model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily"]})
           "Janet is a Lisp.")
   # Its choices are the chain's families: anything else is refused by the contract.
-  (expect ((eval-cell web `(with-dyns [:omp-web-search {:providers-web-search-provider-choice true :model-roles-web "web/brave"}]
+  (expect ((eval-in-session web `(with-dyns [:omp-web-search {:providers-web-search-provider-choice true :model-roles-web "web/brave"}]
                              (tool/web_search "janet" :provider "kagi"))` 30) :error)
           "invalid field provider")
-  (assert (string/find "unknown or null field provider" ((eval-cell web "(tool/web_search :query \"x\" :provider \"brave\")" 30) :error)))
+  (assert (string/find "unknown or null field provider" ((eval-in-session web "(tool/web_search :query \"x\" :provider \"brave\")" 30) :error)))
 
   # Missing keys: an explicit engine without its key fails (or the chain falls through to the
   # next engine, naming it); an automatic one is skipped.
@@ -82,31 +82,31 @@
   # Natively: a key goes only to its bound origin, only in its header, and only search keys go.
   (expect (search {:query "janet"} {:model-roles-web "web/brave" :endpoints {"brave" (string/replace "127.0.0.1" "localhost" (at "/brave"))}})
           "credential is not bound to origin: BRAVE_API_KEY http://localhost:")
-  (defn raw-call [& fields] ((eval-cell web (string/format "(cap/call ;%j)" (array ;fields)) 30) :error))
+  (defn raw-call [& fields] ((eval-in-session web (string/format "(cap/call ;%j)" (array ;fields)) 30) :error))
   (expect (raw-call "web-api" "GET" (at "/brave") "X-Subscription-Token: mine" "" "BRAVE_API_KEY" "" "1000")
           "header would override the credential")
   (expect (raw-call "web-api" "GET" (at "/brave") "" "" "OMP_TEST_KEY" "" "1000") "not a web search credential: OMP_TEST_KEY")
   (expect (raw-call "web-api" "GET" (at "/brave") "" "" "BRAVE_API_KEY" "x\r\nEvil: 1" "1000") "unsafe credential header")
   (expect (raw-call "web-api" "PUT" (at "/brave") "" "" "" "" "1000") "only GET and POST")
   (expect (raw-call "web-api" "GET" "http://10.1.2.3/" "" "" "" "" "1000") "not on the public internet")
-  (assert (= "no" ((eval-cell web `(cap/call "web-key" "OMP_TEST_KEY")` 30) :value)))
-  (assert (= "yes" ((eval-cell web `(cap/call "web-key" "BRAVE_API_KEY")` 30) :value)))
+  (assert (= "no" ((eval-in-session web `(cap/call "web-key" "OMP_TEST_KEY")` 30) :value)))
+  (assert (= "yes" ((eval-in-session web `(cap/call "web-key" "BRAVE_API_KEY")` 30) :value)))
 
   # The model tool: the same function through a cell, with the host's options.
-  (def tool (worker-tool (omp-web-search-tool {:model-roles-web "web/brave" :endpoints endpoints}) evaluate))
+  (def tool (worker-tool (web-search-tool {:model-roles-web "web/brave" :endpoints endpoints}) evaluate))
   (assert (= "web_search" (tool :name)))
   (assert (deep= @["query" "recency" "limit" "max_tokens" "temperature" "num_search_results"]
                  (map string (map first (tool :params)))))
   (expect ((tool :run) {:query "janet lang" :limit 1}) "[1] Janet Language (2 days ago)")
-  (def choosing (worker-tool (omp-web-search-tool {:providers-web-search-provider-choice true :model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily"]}) evaluate))
+  (def choosing (worker-tool (web-search-tool {:providers-web-search-provider-choice true :model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily"]}) evaluate))
   (assert (deep= {:type "string" :enum ["auto" "brave" "tavily"]} (get (last (choosing :params)) 4)))
 
   # Untrusted turns and sessions without the web grant are refused, not searched.
   (put web :untrusted true)
-  (expect ((eval-cell web `(tool/web_search "janet")` 30) :error) "refused for an untrusted turn")
+  (expect ((eval-in-session web `(tool/web_search "janet")` 30) :error) "refused for an untrusted turn")
   (put web :untrusted false)
   (def offline (open-eval-session :timeout 20 :limits {}))
-  (expect ((eval-cell offline `(with-dyns [:omp-web-search {:model-roles-web "web/brave"}] (tool/web_search "janet"))` 30) :error)
+  (expect ((eval-in-session offline `(with-dyns [:omp-web-search {:model-roles-web "web/brave"}] (tool/web_search "janet"))` 30) :error)
           "refused: this session may not use the web")
   (close-eval-session offline)
   (close-eval-session web)

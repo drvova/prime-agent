@@ -266,16 +266,16 @@ Header :: struct {
 // reserved for the transport (RESERVED_HEADERS, proxy-*, cookie) or the credential's own.
 // credential (optional): a bound credential's secret goes first, in its header, only to an
 // origin it is bound to. Its header is auth_header (one of AUTH_HEADERS, or the one the
-// binding names), or for a cell (from_cell) the one CELL_KEYS names, a cell carrying no
+// binding names), or for a cell (from_worker) the one SEARCH_KEYS names, a cell carrying no
 // other credential. refusal: why the request may not be sent ("" when it may).
-request_headers :: proc(origin: string, headers: []Header, credential := "", auth_header := "", prefix := "", from_cell := false) -> (list: ^curl.slist, refusal: string) {
+request_headers :: proc(origin: string, headers: []Header, credential := "", auth_header := "", prefix := "", from_worker := false) -> (list: ^curl.slist, refusal: string) {
 	header := ""
 	if credential != "" {
 		b := credential_binding(credential)
-		if from_cell && (b == nil || b.cell_header == "") do return list, strings.concatenate({"not a web search credential: ", credential}, context.temp_allocator)
+		if from_worker && (b == nil || b.search_header == "") do return list, strings.concatenate({"not a web search credential: ", credential}, context.temp_allocator)
 		if !credential_bound(credential, origin) do return list, strings.concatenate({"credential is not bound to origin: ", credential, " ", origin}, context.temp_allocator)
-		if from_cell {
-			header = b.cell_header
+		if from_worker {
+			header = b.search_header
 		} else {
 			header = strings.to_lower(auth_header, context.temp_allocator)
 			allowed := false

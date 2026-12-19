@@ -388,8 +388,8 @@
   (def err (string (:read (headless :err) :all)))
   (assert (= 0 (os/proc-wait headless)) err)
   # Each daemon session is an OMP session of the cwd.
-  (def saved (seq [s :in (omp-list-sessions (omp-dirs :cwd (os/cwd) :env {"HOME" data}))]
-               [(length ((omp-session-context (omp-read-session (s :path))) :entries)) (s :id)]))
+  (def saved (seq [s :in (list-sessions (data-dirs :cwd (os/cwd) :env {"HOME" data}))]
+               [(length ((session-context (read-session (s :path))) :entries)) (s :id)]))
   (assert (deep= @[2 8] (sorted (map first saved))) (string/format "%q" saved))
   (def default-id ((find |(= 8 ($ 0)) saved) 1))
 

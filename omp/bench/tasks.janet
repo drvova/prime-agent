@@ -179,37 +179,37 @@
 (defn- cell [scheme janet expect] {:tool "eval" :dialects {:scheme scheme :janet janet} :expect expect})
 (defn- expecting [c expect] (merge c {:expect expect}))
 
-(defn- bash-cell [cmd expect]
+(defn- bash-snippet [cmd expect]
   (cell (string "(let ([r (bash " (lit cmd) ")]) (string-append \"exit=\" (number->string (cdr (assq 'exit-code r))) \"\\n\" (cdr (assq 'output r))))")
         (string "(let [r (bash " (lit cmd) ")] (string \"exit=\" (r :exit) \"\\n\" (r :output)))")
         expect))
 
-(defn- read-cell [path expect]
+(defn- read-snippet [path expect]
   (cell (string "(cdr (assq 'text (fs-read " (lit path) ")))") (string "(fs-read " (lit path) ")") expect))
 
-(defn- edit-cell [path old new]
+(defn- edit-snippet [path old new]
   (cell (string "(begin (fs-edit " (lit path) " (list (cons 'old " (lit old) ") (cons 'new " (lit new) "))) \"edited ok\")")
         (string "(do (fs-edit " (lit path) " " (lit old) " " (lit new) ") \"edited ok\")")
         "edited ok"))
 
-(defn- grep-count-cell [pattern path glob lbl]
+(defn- grep-count-snippet [pattern path glob lbl]
   (cell (string s-prelude "(string-append \"" lbl "=\" (number->string (len (field (fs-grep " (lit pattern)
                 " path: " (lit path) " glob: " (lit glob) ") 'matches))))")
         (string "(string \"" lbl "=\" (length (fs-grep " (lit pattern) " :path " (lit path) " :glob " (lit glob) ")))")
         nil))
 
-(defn- grep-lines-cell [pattern path expect]
+(defn- grep-lines-snippet [pattern path expect]
   (cell (string "(cdr (assq 'text (fs-grep " (lit pattern) " path: " (lit path) ")))")
         (string "(string/join (fs-grep " (lit pattern) " :path " (lit path) ") \"\\n\")")
         expect))
 
-(defn- find-count-cell [path glob lbl]
+(defn- find-count-snippet [path glob lbl]
   (cell (string s-prelude "(string-append \"" lbl "=\" (number->string (len (field (fs-find path: " (lit path)
                 " glob: " (lit glob) ") 'entries))))")
         (string "(string \"" lbl "=\" (length (fs-find :path " (lit path) " :glob " (lit glob) ")))")
         nil))
 
-(defn- write-cell [path text]
+(defn- write-snippet [path text]
   (cell (string "(begin (fs-write " (lit path) " " (lit text) ") \"written ok\")")
         (string "(do (fs-write " (lit path) " " (lit text) ") \"written ok\")")
         "written ok"))
@@ -241,31 +241,31 @@
 
 (def rust-tasks
   @{"rust-hello" {:steps [] :answer "Hello from the bench." :check check-unchanged}
-    "rust-read" {:steps [(read-cell "README.md" "Version: 1.4.2")
+    "rust-read" {:steps [(read-snippet "README.md" "Version: 1.4.2")
                          (cell "(cdr (assq 'total-lines (fs-read \"data/numbers.txt\")))"
                                "(length (filter |(not (empty? $)) (string/split \"\\n\" (fs-read \"data/numbers.txt\"))))"
                                "100")]
                  :answer "Widget 1.4.2; data/numbers.txt has 100 lines." :check check-unchanged}
-    "rust-grep" {:steps [(expecting (grep-count-cell "TODO" "src" "*.py" "TODOS") "TODOS=4")
-                         (expecting (find-count-cell "src" "*.py" "PYFILES") "PYFILES=3")
-                         (grep-lines-cell "def " "src" "helper_14")]
+    "rust-grep" {:steps [(expecting (grep-count-snippet "TODO" "src" "*.py" "TODOS") "TODOS=4")
+                         (expecting (find-count-snippet "src" "*.py" "PYFILES") "PYFILES=3")
+                         (grep-lines-snippet "def " "src" "helper_14")]
                  :answer "4 TODOs across 3 Python files." :check check-unchanged}
-    "rust-bash" {:steps [(bash-cell "echo FILES=$(ls src | wc -l)" "FILES=4")
-                         (bash-cell "seq 1 2000 | awk '{s+=$1} END {print \"SUM=\" s}'" "SUM=2001000")
-                         (bash-cell "sh check.sh" "CHECK FAIL")]
+    "rust-bash" {:steps [(bash-snippet "echo FILES=$(ls src | wc -l)" "FILES=4")
+                         (bash-snippet "seq 1 2000 | awk '{s+=$1} END {print \"SUM=\" s}'" "SUM=2001000")
+                         (bash-snippet "sh check.sh" "CHECK FAIL")]
                  :answer "4 files; the sum is 2001000; the check fails before the fix." :check check-unchanged}
-    "rust-edit" {:steps [(read-cell "src/config.txt" "max_retries = 3")
-                         (edit-cell "src/config.txt" "max_retries = 3" "max_retries = 5")
-                         (bash-cell "sh check.sh" "CHECK OK")]
+    "rust-edit" {:steps [(read-snippet "src/config.txt" "max_retries = 3")
+                         (edit-snippet "src/config.txt" "max_retries = 3" "max_retries = 5")
+                         (bash-snippet "sh check.sh" "CHECK OK")]
                  :answer "max_retries is now 5 and the check passes." :check check-edit}
-    "rust-multi" {:steps [(grep-lines-cell "TODO" "src" "a.py")
-                          (read-cell "src/a.py" "def parse")
-                          (edit-cell "src/a.py" "# TODO: handle empty input" "# handled: empty input")
-                          (write-cell "NOTES.md" "Resolved 1 TODO in src/a.py\n")
-                          (bash-cell defs-check "PARSE OK")
-                          (expecting (grep-count-cell "TODO" "src" "*.py" "TODOS") "TODOS=3")
-                          (edit-cell "src/config.txt" "max_retries = 3" "max_retries = 5")
-                          (bash-cell "sh check.sh" "CHECK OK")]
+    "rust-multi" {:steps [(grep-lines-snippet "TODO" "src" "a.py")
+                          (read-snippet "src/a.py" "def parse")
+                          (edit-snippet "src/a.py" "# TODO: handle empty input" "# handled: empty input")
+                          (write-snippet "NOTES.md" "Resolved 1 TODO in src/a.py\n")
+                          (bash-snippet defs-check "PARSE OK")
+                          (expecting (grep-count-snippet "TODO" "src" "*.py" "TODOS") "TODOS=3")
+                          (edit-snippet "src/config.txt" "max_retries = 3" "max_retries = 5")
+                          (bash-snippet "sh check.sh" "CHECK OK")]
                   :answer "Resolved one TODO, recorded it in NOTES.md, raised max_retries; checks pass."
                   :check check-multi}})
 (eachp [k t] rust-tasks (put rust-tasks k (merge t {:step-by-results true})))

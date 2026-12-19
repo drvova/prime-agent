@@ -1,4 +1,4 @@
-# OMP's web_search (agent/omp-web-search.janet, web_search.odin): query directives and
+# OMP's web_search (agent/web-search.janet, web_search.odin): query directives and
 # OMP's output text checked in Janet; then a host of its own, started with search keys bound
 # to this file's loopback fake providers, searches through them (tests/fixtures/
 # web-search-child.janet) while the fakes record what reached them.
@@ -6,15 +6,15 @@
 (def origin (string "http://127.0.0.1:" port))
 
 # Directives: native filters for engines that have them, operators for those that parse them.
-(def q (omp-parse-search-query `rust "async io" site:docs.rs -site:reddit.com after:2024-01-01 -foo OR bar`))
+(def q (parse-search-query `rust "async io" site:docs.rs -site:reddit.com after:2024-01-01 -foo OR bar`))
 (assert (deep= @["docs.rs"] (q :sites)))
 (assert (deep= @["reddit.com"] (q :excluded-sites)))
 (assert (= "2024-01-01" (q :after)))
 (assert (= `rust "async io" -foo OR bar site:docs.rs -site:reddit.com after:2024-01-01`
-           (omp-format-search-query q {:phrases true :negation true :or true :site true :fields true :dates true})))
-(assert (= `rust "async io" bar` (omp-format-search-query q {:phrases true})))
-(assert (= "plain words" (omp-format-search-query (omp-parse-search-query "plain words") {})))
-(assert (= "docs.rs" (omp-format-search-query (omp-parse-search-query "site:docs.rs") {})))
+           (format-search-query q {:phrases true :negation true :or true :site true :fields true :dates true})))
+(assert (= `rust "async io" bar` (format-search-query q {:phrases true})))
+(assert (= "plain words" (format-search-query (parse-search-query "plain words") {})))
+(assert (= "docs.rs" (format-search-query (parse-search-query "site:docs.rs") {})))
 
 # OMP's formatForLLM: notes, answer, sources with ages and 240-character snippets,
 # citations, related questions, search queries.
@@ -22,26 +22,26 @@
 (assert (= (string "Note: one\nAnswer.\n\n## Sources\n2 sources\n[1] A (1d ago)\n    https://a/\n    "
                    (string/repeat "x" 239) "…\n[2] B (2024-01-01)\n    https://b/\n\n## Citations\n1 citation\n"
                    "[1] https://c/\n    https://c/\n    cited\n\n## Related\n1 question\n- why?\nSearch queries: 4\n- q1\n- q2\n- q3")
-           (omp-format-search-response
+           (format-search-response
              {:answer "Answer." :sources [{:title "A" :url "https://a/" :snippet long-snippet :age-seconds 90000}
                                           {:title "B" :url "https://b/" :published-date "2024-01-01"}]
               :citations [{:url "https://c/" :cited-text "cited"}] :related ["why?"]
               :search-queries ["q1" "q2" "q3" "q4"]}
              ["one"])))
-(assert (= "[1] A\n    https://a/" (omp-format-search-response {:sources [{:title "A" :url "https://a/"}]})))
-(assert (= "3y ago" (omp-search-format-age (* 3 366 86400))))
-(assert (= 1704153600 (omp-search-date-seconds "2024-01-02")))
+(assert (= "[1] A\n    https://a/" (format-search-response {:sources [{:title "A" :url "https://a/"}]})))
+(assert (= "3y ago" (search-format-age (* 3 366 86400))))
+(assert (= 1704153600 (search-date-seconds "2024-01-02")))
 
 # The chain: OMP's default, or the role then its fallbacks; families for the provider argument.
 (assert (deep= @["parallel" "hosted" "exa" "firecrawl" "searxng" "startpage" "duckduckgo" "ecosia" "google" "mojeek" "public"]
-               (omp-web-search-families {})))
-(def chain (omp-web-search-chain {:model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily" "anthropic/claude-x"]}))
+               (web-search-families {})))
+(def chain (web-search-chain {:model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily" "anthropic/claude-x"]}))
 (assert (deep= @[["brave" true] ["tavily" true] ["anthropic" true]] (map |[($ :family) ($ :explicit)] chain)))
-(def opts (omp-web-search-options @{"modelRoles" @{"web" "web/kagi"} "providers" @{"webKeyless" false "webSearchProviderChoice" true}}))
+(def opts (web-search-options @{"modelRoles" @{"web" "web/kagi"} "providers" @{"webKeyless" false "webSearchProviderChoice" true}}))
 (assert (and (= "web/kagi" (opts :model-roles-web)) (= false (opts :providers-web-keyless)) (opts :providers-web-search-provider-choice)))
 (assert (and (opts :web-search-enabled) (opts :exa-enabled) (opts :providers-openai-external-web-access)
              (nil? (opts :retry-fallback-chains-web))) "the declared defaults")
-(assert (= true ((omp-web-search-options @{"providers" @{"webKeyless" "no"}}) :providers-web-keyless)) "a refused value is the default")
+(assert (= true ((web-search-options @{"providers" @{"webKeyless" "no"}}) :providers-web-keyless)) "a refused value is the default")
 
 # Fake providers: each records its request and answers in its API's shape.
 (def requests @{})

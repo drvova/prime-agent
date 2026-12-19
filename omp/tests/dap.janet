@@ -171,14 +171,14 @@
     (def said ((get-in tools ["debug" :run]) {:action "launch" :program "prog.toy" :args ["a"]}))
     (assert (has? said "Stop reason: entry") said)
     (assert (= "Threads:\n- 1: main" ((get-in tools ["debug" :run]) {:action "threads"})))
-    (def cell (eval-cell (shell-agent :session) `(tool/debug "evaluate" :expression "x")`))
+    (def cell (eval-in-session (shell-agent :session) `(tool/debug "evaluate" :expression "x")`))
     (assert (string/has-prefix? "cannot evaluate x" (cell :error)) (string/format "%q" cell))
     (assert (has? ((get-in tools ["debug" :run]) {:action "terminate"}) "Debug session terminated.")))
   (def write-agent (open-agent {:registry registry :provider :none :model "m" :root project :access :write
                                 :system "test" :agents []}))
   (defer ((write-agent :close))
     (assert (nil? (get-in write-agent [:agent :tools "debug"])) "no debug tool without :shell")
-    (def refused (eval-cell (write-agent :session) `(tool/debug "sessions")`))
+    (def refused (eval-in-session (write-agent :session) `(tool/debug "sessions")`))
     (assert (= "unknown capability request" (refused :error)) (string/format "%q" refused)))
 
   # --- smoke test: lldb-dap ------------------------------------------------------------------

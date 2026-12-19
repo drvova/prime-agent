@@ -262,7 +262,7 @@ load_approval_key :: proc() -> bool {
 // OMP's credential store (agent.db and the WAL/journal beside it, omp_data.odin): its
 // plaintext api_key rows are bound natively and never handed to Janet, so they are
 // guarded exactly as the approval key is; so is a models.yml holding a literal apiKey
-// (the fourth slot; Janet reads it redacted through native/omp-models). Set at startup,
+// (the fourth slot; Janet reads it redacted through native/read-models). Set at startup,
 // read-only afterwards.
 @(private = "file")
 credential_identities: [4]Key_Identity

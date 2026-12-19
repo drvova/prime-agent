@@ -107,7 +107,7 @@
     (def store (open-generations (string home "/generations")))
     (def config (string home "/.omp/agent/config.yml"))
     (spit config "cells:\n  greeter:\n    greeting: hi\n")
-    (def dirs (omp-dirs :env {"HOME" home} :cwd home))
+    (def dirs (data-dirs :env {"HOME" home} :cwd home))
     (def greet-test {:name "default greeting" :expect "hello"
                      :source `(get-in (run-tool (runtime :tools) {:id "t" :name "greet" :arguments {}}) [:content 0 :text])`})
     (def greeter (stage-generation store {:cell :greeter :rationale "greets" :proposed-by "test" :tests [greet-test]

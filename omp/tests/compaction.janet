@@ -153,11 +153,11 @@
   (os/mkdir dir)
   (def home (string dir "/home"))
   (os/mkdir home)
-  (def dirs (omp-dirs :env {"HOME" home "TMPDIR" "/nonexistent-tmp"} :cwd (string home "/project")))
+  (def dirs (data-dirs :env {"HOME" home "TMPDIR" "/nonexistent-tmp"} :cwd (string home "/project")))
 
   # --- soft compaction of an OMP session, written as OMP's entry and read back --------
   (def model (new-model))
-  (def ctx (open-omp-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
+  (def ctx (open-session-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
   (def agent (new-agent ctx model))
   (script model (reply :tool-use small (tool-call "c1" "read" {:path "src/a.janet:1-10"}))
           (reply :stop small {:type :text :text (pad "read it")}))
@@ -198,7 +198,7 @@
   (assert (= 11 (length (ctx :history))) "the history itself is kept (exact recall)")
 
   # The entry as OMP writes it.
-  (def path (omp-context-path ctx))
+  (def path (session-path-of ctx))
   (def lines (filter |(not (empty? $)) (string/split "\n" (slurp path))))
   (def line (last lines))
   (def keys-at (map |(string/find (string "\"" $ "\":") line)
@@ -211,16 +211,16 @@
   (assert (= "soft" (written :method)))
   (assert (= 12 (written :tokensBefore)))
   (assert (= (result :tokens-after) (written :tokensAfter)))
-  (def session (omp-read-session path))
+  (def session (read-session path))
   (def kept (get-in session [:by-id (written :firstKeptEntryId)]))
   (assert (= "turn three" (get-in kept [:message :content])) "firstKeptEntryId names the kept user message")
-  (def rebuilt (omp-session-context session))
+  (def rebuilt (session-context session))
   (assert (deep= @["summary" "turn three" "answer"]
                  (map |(let [t (first-text ($ :message))]
                          (cond (has? t "FIRST SUMMARY 1") "summary" (string/has-prefix? "answer" t) "answer" t))
                       (rebuilt :entries))))
   (assert (empty? (rebuilt :gaps)) (string/format "%j" (rebuilt :gaps)))
-  (def reopened (open-omp-context path :dirs dirs :model {:provider "openai" :api :openai-chat}))
+  (def reopened (open-session-context path :dirs dirs :model {:provider "openai" :api :openai-chat}))
   (assert (= (json-encode visible) (json-encode (visible-messages reopened)))
           "the in-memory context is what OMP rebuilds")
 
@@ -239,15 +239,15 @@
   (assert (string/has-prefix? "<conversation>\n[User]: turn three" update-text) "the old kept tail is summarized now")
   (assert (= 23 (second :tokens-before)))
   (assert (= (string "UPDATED SUMMARY 3\n\n" files) (second :summary)))
-  (def final (omp-session-context (omp-read-session path)))
+  (def final (session-context (read-session path)))
   (assert (has? (first-text (get-in final [:entries 0 :message])) "UPDATED SUMMARY 3"))
   (assert (= "turn five" (first-text (get-in final [:entries 1 :message]))))
   (assert (= (json-encode (visible-messages reopened))
-             (json-encode (visible-messages (open-omp-context path :dirs dirs)))))
+             (json-encode (visible-messages (open-session-context path :dirs dirs)))))
   (assert (nil? (compact-context again :settings settings)) "nothing left to summarize")
 
   # --- manual compaction with instructions, on a new session's context --------------
-  (def manual-ctx (open-omp-context nil :dirs dirs))
+  (def manual-ctx (open-session-context nil :dirs dirs))
   (def manual-model (new-model))
   (def manual (new-agent manual-ctx manual-model))
   (script manual-model (reply :stop small {:type :text :text (pad "one")}) (reply :stop small {:type :text :text "two"}))
@@ -259,7 +259,7 @@
   (assert (string/has-suffix? "\n\nAdditional focus: Focus on the parser"
                               (first-text (get-in (manual-model :summary) [0 :messages 0]))))
   (assert (= "FIRST SUMMARY 1" (manual-result :summary)) "no files, no <files> block")
-  (assert (= (json-encode (visible-messages manual-ctx)) (json-encode (visible-messages (open-omp-context (omp-context-path manual-ctx) :dirs dirs))))
+  (assert (= (json-encode (visible-messages manual-ctx)) (json-encode (visible-messages (open-session-context (session-path-of manual-ctx) :dirs dirs))))
           "the session file replays the compaction")
   (script manual-model (reply :stop small {:type :text :text "three"}))
   (agent-turn manual (pad "third"))
@@ -386,7 +386,7 @@
 
   # Shared setup: an agent on an OMP session with two padded turns.
   (defn handoff-session [model &opt extra two-usage]
-    (def c (open-omp-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
+    (def c (open-session-context nil :dirs dirs :model {:provider "openai" :api :openai-chat}))
     (def a (new-agent c model (merge {:system "SYSTEM" :reasoning :high} (or extra {}))))
     (script model (reply :tool-use small (tool-call "h1" "edit" {:path "src/x.janet"}))
             (reply :stop small {:type :text :text (pad "edited")}))
@@ -412,7 +412,7 @@
   (assert (= "handoff" (handed :method)))
   (assert (nil? (handed :short-summary)))
   (assert (= "HANDOFF 1\n\n<files>\n# src/\nx.janet (Write)\n</files>" (handed :summary)))
-  (def hline (json-decode (last (filter |(not (empty? $)) (string/split "\n" (slurp (omp-context-path hctx)))))))
+  (def hline (json-decode (last (filter |(not (empty? $)) (string/split "\n" (slurp (session-path-of hctx)))))))
   (assert (= "compaction" (hline :type)))
   (assert (= "handoff" (hline :method)))
   (assert (nil? (hline :shortSummary)) "no shortSummary, as OMP writes a handoff")
@@ -421,7 +421,7 @@
   (assert (string/has-prefix? "Context replaced. The <handoff> below" (first-text (first hvisible))))
   (assert (has? (first-text (first hvisible)) "<handoff>\nHANDOFF 1"))
   (assert (= (json-encode hvisible)
-             (json-encode (visible-messages (open-omp-context (omp-context-path hctx) :dirs dirs))))
+             (json-encode (visible-messages (open-session-context (session-path-of hctx) :dirs dirs))))
           "OMP rebuilds the handoff context")
 
   # A provider refusing the tool choice is asked again without it.

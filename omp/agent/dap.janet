@@ -19,7 +19,7 @@
 # its last 128 KB, stops, exits); a launch sends `launch`, completes the configurationDone
 # handshake after `initialized`, then waits briefly for an initial stop (stopOnEntry).
 #
-# Tool: (tool/debug ...) in a cell (agent/cell-api.janet) and the model's `debug` tool
+# Tool: (tool/debug ...) in a cell (agent/worker-api.janet) and the model's `debug` tool
 # (debug-tool) are one function; the texts are OMP's.
 #
 # Differences from OMP (gaps): adapters are spoken to over stdio only (connectMode socket/tcp,
@@ -283,7 +283,7 @@
   {:adapters {name adapter} :errors [..]}."
   [cwd &named home agent-dir]
   (def home (or home (os/getenv "HOME") "/"))
-  (def agent-dir (or agent-dir (try (omp-agent-dir) ([_] nil))))
+  (def agent-dir (or agent-dir (try (current-agent-dir) ([_] nil))))
   (def adapters @{})
   (def errors @[])
   (defn layer [raws]
@@ -299,7 +299,7 @@
         (array/push errors (string "Ignoring invalid DAP adapter config: " name)))))
   (layer (raw-adapters (json-decode dap-defaults-json)))
   (each path (reverse (lsp-config-files cwd home agent-dir "dap"))
-    (when-let [file (omp-read-config-file path)]
+    (when-let [file (read-config-file path)]
       (if (file :error) (array/push errors (string path ": " (file :error))) (layer (raw-adapters (file :value))))))
   {:adapters adapters :errors errors})
 
@@ -1019,7 +1019,7 @@
 Only one active session at a time. `program` is a target path, not a shell command.
 Directories need a directory-capable adapter (e.g. `dlv`).")
 
-(defn omp-debug
+(defn run-debug
   "OMP's debug tool: args checked against dap-params; request sends the payload to the
   host's DAP client (the hosted operation \"dap\") and returns its reply."
   [args request]

@@ -15,13 +15,13 @@ package main
 // An agent.db key is bound to the provider's models.yml baseUrl origin when it has one,
 // else to the origins of the provider's standard key variable (credentials.odin); a
 // models.yml key to its baseUrl's origin. Where OMP's files are comes from the same Janet
-// that reads them for the agent (agent/omp-config.janet omp-startup-credentials, with
+// that reads them for the agent (agent/config.janet startup-credentials, with
 // agent/yaml.janet), evaluated in a scratch environment before any agent code runs.
 // Janet sees only facts: (native/credential-info "omp:<provider>") (credentials.odin, with
 // omp_credential_facts below: where the key came from, and why a provider's rows could not
-// be used), and models.yml without its keys: (native/omp-models path) reads the file here
+// be used), and models.yml without its keys: (native/read-models path) reads the file here
 // and has the scratch environment (kept for this) parse it with every apiKey replaced by
-// its credential name (omp-models-redacted). The same startup read gives the MCP config
+// its credential name (redacted-models). The same startup read gives the MCP config
 // files (credentials.odin).
 import "base:runtime"
 import "core:encoding/json"
@@ -63,7 +63,7 @@ Omp_Gap :: struct {
 }
 
 // The native-only data directory: $OMP_DATA, else ~/.omp/native ("" without HOME). Not
-// OMP's (its dirs come from agent/omp-config.janet omp-dirs, below); agent/client.janet
+// OMP's (its dirs come from agent/config.janet data-dirs, below); agent/client.janet
 // data-dir applies the same rule.
 omp_data_dir :: proc() -> string {
 	data := os.get_env("OMP_DATA", context.temp_allocator)
@@ -94,30 +94,30 @@ omp_gap :: proc(provider: string, row: i64, reason: string) {
 	append(&omp_gaps, Omp_Gap{strings.clone(provider), row, strings.clone(reason)})
 }
 
-// The files omp-startup-credentials needs, read from the root (OMP_ROOT, file mode), else
+// The files startup-credentials needs, read from the root (OMP_ROOT, file mode), else
 // these copies built into the executable.
 @(private = "file")
 STARTUP_SOURCES := [?][2]string {
 	{"agent/json.janet", #load("agent/json.janet", string)},
 	{"agent/paths.janet", #load("agent/paths.janet", string)},
 	{"agent/yaml.janet", #load("agent/yaml.janet", string)},
-	{"agent/omp-config.janet", #load("agent/omp-config.janet", string)},
+	{"agent/config.janet", #load("agent/config.janet", string)},
 }
 
-// The startup reader's environment, kept (rooted) for native/omp-models; nothing else
+// The startup reader's environment, kept (rooted) for native/read-models; nothing else
 // holds it, so agent code cannot reach the definitions or the values in it.
 @(private = "file")
 startup_scratch: ^Janet_Table
 
-// The [agent-db models-path id base-url api-key ...] list of omp-startup-credentials, and
-// OMP's MCP config files for the working directory (omp-startup-mcp-files).
+// The [agent-db models-path id base-url api-key ...] list of startup-credentials, and
+// OMP's MCP config files for the working directory (startup-mcp-files).
 @(private = "file")
 startup_facts :: proc(root: string) -> (agent_db, models_path: string, providers: [dynamic]Model_Provider, mcp: [dynamic]string, ok: bool) {
 	scratch := janet_core_env(nil)
 	janet_gcroot(janet_wrap_table(scratch))
 	startup_scratch = scratch
-	// omp-config.janet's omp-models names it; the scratch environment never calls it.
-	janet_def(scratch, "native/omp-models", janet_wrap_cfunction(native_omp_models), nil)
+	// config.janet's load-models names it; the scratch environment never calls it.
+	janet_def(scratch, "native/read-models", janet_wrap_cfunction(native_read_models), nil)
 	for source in STARTUP_SOURCES {
 		path := strings.concatenate({root, "/", source[0]}, context.temp_allocator)
 		bytes, err := os.read_entire_file(path, context.temp_allocator)
@@ -128,7 +128,7 @@ startup_facts :: proc(root: string) -> (agent_db, models_path: string, providers
 	mcp = make([dynamic]string)
 	janet_def(scratch, "omp/startup-cwd", jstring(launch_cwd()), nil)
 	files: Janet
-	if janet_dostring(scratch, "(omp-startup-mcp-files omp/startup-cwd)", "omp-startup", &files) == 0 {
+	if janet_dostring(scratch, "(startup-mcp-files omp/startup-cwd)", "omp-startup", &files) == 0 {
 		paths: [^]Janet
 		count: i32
 		if janet_indexed_view(files, &paths, &count) != 0 {
@@ -136,7 +136,7 @@ startup_facts :: proc(root: string) -> (agent_db, models_path: string, providers
 		}
 	}
 	out: Janet
-	if janet_dostring(scratch, "(omp-startup-credentials)", "omp-startup", &out) != 0 do return
+	if janet_dostring(scratch, "(startup-credentials)", "omp-startup", &out) != 0 do return
 	items: [^]Janet
 	n: i32
 	if janet_indexed_view(out, &items, &n) == 0 || n < 2 do return
@@ -365,15 +365,15 @@ load_omp_credentials :: proc(root: string) {
 	for &p in providers do mem.zero_slice(transmute([]u8)p.api_key)
 }
 
-// The models file names native/omp-models reads (omp-config.janet models-path).
+// The models file names native/read-models reads (config.janet models-path).
 @(private = "file")
 MODELS_FILES :: [?]string{"models.yml", "models.yaml", "models.json"}
 
-// (native/omp-models path) -> omp-models-redacted's view of OMP's models file at path, or
+// (native/read-models path) -> redacted-models's view of OMP's models file at path, or
 // nil when there is none. path must name a models.yml, models.yaml or models.json. The
 // bytes are read here and parsed in the startup scratch environment, so no agent code
 // ever holds the keys written in it.
-native_omp_models :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+native_read_models :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	refusal: cstring
 	result := janet_wrap_nil()
@@ -385,9 +385,9 @@ native_omp_models :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		if path_ok do for name in MODELS_FILES do named ||= strings.has_suffix(path, strings.concatenate({"/", name}, context.temp_allocator))
 		switch {
 		case !path_ok || !named || strings.index_byte(path, 0) >= 0:
-			refusal = "native/omp-models: expected the path of a models.yml, models.yaml or models.json"
+			refusal = "native/read-models: expected the path of a models.yml, models.yaml or models.json"
 		case startup_scratch == nil:
-			refusal = "native/omp-models: OMP's configuration was not read at startup"
+			refusal = "native/read-models: OMP's configuration was not read at startup"
 		case os.is_file(path):
 			bytes, err := os.read_entire_file(path, context.temp_allocator)
 			if err != nil do break
@@ -395,10 +395,10 @@ native_omp_models :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			janet_def(startup_scratch, "omp/models-text", jstring(string(bytes)), nil)
 			mem.zero_slice(bytes)
 			out: Janet
-			if janet_dostring(startup_scratch, "(omp-models-redacted omp/models-path omp/models-text)", "omp-models", &out) == 0 {
+			if janet_dostring(startup_scratch, "(redacted-models omp/models-path omp/models-text)", "load-models", &out) == 0 {
 				result = out
 			} else {
-				refusal = "native/omp-models: the models file could not be read"
+				refusal = "native/read-models: the models file could not be read"
 			}
 			janet_def(startup_scratch, "omp/models-text", janet_wrap_nil(), nil)
 		}

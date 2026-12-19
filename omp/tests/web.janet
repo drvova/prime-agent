@@ -24,7 +24,7 @@
   (assert ready "fixture server did not start")
 
   (def web (open-eval-session :timeout 10 :limits {:web true}))
-  (defn cell [code] (eval-cell web code))
+  (defn cell [code] (eval-in-session web code))
   (def page (cell (string `(def p (web-read "` origin `/page")) [(p :title) (p :text) (p :links) (p :status) (p :truncated)]`)))
   (assert (= (string `("Fixture & page" "# Title\n\nBody text.\n\nNext page (/next)" @[{:text "Next page" :url "` origin `/next"}] 200 false)`)
              (page :value)) (page :error))
@@ -79,7 +79,7 @@
   (close-eval-session web)
 
   (def offline (open-eval-session :timeout 5 :limits {:root "." :access :shell}))
-  (assert (string/find "may not use the web" ((eval-cell offline (string `(web-read "` origin `/page")`)) :error)))
-  (assert (string/find "may not use the web" ((eval-cell offline (string `(web-crawl "` origin `/site/")`)) :error)))
+  (assert (string/find "may not use the web" ((eval-in-session offline (string `(web-read "` origin `/page")`)) :error)))
+  (assert (string/find "may not use the web" ((eval-in-session offline (string `(web-crawl "` origin `/site/")`)) :error)))
   (close-eval-session offline)
   (print "Web fixtures passed"))

@@ -9,7 +9,7 @@ package main
 // Rust release), whether it needs the web and whether an untrusted turn may ask for it.
 // The policy ({:root :access ...}, parse_policy):
 //   web         {:web true}: public web reads (web.odin) and web search provider requests
-//               with their bound keys (credentials.odin CELL_KEYS), whatever the access
+//               with their bound keys (credentials.odin SEARCH_KEYS), whatever the access
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in dir
 //               (checkpoints.odin); {:checkpoint-count n :checkpoint-bytes n} lower its quota
 //   hosted      {:hosted names :untrusted-hosted names :human-hosted names}: operations
@@ -98,10 +98,10 @@ OPS := [?]Op {
 	// A program with arguments (argv env dir input), as bash runs a command line.
 	{"run", 4, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_program(p^, a[0], a[1], a[2], a[3], t^)}},
 	{"fetch", 2, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_fetch(a[0], a[1], t^)}},
-	// Web search providers (web.odin, credentials.odin CELL_KEYS): method url headers body credential
+	// Web search providers (web.odin, credentials.odin SEARCH_KEYS): method url headers body credential
 	// prefix max-bytes; and whether a search key is held.
 	{"web-api", 7, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_request(a[0], a[1], a[2], a[3], a[4], a[5], a[6], t^)}},
-	{"web-key", 1, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return true, "yes" if cell_key_held(a[0]) else "no"}},
+	{"web-key", 1, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return true, "yes" if search_key_held(a[0]) else "no"}},
 }
 
 @(private = "file")

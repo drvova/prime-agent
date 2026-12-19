@@ -1,4 +1,4 @@
-# OpenAI Chat Completions dialect, shared by every compatible provider cell.
+# OpenAI Chat Completions dialect, shared by every compatible provider.
 
 (defn- chat-user-content [blocks]
   (if (all |(= :text ($ :type)) blocks)

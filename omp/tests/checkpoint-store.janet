@@ -21,11 +21,11 @@
   (open-eval-session :timeout 20 :limits (merge {:root root :access :write :checkpoints store
                                                  :restore-checkpoints true} (or limits {}))))
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 (defn refusal [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail"))
   (reply :error))
 (defn tree-paths [store id]

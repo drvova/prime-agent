@@ -4,7 +4,7 @@
 #   config root   ~/.omp ($PI_CONFIG_DIR names it instead of .omp, still under HOME), or
 #                 ~/.omp/profiles/<name> for $OMP_PROFILE (else $PI_PROFILE)
 #   agent dir     <root>/agent; $PI_CODING_AGENT_DIR replaces it for the default profile
-#                 (omp-dirs is the one resolver; no `~` expansion, as OMP)
+#                 (data-dirs is the one resolver; no `~` expansion, as OMP)
 #   data dirs     sessions/, blobs/, agent.db under the agent dir, or under $XDG_DATA_HOME/omp
 #                 (profiles: .../omp/profiles/<name>) when that directory exists and the agent
 #                 dir is the default one; $PI_CODING_AGENT_SESSION_DIR names the session
@@ -15,10 +15,10 @@
 #
 # Nothing here writes. Self-contained apart from json.janet, paths.janet and yaml.janet: the
 # host evaluates the four in a scratch environment at startup to learn which models.yml
-# providers name a key (omp-startup-credentials), before any agent code runs.
+# providers name a key (startup-credentials), before any agent code runs.
 
 # This build's version (`omp --version`; OMP's VERSION in its user agent omp/<version>).
-(def omp-version "0.1.0-native")
+(def build-version "0.1.0-native")
 
 (defn- env-reader [env]
   (cond (nil? env) os/getenv
@@ -43,7 +43,7 @@
 
 # The profile OMP_PROFILE (even when empty) or PI_PROFILE selects; nil for the default.
 # An invalid name is an error (cli-main reports it before doing anything else).
-(defn omp-profile [&opt env]
+(defn config-profile [&opt env]
   (def getenv (env-reader env))
   (profile-name (let [omp (getenv "OMP_PROFILE")] (if (nil? omp) (getenv "PI_PROFILE") omp))))
 
@@ -56,17 +56,17 @@
 # MCP files. The rules, as OMP's:
 #   - base root: path.join(HOME, $PI_CONFIG_DIR or ".omp"); PI_CONFIG_DIR is always under
 #     HOME (an absolute value too) and `~` in it is not expanded;
-#   - a profile (omp-profile) roots at <base>/profiles/<name>;
+#   - a profile (config-profile) roots at <base>/profiles/<name>;
 #   - agent dir: <root>/agent, or $PI_CODING_AGENT_DIR resolved against the process cwd
 #     (no `~` expansion) for the default profile only. A PI_CODING_AGENT_DIR equal to
 #     $PI_PROFILE's agent dir (exported by a parent's profile, bypassed by an empty
 #     OMP_PROFILE) is not an override.
 # env: nil (the process environment), a table of variables, or a lookup function.
-(defn omp-dirs [&named env cwd]
+(defn data-dirs [&named env cwd]
   (def getenv (env-reader env))
   (def home (let [h (getenv "HOME")] (if (or (nil? h) (empty? h)) (error "HOME is not set") h)))
   (def cwd (or cwd (os/cwd)))
-  (def profile (omp-profile getenv))
+  (def profile (config-profile getenv))
   (def base-root (normalize-path "/" (join home (let [n (getenv "PI_CONFIG_DIR")] (if (or (nil? n) (empty? n)) ".omp" n)))))
   (defn profile-root [p] (if p (join base-root "profiles" p) base-root))
   (def config-root (profile-root profile))
@@ -95,15 +95,15 @@
     :history-db (join data-dir "history.db")
     :project-dir (join cwd ".omp") :tmp (or (getenv "TMPDIR") "/tmp")})
 
-# The user agent dir (omp-dirs :agent-dir) for the process environment.
-(defn omp-agent-dir [] ((omp-dirs) :agent-dir))
+# The user agent dir (data-dirs :agent-dir) for the process environment.
+(defn current-agent-dir [] ((data-dirs) :agent-dir))
 
 # --- files ---------------------------------------------------------------------------
 
 (defn- first-existing [& paths] (find |(os/stat $) paths))
 
 # A configuration file's data: {:value v :path p} or {:error msg :path p}; nil when absent.
-(defn omp-read-config-file [path]
+(defn read-config-file [path]
   (when (os/stat path)
     (try
       (let [text (slurp path)]
@@ -143,14 +143,14 @@
 # JSON), then overrides (a map in the same nesting, e.g. CLI flags). Maps merge deeply;
 # anything else replaces. A file that does not parse is reported in :errors and skipped.
 # Each key's owner declares it and reads it through agent/contracts.janet settings-read.
-(defn omp-settings [dirs &opt overrides]
+(defn load-settings [dirs &opt overrides]
   (def agent (dirs :agent-dir))
   (def project (dirs :project-dir))
-  (def global (layer [(omp-read-config-file (or (first-existing (join agent "config.yml") (join agent "config.yaml")
+  (def global (layer [(read-config-file (or (first-existing (join agent "config.yml") (join agent "config.yaml")
                                                                 (join agent "settings.json"))
                                                 (join agent "config.yml")))]))
-  (def local (layer [(omp-read-config-file (join project "settings.json"))
-                     (omp-read-config-file (or (first-existing (join project "config.yml") (join project "config.yaml"))
+  (def local (layer [(read-config-file (join project "settings.json"))
+                     (read-config-file (or (first-existing (join project "config.yml") (join project "config.yaml"))
                                                (join project "config.yml")))]))
   (def merged (deep-merge (deep-merge (global :value) (local :value)) (string-keys (or overrides @{}))))
   @{:global (global :value) :project (local :value) :merged merged
@@ -161,10 +161,10 @@
 
 # OMP's custom providers: {:path :providers {id {"baseUrl" "apiKey" "api" "headers" "models" ...}}
 # :errors [...]}. Provider ids are strings, as in the file. The agent never reads the file
-# itself: (native/omp-models path) reads it natively and hands back omp-models-redacted's
+# itself: (native/read-models path) reads it natively and hands back redacted-models's
 # view, each "apiKey" (a literal key, a variable's name or a "!command") replaced by the
 # credential name its key is bound to natively ("omp:<id>", omp_data.odin). Only the startup
-# reader (omp-startup-credentials, in the host's scratch environment) sees the keys.
+# reader (startup-credentials, in the host's scratch environment) sees the keys.
 (defn- models-path [dirs]
   (def agent (dirs :agent-dir))
   (or (first-existing (join agent "models.yml") (join agent "models.yaml") (join agent "models.json"))
@@ -181,39 +181,39 @@
                   [{:path (file :path) :error "providers must be a map"}])})))
 
 # The models.yml text at path as the agent sees it (called natively, in the scratch
-# environment, by native/omp-models): parsed, every apiKey replaced by its credential name.
-(defn omp-models-redacted [path text]
+# environment, by native/read-models): parsed, every apiKey replaced by its credential name.
+(defn redacted-models [path text]
   (def models (models-of (try {:path path :value (if (string/has-suffix? ".json" path) (json-decode text) (yaml-parse text))}
                            ([err] {:path path :error (string err)}))))
   (eachp [id p] (models :providers)
     (when (and (table? p) (not (nil? (get p "apiKey")))) (put p "apiKey" (string "omp:" id))))
   models)
 
-(defn omp-models [dirs]
-  (or (native/omp-models (models-path dirs)) (models-of nil)))
+(defn load-models [dirs]
+  (or (native/read-models (models-path dirs)) (models-of nil)))
 
 # OMP api names -> this runtime's protocols, and the options of an api that is a dialect of
 # one (agent/protocols/openai-responses.janet's Codex dialect).
-(def omp-apis
+(def api-protocols
   {"openai-completions" :openai-chat "openai-responses" :openai-responses
    "openai-codex-responses" :openai-responses
    "anthropic-messages" :anthropic-messages "google-generative-ai" :gemini})
-(def omp-api-options {"openai-codex-responses" {:codex true}})
+(def api-protocol-options {"openai-codex-responses" {:codex true}})
 
 # The credential name a provider's OMP key is bound to natively (omp_data.odin).
-(defn omp-credential-name [provider] (string "omp:" provider))
+(defn provider-credential-name [provider] (string "omp:" provider))
 
 # What the host needs from models.yml before any agent code runs: the agent.db path, the
 # models file and, per provider, its baseUrl and apiKey reference, read here (only here)
 # as written. A flat list of strings (the host reads it without the agent's vocabulary):
 # [agent-db models-path id base-url api-key ...], "" for none.
-(defn omp-startup-credentials []
-  (def dirs (try (omp-dirs) ([_] nil)))
+(defn startup-credentials []
+  (def dirs (try (data-dirs) ([_] nil)))
   (if (nil? dirs)
     @["" ""]
     (let [path (models-path dirs)
           out @[(dirs :agent-db) path]
-          models (try (models-of (omp-read-config-file path)) ([_] {:providers {}}))]
+          models (try (models-of (read-config-file path)) ([_] {:providers {}}))]
       (eachp [id p] (models :providers)
         (when (and (string? id) (dictionary? p))
           (def base (get p "baseUrl"))
@@ -225,25 +225,25 @@
 # builtin.ts, then the mcp-json fallback): the project's .omp/mcp.json and .omp/.mcp.json,
 # the agent dir's mcp.json and .mcp.json, then the project's standalone mcp.json and
 # .mcp.json. The first file defining a server wins. The host reads these at startup
-# (omp-startup-mcp-files) for credential bindings and adds $OMP_DATA/mcp.json last; the
+# (startup-mcp-files) for credential bindings and adds $OMP_DATA/mcp.json last; the
 # agent loads the same list ((native/mcp-config-files), agent/mcp.janet load-mcp-files).
-(defn omp-mcp-files [dirs]
+(defn mcp-files [dirs]
   (def cwd (dirs :cwd))
   [(join cwd ".omp" "mcp.json") (join cwd ".omp" ".mcp.json")
    (join (dirs :agent-dir) "mcp.json") (join (dirs :agent-dir) ".mcp.json")
    (join cwd "mcp.json") (join cwd ".mcp.json")])
 
-(defn omp-startup-mcp-files [cwd]
-  (def dirs (try (omp-dirs :cwd cwd) ([_] nil)))
-  (if dirs (omp-mcp-files dirs) @[]))
+(defn startup-mcp-files [cwd]
+  (def dirs (try (data-dirs :cwd cwd) ([_] nil)))
+  (if dirs (mcp-files dirs) @[]))
 
-# Provider cell declarations (agent/providers.janet) for models.yml's providers whose api
+# Provider declarations (agent/providers.janet) for models.yml's providers whose api
 # this runtime speaks: endpoint, credential "omp:<id>" (bound natively to the endpoint's
 # origin when a key is known), headers with literal values, and model metadata.
-(defn omp-provider-declarations [models]
+(defn custom-provider-declarations [models]
   (def out @[])
   (eachp [id p] (models :providers)
-    (def protocol (get omp-apis (get p "api")))
+    (def protocol (get api-protocols (get p "api")))
     (when (and protocol (string? (get p "baseUrl")))
       (def model-info @{})
       (each m (or (get p "models") [])
@@ -259,7 +259,7 @@
           (put model-info (m "id") (table/to-struct info))))
       (def headers (tabseq [[k v] :pairs (or (get p "headers") {}) :when (string? v)] (string/ascii-lower k) v))
       (array/push out (merge {:id (keyword id) :protocol protocol :endpoint (string/trimr (p "baseUrl") "/")
-                              :credential (omp-credential-name id) :models model-info}
-                             (if-let [o (omp-api-options (p "api"))] {:options o} {})
+                              :credential (provider-credential-name id) :models model-info}
+                             (if-let [o (api-protocol-options (p "api"))] {:options o} {})
                              (if (empty? headers) {} {:headers headers})))))
   out)

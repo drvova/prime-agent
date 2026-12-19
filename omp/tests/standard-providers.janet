@@ -1,12 +1,12 @@
-# Every standard provider cell builds a transport-ready request through its shared protocol.
+# Every standard provider builds a transport-ready request through its shared protocol.
 (def registry (standard-registry))
-(def provider-cells (provider-cells))
+(def standard-providers (standard-providers))
 (assert (= 4 (length (registry :protocols))))
 (def request {:model "m-1" :max-tokens 32 :system "s"
               :messages [{:role :user :content [{:type :text :text "hi"}]}]})
 (def paths {:openai-chat "/chat/completions" :openai-responses "/responses"
             :anthropic-messages "/v1/messages" :gemini "/models/m-1:streamGenerateContent?alt=sse"})
-(each cell provider-cells
+(each cell standard-providers
   (def http (provider-request registry (cell :id) request))
   # A dialect (Codex) keeps its protocol's functions under its own path.
   (def path (if (get-in cell [:options :codex]) "/codex/responses" (paths (cell :protocol))))
@@ -18,8 +18,8 @@
   (assert (string/has-prefix? (cell :endpoint) (models :url))))
 
 # Providers sharing a dialect share the protocol's functions, not copies.
-(def chat-cells (filter |(= :openai-chat ($ :protocol)) provider-cells))
-(assert (> (length chat-cells) 5))
+(def chat-providers (filter |(= :openai-chat ($ :protocol)) standard-providers))
+(assert (> (length chat-providers) 5))
 (assert (= ((get-in registry [:protocols :openai-chat]) :decode) (openai-chat :decode)))
 
 (def body-of |(json-decode ((provider-request registry $ request) :body)))
@@ -45,7 +45,7 @@
 # Native credential bindings are maintained separately from cells by design (OMP's
 # catalog providers' are generated with the catalog, catalog_bindings.odin); every
 # standard cell and lane must be bound so the two never drift apart silently.
-(each cell provider-cells
+(each cell standard-providers
   (when (cell :credential)
     (each name (or (cell :env) [(cell :credential)])
       (assert (get (credential-info name (cell :endpoint)) :bound)
@@ -54,4 +54,4 @@
       (when (info :endpoint)
         (assert (get (credential-info (cell :credential) (info :endpoint)) :bound)
                 (string "lane not natively bound: " (cell :id) " " (info :endpoint)))))))
-(print "Standard provider cell fixtures passed")
+(print "Standard provider fixtures passed")

@@ -10,7 +10,7 @@
 #          :tools :omp|:eval :edit-mode :replace|:hashline :agents defs :task-depth n
 #          :task-async bool :task-seconds n :lsp lsp? :dap dap?}
 # :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash, todo, ask and task beside eval; they
-# run as cells of the same session (agent/omp-tools.janet), :eval offers eval alone.
+# run as cells of the same session (agent/coding-tools.janet), :eval offers eval alone.
 # :edit-mode picks the edit tool's input (and read's display) as OMP's edit.mode does.
 # MCP servers run with the user's authority, so cells reach them only with :shell access.
 # Language servers likewise (agent/lsp.janet): with :shell access the agent offers the lsp
@@ -21,10 +21,10 @@
 # :worktree-session; subagents get none.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
 # nobody to ask. The model's ask tool is offered with :ask.
-# :agents are OMP's agent definitions for the task tool (omp-discover-agents of :root by
+# :agents are OMP's agent definitions for the task tool (discover-agents of :root by
 # default); the task tool is offered while :depth < :task-depth (default 1, OMP's
 # task.maxRecursionDepth). The model's task tool spawns in the background (OMP's async task,
-# agent/omp-task.janet) with a `wait` tool beside it; :task-async false keeps it synchronous.
+# agent/task.janet) with a `wait` tool beside it; :task-async false keeps it synchronous.
 #
 # Trust (Rust's trust gate, pa-runtime trust/ and session/runner.rs): a turn started by
 # outside content (an event from a source, e.g. a webhook relayed to the daemon) runs
@@ -111,7 +111,7 @@ you may only read files.`)
       (put mounted server [version (map |($ :symbol) functions)])))
   (unless (empty? forms)
     (array/push forms (string "(mcp-mounted [" (string/join names " ") "])"))
-    (def reply (eval-cell session (string/join forms "\n") 10))
+    (def reply (eval-in-session session (string/join forms "\n") 10))
     (put session :mcp-session (session :id))
     (when (reply :cancelled) (table/clear mounted))
     (def defined (if (reply :ok) (filter |(not (empty? $)) (string/split " " (reply :value))) @[]))
@@ -147,7 +147,7 @@ you may only read files.`)
     (when (reply :failure) (error (string "rlm-query: " (get-in reply [:failure :message]))))
     (text-of (reply :content))))
 
-# Hosted web search (agent/omp-web-search.janet hosted-candidates, run-hosted) for the
+# Hosted web search (agent/web-search.janet hosted-candidates, run-hosted) for the
 # session's web_search: its chain entries resolve to models of this registry, and a search
 # goes through provider-call with the request's :hosted-search, the one model path (the
 # provider's credential stays native). current: the session's {:provider :model}.
@@ -222,7 +222,7 @@ you may only read files.`)
         (if (= :shell (config :access)) path (error "a worktree needs :shell access"))
         (error "cwd must be inside the session's directory or one of its worktrees")))))
 
-# A task naming an OMP agent definition (:definition, agent/omp-task.janet) runs that
+# A task naming an OMP agent definition (:definition, agent/task.janet) runs that
 # agent: its role in the system prompt, its tools, its yield.
 (defn- run-child [config seconds name task]
   (def definition (task :definition))
@@ -230,15 +230,15 @@ you may only read files.`)
   (def base-config (merge config {:depth (+ 1 (config :depth)) :model (or (task :model) (config :model))
                                   :root (task :root) :deadline (remaining config seconds)}))
   (def child-config (if definition
-                      (omp-task-child-config base-config definition task (or (config :system) default-system-prompt))
+                      (task-child-config base-config definition task (or (config :system) default-system-prompt))
                       base-config))
   (each key [:context :checkpoints :ask :worktrees] (put child-config key nil))
   (def started (os/clock :monotonic))
   (def child (open-agent child-config))
-  (when definition (omp-task-prepare-child child definition))
+  (when definition (task-prepare-child child definition))
   (defer ((child :close))
-    (def result ((child :run) (if definition (omp-task-user-prompt (task :prompt)) (task :prompt))))
-    (def [yielded failed] (or (omp-task-child-outcome child) []))
+    (def result ((child :run) (if definition (task-user-prompt (task :prompt)) (task :prompt))))
+    (def [yielded failed] (or (task-child-outcome child) []))
     (merge {:name name
             :status (cond failed "error"
                           (case (result :status) :complete "done" :aborted "cancelled" (string (result :status))))
@@ -269,7 +269,7 @@ you may only read files.`)
 
 # The one spawn: the cell's (rlm-spawn tasks) runs admitted tasks to the end and answers
 # their rows; (rlm-spawn tasks :async true), the model's background task tool
-# (agent/omp-task.janet), answers {:name :job} at once, each task a job of the root agent's
+# (agent/task.janet), answers {:name :job} at once, each task a job of the root agent's
 # registry under a cancel of its own that the parent's cancel reaches (cancel-tree), within
 # :task-seconds (default 3600). Synchronous children run concurrently (at most
 # spawn-parallelism at once) within the cell's remaining time. Either way a child gets a
@@ -284,11 +284,11 @@ you may only read files.`)
     (assert (or jobs (not async)) "rlm-spawn: this session runs no background tasks")
     (def results (admit-tasks config tasks))
     (if async
-      (let [wave (when (some |(= "all" ($ :wake)) tasks) (omp-jobs-new-wave jobs))]
+      (let [wave (when (some |(= "all" ($ :wake)) tasks) (jobs-new-wave jobs))]
         (eachp [i task] tasks
           (unless (results i)
             (put results i {:name (task :name)
-                            :job (omp-jobs-start jobs task
+                            :job (jobs-start jobs task
                                                  (fn [job-cancel]
                                                    (run-child (merge config {:cancel job-cancel}) (or (config :task-seconds) 3600) (task :name) task))
                                                  (config :cancel) (when (= "all" (task :wake)) wave))}))))
@@ -322,35 +322,35 @@ you may only read files.`)
   [{:tool |(eval-tool ($ :eval))}
    {:tool |(recall-tool ($ :context))}
    ;(seq [name :in ["read" "write" "edit" "grep" "glob" "bash"]]
-      {:when omp? :worker |(omp-tool name (omp-tool-spec name ($ :edit-mode)) ($ :edit-mode))})
+      {:when omp? :worker |(spec-worker-tool name (coding-tool-spec name ($ :edit-mode)) ($ :edit-mode))})
    ;(seq [name :in ["ast_grep" "ast_edit"]]
       {:when |(and (omp? $) (not (empty? (native/ast-languages))))
-       :worker |(omp-tool name (omp-ast-tool-specs name) ($ :edit-mode))})
-   {:when omp? :worker (fn [_] omp-todo-tool)}
+       :worker |(spec-worker-tool name (ast-tool-specs name) ($ :edit-mode))})
+   {:when omp? :worker (fn [_] todo-tool)}
    # ask only when someone can answer.
    {:when |(and (omp? $) (get-in $ [:config :ask]))
-    :worker (fn [_] omp-ask-tool)}
+    :worker (fn [_] ask-tool)}
    # task while depth < :task-depth.
    {:when |(and (omp? $) (get-in $ [:handlers "rlm-spawn"]) (< ($ :depth) (or (get-in $ [:config :task-depth]) 1)))
-    :worker |(omp-task-tool (get-in $ [:config :agents]) :async ($ :async)
+    :worker |(task-tool (get-in $ [:config :agents]) :async ($ :async)
                             :isolation (and (get-in $ [:config :worktrees]) (= :shell (get-in $ [:config :access]))))}
    # OMP's wait, beside a background task: on every job of the agent's (agent/jobs.janet).
    {:when |(and (omp? $) ($ :async))
     :tool (fn [s]
             (def {:jobs jobs :cancel cancel :config config :take-results take-results} s)
-            {:name "wait" :description omp-wait-description :params []
+            {:name "wait" :description wait-description :params []
              :run (fn [_]
-                    (if (omp-jobs-owed? jobs)
-                      (let [window (+ (os/clock :monotonic) omp-wait-window)]
-                        (omp-jobs-await jobs cancel (min window (or (config :deadline) window)) omp-wait-settle)
+                    (if (jobs-owed? jobs)
+                      (let [window (+ (os/clock :monotonic) wait-window)]
+                        (jobs-await jobs cancel (min window (or (config :deadline) window)) wait-settle)
                         (when (cancel :cancelled) (error "cancelled"))
-                        (omp-wait-report (take-results) (omp-jobs-running jobs)))
-                      omp-wait-nothing))})}
-   # OMP's web_search (agent/omp-web-search.janet) for sessions granted the web, unless
+                        (wait-report (take-results) (jobs-running jobs)))
+                      wait-nothing))})}
+   # OMP's web_search (agent/web-search.janet) for sessions granted the web, unless
    # web_search.enabled is off; its engines and keys follow the user's settings.
    {:when |(and (omp? $) (get-in $ [:config :web])
-                ((omp-web-search-options (or (get-in $ [:config :settings]) @{})) :web-search-enabled))
-    :worker |(omp-web-search-tool (omp-web-search-options (or (get-in $ [:config :settings]) @{})))}
+                ((web-search-options (or (get-in $ [:config :settings]) @{})) :web-search-enabled))
+    :worker |(web-search-tool (web-search-options (or (get-in $ [:config :settings]) @{})))}
    {:when |(and (omp? $) (get-in $ [:handlers "lsp"])) :worker (fn [_] lsp-tool)}
    {:when |(and (omp? $) (get-in $ [:handlers "dap"])) :worker (fn [_] debug-tool)}
    {:when |(get-in $ [:config :store])
@@ -378,7 +378,7 @@ you may only read files.`)
     (def cancel (or (config :cancel) @{:cancelled false :sessions @{}}))
     (put config :cancel cancel)
     # OMP's agent definitions for the task tool, found once per root agent.
-    (unless (config :agents) (put config :agents (try (omp-discover-agents (config :root)) ([_] @[]))))
+    (unless (config :agents) (put config :agents (try (discover-agents (config :root)) ([_] @[]))))
     (def ctx (or (config :context) (new-context)))
     (def handlers @{"rlm-query" (query-handler config) "todo" (todo-handler ctx)})
     # The session's current model, for hosted web search (set-model below keeps it).
@@ -386,7 +386,7 @@ you may only read files.`)
     (when (config :web) (put handlers "web-hosted" (web-hosted-handler (merge config {:context ctx}) current)))
     # The agent's background jobs (agent/jobs.janet): its cells' bash jobs and, unless
     # :task-async false, the task tool's subagents (OMP's async task).
-    (def jobs (omp-jobs-new :stop cancel-tree))
+    (def jobs (jobs-new :stop cancel-tree))
     (def spawns (< depth (config :max-depth)))
     (def async (and spawns (< depth (or (config :task-depth) 1)) (not= false (config :task-async))
                     (= :omp (or (config :tools) :omp))))
@@ -412,18 +412,18 @@ you may only read files.`)
     # Background results: an isolated task's worktree comes home through a cell (the
     # session's worktree store); the notice is OMP's async-result.
     (defn take-results []
-      (omp-jobs-take jobs (fn [row]
-                            (def reply (eval-cell session (string/format "(tool/task-merge %j)" (json-encode row)) 120))
+      (jobs-take jobs (fn [row]
+                            (def reply (eval-in-session session (string/format "(tool/task-merge %j)" (json-encode row)) 120))
                             (if (reply :ok) (reply :value) (error (reply :error))))))
-    (defn notice [entries] {:message {:role :user :content [{:type :text :text (omp-async-notice entries)}]}})
+    (defn notice [entries] {:message {:role :user :content [{:type :text :text (async-notice entries)}]}})
     # A turn's end reaps its task jobs: running ones are cancelled, undelivered worktrees
     # removed (bash jobs live with the session).
     (defn end-jobs []
-      (def leftovers (omp-jobs-reap jobs))
+      (def leftovers (jobs-reap jobs))
       (unless (empty? leftovers)
         (def was (session :cancelled))
         (when was (cancel-eval-session session false))
-        (eval-cell session (string/format "(each wt (json-decode %j) (try (job-cancel wt :force true) ([_] nil)))"
+        (eval-in-session session (string/format "(each wt (json-decode %j) (try (job-cancel wt :force true) ([_] nil)))"
                                           (json-encode leftovers)) 60)
         (when was (cancel-eval-session session true))))
     (def runtime (config :runtime))
@@ -494,8 +494,8 @@ you may only read files.`)
                                                   (next request on-event)
                                                   {:inject [(notice entries)] :content @[] :usage (usage)}))]}))
     (put agent :hold (fn []
-                       (when (omp-jobs-owed? jobs true)
-                         (if (omp-jobs-await jobs cancel (agent :deadline) nil true) [(notice (take-results))] @[]))))
+                       (when (jobs-owed? jobs true)
+                         (if (jobs-await jobs cancel (agent :deadline) nil true) [(notice (take-results))] @[]))))
     (defn cancel-sessions [on] (each s (keys (cancel :sessions)) (cancel-eval-session s on)))
     (merge-into handle
       @{:set-model set-model :window window :compaction compaction

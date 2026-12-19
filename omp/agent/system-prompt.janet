@@ -29,7 +29,7 @@ Push back on risk-hidden plans or wrong claims: name risk, show evidence, propos
 
 # <agent dir>/PERSONALITY.md replaces the bundled personality when non-empty.
 (defn- personality []
-  (def text (try (string/trim (slurp (string (omp-agent-dir) "/PERSONALITY.md"))) ([_] "")))
+  (def text (try (string/trim (slurp (string (current-agent-dir) "/PERSONALITY.md"))) ([_] "")))
   (if (empty? text) default-personality text))
 
 (defn- workstation []

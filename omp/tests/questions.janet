@@ -60,15 +60,15 @@
   (os/mkdir work)
   # A session nobody answers (no :ask): ask has nobody.
   (def plain (open-eval-session :timeout 5))
-  (def asked (eval-cell plain `(let [r (ask "Which store?" :choices ["sqlite" "pg"] :default "sqlite")] (string (r :status) "/" (r :answer)))`))
+  (def asked (eval-in-session plain `(let [r (ask "Which store?" :choices ["sqlite" "pg"] :default "sqlite")] (string (r :status) "/" (r :answer)))`))
   (assert (= "no_user/sqlite" (asked :value)) (string/format "%q" asked))
-  (assert (string/find "a choice question needs at least two choices" ((eval-cell plain `(ask "q" :choices ["one"])`) :error)))
+  (assert (string/find "a choice question needs at least two choices" ((eval-in-session plain `(ask "q" :choices ["one"])`) :error)))
   # Cells cannot reach host natives, nor smuggle an answer into a request.
-  (assert (not ((eval-cell plain `(native/session-answer 1 true "yes")`) :ok)))
-  (assert (string/find "unknown capability" ((eval-cell plain `(cap/call "checkpoint-restore" "0123456789ab" "yes")`) :error)))
+  (assert (not ((eval-in-session plain `(native/session-answer 1 true "yes")`) :ok)))
+  (assert (string/find "unknown capability" ((eval-in-session plain `(cap/call "checkpoint-restore" "0123456789ab" "yes")`) :error)))
   # The full ask (Rust's `ask` with `question`/`choice`): nobody to ask gives every
   # question's recommended answer; questions are checked in the host wherever they are asked.
-  (def form-no-user (eval-cell plain `(let [r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "pg")
+  (def form-no-user (eval-in-session plain `(let [r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "pg")
                                                    (question :ok "Proceed?" :kind :yes-no :recommended false)
                                                    (question :langs "Languages?" :kind :multi :choices ["janet" "odin"] :recommended ["odin"])
                                                    (question :cards "Keep?" :kind :deck :cards ["a" "b"] :recommended [true :skip])
@@ -76,7 +76,7 @@
                                          (string/format "%s %s %j %j %j %j" (r :status) (get-in r [:answers :db]) (get-in r [:answers :ok])
                                                         (get-in r [:answers :langs]) (get-in r [:answers :cards]) (get-in r [:answers :name])))`))
   (assert (= `no_user pg false @["odin"] @[true :skip] nil` (form-no-user :value)) (string/format "%q" form-no-user))
-  (assert (= "no_user/@[\"a\" \"b\"]" ((eval-cell plain `(let [r (ask "Which?" :choices ["a" "b" "c"] :multi true :default ["a" "b"])] (string/format "%s/%j" (r :status) (r :answer)))`) :value)))
+  (assert (= "no_user/@[\"a\" \"b\"]" ((eval-in-session plain `(let [r (ask "Which?" :choices ["a" "b" "c"] :multi true :default ["a" "b"])] (string/format "%s/%j" (r :status) (r :answer)))`) :value)))
   (each [code message] [[`(ask [(question :a "x") (question :a "y")])` "keys must be distinct"]
                         [`(ask [(question :a "x" :kind :deck)])` "a deck holds 1 to 50 cards"]
                         [`(ask [(question :a "x" :kind :deck :cards ["a" "b"] :recommended [true])])` "ask default does not fit the question"]
@@ -89,7 +89,7 @@
                         [`(cap/call "ask" "{}" "{}")` "malformed question"]
                         [`(cap/call "ask" (json-encode {:items []}))` "ask requires at least one question"]
                         [`(cap/call "ask" (json-encode {:items [{:text "x" :kind "text"}] :timeout 0}))` "ask timeout must be 1 to 86400 seconds"]]
-    (def r (eval-cell plain code))
+    (def r (eval-in-session plain code))
     (assert (and (not (r :ok)) (string/find message (r :error))) (string/format "%s: %q" code r)))
   # The line syntax every client shares (agent/question.janet, host and clients): numbers,
   # values, labels, typed answers, notes after '#', yes/no and decks.
@@ -185,9 +185,9 @@
   # ask is :human-hosted); another hosted operation's time does.
   (def slow (open-eval-session :timeout 1 :handlers {"slow" (fn [_ _] (ev/sleep 1.5) "done")}
                                :ask (fn [kind q] (ev/sleep 1.5) {:status "answered" :answer "pg"})))
-  (def waited (eval-cell slow `(let [r (ask "Which?")] (string (r :status) "/" (r :answer)))`))
+  (def waited (eval-in-session slow `(let [r (ask "Which?")] (string (r :status) "/" (r :answer)))`))
   (assert (= "answered/pg" (waited :value)) (string/format "%q" waited))
-  (assert (string/find "time limit" ((eval-cell slow `(cap/call "slow")`) :error)))
+  (assert (string/find "time limit" ((eval-in-session slow `(cap/call "slow")`) :error)))
   (close-eval-session slow)
   (write-models-yml data origin {"script" "/script" "gate" "/gate"})
   (def socket (string data "/d.sock"))
@@ -202,11 +202,11 @@
       [done seen])
     (defn types [seen] (map |($ :type) seen))
     (defn said [seen] (string/join (keep |(when (= "text" ($ :type)) ($ :delta)) seen)))
-    (def restore-cell `RUN:(def c (checkpoint "base\e[2J")) (fs-write "a.txt" "changed") (let [r (checkpoint :restore (c :id))] (string (r :status) " " (r :restored)))`)
+    (def restore-snippet `RUN:(def c (checkpoint "base\e[2J")) (fs-write "a.txt" "changed") (let [r (checkpoint :restore (c :id))] (string (r :status) " " (r :restored)))`)
     (spit (string work "/a.txt") "original")
 
     # Approved: the question names the change; only this connection's "yes" restores.
-    (def [done seen] (turn "s" restore-cell
+    (def [done seen] (turn "s" restore-snippet
                              |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer "yes"}))))
     (assert (= "complete" (done :status)) (string/format "%q" seen))
     (def question (find |(= "question" ($ :type)) seen))
@@ -222,7 +222,7 @@
     # Declined, and refused answers: a wrong id on the asking connection, and the right
     # id from another connection, change nothing.
     (def [done seen]
-      (turn "s" restore-cell
+      (turn "s" restore-snippet
               (fn [m]
                 (when (= "question" (m :type))
                   ((m :send) {:type "answer" :id "q00" :answer "yes"})
@@ -248,14 +248,14 @@
 
     # The cell's ask: choices reach the client; the answer is the cell's; a timeout gives
     # the default.
-    (defn ask-cell [& args] (string/format "RUN:(let [r (ask %s)] (string (r :status) \"/\" (r :answer)))" (string/join args " ")))
-    (def [_ seen] (turn "s" (ask-cell `"Which store?" :choices ["sqlite" "pg"] :default "sqlite"`)
+    (defn ask-snippet [& args] (string/format "RUN:(let [r (ask %s)] (string (r :status) \"/\" (r :answer)))" (string/join args " ")))
+    (def [_ seen] (turn "s" (ask-snippet `"Which store?" :choices ["sqlite" "pg"] :default "sqlite"`)
                           |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer "pg"}))))
     (def q (find |(= "question" ($ :type)) seen))
     (assert (and (= "ask" (q :kind)) (= "Which store?" (q :text)) (deep= @["sqlite" "pg"] (q :choices))))
     (assert (string/find "saw: answered/pg" (said seen)) (said seen))
     # Review 4: a cell cannot shorten its question below the minimum timeout (5 s here),
-    # nor ask more than MAX_CELL_QUESTIONS (16) questions in one cell.
+    # nor ask more than MAX_EVAL_QUESTIONS (16) questions in one cell.
     (def [_ seen] (turn "s" `RUN:((json-decode (cap/call "ask" (json-encode {:items [{:text "Quick?" :kind "text"}] :timeout 0.001}))) :status)`
                         |(when (= "question" ($ :type)) (ev/sleep 1.2) (($ :send) {:type "answer" :id ($ :id) :answer "late"}))))
     (assert (string/find "saw: answered" (said seen)) (said seen))
@@ -263,13 +263,13 @@
                         |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer "ok"}))))
     (assert (string/find "saw: 16 " (said seen)) (said seen))
     (assert (string/find "too many questions" (said seen)) (said seen))
-    (def [_ seen] (turn "s" (ask-cell `"Name?"`) |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id)}))))
+    (def [_ seen] (turn "s" (ask-snippet `"Name?"`) |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id)}))))
     (assert (string/find "saw: declined/" (said seen)) (said seen))
 
     # A form over the protocol: every question reaches the client with its kind, choices,
     # cards and context; an answer that does not fit is refused natively and the question
     # stays open; the fitting one (with a note) is what the cell reads.
-    (def form-cell `RUN:(def r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "sqlite")
+    (def form-snippet `RUN:(def r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "sqlite")
                                      (question :langs "Languages?" :kind :multi :choices ["janet" "odin" "rust"])
                                      (question :go "Proceed?" :kind :yes-no)
                                      (question :cards "Keep these?" :kind :deck :cards ["a.txt" "b.txt"])
@@ -277,7 +277,7 @@
                     (string/format "%s|%s|%j|%j|%j|%s|%s" (r :status) (string (get-in r [:answers :db])) (get-in r [:answers :langs])
                                    (get-in r [:answers :go]) (get-in r [:answers :cards]) (string (get-in r [:answers :name]))
                                    (string/join (map |(string ($ :question) "=" ($ :choice) ":" ($ :note)) (r :notes)) ";"))`)
-    (def [_ seen] (turn "s" form-cell
+    (def [_ seen] (turn "s" form-snippet
                         (fn [m]
                           (when (= "question" (m :type))
                             ((m :send) {:type "answer" :id (m :id) :answer "pg" :more [["janet"] "maybe" ["yes" "no"] "x"]})
@@ -291,7 +291,7 @@
     (assert (and refused (string/find "yes/no" (refused :error))) (string/format "%q" seen))
     (assert (string/find `saw: answered|pg|@["janet" "zig"]|true|@[true :skip]|prime|db=pg:it scales` (said seen)) (said seen))
     # Declined (null) and a single multi-choice question answered with a list.
-    (def [_ seen] (turn "s" form-cell |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer nil}))))
+    (def [_ seen] (turn "s" form-snippet |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer nil}))))
     (assert (string/find "saw: declined||nil|nil|nil||" (said seen)) (said seen))
     (def [_ seen] (turn "s" `RUN:(let [r (ask "Which?" :choices ["a" "b" "c"] :multi true)] (string/format "%s/%j" (r :status) (r :answer)))`
                         |(when (= "question" ($ :type)) (($ :send) {:type "answer" :id ($ :id) :answer ["a" "c"]}))))
@@ -299,7 +299,7 @@
 
     # Cancel: only the named session's running turn; the open question settles cancelled.
     (def [done seen]
-      (turn "s" restore-cell
+      (turn "s" restore-snippet
               (fn [m]
                 (when (= "question" (m :type))
                   (def miss (daemon-request socket {:type "cancel" :session "other"} (fn [_] nil)))
@@ -314,11 +314,11 @@
     (def p-question (ev/chan 1))
     (def p-done (ev/chan 1))
     (ev/go (fn []
-             (def [done seen] (turn "p" (ask-cell `"Which store?" :choices ["sqlite" "pg"]`)
+             (def [done seen] (turn "p" (ask-snippet `"Which store?" :choices ["sqlite" "pg"]`)
                                     |(when (= "question" ($ :type)) (ev/give p-question $))))
              (ev/give p-done [done seen])))
     (def [done seen]
-      (turn "s" restore-cell
+      (turn "s" restore-snippet
             (fn [m]
               (when (= "question" (m :type))
                 (def theirs (ev/take p-question))
@@ -358,7 +358,7 @@
     # The line client answers with a line on stdin.
     (spit (string work "/a.txt") "original")
     (def line-client (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "OMP_BIN") "ask" "--socket" socket
-                                "--provider" "script" "--model" "m" "--session" "s" restore-cell]
+                                "--provider" "script" "--model" "m" "--session" "s" restore-snippet]
                                :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
     (:write (line-client :in) "no\n")
     (def line-out (string (:read (line-client :out) :all)))
@@ -368,7 +368,7 @@
     (assert (and (string/find "Type yes to approve" line-err) (not (string/find "\e[2J" line-err))) line-err)
     # It answers a form question by question, a line each, with the shared syntax.
     (def form-client (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "OMP_BIN") "ask" "--socket" socket
-                                "--provider" "script" "--model" "m" "--session" "s" form-cell]
+                                "--provider" "script" "--model" "m" "--session" "s" form-snippet]
                                :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
     (:write (form-client :in) "2 # it scales\n1,3\nmaybe\ny\ny s\n\x1b[2Jprime\n")
     (def form-out (string (:read (form-client :out) :all)))
@@ -386,7 +386,7 @@
                         "--provider" "script" "--model" "m" "--session" "t" "--access" "write" "--restore-checkpoints" "yes"]
                        :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
     (def out @"")
-    (:write (tui :in) (string restore-cell "\r"))
+    (:write (tui :in) (string restore-snippet "\r"))
     (assert (read-until tui out "Type yes to approve") out)
     (assert (not (string/find "\e[2J" out)) "question text is escaped")
     (assert (string/find "question · Enter answers" out))
@@ -395,7 +395,7 @@
     (assert (= "original" (string (slurp (string work "/a.txt")))))
     # A form in the TUI: each question in turn; a line that does not fit is shown as an
     # error and asked again; Enter alone takes the recommended answer.
-    (:write (tui :in) (string form-cell "\r"))
+    (:write (tui :in) (string form-snippet "\r"))
     (assert (read-until tui out "Esc declines") out)
     (:write (tui :in) "\r")
     (assert (read-until tui out "(2/5)") out)
@@ -423,7 +423,7 @@
     (def none (daemon-request socket {:type "history" :session "never-used"} (fn [_] nil)))
     (assert (and (empty? (none :entries)) (= 0 (none :total))))
     # A session the daemon has not opened: read from its OMP session file (of the daemon's cwd).
-    (def offline (open-omp-context nil :dirs (omp-dirs :cwd (os/cwd) :env {"HOME" data})))
+    (def offline (open-session-context nil :dirs (data-dirs :cwd (os/cwd) :env {"HOME" data})))
     (record-entry offline {:role :user :content [{:type :text :text "from the \e[2Jlog"}]})
     (sync-context offline)
     (assert (= "from the ^[[2Jlog" (get-in (daemon-request socket {:type "history" :session (get-in offline [:omp :session-id])} (fn [_] nil)) [:entries 0 :text])))

@@ -1,4 +1,4 @@
-# OMP's directories, settings and models.yml (agent/omp-config.janet), and the keys the
+# OMP's directories, settings and models.yml (agent/config.janet), and the keys the
 # host binds natively from agent.db and models.yml (omp_data.odin, sqlite.odin), checked
 # in a child host whose HOME is a fixture OMP install.
 (def base (string (or (os/getenv "TMPDIR") "/tmp") "/omp-config-" (os/time) "-"
@@ -18,23 +18,23 @@
   (mkdirs home)
 
   # --- directories ---------------------------------------------------------------------
-  (def d (omp-dirs :env {"HOME" home} :cwd "/work/p"))
+  (def d (data-dirs :env {"HOME" home} :cwd "/work/p"))
   (assert (= (string home "/.omp/agent") (d :agent-dir)))
   (assert (= (string home "/.omp/agent/agent.db") (d :agent-db)))
   (assert (= (string home "/.omp/agent/sessions") (d :sessions-root)))
   (assert (= "/work/p/.omp" (d :project-dir)))
-  (def named (omp-dirs :env {"HOME" home "OMP_PROFILE" "work" "PI_PROFILE" "other"
+  (def named (data-dirs :env {"HOME" home "OMP_PROFILE" "work" "PI_PROFILE" "other"
                              "PI_CODING_AGENT_DIR" "/ignored"} :cwd "/w"))
   (assert (= (string home "/.omp/profiles/work/agent") (named :agent-dir)) "profiles ignore PI_CODING_AGENT_DIR")
-  (assert (= "other" ((omp-dirs :env {"HOME" home "PI_PROFILE" "other"} :cwd "/w") :profile)))
-  (assert (nil? ((omp-dirs :env {"HOME" home "OMP_PROFILE" "" "PI_PROFILE" "other"} :cwd "/w") :profile))
+  (assert (= "other" ((data-dirs :env {"HOME" home "PI_PROFILE" "other"} :cwd "/w") :profile)))
+  (assert (nil? ((data-dirs :env {"HOME" home "OMP_PROFILE" "" "PI_PROFILE" "other"} :cwd "/w") :profile))
           "an empty OMP_PROFILE selects the default profile")
-  (assert (try (do (omp-dirs :env {"HOME" home "OMP_PROFILE" "Bad Name"}) false) ([_] true)))
-  (assert (= "/custom/agent" ((omp-dirs :env {"HOME" home "PI_CODING_AGENT_DIR" "/custom/agent"} :cwd "/w") :agent-dir)))
-  (assert (= (string home "/.pi/agent") ((omp-dirs :env {"HOME" home "PI_CONFIG_DIR" ".pi"} :cwd "/w") :agent-dir)))
+  (assert (try (do (data-dirs :env {"HOME" home "OMP_PROFILE" "Bad Name"}) false) ([_] true)))
+  (assert (= "/custom/agent" ((data-dirs :env {"HOME" home "PI_CODING_AGENT_DIR" "/custom/agent"} :cwd "/w") :agent-dir)))
+  (assert (= (string home "/.pi/agent") ((data-dirs :env {"HOME" home "PI_CONFIG_DIR" ".pi"} :cwd "/w") :agent-dir)))
   # One resolver, OMP's rules (dirs.ts): PI_CONFIG_DIR is joined under HOME even when
   # absolute, `~` is never expanded, PI_CODING_AGENT_DIR resolves against the process cwd.
-  (defn agent-dir [env] ((omp-dirs :env (merge {"HOME" home} env) :cwd "/w") :agent-dir))
+  (defn agent-dir [env] ((data-dirs :env (merge {"HOME" home} env) :cwd "/w") :agent-dir))
   (assert (= (string home "/abs/agent") (agent-dir {"PI_CONFIG_DIR" "/abs"})))
   (assert (= (string home "/~/.x/agent") (agent-dir {"PI_CONFIG_DIR" "~/.x"})))
   (assert (= (string home "/.pi/profiles/work/agent") (agent-dir {"PI_CONFIG_DIR" ".pi" "OMP_PROFILE" "work"})))
@@ -46,20 +46,20 @@
                          "PI_CODING_AGENT_DIR" (string home "/.omp/profiles/work/agent")}))
           "a profile-derived PI_CODING_AGENT_DIR is not an override")
   (assert (= "/custom" (agent-dir {"OMP_PROFILE" "" "PI_PROFILE" "work" "PI_CODING_AGENT_DIR" "/custom"})))
-  (assert (nil? (omp-profile {"OMP_PROFILE" " default "})))
-  (assert (= "a.b-c_1" (omp-profile {"OMP_PROFILE" " a.b-c_1 "})))
+  (assert (nil? (config-profile {"OMP_PROFILE" " default "})))
+  (assert (= "a.b-c_1" (config-profile {"OMP_PROFILE" " a.b-c_1 "})))
   (each bad ["Work" "-x" "x." ".." "con" "nul.txt" "com1" "lpt9.a" (string/repeat "a" 65) "a/b"]
-    (assert (try (do (omp-profile {"OMP_PROFILE" bad}) false) ([_] true)) (string "rejects profile " bad)))
-  (assert (= "console" (omp-profile {"OMP_PROFILE" "console"})) "only whole device names are reserved")
-  (assert (try (do (omp-dirs :env {"HOME" ""}) false) ([_] true)) "an empty HOME is not a home")
-  (assert (= "/s" ((omp-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w") :session-dir-override)))
-  (assert (= "/s" (omp-session-dir (omp-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w"))))
+    (assert (try (do (config-profile {"OMP_PROFILE" bad}) false) ([_] true)) (string "rejects profile " bad)))
+  (assert (= "console" (config-profile {"OMP_PROFILE" "console"})) "only whole device names are reserved")
+  (assert (try (do (data-dirs :env {"HOME" ""}) false) ([_] true)) "an empty HOME is not a home")
+  (assert (= "/s" ((data-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w") :session-dir-override)))
+  (assert (= "/s" (session-dir (data-dirs :env {"HOME" home "PI_CODING_AGENT_SESSION_DIR" "/s"} :cwd "/w"))))
   # XDG data relocation only once $XDG_DATA_HOME/omp exists.
   (def xdg (string base "/xdg"))
   (mkdirs xdg)
-  (assert (= (string home "/.omp/agent/agent.db") ((omp-dirs :env {"HOME" home "XDG_DATA_HOME" xdg}) :agent-db)))
+  (assert (= (string home "/.omp/agent/agent.db") ((data-dirs :env {"HOME" home "XDG_DATA_HOME" xdg}) :agent-db)))
   (os/mkdir (string xdg "/omp"))
-  (def relocated (omp-dirs :env {"HOME" home "XDG_DATA_HOME" xdg} :cwd "/w"))
+  (def relocated (data-dirs :env {"HOME" home "XDG_DATA_HOME" xdg} :cwd "/w"))
   (assert (= (string xdg "/omp/agent.db") (relocated :agent-db)))
   (assert (= (string xdg "/omp/sessions") (relocated :sessions-root)))
   (assert (= (string home "/.omp/agent") (relocated :agent-dir)) "configuration stays in the agent dir")
@@ -80,8 +80,8 @@ modelRoles:
 ``)
   (spit (string project "/.omp/settings.json") `{"compaction": {"thresholdPercent": 60}, "legacy": true}`)
   (spit (string project "/.omp/config.yml") "compaction:\n  thresholdPercent: 70\nmodelRoles:\n  smol: openai/gpt-5-mini\n")
-  (def dirs (omp-dirs :env {"HOME" home} :cwd project))
-  (def s (omp-settings dirs {"theme" "light"}))
+  (def dirs (data-dirs :env {"HOME" home} :cwd project))
+  (def s (load-settings dirs {"theme" "light"}))
   (assert (empty? (s :errors)))
   (assert (= 3 (length (s :sources))))
   (assert (= "light" (setting s "theme")) "overrides win")
@@ -93,7 +93,7 @@ modelRoles:
   (assert (= 30 (setting s "tools.bash.timeout")) "a key written with dots")
   (assert (= 5 (setting s "missing.key" 5)))
   (spit (string project "/.omp/config.yml") "compaction: [unclosed\n")
-  (def broken (omp-settings dirs))
+  (def broken (load-settings dirs))
   (assert (= 1 (length (broken :errors))) "a file that does not parse is reported")
   (assert (= 60 (setting broken "compaction.thresholdPercent")) "and skipped")
 
@@ -134,7 +134,7 @@ providers:
     apiKey: sk-plain
     api: bedrock-converse-stream
 ``))
-  (def models (omp-models dirs))
+  (def models (load-models dirs))
   (assert (empty? (models :errors)))
   (assert (= 6 (length (models :providers))))
   # Read natively: Janet gets each apiKey as the credential name its key is bound to.
@@ -142,9 +142,9 @@ providers:
   (assert (= "omp:command-provider" (get-in models [:providers "command-provider" "apiKey"])))
   (each written ["sk-literal-123" "sk-plain" "LOCAL_LLM_KEY" "OMP_FIXTURE_ENV_KEY" "echo secret"]
     (assert (not (string/find written (string/format "%q" models))) (string written " reached Janet")))
-  (assert (string/find "models.yml" (try (native/omp-models (string agent "/agent.db")) ([e] e)))
-          "native/omp-models reads only a models file")
-  (def declarations (omp-provider-declarations models))
+  (assert (string/find "models.yml" (try (native/read-models (string agent "/agent.db")) ([e] e)))
+          "native/read-models reads only a models file")
+  (def declarations (custom-provider-declarations models))
   (def local (find |(= :local-llm ($ :id)) declarations))
   (assert (= (string "http://127.0.0.1:" port "/v1") (local :endpoint)))
   (assert (= :openai-chat (local :protocol)))
@@ -158,7 +158,7 @@ providers:
   (each decl declarations (define-provider registry decl))
   (assert (= 131072 (get-in (provider-model registry :local-llm "qwen3-coder") [:context])))
   # Applied with what the host bound: the key OMP stores is the one sent.
-  (def applied (omp-apply-providers (standard-registry) models
+  (def applied (apply-custom-providers (standard-registry) models
                                     (fn [name &opt url]
                                       (when (index-of name ["omp:local-llm" "omp:anthropic"]) {:source "agent.db"}))))
   (assert (= "omp:local-llm" (get-in applied [:providers :local-llm :credential])))
@@ -224,16 +224,16 @@ providers:
 # the OMP data, e.g. omp in ~) reads agent.db itself.
 (def agent-db (get-in c ["anthropic" :store]))
 (check (not ((protect (slurp agent-db)) 0)) "host Janet reads agent.db")
-# models.yml holds literal keys: Janet reads it only through native/omp-models, redacted.
+# models.yml holds literal keys: Janet reads it only through native/read-models, redacted.
 (def models-file (string/slice agent-db 0 -10))
 (check (not ((protect (slurp (string models-file "/models.yml"))) 0)) "host Janet reads models.yml")
-(def m (omp-models (omp-dirs)))
+(def m (load-models (data-dirs)))
 (check (= 6 (length (m :providers))) "the agent still reads models.yml")
 (check (not (string/find "sk-" (string/format "%%q" m))) "no literal key in the agent's models.yml")
 (check (= "omp:literal-provider" (get-in m [:providers "literal-provider" "apiKey"])) "named, not held")
 (def cell (open-eval-session :timeout 20 :limits {:root models-file :access :read}))
 (each request [`(cap/call "lines" "agent.db" "1" "")` `(cap/call "search" "sk-" "agent.db" "" "" "" "5")`]
-  (def reply (eval-cell cell request))
+  (def reply (eval-in-session cell request))
   (check (and (not (reply :ok)) (string/find "credential store" (reply :error))) (string/format "cell reads agent.db: %%j" reply)))
 (close-eval-session cell)
 (unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
@@ -242,14 +242,14 @@ providers:
   (def env @{"PATH" (os/getenv "PATH") "HOME" home "OMP_FIXTURE_ENV_KEY" "sk-env" "TMPDIR" base})
   (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules script] :e env)) "native OMP credentials")
 
-  # The host's startup read and the agent resolve OMP's dirs the same way (one omp-dirs).
+  # The host's startup read and the agent resolve OMP's dirs the same way (one data-dirs).
   (def agree (string base "/agree.janet"))
   (def profile-agent (string home "/.cfg/profiles/work/agent"))
   (each d [(string home "/.cfg") (string home "/.cfg/profiles") (string home "/.cfg/profiles/work") profile-agent] (os/mkdir d))
   (spit (string profile-agent "/agent.db") (slurp "tests/fixtures/omp/agent.db"))
   (spit agree (string/format ``(def store (get (native/credential-info "omp:anthropic") :store))
-(unless (and (= store ((omp-dirs) :agent-db)) (= store %j) (= (omp-agent-dir) %j))
-  (eprint "host " store " agent " ((omp-dirs) :agent-db)) (os/exit 1))``
+(unless (and (= store ((data-dirs) :agent-db)) (= store %j) (= (current-agent-dir) %j))
+  (eprint "host " store " agent " ((data-dirs) :agent-db)) (os/exit 1))``
                              (string profile-agent "/agent.db") profile-agent))
   (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules agree]
                            :e (merge env {"PI_CONFIG_DIR" ".cfg" "OMP_PROFILE" "work" "PI_CODING_AGENT_DIR" "/ignored"})))

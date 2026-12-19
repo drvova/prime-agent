@@ -882,7 +882,7 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 }
 
 // ---------------------------------------------------------------------------
-// The parse tree near given lines, for the edit tool's rules (agent/omp-tools.janet: the
+// The parse tree near given lines, for the edit tool's rules (agent/coding-tools.janet: the
 // block a hashline `N*` locator names, the boundary lines an edit preview shows).
 //
 //   "syntax" path text lines -> "none" when path's language has no grammar or text is

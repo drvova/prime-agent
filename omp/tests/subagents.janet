@@ -63,18 +63,18 @@
   (assert (string/find "unknown capability request" deep) deep)
 
   # A child keeps neither the parent's durable session nor its checkpoint store.
-  (def parent-dirs (merge (omp-dirs :env {"HOME" root} :cwd root) {:session-dir-override (string root "/sessions")}))
-  (def parent-ctx (open-omp-context nil :dirs parent-dirs))
+  (def parent-dirs (merge (data-dirs :env {"HOME" root} :cwd root) {:session-dir-override (string root "/sessions")}))
+  (def parent-ctx (open-session-context nil :dirs parent-dirs))
   (def [_ own] (answer {:context parent-ctx :checkpoints (string root "-store")}
                        `RUN:((rlm-spawn "RUN:(checkpoint)" :name "c") :answer)`))
   (assert (string/find "need a saved session" own) own)
-  (assert (= 4 (length ((open-omp-context (omp-context-path parent-ctx) :dirs parent-dirs) :history))) "only the parent's turn is in its session")
+  (assert (= 4 (length ((open-session-context (session-path-of parent-ctx) :dirs parent-dirs) :history))) "only the parent's turn is in its session")
 
   # A child stops at the cell's deadline instead of outliving it.
   (def a (agent))
   (defer ((a :close))
     (def started (os/clock :monotonic))
-    (def reply (eval-cell (a :session) `((rlm-spawn "RUN:(os/sleep 3)" :name "slow") :status)` 2))
+    (def reply (eval-in-session (a :session) `((rlm-spawn "RUN:(os/sleep 3)" :name "slow") :status)` 2))
     (assert (= "timeout" (reply :value)) (string/format "%q" reply))
     (assert (< (- (os/clock :monotonic) started) 2.5) "the child ends within the parent cell's time"))
   # :cwd (Rust's rlm-spawn cwd:): a child works in a directory inside the parent's root,
@@ -133,14 +133,14 @@
     (open-agent {:registry registry :provider :script :model "m" :root repo :access access :steps 4
                  :worktrees store :worktree-session session}))
   (defn cell [a code]
-    (def reply (eval-cell (a :session) (string "(json-encode " code ")") 60))
+    (def reply (eval-in-session (a :session) (string "(json-encode " code ")") 60))
     (assert (reply :ok) (string code " => " (reply :error)))
     (json-decode (reply :value)))
   # Only a session that may run commands resolves the worktree store: a :read session's
   # worktree-dir would otherwise resolve any host path (realpath outside its root).
   (def reader (agent :read "s0"))
   (defer ((reader :close))
-    (def probe (eval-cell (reader :session) `(cap/call "worktree-dir" "/etc/passwd")` 30))
+    (def probe (eval-in-session (reader :session) `(cap/call "worktree-dir" "/etc/passwd")` 30))
     (assert (not (probe :ok)) (string/format "%q" probe)))
   (def a (agent :shell "s1"))
   (defer ((a :close))

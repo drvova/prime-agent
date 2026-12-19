@@ -52,8 +52,8 @@
   (assert (string/find "; cost $" (first-run :err)) (first-run :err))
   (defn session-texts [path]
     (map |(text-of (get-in $ [:message :content]))
-         ((omp-session-context (omp-read-session path)) :entries)))
-  (defn sessions-of [dir] (omp-list-sessions (omp-dirs :cwd dir :env {"HOME" data})))
+         ((session-context (read-session path)) :entries)))
+  (defn sessions-of [dir] (list-sessions (data-dirs :cwd dir :env {"HOME" data})))
   (def demo-session ((first (sessions-of demo)) :path))
   (assert (= 2 (length (session-texts demo-session))))
   (assert (= "what is 7*8?" (first (session-texts demo-session))))
@@ -91,25 +91,25 @@
   (def launched (prime-in project "-p" "--model" "script/m" "first" "words"))
   (assert (= 0 (launched :exit)) (launched :err))
   (assert (string/find "echo: first words" (launched :out)) (launched :out))
-  (def omp-dirs-here (omp-dirs :cwd project :env {"HOME" data}))
-  (def listed (omp-list-sessions omp-dirs-here))
+  (def dirs-here (data-dirs :cwd project :env {"HOME" data}))
+  (def listed (list-sessions dirs-here))
   (assert (one? (length listed)) (string/format "%q" listed))
   (defn session-texts [path]
     (map |(text-of (get-in $ [:message :content]))
-         ((omp-session-context (omp-read-session path)) :entries)))
+         ((session-context (read-session path)) :entries)))
   (assert (deep= @["first words" "echo: first words"] (session-texts ((first listed) :path))))
   # -c continues it; a file command expands before the model sees it.
   (def continued (prime-in project "-c" "--model" "script/m" "/greet Bob"))
   (assert (= 0 (continued :exit)) (continued :err))
   (assert (string/find "echo: Say hello to Bob" (continued :out)) (continued :out))
-  (assert (one? (length (omp-list-sessions omp-dirs-here))))
+  (assert (one? (length (list-sessions dirs-here))))
   (assert (= 4 (length (session-texts ((first listed) :path)))))
   # -r by id prefix; /compact is a session command every client shares.
   (def compacted (prime-in project "-r" (string/slice ((first listed) :id) 0 8) "--model" "script/m" "/compact"))
   (assert (= 0 (compacted :exit)) (compacted :err))
   (assert (or (string/find "Compacted" (compacted :out)) (string/find "Nothing to compact" (compacted :out))) (compacted :out))
   (assert (= 1 ((prime-in project "-r" "ffffffff" "--model" "script/m" "x") :exit)))
-  # --no-tools and --tools LIST launch (the tool list itself is checked in omp-tools).
+  # --no-tools and --tools LIST launch (the tool list itself is checked in coding-tools).
   (assert (= 0 ((prime-in project "-p" "--no-session" "--no-tools" "--model" "script/m" "hi") :exit)))
   (assert (= 0 ((prime-in project "-p" "--no-session" "--tools" "read,bash" "--model" "script/m" "hi") :exit)))
   # A project's .mcp.json runs a command: only a launch with shell access starts it.
@@ -126,7 +126,7 @@
   (def json-run (prime-in project "-p" "--no-session" "--mode" "json" "--model" "script/m" "hi"))
   (assert (= 0 (json-run :exit)) (json-run :err))
   (assert (find |(= "done" ((json-decode $) :type)) (filter |(not (empty? $)) (string/split "\n" (json-run :out)))))
-  (assert (one? (length (omp-list-sessions omp-dirs-here))) "--no-session writes no OMP session")
+  (assert (one? (length (list-sessions dirs-here))) "--no-session writes no OMP session")
 
   (def models (prime "models" "--provider" "local"))
   (assert (= "glm-5.3-flash\nglm-5.3\n" (models :out)) (models :err))

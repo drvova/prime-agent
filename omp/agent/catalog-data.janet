@@ -4,7 +4,7 @@
 # a row without compat uses its provider's :compat; lane indexes :lanes + 1 (0 = the provider's own).
 # :web-search [[grounding swap-model ids] ...]: models with hosted web search (OMP web-search, web-search-model).
 # Quoted data, loaded as a module (agent/MODULES), so workers and images carry it too.
-(def omp-catalog-data
+(def catalog-data
  '{:source "oh-my-pi 56a55dcbf7d8"
  :compat [
   {:supports-developer-role false :reasoning-disable-mode :lowest-effort :supports-reasoning-effort true :omit-reasoning-effort false :include-encrypted-reasoning false :supports-reasoning-summary true :store-responses false :supports-sampling-params true}

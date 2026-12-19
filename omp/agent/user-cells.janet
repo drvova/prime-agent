@@ -31,7 +31,7 @@
 # session's sandboxed eval worker under the session's native policy (access, web, trust
 # gate), exactly as the model's eval does; a hook sees and may rewrite model requests,
 # tool calls and results, and calls tools only through `next`, so through the same native
-# policy. Credentials stay native: a provider cell names a credential, which is sent only
+# policy. Credentials stay native: a provider names a credential, which is sent only
 # to origins bound natively. Host-run cell code has no CPU budget (a gap, see omp/CELLS.md).
 
 (defn defcell
@@ -135,7 +135,7 @@
   (assert (nil? (runtime :loaded)) "cells are already loaded; reload them")
   (def previous (or previous {}))
   (def dirs (options :dirs))
-  (def settings (if dirs (omp-settings dirs) @{}))
+  (def settings (if dirs (load-settings dirs) @{}))
   (put runtime :settings-of |(cell-settings settings $))
   (def [user-sources refusals]
     (if dirs

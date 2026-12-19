@@ -21,13 +21,13 @@
   (def limits (merge {:root repo :access access :worktree-session "s1"} (or limits {})))
   (open-eval-session :timeout 20 :handlers (worktree-handlers store (limits :worktree-session)) :limits limits))
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 # Structured results cross as JSON (a cell's value arrives as text).
 (defn data [s code] (json-decode (value s (string "(json-encode " code ")"))))
 (defn refusal [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail"))
   (reply :error))
 

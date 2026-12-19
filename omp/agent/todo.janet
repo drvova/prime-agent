@@ -11,20 +11,20 @@
 # reopen here restores from them and from OMP's own todo tool results). Lists recorded in
 # the older {:items [{:id :text :status :phase}]} shape are read as phases.
 #
-# Cells reach it as (todo op :task t ...) (cell-api.janet tool/todo, the same function the
+# Cells reach it as (todo op :task t ...) (worker-api.janet tool/todo, the same function the
 # model's `todo` tool runs); the host side is todo-handler below.
 
-(def omp-todo-ops ["init" "start" "done" "rm" "drop" "append" "view"])
+(def todo-ops ["init" "start" "done" "rm" "drop" "append" "view"])
 (def- todo-statuses ["pending" "in_progress" "completed" "abandoned"])
-(def omp-default-todo-phase "Tasks")
+(def default-todo-phase "Tasks")
 (def- not-found-label-limit 5)
 (def- init-shape-hint
   `init wants list: [{"phase": "Name", "items": ["task", ...]}] or flat items: ["task", ...] (JSON arrays, not strings)`)
 
 (defn- field [v k] (when (dictionary? v) (get v k)))
 
-(def omp-todo-params
-  [[:op |(index-of $ omp-todo-ops) true nil {:type "string" :enum omp-todo-ops}]
+(def todo-params
+  [[:op |(index-of $ todo-ops) true nil {:type "string" :enum todo-ops}]
    [:list |(and (indexed? $) (all (fn [e] (and (string? (field e :phase)) (strings? (field e :items))
                                                 (not (empty? (field e :items)))
                                                 (all |(index-of $ [:phase :items "phase" "items"]) (keys e))))
@@ -39,7 +39,7 @@
    [:phase :string false]
    [:items strings? false "tasks for flat init or append" {:type "array" :items {:type "string"}}]])
 
-(def omp-todo-description
+(def todo-description
   "`todo` NEVER takes a turn of its own: emit it in the same response as your next real tool call (parallel tool calls), `init` beside the first read or action, `done`/`start` beside the next action or check. A response whose only call is `todo` wastes a full model round trip.
 Params: `op` plus `list`, `items`, `task`, `phase` only (no `tasks` field). Examples:
 - `{\"op\":\"init\",\"list\":[{\"phase\":\"Investigate\",\"items\":[\"Read config\",\"Reproduce bug\"]},{\"phase\":\"Fix\",\"items\":[\"Patch parser\"]}]}`
@@ -56,7 +56,7 @@ After successful mutation: no active means earliest pending starts (phase order)
 (defn- legacy-status [s]
   (case s "done" "completed" "dropped" "abandoned" "in_progress" "in_progress" "pending"))
 
-(defn omp-todo-phases
+(defn todo-phases-of
   "The phases of a stored todo list (any recorded shape) as fresh mutable tables."
   [list]
   (cond
@@ -72,14 +72,14 @@ After successful mutation: no active means earliest pending starts (phase order)
       (each item (field list :items)
         (def text (if (string? item) item (field item :text)))
         (when (string? text)
-          (def name (or (field item :phase) omp-default-todo-phase))
+          (def name (or (field item :phase) default-todo-phase))
           (def phase (or (find |(= name ($ :name)) phases)
                          (let [p @{:name name :tasks @[]}] (array/push phases p) p)))
           (array/push (phase :tasks) @{:content text :status (legacy-status (field item :status))})))
       phases)
     @[]))
 
-(defn omp-todo-record
+(defn todo-record
   "The stored (immutable) form of phases."
   [phases]
   {:phases (tuple ;(map (fn [p] {:name (p :name)
@@ -89,7 +89,7 @@ After successful mutation: no active means earliest pending starts (phase order)
 (defn todo-from-items
   "A list in the older {:items [...]} shape (Rust sessions, earlier logs) as a stored list."
   [list]
-  (omp-todo-record (omp-todo-phases {:items (or (field list :items) [])})))
+  (todo-record (todo-phases-of {:items (or (field list :items) [])})))
 
 # ---------------------------------------------------------------------------
 # Ops (todo.ts applyEntry)
@@ -228,7 +228,7 @@ After successful mutation: no active means earliest pending starts (phase order)
         (def entry-items (field e :items))
         (unless (reject-non-text entry-items errors)
           (def phase-name (field e :phase))
-          (def name (if (or (nil? phase-name) (empty? phase-name)) omp-default-todo-phase phase-name))
+          (def name (if (or (nil? phase-name) (empty? phase-name)) default-todo-phase phase-name))
           (when (seen-phases name) (array/push errors (string "Duplicate phase \"" name "\" in init list")))
           (put seen-phases name true)
           (def tasks @[])
@@ -259,7 +259,7 @@ After successful mutation: no active means earliest pending starts (phase order)
                       (if active
                         (get (find |(index-of active ($ :tasks)) phases) :name)
                         (get (last phases) :name))
-                      omp-default-todo-phase))
+                      default-todo-phase))
         (def phase (or (find |(= name ($ :name)) phases)
                        (let [p @{:name name :tasks @[]}] (array/push phases p) p)))
         (each content items (array/push (phase :tasks) @{:content content :status "pending"})))
@@ -293,7 +293,7 @@ After successful mutation: no active means earliest pending starts (phase order)
     "append" (append-items phases entry errors)
     phases))
 
-(defn omp-todo-apply
+(defn todo-apply
   "Applies one todo call (a dictionary of OMP's params) to phases (mutable tables):
   [phases errors]. On errors the returned phases are not to be kept."
   [phases entry]
@@ -305,7 +305,7 @@ After successful mutation: no active means earliest pending starts (phase order)
 # ---------------------------------------------------------------------------
 # The summary (todo.ts formatTodoSummary)
 
-(defn omp-todo-summary
+(defn todo-summary
   "OMP's model-facing summary of phases, with errors (a list) and read-only (view)."
   [phases errors &opt read-only]
   (def tasks (all-tasks phases))
@@ -357,32 +357,32 @@ After successful mutation: no active means earliest pending starts (phase order)
     (cond (and (string? (args :phase)) (not (empty? (args :phase)))) "append"
           (not has-phases) "init")))
 
-(defn omp-todo-run
+(defn run-todo
   "One todo call against ctx: the summary text, raising it (OMP's error result) when the
   call fails. A successful change is persisted (set-todos) before it is reported."
   [ctx raw]
-  (def previous (omp-todo-phases (ctx :todos)))
+  (def previous (todo-phases-of (ctx :todos)))
   (def raw (if (dictionary? raw) raw (error "Invalid todo arguments: expected an object")))
   (def raw (if (and (nil? (raw :op)) (infer-op raw (not (empty? previous))))
              (merge raw {:op (infer-op raw (not (empty? previous)))})
              raw))
-  (def entry (try (contract-decode omp-todo-params raw)
+  (def entry (try (contract-decode todo-params raw)
                ([err] (error (string "Invalid todo arguments: " err)))))
   (if (= "view" (entry :op))
-    (omp-todo-summary previous [] true)
-    (let [[next errors] (omp-todo-apply (omp-todo-phases (ctx :todos)) entry)]
+    (todo-summary previous [] true)
+    (let [[next errors] (todo-apply (todo-phases-of (ctx :todos)) entry)]
       (if (empty? errors)
-        (do (set-todos ctx (omp-todo-record next)) (omp-todo-summary next []))
-        (error (omp-todo-summary previous errors))))))
+        (do (set-todos ctx (todo-record next)) (todo-summary next []))
+        (error (todo-summary previous errors))))))
 
 # Requests: ("get") -> the stored list as JSON; ("apply" args-json) -> the summary text.
 (defn todo-handler [ctx]
   (fn [[op data] _]
     (case op
-      "get" (json-encode (omp-todo-record (omp-todo-phases (ctx :todos))))
-      "apply" (omp-todo-run ctx (json-decode data))
+      "get" (json-encode (todo-record (todo-phases-of (ctx :todos))))
+      "apply" (run-todo ctx (json-decode data))
       (error "unknown todo request"))))
 
 # The model's todo tool, running tool/todo in the session (a worker tool, agent/worker-tool.janet).
-(def omp-todo-tool
-  {:name "todo" :fn "tool/todo" :description omp-todo-description :params omp-todo-params :timeout 30})
+(def todo-tool
+  {:name "todo" :fn "tool/todo" :description todo-description :params todo-params :timeout 30})

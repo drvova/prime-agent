@@ -14,6 +14,55 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 48 — names by responsibility (audit S12). Pure rename, no behavior change: module
+  and public names said where code came from ("omp-", the whole product is OMP), and "cell"
+  also meant an eval snippet and a provider declaration. In identifiers "cell" now means only
+  an extension (lifecycle) cell (the eval guide, sent to the model, still says "cells", and
+  so do some comments). Wire and on-disk names are unchanged (config keys, session format, tool
+  names, CLI flags, the eval guide's functions, `omp/` host variables, `.omp` paths).
+  - Modules (`git mv`): omp-config → config, omp-session → session, omp-tools →
+    coding-tools (read write edit grep glob bash, hashline), omp-ast → ast, omp-web-search →
+    web-search, omp-task → task, omp-ask → ask-tool (question.janet stays the contract),
+    cell-api → worker-api; providers: providers (the registry), omp-catalog → catalog,
+    cells/omp-catalog → catalog-data, cells/providers → standard-providers, omp-providers →
+    custom-providers (models.yml); `agent/cells/` is gone. Tests: omp-config → config,
+    omp-session → session, omp-tools → coding-tools, omp-task → task, omp-prompt →
+    system-prompt, omp-oauth → oauth, omp-mcp-config → mcp-config, omp-catalog →
+    model-catalog, cells → standard-providers (fixtures/omp-tool-schemas.json kept).
+  - Symbols: `omp-` dropped (178 definitions, 171 public; 0 left), except where the bare
+    name was generic or taken: tool runs are `run-<tool>` (run-read run-write run-edit
+    run-glob run-grep run-bash run-ast-grep run-ast-edit run-lsp run-debug run-web-search
+    run-task run-todo, spawn-task); omp-dirs → data-dirs, omp-agent-dir →
+    current-agent-dir, omp-settings → load-settings, omp-models → load-models,
+    omp-models-redacted → redacted-models, omp-profile → config-profile, omp-version →
+    build-version, omp-apis → api-protocols, omp-api-options → api-protocol-options,
+    omp-credential-name → provider-credential-name, omp-provider-declarations →
+    custom-provider-declarations, omp-apply-providers → apply-custom-providers, omp-catalog
+    → model-catalog, omp-session-id → new-session-id, omp-entry-id → new-entry-id,
+    omp-session-file → find-session-file, omp-branch → session-branch, omp-leaf-id →
+    session-leaf-id, omp-message/-blocks/-usage/-append → session-message/-blocks/-usage/
+    -append, omp-new-writer → new-session-writer, omp-set-title → set-session-title,
+    omp-user-messages → session-user-messages, omp-tree-rows → session-tree-rows,
+    omp-context-path → session-path-of, open-omp-context → open-session-context,
+    omp-api-names → protocol-api-names, omp-tool-spec(s) → coding-tool-spec(s), omp-tool →
+    spec-worker-tool, omp-max-bytes/-lines → output-limit-bytes/-lines, omp-url-path? →
+    web-page-path?, omp-grouped-paths → glob-grouped-paths, omp-base64 → base64-encode,
+    omp-read-url/-file → read-from-url/-file, omp-providers (web search) →
+    search-providers, omp-todo-phases → todo-phases-of, omp-install-id → installation-id,
+    omp-budgets → anthropic-thinking-budgets. Cell-as-snippet: eval-cell →
+    eval-in-session; provider-cells → standard-providers, catalog-cells → catalog-providers.
+    Natives: native/omp-models → native/read-models (its refusals name it). Odin: CELL_API_FILE →
+    WORKER_API_FILE, MAX_CELL_* → MAX_EVAL_*, start_cell/continue_cell/cell_result →
+    start_eval/continue_eval/eval_result, CELL_KEYS/Cell_Key/bind_cell_keys/cell_key_held/
+    cell_header/from_cell → SEARCH_KEYS/Search_Key/bind_search_keys/search_key_held/
+    search_header/from_worker (credential-info's `:cell-header` → `:search-header`, read by
+    nothing).
+  - Done by a boundary-aware scripted substitution (Janet symbol characters; keywords and
+    paths excluded), each new name checked unused beforehand; historical entries keep the
+    old names.
+  - QA: full suite green; tool-schema snapshot unchanged; bench `--only oneshot,edits`, new
+    against the previous binary: all 87 request pairs identical (system, tools, per-tool
+    sizes, messages), edits 28/28 identical files.
 - Slice 47 — one job system: bash and task jobs in one Janet registry; output caps enforced
   as output is produced.
   - Jobs: `agent/jobs.janet` (new; the registry, wait and notice moved out of omp-task.janet)

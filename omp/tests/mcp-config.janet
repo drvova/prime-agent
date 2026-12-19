@@ -1,4 +1,4 @@
-# MCP servers from OMP's config files (agent/omp-config.janet omp-mcp-files) merged with
+# MCP servers from OMP's config files (agent/config.janet mcp-files) merged with
 # $OMP_DATA/mcp.json: OMP's precedence (first file defining a server wins), ${VAR}
 # expansion, and credentials written "<prefix>${NAME}" bound natively at startup from the
 # same files (credentials.odin), checked in a child host started in a project directory.

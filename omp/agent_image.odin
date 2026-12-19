@@ -14,7 +14,7 @@ package main
 //   host     the bindings MODULES and agent/cli.janet add to the host's environment,
 //            marshaled as image.odin marshals a worker's (core values, natives and the
 //            environment by name), plus the guarded file functions (store.odin) by name
-//   session  the worker image (image.odin) of MODULES and agent/cell-api.janet, made by
+//   session  the worker image (image.odin) of MODULES and agent/worker-api.janet, made by
 //            an `omp --image` child as at runtime
 // A worker of an embedded host loads that image from its own executable (hash
 // argument "embedded"): the bytes are the executable's, which nothing at runtime writes,
@@ -38,7 +38,7 @@ when OMP_IMAGE_PATH != "" {
 
 IMAGE_MAGIC :: "omp-agent-image\n"
 EMBEDDED_IMAGE :: "embedded" // a worker's image hash argument: its own executable's copy
-CELL_API_FILE :: "agent/cell-api.janet"
+WORKER_API_FILE :: "agent/worker-api.janet"
 
 Agent_Image :: struct {
 	abi, modules, host, session: string,
@@ -137,11 +137,11 @@ define_modules :: proc(env: ^Janet_Table, modules: []string) {
 }
 
 // The embedded worker image for these files, if they are exactly the module list and
-// agent/cell-api.janet under the root.
+// agent/worker-api.janet under the root.
 embedded_worker_image :: proc(files: []string) -> ^Worker_Image {
 	if !embedded.active || len(files) != len(embedded.modules) + 1 do return nil
 	for m, i in embedded.modules do if files[i] != root_path(embedded.root, m) do return nil
-	if files[len(files) - 1] != root_path(embedded.root, CELL_API_FILE) do return nil
+	if files[len(files) - 1] != root_path(embedded.root, WORKER_API_FILE) do return nil
 	return &embedded.session
 }
 
@@ -230,7 +230,7 @@ build_image_main :: proc(args: []string) -> int {
 	section(&out, "host", host)
 	session_files := make([dynamic]string)
 	append(&session_files, ..files[:])
-	append(&session_files, CELL_API_FILE)
+	append(&session_files, WORKER_API_FILE)
 	blob, blob_ok := build_worker_blob(session_files[:])
 	if !blob_ok {
 		fmt.eprintln("cannot build the session worker image")

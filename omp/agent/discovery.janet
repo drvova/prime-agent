@@ -5,7 +5,7 @@
 # claude 80, agents .agent/.agents 70, standalone files 10); within a kind the first item of
 # a key wins, so a higher provider shadows a lower one.
 #
-# The user agent directory is omp-agent-dir (agent/omp-config.janet omp-dirs: ~/.omp/agent,
+# The user agent directory is current-agent-dir (agent/config.janet data-dirs: ~/.omp/agent,
 # PI_CONFIG_DIR, PI_CODING_AGENT_DIR, OMP_PROFILE/PI_PROFILE). The project is the
 # directory walk from cwd up to the git repository root (or the home directory without
 # one); home, /tmp, /var/tmp and $TMPDIR are never project directories.
@@ -55,7 +55,7 @@
 # Discovery context: {:cwd :home :repo :agent}.
 (defn discovery-context [cwd]
   (def cwd (normalize-path "/" cwd))
-  {:cwd cwd :home (normalize-path "/" (home-dir)) :repo (repo-root cwd) :agent (omp-agent-dir)})
+  {:cwd cwd :home (normalize-path "/" (home-dir)) :repo (repo-root cwd) :agent (current-agent-dir)})
 
 (defn- depth-of [ctx dir]
   (- (length (string/split "/" (ctx :cwd))) (length (string/split "/" dir))))

@@ -1,5 +1,5 @@
 # Anthropic Messages dialect (POST /v1/messages, streaming).
-# Paths carry the /v1 version: provider cells name the bare host, e.g. "https://api.anthropic.com".
+# Paths carry the /v1 version: providers name the bare host, e.g. "https://api.anthropic.com".
 
 # Output budget for models outside the catalog (provider-request sets the catalog's).
 (def- default-max-tokens 32000)
@@ -101,7 +101,7 @@
 
 # OMP's Anthropic thinking (stream.ts ANTHROPIC_THINKING, anthropic.ts
 # planAnthropicThinking) for a catalog model's ladder; :reasoning is already clamped.
-(def- omp-budgets {:minimal 1024 :low 4096 :medium 8192 :high 16384 :xhigh 32768 :max 32768})
+(def- anthropic-thinking-budgets {:minimal 1024 :low 4096 :medium 8192 :high 16384 :xhigh 32768 :max 32768})
 (def- output-buffer 4000)
 
 (defn- catalog-thinking [body request info flags]
@@ -132,15 +132,15 @@
       (and adaptive (not tag-only)) (put body :output_config {:effort "low"})
       (put body :thinking {:type "disabled"}))
     adaptive
-    (let [budget (get omp-budgets level 0)]
+    (let [budget (get anthropic-thinking-budgets level 0)]
       (when on
         (put body :max_tokens (min (+ (body :max_tokens) budget) (or model-max math/inf))))
       (put body :thinking (merge {:type "adaptive"} display))
       (when-let [e (and (not tag-only) (effort))] (put body :output_config {:effort e})))
-    (let [wanted (get omp-budgets level 1024)
+    (let [wanted (get anthropic-thinking-budgets level 1024)
           budget (if (and model-max (< model-max (+ wanted output-buffer))) (- model-max output-buffer) wanted)
           total (min (+ (body :max_tokens) budget) (or model-max math/inf))]
-      (if (< budget (omp-budgets :minimal))
+      (if (< budget (anthropic-thinking-budgets :minimal))
         (put body :thinking {:type "disabled"})
         (do
           (put body :max_tokens total)
@@ -294,7 +294,7 @@
 # An Anthropic OAuth login (Claude Pro/Max) is sent as Claude Code sends it (OMP
 # anthropic-headers.ts buildAnthropicHeaders' OAuth branch and buildClaudeCodeBetas,
 # claude-code-fingerprint.ts, claude-code-turn.ts, anthropic.ts buildAnthropicSystemBlocks,
-# encodeAnthropicToolName, getCacheControl): the token as a bearer (the provider cell's
+# encodeAnthropicToolName, getCacheControl): the token as a bearer (the provider's
 # :auth), Claude Code's beta profile (an agent-loop request: tools or thinking; else a side
 # query), user agent, x-app and Stainless headers, the session id and per-request
 # attribution headers, ?beta=true; the billing block (cc_version fingerprint, the cch
@@ -302,8 +302,8 @@
 # and Claude Code's identity as the first system blocks; custom tool names prefixed "_"
 # (stripped from the answer's calls, anthropic-decode); 1-hour cache breakpoints where the
 # model keeps them; metadata.user_id (claude-code-user-id: the login's account and OMP's
-# install id); diagnostics on the first-party API. A provider cell's :shape
-# (agent/omp-providers.janet applies it when the host bound an oauth row: credential-info
+# install id); diagnostics on the first-party API. A provider's :shape
+# (agent/custom-providers.janet applies it when the host bound an oauth row: credential-info
 # :kind "oauth").
 (def claude-code-version "2.1.336")
 (defn- claude-code-version-now []
@@ -478,7 +478,7 @@
     (put body :messages (map (fn [m] (if (indexed? (m :content)) (merge m {:content (map with-ttl (m :content))}) m))
                              (body :messages))))
   (put body :metadata {:user_id (claude-code-user-id (get (credential-info (http :credential)) :account)
-                                                     (omp-install-id) (or (request :session-id) (uuid-v4)))})
+                                                     (installation-id) (or (request :session-id) (uuid-v4)))})
   (when (and (= "main" (turn :class))
              (peg/match ~(* "https://api.anthropic.com" (+ "/" -1)) (string/ascii-lower (http :url))))
     (put body :diagnostics {:previous_message_id (or (turn :previous-message-id) :null)}))

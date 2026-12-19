@@ -175,7 +175,7 @@
                                  (native/credential-info n url))))
 (each secret ["at-" "rt-" "cx-" "e30." "eyJ" ".sig" "gho" "ghr"]
   (check (not (string/find secret facts)) (string "a secret in the facts: " secret)))
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
+(def registry (apply-custom-providers (standard-registry) (load-models (data-dirs))))
 (def cell (get-in registry [:providers :anthropic]))
 (check (deep= {:header "authorization" :prefix "Bearer "} (cell :auth)) "bearer")
 (def message (provider-call registry :anthropic
@@ -274,7 +274,7 @@
   (def before (length (seen :token)))
   (run-child ``
 (do
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
+(def registry (apply-custom-providers (standard-registry) (load-models (data-dirs))))
 (def message (provider-call registry :anthropic {:model "claude-opus-5-5" :messages [{:role :user :content [{:type :text :text "hi"}]}]}))
 (unless (nil? (message :error-message)) (eprint (message :error-message)) (os/exit 1)))
 ``)

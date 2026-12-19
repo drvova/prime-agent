@@ -1,4 +1,4 @@
-# OMP's todo, ask and task tools (agent/todo.janet, agent/omp-ask.janet, agent/omp-task.janet)
+# OMP's todo, ask and task tools (agent/todo.janet, agent/ask-tool.janet, agent/task.janet)
 # on the native machinery: todo's ops, auto-start rules and summary text, persisted in the
 # session and restored on reopen; ask's restricted HTML forms mapped onto the cell's questions
 # and answered by a scripted answerer, with OMP's result texts; task's agent definitions,
@@ -16,7 +16,7 @@
 
 # ---------------------------------------------------------------------------- todo
 
-(defn todo-call [ctx args] (try [true (omp-todo-run ctx args)] ([err] [false (string err)])))
+(defn todo-call [ctx args] (try [true (run-todo ctx args)] ([err] [false (string err)])))
 (defn ok [ctx args]
   (def [success text] (todo-call ctx args))
   (assert success (string/format "%q => %s" args text))
@@ -81,21 +81,21 @@ Remaining items (1):` missing) missing)
 (def legacy (new-context))
 (put legacy :todos {:items [{:id "1" :text "old" :status "done" :phase "Q"} {:id "2" :text "new" :status "pending"}]})
 (assert (string/has-prefix? "Remaining items (1):\n  - new [pending] (Tasks)\nOverall: 1/2 done" (ok legacy {:op "view"})))
-(def dirs (merge (omp-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
-(def session-ctx (open-omp-context nil :dirs dirs))
+(def dirs (merge (data-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
+(def session-ctx (open-session-context nil :dirs dirs))
 (ok session-ctx {:op "init" :items ["kept"]})
 (record-entry session-ctx {:role :user :content [{:type :text :text "hi"}]})
 (sync-context session-ctx)
-(def path (omp-context-path session-ctx))
-(assert (has? (ok (open-omp-context path :dirs dirs) {:op "view"}) "kept [in_progress]"))
-(native/append path (string (json-encode {:type "message" :id "feedf00d" :parentId (omp-leaf-id (omp-read-session path))
+(def path (session-path-of session-ctx))
+(assert (has? (ok (open-session-context path :dirs dirs) {:op "view"}) "kept [in_progress]"))
+(native/append path (string (json-encode {:type "message" :id "feedf00d" :parentId (session-leaf-id (read-session path))
                                           :timestamp "2026-12-01T00:00:00.000Z"
                                           :message {:role "toolResult" :toolCallId "c" :toolName "todo" :isError false
                                                     :content [{:type "text" :text "..."}] :timestamp 1
                                                     :details {:op "done" :storage "session"
                                                               :phases [{:name "Tasks" :tasks [{:content "kept" :status "completed"}]}]}}})
                             "\n"))
-(assert (has? (ok (open-omp-context path :dirs dirs) {:op "view"}) "    - [X] kept") "OMP's own todo results restore the list")
+(assert (has? (ok (open-session-context path :dirs dirs) {:op "view"}) "    - [X] kept") "OMP's own todo results restore the list")
 
 # ---------------------------------------------------------------------------- ask (pure)
 
@@ -121,7 +121,7 @@ Remaining items (1):` missing) missing)
 </form>``)
 (var asked nil)
 (defn answering [reply] (fn [questions context] (set asked [questions context]) reply))
-(defn ask-text [html reply] (omp-ask-form {:html html} (answering reply) question choice))
+(defn ask-text [html reply] (ask-form {:html html} (answering reply) question choice))
 
 (def answered (ask-text form-html {:status "answered"
                                    :answers @{"store" "redis" "langs" @["odin" "zig"] "agree" true "ttl_days" "45"
@@ -176,7 +176,7 @@ Option notes:
                             (ask-text `<form><fieldset><legend>Pick</legend><input type="radio" name="a" value="1"><input type="radio" name="b" value="2"></fieldset></form>` {})))
 (assert (string/has-prefix? "Error: the form has no named controls." (ask-text `<form><p>hi</p></form>` {})))
 # The pre-HTML questions list is asked as the form OMP rebuilds from it.
-(omp-ask-form {:questions [{:id "db" :question "Which DB?" :options [{:label "pg" :description "server"} {:label "lite"}] :recommended 1}
+(ask-form {:questions [{:id "db" :question "Which DB?" :options [{:label "pg" :description "server"} {:label "lite"}] :recommended 1}
                            {:question "Why?"}]}
               (answering {:status "answered" :answers @{}}) question choice)
 (assert (deep= (map |[($ :key) ($ :text) ($ :kind) ($ :recommended)] (asked 0))
@@ -217,7 +217,7 @@ Option notes:
   (os/mkdir (string repo "/.omp"))
   (os/mkdir (string repo "/.omp/agents"))
   (spit (string repo "/.omp/agents/sonic.md") "---\nname: sonic\ndescription: Project sonic\n---\nFast.")
-  (def agents (omp-discover-agents repo))
+  (def agents (discover-agents repo))
   (assert (deep= @["helper" "reviewer" "scout" "security-reviewer" "sonic" "task"] (map |($ :name) agents)))
   (def by-name (tabseq [a :in agents] (a :name) a))
   (assert (= "project" (get-in by-name ["sonic" :source])))
@@ -244,9 +244,9 @@ Option notes:
   # todo as a model tool and as the cell function, on the same session list.
   (def [todo-agent _ todo-said] (run nil (call "todo" {:op "init" :list [{:phase "Do" :items ["first" "second"]}]})))
   (assert (has? todo-said "saw: Remaining items (2):\n  - first [in_progress] (Do)") todo-said)
-  (assert (= "first" (get-in (omp-todo-phases ((todo-agent :context) :todos)) [0 :tasks 0 :content])))
-  (def [_ _ cell-said] (run nil `RUN:(do (todo "init" :items ["x"]) (todo "done" :task "x") (todo-phases))`))
-  (assert (has? cell-said `:status "completed"`) cell-said)
+  (assert (= "first" (get-in (todo-phases-of ((todo-agent :context) :todos)) [0 :tasks 0 :content])))
+  (def [_ _ snippet-said] (run nil `RUN:(do (todo "init" :items ["x"]) (todo "done" :task "x") (todo-phases))`))
+  (assert (has? snippet-said `:status "completed"`) snippet-said)
   (def [_ _ bad-todo] (run nil (call "todo" {:op "done" :task "nope"})))
   (assert (has? bad-todo "saw: Errors: Task \"nope\" not found; The todo list is empty") bad-todo)
 
@@ -302,8 +302,8 @@ Option notes:
   # Depth: a child has no task tool, and its cells cannot spawn task agents either.
   (def [_ _ deep] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task (call "task" {:context "" :tasks []}) :solutionSpace "x"}]})))
   (assert (has? deep "<output>\nsaw: unknown tool task\n</output>") deep)
-  (def [_ _ deep-cell] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task `RUN:(tool/task :context "" :tasks [{:task "x" :solutionSpace "y"}])` :solutionSpace "x"}]})))
-  (assert (has? deep-cell "may not spawn further subagents") deep-cell)
+  (def [_ _ deep-snippet] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task `RUN:(tool/task :context "" :tasks [{:task "x" :solutionSpace "y"}])` :solutionSpace "x"}]})))
+  (assert (has? deep-snippet "may not spawn further subagents") deep-snippet)
   (assert (nil? (get-in (agent {:task-depth 0}) [:agent :tools "task"])) "task-depth 0 disables task")
   (assert (nil? (get-in (agent {:task-depth 0}) [:agent :tools "wait"])) "no wait without background tasks")
   (assert (nil? (get-in (agent sync) [:agent :tools "wait"])) "no wait for the synchronous task tool")
@@ -314,7 +314,7 @@ Option notes:
   (assert (has? iso `status="completed"`) iso)
   (assert (has? iso "<merge-summary>\nIsolation: applied the agent's changes to your checkout (a.txt).\n</merge-summary>") iso)
   (assert (= "one\nfrom iso\n" (string (slurp (string repo "/a.txt")))) "the change came home")
-  (assert (empty? (json-decode (or ((eval-cell ((agent) :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
+  (assert (empty? (json-decode (or ((eval-in-session ((agent) :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
           "an applied worktree is removed")
 
   # Background tasks (OMP's async task): the call returns the spawn feedback at once; the
@@ -336,22 +336,22 @@ Option notes:
   # Results that landed meanwhile join at the next model request.
   (def early (agent))
   (defer ((early :close))
-    (def task-tool (get-in early [:agent :tools "task"]))
-    (assert (= "Spawned agent `Early` (job `Early`)." ((task-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:(+ 2 2)" :solutionSpace "x"}]})))
-    (assert (omp-jobs-await (early :jobs) nil (+ (os/clock :monotonic) 30)))
+    (def early-tool (get-in early [:agent :tools "task"]))
+    (assert (= "Spawned agent `Early` (job `Early`)." ((early-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:(+ 2 2)" :solutionSpace "x"}]})))
+    (assert (jobs-await (early :jobs) nil (+ (os/clock :monotonic) 30)))
     (def r ((early :run) "hello"))
     (def texts (map |(text-of ($ :content)) (visible-messages (early :context))))
     (def at-hello (find-index |(and (string? $) (string/has-suffix? "hello" $)) texts))
     (assert (string/has-prefix? "<system-notice>\nBackground job Early has completed." (texts (+ 1 at-hello))) (string/format "%q" texts))
     (assert (string/has-prefix? "echo: <system-notice>" (text-of (get-in r [:message :content]))))
     # A second call naming the same child gets a fresh job id.
-    (assert (= "Spawned agent `Early` (job `Early-2`)." ((task-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:1" :solutionSpace "x"}]}))))
+    (assert (= "Spawned agent `Early` (job `Early-2`)." ((early-tool :run) {:context "" :tasks @[{:name "Early" :task "RUN:1" :solutionSpace "x"}]}))))
 
   # wait: blocks until a job settles, reports it and what still runs; then the rest; then nothing.
   (def waiter (agent))
   (defer ((waiter :close))
     (def tools (get-in waiter [:agent :tools]))
-    (assert (= omp-wait-nothing (((tools "wait") :run) {})))
+    (assert (= wait-nothing (((tools "wait") :run) {})))
     (def spawned (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}
                                                             {:name "Slow" :task `RUN:(bash "sleep 4")` :solutionSpace "x"}]}))
     (assert (= "Spawned 2 background agents using task.\n- `Fast` (job `Fast`)\n- `Slow` (job `Slow`)" spawned) spawned)
@@ -361,7 +361,7 @@ Option notes:
                        first-wait) first-wait)
     (def second-wait (((tools "wait") :run) {}))
     (assert (string/has-prefix? "## Completed (1)\n\n### Slow [task] — completed" second-wait) second-wait)
-    (assert (= omp-wait-nothing (((tools "wait") :run) {})))
+    (assert (= wait-nothing (((tools "wait") :run) {})))
     # wake "all": a finished sibling waits for its wave; the wave is delivered whole.
     (def wave (((tools "task") :run) {:context "" :wake "all"
                                       :tasks @[{:name "Quick" :task "RUN:1" :solutionSpace "x"}
@@ -379,7 +379,7 @@ Option notes:
     (assert (string/has-prefix? "Failed to start background task job: Nobody1: Unknown agent" none) none)
     # Isolated in the background: the worktree travels with the job and its change comes
     # home when the result is delivered; a refused isolated task's worktree is removed.
-    (def worktrees |(json-decode (or ((eval-cell (waiter :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
+    (def worktrees |(json-decode (or ((eval-in-session (waiter :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
     (def refused (((tools "task") :run) {:context "" :tasks @[{:agent "nobody" :isolated true :task "x" :solutionSpace "x"}]}))
     (assert (has? refused "Unknown agent") refused)
     (assert (empty? (worktrees)) "a refused task's worktree is removed")
@@ -397,7 +397,7 @@ Option notes:
   (def jobber (agent))
   (defer ((jobber :close))
     (def tools (get-in jobber [:agent :tools]))
-    (defn cell [code] (def r (eval-cell (jobber :session) code)) (assert (r :ok) (string/format "%q" r)) (r :value))
+    (defn cell [code] (def r (eval-in-session (jobber :session) code)) (assert (r :ok) (string/format "%q" r)) (r :value))
     (assert (= "bash-1" (cell `((bash "sleep 1; echo built" :background true) :job)`)))
     (assert (= "Spawned agent `Fast` (job `Fast`)." (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}]})))
     (def listed (cell `(string/format "%j" (map |[($ :job) ($ :kind) ($ :label)] (job-list)))`))
@@ -419,7 +419,7 @@ Option notes:
     # The notice path: a bash job that ended between requests joins the next one; the
     # running server does not hold the turn, and outlives it.
     (cell `(bash "echo hi" :background true)`)
-    (assert (omp-jobs-await (jobber :jobs) nil (+ (os/clock :monotonic) 30)))
+    (assert (jobs-await (jobber :jobs) nil (+ (os/clock :monotonic) 30)))
     (def began (os/clock :monotonic))
     (def r ((jobber :run) "hello"))
     (assert (< (- (os/clock :monotonic) began) 10) "a running bash job holds no turn")
@@ -427,7 +427,7 @@ Option notes:
                                 (text-of (get-in r [:message :content]))) (string/format "%q" r))
     (assert (= "running" (cell `((job-status server) :status)`)) "the bash job outlived the turn")
     (assert (= "true" (cell `(job-cancel server)`)))
-    (assert (= omp-wait-nothing (((tools "wait") :run) {})) "a job the cell cancelled is delivered"))
+    (assert (= wait-nothing (((tools "wait") :run) {})) "a job the cell cancelled is delivered"))
 
   # wait collects completions that land close together (OMP's settle window): a model that
   # spawns two children, waits once and answers makes three requests; the later child's
@@ -469,6 +469,6 @@ Option notes:
     (assert (empty? ((parent :jobs) :jobs)) "the turn's jobs were reaped")
     (assert (= 1 (length (keys (get-in parent [:agent :cancel :sessions])))) "only the parent's session is left")
     (assert (empty? (get-in parent [:agent :cancel :children])) "no child cancel is left")
-    (def listed (eval-cell (parent :session) `(json-encode (job-list :kind "worktree"))`))
+    (def listed (eval-in-session (parent :session) `(json-encode (job-list :kind "worktree"))`))
     (assert (empty? (json-decode (or (listed :value) "[]"))) (string/format "the child's worktree was removed: %q" listed)))
   (print "OMP todo, ask and task fixtures passed"))

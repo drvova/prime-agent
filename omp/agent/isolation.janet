@@ -39,7 +39,7 @@
       (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))))
 
 # limits may grant capabilities natively: {:root dir :access :read|:write|:shell}
-# (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
+# (see capabilities.odin); the cell reaches them through agent/worker-api.janet.
 # handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
 # the host when a cell asks; their names are the only ones the native side forwards.
 # Every session also hosts the cell's `ask` (agent/question.janet), whose time waiting for
@@ -50,7 +50,7 @@
 # restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`,
 # text its question normalized; the answer is a settlement {status, answer?, more?, notes?}
 # that question-settle checks against that question). Without it nobody answers ("no_user").
-(defn- session-files [modules] [;(or modules (agent-modules)) (string (root) "/agent/cell-api.janet")])
+(defn- session-files [modules] [;(or modules (agent-modules)) (string (root) "/agent/worker-api.janet")])
 
 (defn- ask-handler [session]
   (fn [args _]
@@ -60,8 +60,8 @@
 
 (defn open-eval-session [&named limits timeout modules handlers ask jobs]
   (def session @{:id nil :timeout (or timeout 30) :ask ask :modules (session-files modules)
-                 :jobs (or jobs (omp-jobs-new))})
-  (def handlers (merge (or handlers {}) {"ask" (ask-handler session)} (omp-job-handlers session)))
+                 :jobs (or jobs (jobs-new))})
+  (def handlers (merge (or handlers {}) {"ask" (ask-handler session)} (job-handlers session)))
   (put session :handlers handlers)
   (put session :limits (merge (or limits {}) {:hosted (sort (keys handlers)) :human-hosted ["ask"]})))
 
@@ -107,7 +107,7 @@
     (try (put session :id (native/session-open (session :modules) (session :limits))) ([_] nil))))
 
 # A cancelled session (cancel-eval-session) runs no cells.
-(defn eval-cell [session source &opt timeout]
+(defn eval-in-session [session source &opt timeout]
   (if (session :cancelled)
     {:ok false :cancelled true :error "cancelled"}
     (eval-running session source timeout)))
@@ -136,7 +136,7 @@
 # tool result is marked as an error.
 (defn session-evaluator [session]
   (fn [code &opt timeout]
-    (def reply (eval-cell session code timeout))
+    (def reply (eval-in-session session code timeout))
     (def text (string (if (reply :notice) (string "[" (reply :notice) "]\n") "")
                       (or (reply :output) "")
                       (if (reply :ok) (reply :value) (reply :error))))

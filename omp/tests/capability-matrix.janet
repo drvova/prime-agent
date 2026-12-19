@@ -45,7 +45,7 @@
    "mcp-list" [nil "????????" "uuuuuuuu"]
    "chmod" [nil "????????" "uuuuuuuu"]})
 
-(def verdict-cell
+(def verdict-snippet
   ``(do
      (defn verdict [op n]
        (try (do (cap/call op ;(seq [_ :range [0 n]] "0")) "+")
@@ -77,7 +77,7 @@
                                   :limits {:root root :access access :web web
                                            :untrusted-hosted ["todo"]}))
         (put s :untrusted untrusted)
-        (def reply (eval-cell s (string/replace "OPS" (string "(quote " (ops-source) ")") verdict-cell)))
+        (def reply (eval-in-session s (string/replace "OPS" (string "(quote " (ops-source) ")") verdict-snippet)))
         (assert (reply :ok) (string/format "%q" reply))
         (eachp [op v] (parse (reply :value))
           (put got [op untrusted] (string (get got [op untrusted] "") v)))
@@ -88,7 +88,7 @@
 
   # Arity: each operation is performed with exactly its declared number of arguments.
   (def s (open-eval-session :timeout 60 :handlers handlers :limits {:root root :access :shell :web true}))
-  (def arity-cell
+  (def arity-snippet
     ``(do
        (def out @{})
        (each [op n] (pairs OPS)
@@ -99,14 +99,14 @@
                                            ([err] (string err))))]
                          k))))
        (string/format "%j" (table/to-struct out)))``)
-  (def reply (eval-cell s (string/replace "OPS" (string "(quote " (ops-source) ")") arity-cell)))
+  (def reply (eval-in-session s (string/replace "OPS" (string "(quote " (ops-source) ")") arity-snippet)))
   (assert (reply :ok) (string/format "%q" reply))
   (eachp [op ks] (parse (reply :value))
     (assert (deep= ks @[(get-in expected [op 0])]) (string/format "%s takes %q arguments" op ks)))
   # A hosted operation is admitted for an untrusted turn only as its host says (this session
   # names none in :untrusted-hosted).
   (put s :untrusted true)
-  (assert (string/find "refused for an untrusted turn: todo" ((eval-cell s `(cap/call "todo" "get")`) :error)))
+  (assert (string/find "refused for an untrusted turn: todo" ((eval-in-session s `(cap/call "todo" "get")`) :error)))
   (close-eval-session s)
-  (def refused (try (eval-cell (open-eval-session :limits {:untrusted-hosted ["rlm-query"]}) "1") ([err] err)))
+  (def refused (try (eval-in-session (open-eval-session :limits {:untrusted-hosted ["rlm-query"]}) "1") ([err] err)))
   (assert (= "untrusted-hosted names only hosted operations" refused) "only hosted operations are admitted"))

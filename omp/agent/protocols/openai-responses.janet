@@ -136,16 +136,16 @@
 
 # OMP's install id (utils dirs.ts getInstallId): <config base>/install-id, created once.
 (var- install-id nil)
-(defn omp-install-id []
+(defn installation-id []
   (unless install-id
-    (def path (try (string ((omp-dirs) :base-root) "/install-id") ([_] nil)))
+    (def path (try (string ((data-dirs) :base-root) "/install-id") ([_] nil)))
     (def existing (when path (try (string/trim (slurp path)) ([_] nil))))
     (set install-id
          (if (and existing (peg/match uuid-peg existing))
            existing
            (let [fresh (uuid-v4)]
              (when path
-               (try (do (os/mkdir ((omp-dirs) :base-root))
+               (try (do (os/mkdir ((data-dirs) :base-root))
                       (when existing (os/rm path))
                       (with [f (os/open path :wcx 8r600)] (:write f fresh)))
                     ([_] nil)))
@@ -180,7 +180,7 @@
   # OMP's prompt-cache key: the session id (normalizeOpenAIPromptCacheKey keeps <= 64).
   (def cache-key (when (and session-id (<= (length session-id) 64)) session-id))
   (def state (codex-session cache-key (request :messages)))
-  (def install (omp-install-id))
+  (def install (installation-id))
   # toAsciiJsonString of the turn metadata, in OMP's key order.
   (def turn-metadata
     (string "{" (string/join (seq [[k v] :in [["installation_id" install] ["session_id" (state :id)]
@@ -212,7 +212,7 @@
   (put body :client_metadata {"x-codex-installation-id" install "session_id" (state :id)
                               "thread_id" (state :thread) "x-codex-window-id" (state :window)
                               "turn_id" (state :turn) "x-codex-turn-metadata" turn-metadata})
-  (def headers @{"originator" "omp" "version" (codex-version) "user-agent" (string "omp/" omp-version)
+  (def headers @{"originator" "omp" "version" (codex-version) "user-agent" (string "omp/" build-version)
                  "x-codex-routing-hint" (string "model=" (request :model))
                  "session-id" (state :id) "thread-id" (state :thread)
                  "x-codex-window-id" (state :window) "x-codex-turn-metadata" turn-metadata})

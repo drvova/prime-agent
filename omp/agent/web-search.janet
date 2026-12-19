@@ -1,17 +1,17 @@
 # OMP's web_search tool (oh-my-pi, MIT: packages/coding-agent/src/web/search): one shared
 # implementation of the search chain, request, normalization and OMP's output text; each
 # search provider is a small declaration (endpoint, key variable, request builder, response
-# mapping) in omp-providers below.
+# mapping) in search-providers below.
 #
-# It runs inside the session's eval worker (tool/web_search, agent/cell-api.janet) on io:
+# It runs inside the session's eval worker (tool/web_search, agent/worker-api.janet) on io:
 #   {:http (fn [{:method :url :headers {name value} :body :credential :prefix}])
 #           -> {:status :content-type :body :whole}
 #    :key? (fn [name]) -> whether the host holds that search key
 #    :hosted (fn [op arg]) -> hosted search on the session's model path (assembly.janet
 #             web-hosted-handler): "resolve" a chain entry to models, "search" through one}
-# both natively enforced (web.odin, credentials.odin CELL_KEYS): the session's :web grant, public
+# both natively enforced (web.odin, credentials.odin SEARCH_KEYS): the session's :web grant, public
 # addresses only, and a key reaches only the origin (and header) it is bound to. Keys are
-# never seen here. Options come from the host (omp-web-search-options: the user's settings
+# never seen here. Options come from the host (web-search-options: the user's settings
 # and environment), never from the model.
 #
 # Selection follows OMP: the `web` role chain (modelRoles.web, then retry.fallbackChains.web,
@@ -20,11 +20,11 @@
 # offered and honored only with providers.webSearchProviderChoice; failures fall through to
 # the next candidate and are named in the answer's leading note.
 
-(def omp-web-search-default-chain
+(def web-search-default-chain
   ["web/parallel" "web/hosted" "web/exa" "web/firecrawl" "web/searxng" "web/startpage"
    "web/duckduckgo" "web/ecosia" "web/google" "web/mojeek" "web/public"])
 
-(def omp-search-labels
+(def search-labels
   {"parallel" "Parallel" "perplexity" "Perplexity" "gemini" "Gemini" "anthropic" "Anthropic"
    "codex" "OpenAI Codex" "openai" "OpenAI API" "xai" "xAI" "openrouter" "OpenRouter" "zai" "Z.AI"
    "exa" "Exa" "tinyfish" "TinyFish" "keenable" "Keenable" "sofya" "Sofya" "jina" "Jina" "kagi" "Kagi"
@@ -33,10 +33,10 @@
    "duckduckgo" "DuckDuckGo" "ecosia" "Ecosia" "google" "Google" "mojeek" "Mojeek"
    "public" "Public Web" "hackernews" "Hacker News" "hosted" "Hosted"})
 
-(defn- label-of [id] (get omp-search-labels id id))
+(defn- label-of [id] (get search-labels id id))
 
 # The system prompt OMP gives LLM-mediated search (prompts/system/web-search.md).
-(def omp-web-search-system-prompt
+(def web-search-system-prompt
   `Web research assistant: accurate, well-sourced, comprehensive answers.
 
 <priorities>
@@ -71,7 +71,7 @@
   (each b s (unless (= 0x80 (band b 0xC0)) (++ n)))
   n)
 
-(defn omp-search-truncate
+(defn search-truncate
   "OMP's truncate: s cut to max characters, the last being an ellipsis."
   [s max]
   (if (<= (search-code-points s) max)
@@ -87,7 +87,7 @@
 
 (defn- format-count [label n] (string n " " label (if (= n 1) "" "s")))
 
-(defn omp-search-format-age
+(defn search-format-age
   "OMP's formatAge of seconds: 3y ago, 2mo ago, 1w ago, 5d ago, 4h ago, 9m ago, just now."
   [seconds]
   (if (or (nil? seconds) (zero? seconds))
@@ -103,7 +103,7 @@
                    (? (* (set "Tt ") (/ (<- 2) ,scan-number) ":" (/ (<- 2) ,scan-number)
                          (? (* ":" (/ (<- 2) ,scan-number))))))))
 
-(defn omp-search-date-seconds
+(defn search-date-seconds
   "Epoch seconds of an ISO date (YYYY-MM-DD, optionally THH:MM[:SS], read as UTC), or nil."
   [text]
   (when-let [[y mo d h mi s] (and (string? text) (peg/match iso-date-peg text))]
@@ -111,7 +111,7 @@
       (os/mktime {:year y :month (- mo 1) :month-day (- d 1) :hours (or h 0) :minutes (or mi 0) :seconds (or s 0)}))))
 
 (defn- age-seconds [date now]
-  (when-let [t (omp-search-date-seconds date)] (math/floor (- now t))))
+  (when-let [t (search-date-seconds date)] (math/floor (- now t))))
 
 (defn- iso-day [seconds]
   (def d (os/date (math/floor seconds)))
@@ -152,7 +152,7 @@
 (def- date-peg (peg/compile ~(* (4 :d) "-" (2 :d) "-" (2 :d) -1)))
 (defn- date-value? [v] (truthy? (peg/match date-peg v)))
 
-(defn omp-parse-search-query
+(defn parse-search-query
   "{:raw :terms [{:kind :word|:phrase|:or|:field :text :negated}] :sites :excluded-sites
   :after :before :has-directives}"
   [raw]
@@ -178,7 +178,7 @@
 
 (def- google-syntax {:phrases true :negation true :or true :site true :fields true :dates true})
 
-(defn omp-format-search-query
+(defn format-search-query
   "The query in an engine's syntax {:phrases :negation :or :site :fields :dates}: directive-free
   queries pass through unchanged; a directives-only query falls back to its values."
   [q syntax]
@@ -255,7 +255,7 @@
     (= status 402) (search-fail id (string id ": 402 credits exhausted") status)
     (= status 401) (search-fail id (string id ": 401 unauthorized") status)
     (= status 403) (search-fail id (string id ": 403 forbidden") status)
-    (search-fail id (string ((p :error-label) status) ": " (omp-search-truncate (string/trim body) 2000)) status)))
+    (search-fail id (string ((p :error-label) status) ": " (search-truncate (string/trim body) 2000)) status)))
 
 (defn- format-failure
   "formatSearchProviderFailure."
@@ -297,7 +297,7 @@
 
 (defn- strip-tags [value most]
   (when-let [text (search-text-of (and (bytes? value) (peg/replace-all ~(* "<" (any (if-not ">" 1)) ">") " " value)))]
-    (if (<= (search-code-points text) most) text (omp-search-truncate text most))))
+    (if (<= (search-code-points text) most) text (search-truncate text most))))
 
 (defn- us-date [iso] (let [[y m d] (string/split "-" iso)] (string m "/" d "/" y)))
 (defn- perplexity-date [iso] (let [[y m d] (string/split "-" iso)] (string (scan-number m) "/" (scan-number d) "/" y)))
@@ -427,14 +427,14 @@
    :citations (let [c (take limit citations)] (unless (empty? c) c))
    :search-queries (unless (empty? queries) queries) :request-id (message :id)})
 
-(def omp-providers
+(def search-providers
   "The search engines of OMP's web role this port speaks, by id."
   @{"parallel"
     (search-provider "parallel" :key "PARALLEL_API_KEY" :auth-prefix "" :base "https://api.parallel.ai"
               :missing "Parallel credentials not found. Set PARALLEL_API_KEY (keyless Parallel search through its public MCP is not available here)."
               :request (fn [params ctx key]
                          (def q (params :parsed))
-                         (def query (omp-format-search-query q {:phrases true :negation true :or true}))
+                         (def query (format-search-query q {:phrases true :negation true :or true}))
                          (def include (site-hosts (q :sites)))
                          (def exclude (site-hosts (q :excluded-sites)))
                          (def after (or (q :after) (when (params :recency) (recency-after (params :recency) (ctx :now)))))
@@ -459,7 +459,7 @@
               :missing "Exa credentials not found. Set EXA_API_KEY (keyless Exa search through its public MCP is not available here)."
               :request (fn [params ctx key]
                          (def q (params :parsed))
-                         (def query (omp-format-search-query q {:phrases true}))
+                         (def query (format-search-query q {:phrases true}))
                          (def full (= "full" (get-in ctx [:options :exa-search-mode])))
                          (def body @{:query query :numResults (or (params :count) 10)})
                          (if full
@@ -495,7 +495,7 @@
                          (def tbs (when (or (q :after) (q :before))
                                     (string/join ["cdr:1" ;(if (q :after) [(string "cd_min:" (us-date (q :after)))] [])
                                                   ;(if (q :before) [(string "cd_max:" (us-date (q :before)))] [])] ",")))
-                         (def query (omp-format-search-query q (if tbs (merge google-syntax {:dates false}) google-syntax)))
+                         (def query (format-search-query q (if tbs (merge google-syntax {:dates false}) google-syntax)))
                          (def tbs (or tbs (firecrawl-tbs (params :recency))))
                          {:method "POST" :path "/search"
                           :json (merge {:query query :limit (clamp-count (params :count) 10 100) :sources [{:type "web"}]}
@@ -519,7 +519,7 @@
               :request (fn [params ctx key]
                          (def options (ctx :options))
                          (def query (string/join (filter |(not (string/has-prefix? "!!" $))
-                                                         (string/split " " (omp-format-search-query (params :parsed) google-syntax)))
+                                                         (string/split " " (format-search-query (params :parsed) google-syntax)))
                                                  " "))
                          {:method "GET" :path "/search" :headers {"Accept" "application/json"}
                           :query [["q" query] ["format" "json"] ["pageno" "1"]
@@ -548,7 +548,7 @@
     (search-provider "duckduckgo" :available search-always :keyless search-always :format :html :base "https://html.duckduckgo.com"
               :request (fn [params ctx key]
                          {:method "GET" :path "/html/"
-                          :query [["q" (omp-format-search-query (params :parsed) google-syntax)]]})
+                          :query [["q" (format-search-query (params :parsed) google-syntax)]]})
               :response (fn [html params ctx]
                           (def seen @{})
                           {:sources (take (clamp-count (params :count) 10 20)
@@ -560,7 +560,7 @@
               :missing "Brave credentials not found. Set BRAVE_API_KEY or configure an API key for provider \"brave\"."
               :request (fn [params ctx key]
                          (def q (params :parsed))
-                         (def query (omp-format-search-query q (merge google-syntax {:dates false})))
+                         (def query (format-search-query q (merge google-syntax {:dates false})))
                          (when (> (search-code-points query) 500)
                            (search-fail "brave" "Brave search queries cannot exceed 500 characters" 400))
                          (def freshness (if (or (q :after) (q :before))
@@ -578,7 +578,7 @@
                                             (def snippets (distinct (filter identity [(strip-tags (r :description) 8000)
                                                                                       ;(map |(strip-tags $ 8000) (or (r :extra_snippets) []))])))
                                             (search-source (or (strip-tags (r :title) 300) url) url :now (ctx :now)
-                                                    :snippet (unless (empty? snippets) (omp-search-truncate (string/join snippets "\n") 8000))
+                                                    :snippet (unless (empty? snippets) (search-truncate (string/join snippets "\n") 8000))
                                                     :date (strip-tags (r :age) 100))))}))
     "tavily"
     (search-provider "tavily" :key "TAVILY_API_KEY" :base "https://api.tavily.com"
@@ -586,7 +586,7 @@
               :retry-without-dates true
               :request (fn [params ctx key]
                          (def q (params :parsed))
-                         (def body @{:query (if (q :has-directives) (omp-format-search-query q {:phrases true :negation true}) (q :raw))
+                         (def body @{:query (if (q :has-directives) (format-search-query q {:phrases true :negation true}) (q :raw))
                                      :search_depth "basic" :max_results (clamp-count (params :count) 5 20)
                                      :include_answer "advanced" :include_raw_content false})
                          (unless (empty? (q :sites)) (put body :include_domains (site-hosts (q :sites))))
@@ -609,7 +609,7 @@
               :error-label (api-error "Kagi")
               :request (fn [params ctx key]
                          {:method "POST" :path "/api/v1/search" :headers {"Accept" "application/json"}
-                          :json (merge {:query (omp-format-search-query (params :parsed) google-syntax) :workflow "search"
+                          :json (merge {:query (format-search-query (params :parsed) google-syntax) :workflow "search"
                                         :limit (clamp-count (params :count) 10 40)}
                                        (if (params :recency) {:filters {:after (recency-after (params :recency) (ctx :now))}} {}))})
               :response (fn [data params ctx]
@@ -644,7 +644,7 @@
                          (def q (params :parsed))
                          (def site (when (= 1 (length (q :sites))) (first (string/split "/" ((q :sites) 0)))))
                          (def query (if (q :has-directives)
-                                      (omp-format-search-query q {:phrases true :negation true :site (not site) :fields true})
+                                      (format-search-query q {:phrases true :negation true :site (not site) :fields true})
                                       (q :raw)))
                          {:method "GET" :path (string "/" (url-encode query))
                           :query [["count" (string (clamp-count (params :count) 5 20))]]
@@ -667,9 +667,9 @@
                          (def q (params :parsed))
                          (def domains (take 20 (distinct [;(site-hosts (q :sites)) ;(map |(string "-" $) (site-hosts (q :excluded-sites)))])))
                          (def body @{:model (or (get-in ctx [:options :perplexity-model]) "sonar-pro")
-                                     :messages [{:role "system" :content omp-web-search-system-prompt}
+                                     :messages [{:role "system" :content web-search-system-prompt}
                                                 {:role "user" :content (if (q :has-directives)
-                                                                         (omp-format-search-query q {:phrases true :negation true :or true})
+                                                                         (format-search-query q {:phrases true :negation true :or true})
                                                                          (q :raw))}]
                                      :max_tokens (or (params :max-tokens) 8192) :temperature (or (params :temperature) 0.2)
                                      :stream false :search_mode "web"
@@ -705,7 +705,7 @@
               :request (fn [params ctx key]
                          (def q (params :parsed))
                          {:method "GET" :path ""
-                          :query [["query" (omp-format-search-query q {:phrases true :negation true :fields true})]
+                          :query [["query" (format-search-query q {:phrases true :negation true :fields true})]
                                   ;(if (params :recency) [["recency_minutes" (string (tinyfish-minutes (params :recency)))]] [])
                                   ;(if (empty? (q :sites)) [] [["include_domains" (string/join (site-hosts (q :sites)) ",")]])
                                   ;(if (empty? (q :excluded-sites)) [] [["exclude_domains" (string/join (site-hosts (q :excluded-sites)) ",")]])
@@ -725,7 +725,7 @@
                          (def sites (site-hosts (q :sites)))
                          (def after (or (q :after) (keenable-after (params :recency))))
                          {:method "POST" :path "/v1/search" :headers {"Accept" "application/json"}
-                          :json (merge {:query (omp-format-search-query q {:phrases true})
+                          :json (merge {:query (format-search-query q {:phrases true})
                                         :max_results (clamp-count (params :count) 10 50)}
                                        (if (= 1 (length sites)) {:site (first sites)} {})
                                        (if after {:published_after after} {})
@@ -746,10 +746,10 @@
                          (def q (params :parsed))
                          (def freshness (if (or (q :after) (q :before))
                                           (string (or (q :after) "1970-01-01") ":"
-                                                  (iso-day (if (q :before) (- (omp-search-date-seconds (q :before)) 86400) (ctx :now))))
+                                                  (iso-day (if (q :before) (- (search-date-seconds (q :before)) 86400) (ctx :now))))
                                           (params :recency)))
                          {:method "POST" :path "/v1/search"
-                          :json (merge {:query (omp-format-search-query q {:phrases true :negation true})
+                          :json (merge {:query (format-search-query q {:phrases true :negation true})
                                         :search_depth "snippets" :max_results (clamp-count (params :count) 10 20)}
                                        (if (empty? (q :sites)) {} {:include_domains (site-hosts (q :sites))})
                                        (if (empty? (q :excluded-sites)) {} {:exclude_domains (site-hosts (q :excluded-sites))})
@@ -770,7 +770,7 @@
               :missing "Synthetic credentials not found. Set SYNTHETIC_API_KEY or login with 'omp /login synthetic'."
               :request (fn [params ctx key]
                          {:method "POST" :path "/v2/search"
-                          :json {:query (omp-format-search-query (params :parsed) {:phrases true :negation true :or true :site true})}})
+                          :json {:query (format-search-query (params :parsed) {:phrases true :negation true :or true :site true})}})
               :response (fn [data params ctx]
                           (def sources (seq [r :in (results-of data :results) :when (string? (r :url))]
                                          (search-source (or (r :title) (r :url)) (r :url) :snippet (r :text) :date (r :published) :now (ctx :now))))
@@ -786,7 +786,7 @@
                            (if (and (not (q :has-directives)) (not after))
                              (string/trim (q :raw))
                              (string/join (filter |(not (empty? $))
-                                                  [(omp-format-search-query (merge q {:sites @[] :excluded-sites @[] :after nil :before nil :raw ""
+                                                  [(format-search-query (merge q {:sites @[] :excluded-sites @[] :after nil :before nil :raw ""
                                                                                       :has-directives true})
                                                                             {:phrases true :negation true})
                                                    (string/join (map |(string "site:" $) (site-hosts (q :sites))) " OR ")
@@ -814,7 +814,7 @@
               :request (fn [params ctx key]
                          (def q (params :parsed))
                          (def allowed (site-hosts (q :sites)))
-                         {:system (string anthropic-search-instruction "\n\n" omp-web-search-system-prompt)
+                         {:system (string anthropic-search-instruction "\n\n" web-search-system-prompt)
                           :query (q :raw) :max-tokens (or (params :max-tokens) 4096) :temperature (params :temperature)
                           :hosted-search {:allowed-domains allowed
                                           :blocked-domains (if (empty? allowed) (site-hosts (q :excluded-sites)) [])}})
@@ -824,8 +824,8 @@
               :error-label (fn [status] (get openai-search-errors status (string "OpenAI Responses API request failed (" status ")")))
               :request (fn [params ctx key]
                          (def q (params :parsed))
-                         {:system omp-web-search-system-prompt
-                          :query (if (q :has-directives) (omp-format-search-query q google-syntax) (q :raw))
+                         {:system web-search-system-prompt
+                          :query (if (q :has-directives) (format-search-query q google-syntax) (q :raw))
                           :max-tokens (params :max-tokens)
                           :hosted-search {:allowed-domains (site-hosts (q :sites))
                                           :external-web-access (get-in ctx [:options :providers-openai-external-web-access])}})
@@ -891,7 +891,7 @@
 # ---------------------------------------------------------------------------
 # OMP's text for the model (index.ts formatForLLM).
 
-(defn omp-format-search-response
+(defn format-search-response
   "OMP's formatForLLM of a response; notes lead as `Note:` lines."
   [response &opt notes]
   (def parts @[])
@@ -903,18 +903,18 @@
       (array/push parts "\n## Sources")
       (array/push parts (format-count "source" (length sources)))))
   (eachp [i s] sources
-    (def age (let [a (omp-search-format-age (s :age-seconds))] (if (empty? a) (s :published-date) a)))
+    (def age (let [a (search-format-age (s :age-seconds))] (if (empty? a) (s :published-date) a)))
     (array/push parts (string "[" (+ i 1) "] " (s :title) (if (and age (not (empty? age))) (string " (" age ")") "")
                               "\n    " (s :url)))
     (when (and (s :snippet) (not (empty? (s :snippet))))
-      (array/push parts (string "    " (omp-search-truncate (s :snippet) 240)))))
+      (array/push parts (string "    " (search-truncate (s :snippet) 240)))))
   (def citations (or (response :citations) []))
   (unless (empty? citations)
     (array/push parts "\n## Citations")
     (array/push parts (format-count "citation" (length citations)))
     (eachp [i c] citations
       (array/push parts (string "[" (+ i 1) "] " (or (search-trimmed (c :title)) (c :url)) "\n    " (c :url)))
-      (when (search-trimmed (c :cited-text)) (array/push parts (string "    " (omp-search-truncate (c :cited-text) 240))))))
+      (when (search-trimmed (c :cited-text)) (array/push parts (string "    " (search-truncate (c :cited-text) 240))))))
   (def related (or (response :related) []))
   (unless (empty? related)
     (array/push parts "\n## Related")
@@ -923,7 +923,7 @@
   (def queries (or (response :search-queries) []))
   (unless (empty? queries)
     (array/push parts (string "Search queries: " (length queries)))
-    (each q (take 3 queries) (array/push parts (string "- " (omp-search-truncate q 120)))))
+    (each q (take 3 queries) (array/push parts (string "- " (search-truncate q 120)))))
   (string/join parts "\n"))
 
 # ---------------------------------------------------------------------------
@@ -943,7 +943,7 @@
     slash (let [p (string/slice selector 0 slash)] {:id :grounded :family p :explicit explicit :selector selector})
     {:id selector :family selector :explicit explicit :selector selector}))
 
-(defn omp-web-search-chain
+(defn web-search-chain
   "The `web` role's candidates in order (resolveRoleChain): modelRoles.web (explicit), then
   retry.fallbackChains.web (explicit) or OMP's default chain."
   [options]
@@ -952,7 +952,7 @@
   (def seen @{})
   (def out @[])
   (each [sel explicit] [;(map |[$ true] primary)
-                        ;(map |[$ (not (nil? fallbacks))] (if (nil? fallbacks) omp-web-search-default-chain (search-selectors fallbacks)))]
+                        ;(map |[$ (not (nil? fallbacks))] (if (nil? fallbacks) web-search-default-chain (search-selectors fallbacks)))]
     (def c (candidate-of sel explicit))
     (if-let [known (seen (c :selector))]
       (when explicit (put known :explicit true))
@@ -973,30 +973,30 @@
         [c]))
     [c]))
 
-(defn omp-web-search-families
+(defn web-search-families
   "The search families of the chain, in order (the provider argument's choices)."
   [options]
-  (distinct (map |($ :family) (omp-web-search-chain options))))
+  (distinct (map |($ :family) (web-search-chain options))))
 
 (def- rate-limited @{})
 (def- cooldown-seconds 300)
 
 (defn- error-text [err] (if (dictionary? err) (err :message) (string err)))
 
-(defn omp-web-search
+(defn run-web-search
   "Runs OMP's web_search over the chain: the text for the model (an `Error: ...` text when
   nothing answered). args: {:query :recency :limit :max_tokens :temperature
-  :num_search_results :provider}; options: omp-web-search-options; io: see the top."
+  :num_search_results :provider}; options: web-search-options; io: see the top."
   [args io options]
   (def options (or options {}))
   (def ctx {:options options :now (os/time)})
   (def family (when (and (options :providers-web-search-provider-choice) (args :provider) (not= "auto" (args :provider))) (args :provider)))
-  (var candidates (omp-web-search-chain options))
+  (var candidates (web-search-chain options))
   (when family
     (set candidates (filter |(= family ($ :family)) candidates))
     (when (empty? candidates)
       (break (string "Error: " (label-of family) " is not in the configured web search chain (modelRoles.web / retry.fallbackChains.web). Omit the provider argument to use the configured chain."))))
-  (def parsed (omp-parse-search-query (args :query)))
+  (def parsed (parse-search-query (args :query)))
   (def pinned (not (nil? family)))
   # A Hacker News-only query tries web/hackernews first in OMP; that engine is not here.
   (def params {:query (args :query) :parsed parsed :recency (args :recency) :limit (args :limit)
@@ -1012,7 +1012,7 @@
   (each c (mapcat |(hosted-candidates $ io) candidates)
     (when answer (break))
     (def model (c :model))
-    (def p (when (string? (c :id)) (omp-providers (c :id))))
+    (def p (when (string? (c :id)) (search-providers (c :id))))
     (def p (if (and p (= (truthy? model) (truthy? (p :hosted)))) p))
     (def id (if p (p :id) (c :family)))
     (def label (label-of id))
@@ -1056,7 +1056,7 @@
                   (array/push failures {:provider id :status 204 :message (string label " returned no renderable search content.")})
                   (let [failed (seq [f :in failures]
                                  {:label (label-of (f :provider))
-                                  :reason (omp-search-truncate (string/trim (string/replace-all "\n" " " (let [r (string/trim (format-failure f))]
+                                  :reason (search-truncate (string/trim (string/replace-all "\n" " " (let [r (string/trim (format-failure f))]
                                                                                                          (if (string/has-suffix? "." r) (string/slice r 0 -2) r))))
                                                                240)})
                         notes (if (empty? failed) []
@@ -1071,7 +1071,7 @@
                                 [;notes (string "removed " (format-count "source" off-scope) " outside `" (scope :label)
                                                 "`; the answer text is unfiltered and may draw on them")]
                                 notes)]
-                    (set answer (omp-format-search-response response notes)))))
+                    (set answer (format-search-response response notes)))))
               ([err]
                 # Cancellation and the session's refusals (no web, an untrusted turn) end the search.
                 (def text (error-text err))
@@ -1107,7 +1107,7 @@
 # Host side: options from the user's settings and environment, and the model tool.
 
 # OMP's settings of web search, declared once (agent/contracts.janet settings-section).
-(def omp-web-search-settings
+(def web-search-settings
   (settings-section :web-search nil
     [["web_search.enabled" :boolean true "Offer the web_search tool to sessions granted the web"]
      ["modelRoles.web" |(or (bytes? $) (indexed? $)) nil "The web role: search engines (web/<name>) or models, first tried first"]
@@ -1123,10 +1123,10 @@
      ["searxng.language" :string nil "SearXNG language"]
      ["searxng.safesearch" |(or (number? $) (string? $)) nil "SearXNG safesearch level"]]))
 
-(defn omp-web-search-options
-  "The search options: omp-web-search-settings of OMP settings s, and the environment's."
+(defn web-search-options
+  "The search options: web-search-settings of OMP settings s, and the environment's."
   [s]
-  (def options (settings-read omp-web-search-settings s))
+  (def options (settings-read web-search-settings s))
   (unless (options :searxng-endpoint) (put options :searxng-endpoint (os/getenv "SEARXNG_ENDPOINT")))
   (put options :perplexity-model (os/getenv "PI_PERPLEXITY_API_MODEL"))
   (put options :firecrawl-base (when-let [b (or (os/getenv "FIRECRAWL_BASE_URL") (os/getenv "FIRECRAWL_API_URL"))]
@@ -1135,7 +1135,7 @@
                                        (peg/match ~(* (thru "/v") (set "12") (? "/") -1) b) b
                                        (string (if (string/has-suffix? "/" b) (string/slice b 0 -2) b) "/v2")))))
 
-(def omp-web-search-description
+(def web-search-description
   `Known URLs/programmatic data → ` "`read`" `.
 Query: site: or -site:, after: or before: YYYY-MM-DD, inurl:, intitle:, filetype:, "phrase", -term, OR.
 Hacker News stories/comments → site:news.ycombinator.com.
@@ -1143,7 +1143,7 @@ Prefer primary sources; MUST link citations.`)
 
 (def- recencies {"day" true "week" true "month" true "year" true})
 
-(defn omp-web-search-params
+(defn web-search-params
   "The tool's argument contract; provider only while providers.webSearchProviderChoice is on."
   [options]
   [[:query :string true "Search query"]
@@ -1154,15 +1154,15 @@ Prefer primary sources; MUST link citations.`)
    [:temperature :number false "Sampling temperature (LLM-backed engines)"]
    [:num_search_results :number false "Results the engine should search"]
    ;(if (options :providers-web-search-provider-choice)
-      (let [choices ["auto" ;(omp-web-search-families options)]]
+      (let [choices ["auto" ;(web-search-families options)]]
         [[:provider |(truthy? (find (fn [c] (= c $)) choices)) false
           "search engine for this request, from the user's configured web chain; omit or auto walks the whole chain with fallback. A named engine never falls back to another: report its failure, and retry without provider only when another engine is acceptable"
           {:type "string" :enum choices}]])
       [])])
 
-(defn omp-web-search-tool
+(defn web-search-tool
   "The model's web_search tool: tool/web_search in the session, a worker tool
   (agent/worker-tool.janet; the session's :web grant applies), with the host's options."
   [options]
-  {:name "web_search" :fn "tool/web_search" :description omp-web-search-description
-   :params (omp-web-search-params options) :dyns {:omp-web-search options} :timeout 300})
+  {:name "web_search" :fn "tool/web_search" :description web-search-description
+   :params (web-search-params options) :dyns {:omp-web-search options} :timeout 300})

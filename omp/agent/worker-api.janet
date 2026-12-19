@@ -18,7 +18,7 @@
       (def [status] (string/split " " (string/slice reply 0 newline)))
       {:exit (scan-number status) :output (string/slice reply (+ newline 1))})))
 
-# OMP's coding tools (agent/omp-tools.janet) on this session's capabilities: the same
+# OMP's coding tools (agent/coding-tools.janet) on this session's capabilities: the same
 # functions back the model's read/write/edit/grep/glob/bash tools.
 (def- shown-tags @{})
 # Hashline named registers (`CUT … @name`), kept for the session like OMP's edit store.
@@ -164,22 +164,22 @@
 
 (defn tool/read
   "OMP's read: (tool/read \"src/a.janet:10-20\") -> text; selectors :N :N- :N-M :N+K :-N :raw."
-  [& args] (tool-call (omp-tool-spec "read") args))
-(defn tool/write "OMP's write: (tool/write path :content text)." [& args] (tool-call (omp-tool-spec "write") args))
+  [& args] (tool-call (coding-tool-spec "read") args))
+(defn tool/write "OMP's write: (tool/write path :content text)." [& args] (tool-call (coding-tool-spec "write") args))
 (defn tool/edit
   "OMP's edit: (tool/edit path :old_string a :new_string b :replace_all bool); in hashline
   mode (with-dyns [:omp-edit-mode :hashline] ...) (tool/edit :input patch)."
-  [& args] (tool-call (omp-tool-spec "edit") args))
-(defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call (omp-tool-spec "grep") args))
-(defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call (omp-tool-spec "glob") args))
-(defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call (omp-tool-spec "bash") args))
+  [& args] (tool-call (coding-tool-spec "edit") args))
+(defn tool/grep "OMP's grep: (tool/grep regex :path p :case b :gitignore b :skip n)." [& args] (tool-call (coding-tool-spec "grep") args))
+(defn tool/glob "OMP's glob: (tool/glob :path \"src/**/*.janet\" :limit n)." [& args] (tool-call (coding-tool-spec "glob") args))
+(defn tool/bash "OMP's bash: (tool/bash command :timeout seconds) -> text; a failure raises." [& args] (tool-call (coding-tool-spec "bash") args))
 (defn tool/ast_grep
   "OMP's ast_grep: (tool/ast_grep \"foo($A)\" :path \"src\" :lang \"typescript\" :skip n) -> text."
-  [& args] (tool-call (omp-ast-tool-specs "ast_grep") args))
+  [& args] (tool-call (ast-tool-specs "ast_grep") args))
 (defn tool/ast_edit
   "OMP's ast_edit: (tool/ast_edit :ops [{:pat \"foo($A)\" :out \"bar($A)\"}] :paths [\"src\"]) -> text;
   the rewrite is applied at once."
-  [& args] (tool-call (omp-ast-tool-specs "ast_edit") args))
+  [& args] (tool-call (ast-tool-specs "ast_edit") args))
 (defn tool/lsp
   "OMP's lsp: (tool/lsp \"definition\" :file f :line n :symbol s), actions diagnostics
   definition references hover symbols rename type_definition implementation code_actions
@@ -187,7 +187,7 @@
   language servers are the host's (sessions with shell access); edits are written here."
   [& args]
   (def pairs (if (odd? (length args)) [:action ;args] args))
-  (omp-lsp (contract-decode lsp-params (struct ;pairs))
+  (run-lsp (contract-decode lsp-params (struct ;pairs))
            (merge tool-io {:lsp (fn [payload] (json-decode (request "lsp" (json-encode payload))))})))
 (defn tool/debug
   "OMP's debug: (tool/debug \"launch\" :program p :args [..]), then set_breakpoint (:file :line
@@ -196,7 +196,7 @@
   The debug adapters are the host's (sessions with shell access)."
   [& args]
   (def pairs (if (odd? (length args)) [:action ;args] args))
-  (omp-debug (contract-decode dap-params (struct ;pairs))
+  (run-debug (contract-decode dap-params (struct ;pairs))
              (fn [payload] (json-decode (request "dap" (json-encode payload))))))
 
 (defn- job-id [handle] (string (if (dictionary? handle) (handle :job) handle)))
@@ -442,8 +442,8 @@
             ;(map |(string "Note: " $) notes)]
            "\n")})
 
-# OMP's web_search (agent/omp-web-search.janet) on this session's web grant: provider
-# requests carry only the search keys the host binds to their origins (credentials.odin CELL_KEYS).
+# OMP's web_search (agent/web-search.janet) on this session's web grant: provider
+# requests carry only the search keys the host binds to their origins (credentials.odin SEARCH_KEYS).
 (defn- web-api [req]
   (def headers (string/join (seq [[k v] :pairs (or (req :headers) {})] (string k ": " v)) "\n"))
   (def reply (request "web-api" (req :method) (req :url) headers (or (req :body) "")
@@ -467,9 +467,9 @@
   answer and `## Sources`, from the first engine of the user's chain that answers."
   [& args]
   (def options (or (dyn :omp-web-search) {}))
-  (def fields (omp-web-search-params options))
+  (def fields (web-search-params options))
   (def pairs (if (or (empty? args) (keyword? (first args))) args [:query ;args]))
-  (omp-web-search (contract-decode fields (struct ;pairs)) search-io options))
+  (run-web-search (contract-decode fields (struct ;pairs)) search-io options))
 
 (defn web-search
   "Searches the web: {:provider :sources [{:title :url :snippet}] :text}."
@@ -520,7 +520,7 @@
   (when (and single worktree) (error "rlm-spawn: :worktree goes with a task list"))
   (when (and (not single) (or name model cwd))
     (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :worktree"))
-  # A task's :agent (an OMP agent definition, agent/omp-task.janet) with its :context,
+  # A task's :agent (an OMP agent definition, agent/task.janet) with its :context,
   # :isolated, :solution-space and :wake reach the host as they are.
   (def tasks (if single
                [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model :cwd cwd}]
@@ -793,7 +793,7 @@
        :notes (seq [n :in (listed (reply :notes))]
                 {:question ((get questions (n :item) {}) :key) :choice (n :choice) :note (n :note)})})))
 
-# OMP's ask and task tools (agent/omp-ask.janet, agent/omp-task.janet) on the native forms
+# OMP's ask and task tools (agent/ask-tool.janet, agent/task.janet) on the native forms
 # above: the same functions back the model's ask and task tools.
 (defn tool/ask
   "OMP's ask: (tool/ask :html \"<form>...</form>\") asks the user the form (radio groups,
@@ -801,7 +801,7 @@
   answers:` and the form data as JSON. The pre-HTML (tool/ask :questions [{:id :question
   :options [{:label}] :multi :recommended}]) is asked as the form OMP rebuilds from it."
   [& args]
-  (omp-ask-form (if (= 1 (length args)) (first args) (struct ;args))
+  (ask-form (if (= 1 (length args)) (first args) (struct ;args))
                 (fn [questions context] (ask questions :context context))
                 question choice))
 
@@ -810,20 +810,20 @@
   in the background (rlm-spawn :async) and this returns OMP's spawn feedback at once; their
   <task-result> blocks reach the conversation later (async-result notices, wait)."
   [& args]
-  (omp-task-spawn (struct ;args) {:spawn |(rlm-spawn $ :async true)}))
+  (spawn-task (struct ;args) {:spawn |(rlm-spawn $ :async true)}))
 
 (defn tool/task-merge
   "A finished background task's worktree brought home (OMP's task.isolation.apply): row is
   the child's result row as JSON with :worktree; returns the merge summary."
   [row-json]
-  (omp-task-merge-summary {:merge worktree-merge :remove job-cancel} (json-decode row-json)))
+  (task-merge-summary {:merge worktree-merge :remove job-cancel} (json-decode row-json)))
 
 (defn tool/task
   "OMP's task: (tool/task :context c :tasks [{:name n :agent \"scout\" :task t
   :solutionSpace s :isolated b}]) runs the agents (definitions in agent/agents, the user's
   and the project's) as subagents and returns their <task-result> blocks."
   [& args]
-  (omp-task-run (struct ;args)
+  (run-task (struct ;args)
                 {:spawn (fn [rows] (rlm-spawn rows))
                  :merge (fn [wt] (worktree-merge wt))
                  :remove (fn [wt] (job-cancel wt))}))

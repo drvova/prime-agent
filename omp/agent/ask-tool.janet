@@ -12,13 +12,13 @@
 # hidden inputs are submitted as they are; a <booldeck> of <card name>s -> a deck (true or
 # false per card, skipped cards left out). checked/selected/value preselect the
 # recommended answer, submitted on a timeout. Text outside the controls is the form's
-# context. The parse is pure, so it runs in the cell (cell-api.janet tool/ask).
+# context. The parse is pure, so it runs in the cell (worker-api.janet tool/ask).
 #
 # Not mapped (gaps): pictures (an <img> shows its alt), images in answers, notes on deck
 # cards or typed answers, per-field validation hints (pattern, min/max, length), <select>
 # option groups, the field-by-field fallback's ordering of follow-up prompts.
 
-(def omp-ask-description
+(def ask-description
 ````Ask the user to fill in one HTML form; blocks until they submit or cancel.
 
 Ask only for materially different tradeoffs the user must decide.
@@ -72,9 +72,9 @@ Several viable choices: pick conservative/standard, proceed, state choice.
 ```
 </instruction>````)
 
-(def omp-ask-params [[:html :string true "one HTML <form>"]])
+(def ask-params [[:html :string true "one HTML <form>"]])
 
-(def omp-ask-headless
+(def ask-headless
   "No user can answer here: this is a background session and nothing reaches the user until your final answer. Do not call ask again. Decide reversible choices yourself; for the rest, finish with your final answer and put each open question there with its options and your recommendation.")
 (def- no-named-controls
   "Error: the form has no named controls. Put at least one <input>, <select> or <textarea> with a `name` attribute inside the <form>.")
@@ -117,7 +117,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
 # field: @{:name :kind :choice|:text :multi b :select b :options [@{:value :label :checked :disabled}]
 #          :label s :caption s :legend s :type s :value s :required b}
 # card: @{:name :texts [..] :alts [..]}
-(defn omp-parse-form
+(defn parse-form
   "OMP's restricted <form> HTML as fields, cards, hidden values and context text."
   [html]
   (def fields @[])
@@ -268,7 +268,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
   (reduce (fn [t [a b]] (string/replace-all a b t)) (string s)
           [["&" "&amp;"] ["<" "&lt;"] [">" "&gt;"] ["\"" "&quot;"] ["'" "&#039;"]]))
 
-(defn omp-legacy-questions-html
+(defn legacy-questions-html
   "The pre-HTML ask arguments ({questions: [{id, question, options: [{label, description?}],
   multi?, recommended?}]}) as the form OMP rebuilds from them, or nil."
   [questions]
@@ -306,7 +306,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
     (string "[\n" (string/join (map |(string inner (json-lines $ (+ indent 2))) value) ",\n") "\n" pad "]")
     (json-encode value)))
 
-(defn omp-form-json
+(defn form-json
   "JSON.stringify(data, null, 2) of ordered [name value] pairs."
   [pairs]
   (if (empty? pairs)
@@ -317,7 +317,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
   (string/trim (peg/replace-all ~(* (any (set " \t")) "\n" (any (set " \t\r\n"))) "\n  "
                                 (peg/replace-all ~(some (set " \t\v\f")) " " (string/replace-all "\r" "" text)))))
 
-(defn omp-ask-result-text
+(defn ask-result-text
   "OMP's ask-result.md: kind :answered | :timed-out | :interrupted, the data pairs and notes
   [{:question :option :name :value? :unchosen? :text}]."
   [kind pairs notes]
@@ -325,7 +325,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
             :interrupted "Ask interrupted by message. Answers the user gave before it:"
             :timed-out "No answer before the timeout; submitted the form's current values:"
             "User answers:")
-          "\n" (omp-form-json pairs)
+          "\n" (form-json pairs)
           (if (empty? notes)
             ""
             (string "\nOption notes:\n"
@@ -364,7 +364,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
 
 (defn- live-options [f] (filter |(not ($ :disabled)) (f :options)))
 
-# A field as a cell's question (cell-api `question` arguments): [key text kind options].
+# A field as a cell's question (worker-api `question` arguments): [key text kind options].
 (defn- field-plan [f]
   (def options (live-options f))
   (def checked (seq [o :in options :when (o :checked)] (o :value)))
@@ -391,16 +391,16 @@ Several viable choices: pick conservative/standard, proceed, state choice.
     :multi (when (indexed? answer) answer)
     :single answer))
 
-(defn omp-ask-form
+(defn ask-form
   "Asks html (or the legacy questions list) with ask-fn, the cell's `ask` over a form of
   `question`s ((ask-fn questions context) -> {:status :answers :notes}), and returns OMP's
   result text; a cancelled or impossible ask raises OMP's error text."
   [args ask-fn question-fn choice-fn]
   (def html (cond (string? args) args
                   (string? (get args :html)) (args :html)
-                  (omp-legacy-questions-html (get args :questions))))
+                  (legacy-questions-html (get args :questions))))
   (unless html (error invalid-ask))
-  (def form (omp-parse-form html))
+  (def form (parse-form html))
   (def named (filter |($ :name) (form :fields)))
   (def cards (filter |($ :name) (form :cards)))
   (cond
@@ -428,7 +428,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
       (def reply (ask-fn [;questions ;(if deck-question [deck-question] [])] (unless (empty? context) context)))
       (def status (reply :status))
       (case status
-        "no_user" (error omp-ask-headless)
+        "no_user" (error ask-headless)
         "declined" (error "Ask tool was cancelled by the user")
         "cancelled" (error "Ask tool was cancelled by the user")
         "interrupted" (error "Ask interrupted by message")
@@ -451,9 +451,9 @@ Several viable choices: pick conservative/standard, proceed, state choice.
                       (def chosen (if (indexed? given) (index-of (n :choice) given) (= given (n :choice))))
                       {:question (field-question (p :field)) :option (if o (o :label) (n :choice))
                        :name (n :question) :value (when chosen (n :choice)) :unchosen (not chosen) :text (n :note)})]
-          (omp-ask-result-text (if (= "timed_out" status) :timed-out :answered) pairs notes))))))
+          (ask-result-text (if (= "timed_out" status) :timed-out :answered) pairs notes))))))
 
 # The model's ask tool, running tool/ask in the session (a worker tool,
 # agent/worker-tool.janet; waiting for the user does not use up the cell's time).
-(def omp-ask-tool
-  {:name "ask" :fn "tool/ask" :description omp-ask-description :params omp-ask-params :timeout 60})
+(def ask-tool
+  {:name "ask" :fn "tool/ask" :description ask-description :params ask-params :timeout 60})

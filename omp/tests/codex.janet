@@ -54,7 +54,7 @@
   home)
 
 (def turn ``
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
+(def registry (apply-custom-providers (standard-registry) (load-models (data-dirs))))
 (defn send [request]
   (def message (provider-call registry :openai-codex (merge {:model "gpt-6.1-sol"} request)))
   (when (message :error-message) (eprint (message :error-message)) (os/exit 1))
@@ -106,7 +106,7 @@
   (assert (nil? (headers :x-openai-internal-codex-residency)) "an unconstrained account declares no residency")
   (assert (= "omp" (headers :originator)))
   (assert (= "0.172.0" (headers :version)))
-  (assert (= (string "omp/" omp-version) (headers :user-agent)))
+  (assert (= (string "omp/" build-version) (headers :user-agent)))
   (assert (= "model=gpt-6.1-sol" (headers :x-codex-routing-hint)))
   (assert (= session-id (headers :session-id)))
   (assert (= session-id (headers :x-client-request-id)))

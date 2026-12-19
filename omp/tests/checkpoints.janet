@@ -14,11 +14,11 @@
 (defn session [access &opt limits]
   (open-eval-session :timeout 10 :limits (merge {:root root :access access :checkpoints store} (or limits {}))))
 (defn value [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (reply :ok) (string code " => " (reply :error)))
   (reply :value))
 (defn refusal [s code]
-  (def reply (eval-cell s code))
+  (def reply (eval-in-session s code))
   (assert (not (reply :ok)) (string code " should fail"))
   (assert (not (reply :reset)) (string code " should not reset the session: " (reply :error)))
   (reply :error))
@@ -123,9 +123,9 @@
 
   # Declined and nobody to ask: a host whose (startup-only) answer is "no", or none.
   (def script (string base "/restore.janet"))
-  # One top-level form: eval-cell suspends its fiber while the cell runs.
+  # One top-level form: eval-in-session suspends its fiber while the cell runs.
   (spit script (string/format `(do (def s (open-eval-session :timeout 10 :limits {:root %j :access :write :checkpoints %j :restore-checkpoints true}))
-(def r (eval-cell s "(fs-write \"src/a.txt\" \"again\") ((checkpoint :restore ((first (checkpoint :list true)) :id)) :status)"))
+(def r (eval-in-session s "(fs-write \"src/a.txt\" \"again\") ((checkpoint :restore ((first (checkpoint :list true)) :id)) :status)"))
 (unless (= (r :value) (os/getenv "EXPECT")) (eprint (r :value) (r :error)) (os/exit 1)))` root store))
   (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
   (each [answer expected] [["no" "declined"] [nil "no_user"]]
@@ -156,7 +156,7 @@
   (for i 0 200 (spit (string slow "/f" i) mb))
   (def trees-before (length (os/dir (string store "/trees"))))
   (def hurried (open-eval-session :timeout 0.1 :limits {:root slow :access :write :checkpoints store}))
-  (def late (eval-cell hurried `(checkpoint "late")`))
+  (def late (eval-in-session hurried `(checkpoint "late")`))
   (close-eval-session hurried)
   (assert (not (late :ok)) (string/format "%q" late))
   (assert (= trees-before (length (os/dir (string store "/trees")))) "no checkpoint is stored after the deadline")

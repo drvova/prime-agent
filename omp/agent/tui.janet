@@ -224,7 +224,7 @@
    ["Ctrl-C" "cancel a turn; clear the input; exit on an empty line"] ["Ctrl-D" "exit on an empty line"]])
 
 # The terminal's clipboard (OSC 52) set to text.
-(defn tui-osc52 [text] (string "\e]52;c;" (omp-base64 text) "\a"))
+(defn tui-osc52 [text] (string "\e]52;c;" (base64-encode text) "\a"))
 
 # The themes /theme offers: the bundled ones and dir's <name>.json.
 (defn tui-theme-names [&opt dir]

@@ -120,7 +120,7 @@
 # The OMP session of dirs' working directory whose id is exactly name (a daemon session
 # named otherwise is new), or nil.
 (defn- exact-session-file [dirs name]
-  (get (find |(= name ($ :id)) (omp-list-sessions dirs)) :path))
+  (get (find |(= name ($ :id)) (list-sessions dirs)) :path))
 
 # The session's agent, opened on first use (request is a decoded prompt). An OMP session reopened continues with the
 # model and thinking level its branch recorded (unless the request pins them, as an explicit
@@ -137,14 +137,14 @@
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
         (assert (and (string? (request :provider)) (string? (request :model))) "provider and model are required")
         # The session's durable history is its OMP file under the cwd's session directory
-        # (agent/omp-session.janet): the one whose id is the name, else a new one; with
+        # (agent/session.janet): the one whose id is the name, else a new one; with
         # config :no-session it lives in memory.
-        (def dirs (omp-dirs :cwd cwd))
+        (def dirs (data-dirs :cwd cwd))
         (def override (get-in daemon [:overrides name] {}))
         # /settings KEY VALUE of this daemon session sit over the files' settings.
-        (def settings (omp-settings dirs (settings-tree (override :settings))))
+        (def settings (load-settings dirs (settings-tree (override :settings))))
         (def ctx (unless (config :no-session)
-                   (open-omp-context (exact-session-file dirs name) :dirs dirs
+                   (open-session-context (exact-session-file dirs name) :dirs dirs
                                      :model {:provider (request :provider) :model (request :model)})))
         (def pinned (= true (request :pin-model)))
         (def recorded (unless pinned
@@ -188,9 +188,9 @@
 (defn- session-history [daemon name &opt cwd]
   (def ctx (if-let [agent (get-in daemon [:agents name])]
              (agent :context)
-             (let [dirs (omp-dirs :cwd (or cwd (os/cwd)))]
+             (let [dirs (data-dirs :cwd (or cwd (os/cwd)))]
                (when-let [path (exact-session-file dirs name)]
-                 (try (open-omp-context path :dirs dirs) ([_] nil))))))
+                 (try (open-session-context path :dirs dirs) ([_] nil))))))
   (def summary (if ctx (history-summary ctx) {:rows [] :total 0}))
   {:session name :total (summary :total)
    :entries (map (fn [row] (merge row {:text (tui-sanitize (row :text))
@@ -231,14 +231,14 @@
 (defn- out [cmd & parts] (buffer/push (cmd :out) (string ;parts)))
 (defn- action [cmd a] (array/push (cmd :actions) a))
 
-(defn- omp-ctx [cmd] (get-in cmd [:agent :context :omp]))
-(defn- writer-of [cmd] (get-in (omp-ctx cmd) [:writer]))
+(defn- saved-session [cmd] (get-in cmd [:agent :context :omp]))
+(defn- writer-of [cmd] (get-in (saved-session cmd) [:writer]))
 (defn- need-saved-session [cmd]
-  (assert (omp-ctx cmd) "this command needs a saved session (not --no-session)"))
+  (assert (saved-session cmd) "this command needs a saved session (not --no-session)"))
 
 # The session file as written so far (nil before anything was written).
 (defn- session-file [cmd]
-  (when-let [w (writer-of cmd)] (when (and (nil? (w :pending)) (os/stat (w :path))) (omp-read-session (w :path)))))
+  (when-let [w (writer-of cmd)] (when (and (nil? (w :pending)) (os/stat (w :path))) (read-session (w :path)))))
 
 (defn- first-line [text width]
   (def line (or (first (filter |(not (empty? (string/trim $))) (string/split "\n" (or text "")))) ""))
@@ -254,7 +254,7 @@
 (defn- model-info [daemon provider model] (provider-model (get-in daemon [:config :registry]) provider model))
 
 (defn- record [cmd type fields]
-  (when-let [w (writer-of cmd)] (omp-append w type fields)))
+  (when-let [w (writer-of cmd)] (session-append w type fields)))
 
 (defn- set-thinking [cmd level &opt configured]
   (def agent (cmd :agent))
@@ -343,9 +343,9 @@
 (defn- cmd-resume [cmd]
   (need-saved-session cmd)
   (def dirs (get-in cmd [:agent :dirs]))
-  (def current (get (omp-ctx cmd) :session-id))
+  (def current (get (saved-session cmd) :session-id))
   (if (empty? (cmd :arg))
-    (let [rows (omp-list-sessions dirs)]
+    (let [rows (list-sessions dirs)]
       (if (cmd :interactive)
         (action cmd {:action "picker" :kind "sessions" :title "Resume session" :command "/resume"
                      :items (seq [r :in rows]
@@ -353,8 +353,8 @@
                                :detail (r :timestamp) :current (= current (r :id))})})
         (out cmd (if (empty? rows) "No sessions in this directory."
                    (string/join (seq [r :in rows] (string (r :id) "  " (r :timestamp) "  " (or (r :title) ""))) "\n")))))
-    (let [path (or (omp-session-file dirs (cmd :arg)) (errorf "no session %s in %s" (cmd :arg) (dirs :cwd)))
-          id (get-in (omp-read-session path) [:header :id])]
+    (let [path (or (find-session-file dirs (cmd :arg)) (errorf "no session %s in %s" (cmd :arg) (dirs :cwd)))
+          id (get-in (read-session path) [:header :id])]
       (out cmd "Resumed " id ".")
       (action cmd {:action "switch" :session (session-name-for (cmd :daemon) id)}))))
 
@@ -362,7 +362,7 @@
   (need-saved-session cmd)
   (def session (or (session-file cmd) (error "nothing to fork yet")))
   (def path (session :path))
-  (def w (omp-fork-session session (get (writer-of cmd) :leaf)
+  (def w (fork-session session (get (writer-of cmd) :leaf)
                            (string/slice path 0 (last (string/find-all "/" path)))
                            (or (get-in session [:header :cwd]) (get-in cmd [:agent :cwd]))))
   (out cmd "Forked to " (w :path))
@@ -388,8 +388,8 @@
   (def entry (or (get-in session [:by-id id]) (errorf "no entry %s in this session" id)))
   (def m (entry :message))
   (def user (when (and (= "message" (entry :type)) (= "user" (get m :role)))
-              (find |(= id ($ :id)) (omp-user-messages session))))
-  (omp-move-leaf (writer-of cmd) (if user (entry :parentId) id))
+              (find |(= id ($ :id)) (session-user-messages session))))
+  (move-leaf (writer-of cmd) (if user (entry :parentId) id))
   (reopen cmd)
   (out cmd "Moved to " (if user (string "before \"" (first-line (user :text) 60) "\"") id)
        "; the next message branches from there.")
@@ -400,7 +400,7 @@
 (defn- cmd-branch [cmd]
   (need-saved-session cmd)
   (def session (session-file cmd))
-  (def rows (if session (omp-user-messages session) []))
+  (def rows (if session (session-user-messages session) []))
   (cond
     (not (empty? (cmd :arg))) (move-to cmd session (cmd :arg))
     (cmd :interactive)
@@ -411,12 +411,12 @@
     (out cmd (if (empty? rows) "No user messages yet."
                (string/join (seq [r :in rows] (string (r :id) (if (r :on-branch) " * " "   ") (first-line (r :text) 100))) "\n")))))
 
-# /tree: the whole session tree (omp-tree-rows, OMP's tree selector in its default filter);
+# /tree: the whole session tree (session-tree-rows, OMP's tree selector in its default filter);
 # a fork's branches are indented, the active path marked and the leaf named.
 (defn- cmd-tree [cmd]
   (need-saved-session cmd)
   (def session (session-file cmd))
-  (def rows (if session (omp-tree-rows session) []))
+  (def rows (if session (session-tree-rows session) []))
   (defn row-label [r] (string (string/repeat "  " (r :depth)) (first-line (r :text) 200)))
   (cond
     (not (empty? (cmd :arg))) (move-to cmd session (cmd :arg))
@@ -435,7 +435,7 @@
   (assert (not (empty? title)) "usage: /rename <title>")
   (def w (writer-of cmd))
   (def previous (get-in w [:header :title]))
-  (omp-set-title w title previous)
+  (set-session-title w title previous)
   (put (w :header) :title title)
   (out cmd "Session renamed: " title))
 
@@ -479,7 +479,7 @@
 
 (defn- session-info [cmd]
   (def agent (cmd :agent))
-  (def info (omp-ctx cmd))
+  (def info (saved-session cmd))
   (def w (writer-of cmd))
   (def {:totals t :counts c} (usage-totals cmd))
   (out cmd "Session " (cmd :name) "\n")
@@ -504,7 +504,7 @@
        " · " (money (t :cost))))
 
 (defn- cmd-todo [cmd]
-  (def phases (omp-todo-phases (get-in cmd [:agent :context :todos])))
+  (def phases (todo-phases-of (get-in cmd [:agent :context :todos])))
   (if (empty? phases)
     (out cmd "No todos.")
     (each p phases
@@ -558,7 +558,7 @@
     "info" (session-info cmd)
     (error "usage: /session [info|delete]")))
 
-# /export [path]: the active branch as one HTML page (omp-session-html), by default
+# /export [path]: the active branch as one HTML page (session-html), by default
 # omp-session-<file name>.html in the session's directory, as OMP names it.
 (defn- cmd-export [cmd]
   (need-saved-session cmd)
@@ -569,7 +569,7 @@
               (string "omp-session-" (string/slice base 0 (- (length base) (length ".jsonl"))) ".html")
               (cmd :arg)))
   (def path (if (string/has-prefix? "/" name) name (string cwd "/" name)))
-  (spit path (omp-session-html session))
+  (spit path (session-html session))
   (out cmd "Session exported to: " path))
 
 (defn- message-text [m] (let [c (m :content)] (if (bytes? c) (string c) (text-of (or c [])))))
@@ -684,7 +684,7 @@
 (defn- cmd-settings [cmd]
   (def [key raw] (let [parts (string/split " " (cmd :arg) 0 2)] [(parts 0) (get parts 1)]))
   (def overrides (or ((override-of (cmd :daemon) (cmd :name)) :settings) {}))
-  (def settings (omp-settings (get-in cmd [:agent :dirs]) (settings-tree overrides)))
+  (def settings (load-settings (get-in cmd [:agent :dirs]) (settings-tree overrides)))
   (defn show [k v]
     (def row (settings-declared k))
     (string k " = " (json-encode v) (if (has-key? overrides k) "  (this session)" "")

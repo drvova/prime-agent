@@ -47,7 +47,7 @@
   (os/mkdir (string root "/home"))
   (os/setenv "HOME" (string root "/home"))
   (os/setenv "PI_CODING_AGENT_DIR" (string root "/agent"))
-  (assert (= (string root "/agent") (omp-agent-dir)))
+  (assert (= (string root "/agent") (current-agent-dir)))
 
   # The user agent dir.
   (put-file "agent/AGENTS.md" "User level.")

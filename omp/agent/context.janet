@@ -5,7 +5,7 @@
 # A context is durable through a backend, (ctx :backend) = {:append (fn [record])
 # :sync (fn [])}: every change is one record ([:entry id message meta], [:hide id],
 # [:show id], [:todos list], [:compaction ...]) appended before it takes effect.
-# agent/omp-session.janet open-omp-context makes the OMP session file that history; a
+# agent/session.janet open-session-context makes the OMP session file that history; a
 # context without a backend lives in memory.
 #
 # Compaction (agent/compaction.janet) is one more record, [:compaction first-kept message

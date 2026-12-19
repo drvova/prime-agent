@@ -12,9 +12,9 @@
 
 (os/mkdir base)
 (defer (remove-tree base)
-  (def dirs (merge (omp-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
+  (def dirs (merge (data-dirs :env {"HOME" base} :cwd base) {:session-dir-override (string base "/sessions")}))
   # Every change is durable and replays to the same context.
-  (def ctx (open-omp-context nil :dirs dirs))
+  (def ctx (open-session-context nil :dirs dirs))
   (record-entry ctx (user "exact bytes: \"quoted\"\nnewline \x00 nul"))
   (record-entry ctx {:role :assistant :content [(call "c1")]} {:stop :tool-use :usage (usage :input 3)})
   (record-entry ctx (result "c1" "big result"))
@@ -22,8 +22,8 @@
   (record-entry ctx (user "second"))
   (evict-entry ctx 3)
   (restore-entry ctx 3)
-  (def path (omp-context-path ctx))
-  (def again (open-omp-context path :dirs dirs))
+  (def path (session-path-of ctx))
+  (def again (open-session-context path :dirs dirs))
   (assert (same? (map |($ :message) (ctx :history)) (map |($ :message) (again :history))))
   (assert (same? (visible-messages ctx) (visible-messages again)))
   (assert (= "exact bytes: \"quoted\"\nnewline \x00 nul" (get-in (recall-entry again 0) [:message :content 0 :text])))
@@ -31,7 +31,7 @@
 
   # A reopened context keeps appending to the same file.
   (record-entry again (user "third"))
-  (assert (= 5 (length ((open-omp-context path :dirs dirs) :history))))
+  (assert (= 5 (length ((open-session-context path :dirs dirs) :history))))
   (assert (sync-context again))
 
   # Invalid messages are refused before anything is written.

@@ -190,7 +190,7 @@
                      `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
     "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
     "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
-    # The read tool's URL fixtures (tests/omp-tools.janet).
+    # The read tool's URL fixtures (tests/coding-tools.janet).
     "/long.txt" (respond conn "200 OK" "text/plain" (string/join (map |(string "row " $) (range 1 401)) "\n"))
     "/pixel.png" (respond conn "200 OK" "image/png" "\x89PNG\r\n\x1A\nfixture")
     "/gone" (respond conn "404 Not Found" "text/html" "<title>Gone</title><p>No such page.</p>")

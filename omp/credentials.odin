@@ -4,13 +4,13 @@ package main
 // the origins it is bound to, whatever URL Janet asks for. One table (bindings) holds
 // every credential: its origins, the one header it may be sent in, whether a cell's web
 // request may carry it, and its secret. Bindings come from the provider keys
-// (CATALOG_BINDINGS), the web search keys (CELL_KEYS), OMP_CREDENTIAL_BINDINGS
+// (CATALOG_BINDINGS), the web search keys (SEARCH_KEYS), OMP_CREDENTIAL_BINDINGS
 // ("NAME=origin,origin;NAME=origin"), OMP's stored keys (omp_data.odin) and MCP servers,
 // read once at startup so evaluated code cannot widen them. transport.odin
 // request_headers is the one place a secret enters a request.
 // Janet learns only facts: (native/credential-info name &opt url) (below).
 // MCP servers add bindings from the same startup read, of OMP's MCP config files in
-// OMP's precedence (agent/omp-config.janet omp-mcp-files: project .omp/mcp.json,
+// OMP's precedence (agent/config.janet mcp-files: project .omp/mcp.json,
 // .omp/.mcp.json, the agent dir's mcp.json and .mcp.json, then the project's standalone
 // mcp.json and .mcp.json) and last $OMP_DATA/mcp.json (default ~/.omp/native/mcp.json);
 // the first file defining a server name wins. An HTTP server ({"url": u}, ${VAR} in u
@@ -39,16 +39,16 @@ import curl "vendor:curl"
 AUTH_HEADERS :: [?]string{"authorization", "x-api-key", "x-goog-api-key", "api-key"}
 
 Binding :: struct {
-	origins:     [dynamic]string,
-	header:      string, // the one header it is sent in; "" any of AUTH_HEADERS
-	cell_header: string, // a cell's web request (capability "web-api") may carry it, in this header
-	secret:      string, // "" while the host holds none
+	origins:       [dynamic]string,
+	header:        string, // the one header it is sent in; "" any of AUTH_HEADERS
+	search_header: string, // an eval worker's web request (capability "web-api") may carry it, in this header
+	secret:        string, // "" while the host holds none
 }
 
 @(private = "file")
 bindings: map[string]^Binding
 
-// The keys of OMP's web search providers (agent/omp-web-search.janet), the only credentials
+// The keys of OMP's web search providers (agent/web-search.janet), the only credentials
 // a cell's web request may carry, each in the one header its provider reads, so a cell
 // granted the web cannot send a model provider's key anywhere. model: the key also serves
 // a model provider, so the transport may send it in any AUTH_HEADERS. Self-hosted search:
@@ -57,13 +57,13 @@ bindings: map[string]^Binding
 // every binding); either origin may resolve to a private address, which a web request may
 // otherwise never reach (web.odin).
 @(private = "file")
-Cell_Key :: struct {
+Search_Key :: struct {
 	name, url, header: string,
 	model:             bool,
 }
 
 @(private = "file")
-CELL_KEYS := [?]Cell_Key {
+SEARCH_KEYS := [?]Search_Key {
 	{"PARALLEL_API_KEY", "https://api.parallel.ai", "x-api-key", false},
 	{"EXA_API_KEY", "https://api.exa.ai", "x-api-key", false},
 	{"FIRECRAWL_API_KEY", "https://api.firecrawl.dev", "authorization", false},
@@ -103,13 +103,13 @@ bind :: proc(name, url: string) -> bool {
 	return true
 }
 
-// The web search keys (CELL_KEYS) and the self-hosted search endpoints' bindings.
+// The web search keys (SEARCH_KEYS) and the self-hosted search endpoints' bindings.
 @(private = "file")
-bind_cell_keys :: proc() {
-	for key in CELL_KEYS {
+bind_search_keys :: proc() {
+	for key in SEARCH_KEYS {
 		if key.url != "" do bind(key.name, key.url)
 		b := binding(key.name)
-		b.cell_header = key.header
+		b.search_header = key.header
 		if !key.model && b.header == "" do b.header = key.header
 	}
 	self_host :: proc(variables: []string, key: string) {
@@ -130,7 +130,7 @@ bind_cell_keys :: proc() {
 load_credential_bindings :: proc() -> bool {
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
-	bind_cell_keys()
+	bind_search_keys()
 	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):
 	// the key goes there too. Read here, before any Janet runs, like every binding.
 	if gateway := os.get_env("ANTHROPIC_BASE_URL", context.temp_allocator); gateway != "" do bind("ANTHROPIC_API_KEY", gateway)
@@ -360,10 +360,10 @@ self_hosted_origin :: proc(origin: string) -> bool {
 }
 
 // Whether a cell's web request could carry the credential somewhere (capability
-// "web-key"): one of CELL_KEYS, held and bound. Never the secret.
-cell_key_held :: proc(name: string) -> bool {
+// "web-key"): one of SEARCH_KEYS, held and bound. Never the secret.
+search_key_held :: proc(name: string) -> bool {
 	b := bindings[name]
-	return b != nil && b.cell_header != "" && b.secret != "" && len(b.origins) > 0
+	return b != nil && b.search_header != "" && b.secret != "" && len(b.origins) > 0
 }
 
 // Removes a variable from the environment and zeroes its value where it lives, since
@@ -426,7 +426,7 @@ origin_allowed :: proc(origin: string) -> bool {
 //   :available    whether the host holds a secret for it
 //   :origins      the origins it may be sent to
 //   :header       the one header it is sent in (else any of AUTH_HEADERS)
-//   :cell-header  a cell's web request may carry it, in this header (CELL_KEYS)
+//   :search-header  an eval worker's web request may carry it, in this header (SEARCH_KEYS)
 //   :bound        with url: whether a request to url may carry it
 //   :source :kind :row :store :gaps   an OMP key (omp_data.odin omp_credential_facts)
 //   :expires :account :claims         an OAuth login, a Codex token (oauth.odin)
@@ -446,7 +446,7 @@ native_credential_info :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		for origin in b.origins do janet_array_push(origins, jstring(origin))
 		janet_table_put(out, jkeyword("origins"), janet_wrap_array(origins))
 		if b.header != "" do janet_table_put(out, jkeyword("header"), jstring(b.header))
-		if b.cell_header != "" do janet_table_put(out, jkeyword("cell-header"), jstring(b.cell_header))
+		if b.search_header != "" do janet_table_put(out, jkeyword("search-header"), jstring(b.search_header))
 		oauth_credential_facts(name, b.secret, out)
 	}
 	if argc > 1 && !jis(argv[1], .Nil) {
