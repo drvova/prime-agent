@@ -1,6 +1,7 @@
-# Isolated evaluation of untrusted Janet source (model output, candidate definitions).
-# The native worker supplies the process boundary, the sandbox and the resource
-# limits; this module only frames the request and the reply.
+# Evaluation of untrusted Janet source (model output, candidate definitions) in sandboxed
+# session workers (session.odin): the native side supplies the process boundary, the
+# sandbox, the resource limits and the capabilities; this module frames the cells, serves
+# the hosted operations and relays questions to the human.
 
 # Trusted module files, resolved under the host's root when a worker is started. Read
 # from the host's environment when called: a precompiled agent (agent_image.odin) is loaded
@@ -16,34 +17,6 @@
 
 (defn- shown [value]
   (if (bytes? value) (string value) (string/format "%.20q" value)))
-
-# Runs inside the sandboxed worker: evaluates source in a fresh environment
-# whose prototype holds the trusted modules, and returns one JSON reply, which the worker
-# frames natively with the parent's nonce (worker.odin).
-(defn worker-main [source]
-  (def output @"")
-  (def env (table/setproto @{} (curenv)))
-  (def reply
-    (with-dyns [:out output :err output]
-      (try {:ok true :value (shown (eval-string source env))}
-        ([err] {:ok false :error (shown err)}))))
-  (json-encode (merge reply {:output (string/slice output 0 (min max-output (length output)))})))
-
-(def- signals {6 "aborted (likely out of memory)" 9 "killed" 14 "wall-clock limit exceeded"
-               24 "CPU limit exceeded"})
-
-# {:ok true :value s :output s} or {:ok false :error s :output s?}.
-# limits: {:cpu seconds :memory-mb n :wall seconds}, clamped natively.
-(defn isolated-eval [source &named limits modules]
-  (def run (native/isolate (or modules (agent-modules)) source (or limits {})))
-  (def output (string/trimr (run :output)))
-  (def reply (when (run :reply) (try (json-decode (run :reply)) ([_] nil))))
-  (cond
-    (run :exceeded) {:ok false :error "output limit exceeded"}
-    (and (dictionary? reply) (= 0 (run :exit))) (table/to-struct reply)
-    (pos? (run :signal)) {:ok false :error (get signals (run :signal) (string "signal " (run :signal)))}
-    {:ok false :error (string "worker failed (exit " (run :exit) "): "
-                              (string/slice output (max 0 (- (length output) 2000))))}))
 
 # Persistent sessions: the model-facing eval keeps definitions across cells.
 # Runs inside the session worker for each cell; returns the JSON reply text. The
@@ -69,26 +42,34 @@
 # (see capabilities.odin); the cell reaches them through agent/cell-api.janet.
 # handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
 # the host when a cell asks; their names are the only ones the native side forwards.
+# Every session also hosts the cell's `ask` (agent/question.janet), whose time waiting for
+# the human is given back to the cell (:human-hosted).
 # ask is how a question reaches the human when the host is a daemon (`serve`):
 # (fn [kind text] answer) with kind :confirm (a native confirmation such as a checkpoint
-# restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`;
-# the answer is a settlement {status, answer?, more?, notes?} the native side checks
-# against the question the cell asked, question.odin). Without it nobody answers ("no_user").
+# restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`,
+# text its question normalized; the answer is a settlement {status, answer?, more?, notes?}
+# that question-settle checks against that question). Without it nobody answers ("no_user").
+(defn- session-files [modules] [;(or modules (agent-modules)) (string (root) "/agent/cell-api.janet")])
+
+(defn- ask-handler [session]
+  (fn [args _]
+    (def q (question-parse (when (one? (length args)) (try (json-decode (first args)) ([_] nil)))))
+    (def ask (session :ask))
+    (json-encode (question-settle q (or (when ask (try (ask :ask q) ([_] nil))) {:status "no_user"})))))
+
 (defn open-eval-session [&named limits timeout modules handlers ask]
-  (def handlers (or handlers {}))
-  @{:id nil :timeout (or timeout 30) :handlers handlers :ask ask
-    :limits (merge (or limits {}) {:hosted (sort (keys handlers))})
-    :modules [;(or modules (agent-modules)) (string (root) "/agent/cell-api.janet")]})
+  (def session @{:id nil :timeout (or timeout 30) :ask ask :modules (session-files modules)})
+  (def handlers (merge (or handlers {}) {"ask" (ask-handler session)}))
+  (put session :handlers handlers)
+  (put session :limits (merge (or limits {}) {:hosted (sort (keys handlers)) :human-hosted ["ask"]})))
 
-(def- no-user {:confirm "no_user" :ask `{"status":"no_user"}`})
-
-# Runs hosted requests and questions until the cell replies or fails.
+# Runs hosted requests and confirmations until the cell replies or fails.
 (defn- serve [session run]
   (var run run)
   (while (or (run :request) (run :question))
     (if-let [question (run :question)]
       (let [ask (session :ask)
-            answer (or (when ask (try (ask (run :kind) question) ([_] nil))) (no-user (run :kind)))]
+            answer (or (when ask (try (ask :confirm question) ([_] nil))) "no_user")]
         (set run (native/session-answer (session :id) true (string answer))))
       (let [[op & args] (run :request)
             handler (get-in session [:handlers op])
@@ -134,6 +115,17 @@
 (defn cancel-eval-session [session on]
   (put session :cancelled on)
   (when (session :id) (native/session-cancel (session :id) on)))
+
+# Isolated evaluation (validating a generation's candidate): one cell in a fresh session
+# with no capabilities (no root, no web, no hosted operation, not even `ask`) under tighter
+# limits {:cpu seconds :memory-mb n :wall seconds}, by default 5, 512 and 10.
+# {:ok true :value s :output s} or {:ok false :error s :output s?}.
+(defn isolated-eval [source &named limits modules]
+  (def {:cpu cpu :memory-mb memory :wall wall} (or limits {}))
+  (def id (native/session-open (session-files modules) {:cpu (or cpu 5) :memory-mb (or memory 512)}))
+  (defer (native/session-close id)
+    (def run (native/session-eval id source (or wall 10)))
+    (if (run :reply) (table/to-struct (json-decode (run :reply))) {:ok false :error (run :error)})))
 
 (defn close-eval-session [session]
   (when (session :id) (native/session-close (session :id)) (put session :id nil)))

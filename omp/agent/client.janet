@@ -70,7 +70,7 @@
 
 # An ask's question i (agent/daemon.janet "question" with :items), sanitized: its text, its
 # numbered choices or cards and its recommended answer; and the hint for answering it in
-# one line (question.odin parse_line: a choice by number or words, several separated by
+# one line (agent/question.janet question-line: a choice by number or words, several separated by
 # commas, '# note' after a choice, y/n, y/n/s per card).
 (defn ask-item-text [message i]
   (def items (message :items))
@@ -102,7 +102,7 @@
   (def item ((message :items) i))
   (if (empty? (string/trim line))
     (if (empty? (or (item :default) [])) [:decline] [:answer (item :default) nil])
-    (let [parsed (native/ask-parse (json-encode {:items (message :items)}) i line)]
+    (let [parsed (question-line {:items (message :items)} i line)]
       (if (parsed :error) [:error (parsed :error)] [:answer (parsed :answer) (parsed :note)]))))
 
 # The answer request for an ask from its per-question values and notes.

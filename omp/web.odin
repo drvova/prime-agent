@@ -8,13 +8,13 @@ package main
 //   fetch url max-bytes -> "<status>\n<content-type>\n<final url>\n<whole|cut>\n<body>"
 // Only the tests' OMP_WEB_ALLOW_LOOPBACK (main.odin) admits 127.0.0.0/8 and ::1.
 // Web search providers (agent/omp-web-search.janet) use web_request: a GET or POST with
-// headers and a body, and optionally one search credential (web_search.odin) bound to the
-// URL's origin, injected here into the header its binding names. A request that carries a
-// credential, or goes to a self-hosted search origin the user configured, follows no
-// redirect; only such an origin may resolve to a non-public address.
+// headers and a body, and optionally one search credential (credentials.odin CELL_KEYS)
+// bound to the URL's origin, injected in the header its binding names (transport.odin
+// request_headers, the one header policy). A request that carries a credential, or goes to
+// a self-hosted search origin the user configured, follows no redirect; only such an
+// origin may resolve to a non-public address.
 import "base:runtime"
 import c "core:c"
-import "core:mem"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -84,26 +84,10 @@ open_socket :: proc "c" (client: rawptr, purpose: curl.socktype, address: ^curl.
 
 @(private = "file")
 Fetch :: struct {
-	body:      [dynamic]u8,
-	limit:     int,
-	too_large: bool,
-	deadline:  time.Time,
-	blocked:   bool,
-	trusted:   bool, // a self-hosted search origin: any address (web_search.odin)
-}
-
-@(private = "file")
-collect_body :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size_t {
-	context = runtime.default_context()
-	f := (^Fetch)(user)
-	n := int(size * count)
-	keep := min(n, f.limit - len(f.body))
-	if keep > 0 do append(&f.body, ..data[:keep])
-	if keep < n {
-		f.too_large = true // the transfer stops; the reply says the body was cut
-		return 0
-	}
-	return c.size_t(n)
+	using buffered: Buffered, // a cut body: the reply says so
+	deadline:       time.Time,
+	blocked:        bool,
+	trusted:        bool, // a self-hosted search origin: any address (credentials.odin)
 }
 
 @(private = "file")
@@ -124,38 +108,24 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	if method != "GET" && method != "POST" do return false, "only GET and POST requests are sent"
 	origin, origin_ok := url_origin(url)
 	if !origin_ok do return false, "the URL is not usable"
-	f := Fetch{body = make([dynamic]u8, context.temp_allocator), deadline = deadline}
-	f.trusted = self_hosted_search_origin(origin)
+	f := Fetch{deadline = deadline}
+	f.body = make([dynamic]u8, context.temp_allocator)
+	f.trusted = self_hosted_origin(origin)
 	f.limit = clamp(strconv.parse_int(max_text, 10) or_else 2 * 1024 * 1024, 1024, MAX_FETCH)
-	list: ^curl.slist
-	defer curl.slist_free_all(list)
+	given := make([dynamic]Header, context.temp_allocator)
 	rest := headers
 	for line in strings.split_lines_iterator(&rest) {
 		if line == "" do continue
-		name, sep, _ := strings.partition(line, ":")
-		lower := strings.to_lower(strings.trim_space(name), context.temp_allocator)
-		if sep == "" || lower == "" || strings.contains(line, "\x00") || strings.contains(line, "\r") do return false, "unsafe header"
-		for reserved in RESERVED_HEADERS do if lower == reserved do return false, "header is reserved for the transport"
-		if strings.has_prefix(lower, "proxy-") || lower == "cookie" do return false, "header is reserved for the transport"
-		if credential != "" && lower == search_credential_header(credential) do return false, "header would override the credential"
-		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
+		name, sep, value := strings.partition(line, ":")
+		if sep == "" do return false, "unsafe header"
+		append(&given, Header{strings.trim_space(name), strings.trim_prefix(value, " ")})
 	}
-	if credential != "" {
-		if !search_credential(credential) do return false, strings.concatenate({"not a web search credential: ", credential})
-		if !credential_bound(credential, origin) do return false, strings.concatenate({"credential is not bound to origin: ", credential, " ", origin})
-		secret, found := credential_secret(credential)
-		if !found do return false, strings.concatenate({"credential is not set: ", credential})
-		if strings.contains_any(prefix, "\r\n\x00") || strings.contains_any(secret, "\r\n\x00") do return false, "unsafe credential header"
-		line := strings.concatenate({search_credential_header(credential), ": ", prefix, secret}, context.temp_allocator)
-		cline := strings.clone_to_cstring(line, context.temp_allocator)
-		list = curl.slist_append(list, cline)
-		// libcurl keeps its own copy; scrub ours before the temp allocator reuses them.
-		mem.zero_slice(transmute([]u8)line)
-		mem.zero(rawptr(cline), len(line))
-	}
+	list, refusal := request_headers(origin, given[:], credential, prefix = prefix, from_cell = true)
+	defer curl.slist_free_all(list)
+	if refusal != "" do return false, refusal
 	error_buffer: [curl.ERROR_SIZE]u8
 	if !curl_init() do return false, "libcurl initialization failed"
-	e := curl_easy(url, &error_buffer)
+	e := curl_easy(url, &error_buffer, list, method, body, method == "POST")
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)
 	follow := credential == "" && !f.trusted
@@ -164,15 +134,10 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	curl.easy_setopt(e, .MAXREDIRS, c.long(5))
 	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(20))
 	curl.easy_setopt(e, .USERAGENT, cstring("Mozilla/5.0 (compatible; omp)"))
-	if list != nil do curl.easy_setopt(e, .HTTPHEADER, list)
-	if method == "POST" {
-		curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
-		curl.easy_setopt(e, .COPYPOSTFIELDS, strings.clone_to_cstring(body, context.temp_allocator))
-	}
 	curl.easy_setopt(e, .OPENSOCKETFUNCTION, open_socket)
 	curl.easy_setopt(e, .OPENSOCKETDATA, &f)
-	curl.easy_setopt(e, .WRITEFUNCTION, collect_body)
-	curl.easy_setopt(e, .WRITEDATA, &f)
+	curl.easy_setopt(e, .WRITEFUNCTION, collect_buffered)
+	curl.easy_setopt(e, .WRITEDATA, &f.buffered)
 	curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 	curl.easy_setopt(e, .XFERINFOFUNCTION, fetch_progress)
 	curl.easy_setopt(e, .XFERINFODATA, &f)

@@ -39,12 +39,12 @@
     (spit (last modules) "\n(def image-probe 7)\n" :a)
     (assert (deep= [false 7] (first-cell "[omp/worker-image image-probe]")) "a stale image is not used")
     (assert (= 7 (imaged "image-probe")) "the image is rebuilt from the changed file")
-    # Isolated workers use images too.
+    # Isolated evaluation (a capability-free session) uses the image too.
     (var isolated nil)
     (for _ 0 100
       (unless isolated
         (def run (isolated-eval "[omp/worker-image (+ 1 2)]" :modules modules))
         (assert (run :ok) (run :error))
         (if (= "(true 3)" (run :value)) (set isolated true) (os/sleep 0.05))))
-    (assert isolated "an isolated worker loads the image")
+    (assert isolated "an isolated evaluation loads the image")
     (print "Worker image fixtures passed")))

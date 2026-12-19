@@ -225,9 +225,9 @@
   (cond
     (worktree? handle kind)
     (if diff
-      (json-decode (request "worktree-diff" (worktree-name handle)))
+      (git-worktree-diff request (worktree-name handle))
       (let [name (worktree-name handle)]
-        (or (find |(= name ($ :name)) (json-decode (request "worktree-list")))
+        (or (find |(= name ($ :name)) (git-worktree-list request))
             (errorf "no worktree named '%s' in this session" name))))
     diff (error "job-status: diff: is for a worktree")
     (job-state (job-id handle) (request "job-status" (job-id handle) (or tail 0)))))
@@ -241,12 +241,12 @@
   (true); unmerged changes refuse that unless :force true."
   [handle &named kind force]
   (if (worktree? handle kind)
-    (json-decode (request "worktree-remove" (worktree-name handle) (if force "true" "false")))
+    (git-worktree-remove request (worktree-name handle) force)
     (= "true" (request "job-cancel" (job-id handle)))))
 
 (defn job-list "This session's background jobs; with :kind \"worktree\" its worktrees." [&named kind]
   (case kind
-    "worktree" (json-decode (request "worktree-list"))
+    "worktree" (git-worktree-list request)
     nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
           (def [id state] (string/split " " line 0 3))
           {:job (scan-number id) :status state
@@ -260,7 +260,7 @@
   (staged, unstaged, untracked) are copied into it. Give a subagent its own checkout with
   it; bring its changes home with worktree-merge; remove it with (job-cancel wt)."
   [name &named base carry-changes]
-  (json-decode (request "worktree-create" name (or base "HEAD") (if (= false carry-changes) "false" "true"))))
+  (git-worktree-create request name (or base "HEAD") (not= false carry-changes)))
 
 (defn worktree-merge
   "Brings a worktree's changes home: {:status :files :conflicts :branch :ok}. :strategy
@@ -271,7 +271,7 @@
   status is \"applied\", \"clean\" (a dry run that would apply), \"conflicts\", \"empty\" or
   \"branch\"; :branch is false unless the changes went to one."
   [target &named strategy dry-run]
-  (json-decode (request "worktree-merge" (worktree-name target) (or strategy "patch") (if dry-run "true" "false"))))
+  (git-worktree-merge request (worktree-name target) (or strategy "patch") dry-run))
 
 (defn- fetch [url max-bytes]
   (def reply (request "fetch" url max-bytes))
@@ -447,7 +447,7 @@
            "\n")})
 
 # OMP's web_search (agent/omp-web-search.janet) on this session's web grant: provider
-# requests carry only the search keys the host binds to their origins (web_search.odin).
+# requests carry only the search keys the host binds to their origins (credentials.odin CELL_KEYS).
 (defn- web-api [req]
   (def headers (string/join (seq [[k v] :pairs (or (req :headers) {})] (string k ": " v)) "\n"))
   (def reply (request "web-api" (req :method) (req :url) headers (or (req :body) "")
@@ -501,7 +501,7 @@
     (def n (task :name))
     (when (and (task :worktree) (string? n) (not (seen n)))
       (put seen n true)
-      (try (put checkouts i (json-decode (request "worktree-create" n "HEAD" "true")))
+      (try (put checkouts i (git-worktree-create request n "HEAD" true))
         ([err] (put failures i (string "worktree: " err))))))
   [checkouts failures])
 
@@ -515,26 +515,29 @@
   named after its task (a checkout of HEAD with this session's uncommitted changes; needs
   :shell), and its row carries :worktree
   and :diff (its changes) to bring home with (worktree-merge (row :worktree)). A row is
-  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}."
-  [prompt-or-tasks &named name model cwd worktree]
+  {:name :status \"done\"|\"error\"|\"cancelled\"|\"timeout\"|\"budget\"|\"refused\" :answer :error}.
+  With :async true (where the session runs background tasks: the model's task tool) the
+  children start in the background and a row is {:name :job} at once; a task's worktree
+  then travels with its job (:checkout) and comes home when its result is delivered."
+  [prompt-or-tasks &named name model cwd worktree async]
   (def single (string? prompt-or-tasks))
   (when (and single worktree) (error "rlm-spawn: :worktree goes with a task list"))
   (when (and (not single) (or name model cwd))
     (error "rlm-spawn: a task list names each task's child and model itself, so it takes only :worktree"))
   # A task's :agent (an OMP agent definition, agent/omp-task.janet) with its :context,
-  # :isolated and :solution-space reach the host as they are.
+  # :isolated, :solution-space and :wake reach the host as they are.
   (def tasks (if single
                [{:name (or name (error "rlm-spawn: :name is required")) :prompt prompt-or-tasks :model model :cwd cwd}]
                (map |(do
                        (unless (dictionary? $) (error "rlm-spawn: each task is {:name :prompt :model?}"))
                        {:name ($ :name) :prompt ($ :prompt) :model ($ :model) :agent ($ :agent)
                         :context ($ :context) :isolated ($ :isolated) :solution-space ($ :solution-space)
-                        :worktree (or worktree ($ :worktree))})
+                        :wake ($ :wake) :worktree (or worktree ($ :worktree))})
                     prompt-or-tasks)))
   (def [checkouts failures] (task-checkouts tasks))
   (def sent (seq [[i task] :pairs tasks :when (not (failures i))]
-              (if-let [wt (checkouts i)] (merge task {:cwd (wt :path)}) task)))
-  (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent)))))
+              (if-let [wt (checkouts i)] (merge task {:cwd (wt :path) :checkout wt}) task)))
+  (def rows (if (empty? sent) @[] (json-decode (request "rlm-spawn" (json-encode sent) (if async "async" "")))))
   (var at 0)
   (def by-task
     (seq [[i task] :pairs tasks]
@@ -547,9 +550,10 @@
             (nil? wt) row
             # Its spawn was refused: its worktree goes.
             (= "refused" (row :status))
-            (do (try (request "worktree-remove" (wt :name) "true") ([_] nil)) row)
+            (do (try (git-worktree-remove request (wt :name) true) ([_] nil)) row)
+            async row
             (merge row {:worktree wt
-                        :diff (try (json-decode (request "worktree-diff" (wt :name)))
+                        :diff (try (git-worktree-diff request (wt :name))
                                 ([err] (string "diff failed: " err)))}))))))
   (if single (first by-task) by-task))
 
@@ -800,24 +804,10 @@
 
 (defn tool/task-spawn
   "OMP's task as the model's tool runs it: the agents of (tool/task ...)'s arguments start
-  in the background (the host's jobs) and this returns OMP's spawn feedback at once; their
+  in the background (rlm-spawn :async) and this returns OMP's spawn feedback at once; their
   <task-result> blocks reach the conversation later (async-result notices, wait)."
   [& args]
-  (omp-task-spawn
-    (struct ;args)
-    {:spawn (fn [rows]
-              (def [checkouts failures] (task-checkouts rows))
-              (def sent (seq [[i row] :pairs rows :when (not (failures i))]
-                          (if-let [wt (checkouts i)] (merge row {:cwd (wt :path) :checkout wt}) row)))
-              (def replies (if (empty? sent) @[] (json-decode (request "task-spawn" (json-encode sent)))))
-              (var at 0)
-              (seq [[i row] :pairs rows]
-                (if-let [why (failures i)]
-                  {:name (row :name) :status "refused" :error why}
-                  (let [reply (replies at) wt (checkouts i)]
-                    (++ at)
-                    (when (and wt (nil? (reply :job))) (try (request "worktree-remove" (wt :name) "true") ([_] nil)))
-                    reply))))}))
+  (omp-task-spawn (struct ;args) {:spawn |(rlm-spawn $ :async true)}))
 
 (defn tool/task-merge
   "A finished background task's worktree brought home (OMP's task.isolation.apply): row is

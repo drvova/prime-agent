@@ -1,8 +1,8 @@
 # The Codex lane (provider openai-codex: the Codex dialect of agent/protocols/
 # openai-responses.janet) against the loopback fixture (tests/http-server.janet, which
 # answers with the request it received): OMP's URL, headers and body shape, the token's
-# account/residency headers added natively (oauth.odin token_headers) for the token
-# variable and for an agent.db login, per-session thread and turn ids, and a 401 renewing
+# account/residency headers from its identity claims (credential-info :claims) for the
+# token variable and for an agent.db login, per-session thread and turn ids, and a 401 renewing
 # the login natively (refresh_reason unauthorized_recovery) and retrying once.
 (def port (or (os/getenv "OMP_TEST_PORT") "18471"))
 (def origin (string "http://127.0.0.1:" port))
@@ -54,7 +54,7 @@
   home)
 
 (def turn ``
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs)) (native/omp-credentials)))
+(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
 (defn send [request]
   (def message (provider-call registry :openai-codex (merge {:model "gpt-6.1-sol"} request)))
   (when (message :error-message) (eprint (message :error-message)) (os/exit 1))
@@ -72,7 +72,7 @@
   (os/mkdir base)
 
   # The Codex dialect's name-based ids (Bun.randomUUIDv5).
-  (assert (= "2ed6657d-e927-568b-95e1-2665a8aea6a2" (native/uuid-v5 "dns" "www.example.com")))
+  (assert (= "2ed6657d-e927-568b-95e1-2665a8aea6a2" (uuid-v5 "dns" "www.example.com")))
 
   # --- The token variable (OMP's getEnvApiKey for openai-codex), moved to the fixture.
   (def home (make-home "env-home"))
@@ -88,6 +88,11 @@
 (def tools [{:name "read" :description "Read a file" :parameters {:type "object" :properties {:path {:type "string"}}}}])
 (def base {:system "be brief" :session-id %j :tools tools :reasoning :high :temperature 0.5 :max-tokens 1000})
 (do # one fiber: the requests go one after another
+  # The token's facts: its identity claims, never the token or its signature.
+  (def info (native/credential-info "OPENAI_CODEX_OAUTH_TOKEN"))
+  (unless (deep= @{"chatgpt_account_id" "acct-env" "chatgpt_data_residency" "no_constraint"} (info :claims))
+    (eprint "claims " (string/format "%%j" info)) (os/exit 1))
+  (when (some |(string/find $ (string/format "%%j" info)) ["e30." "eyJ" ".env"]) (eprint "a token in the facts") (os/exit 1))
   (send (merge base {:messages [hi]}))
   (send (merge base {:messages [hi call result]}))
   (send (merge base {:messages [hi call result {:role :assistant :content [{:type :text :text "done"}]} hi]})))
@@ -97,7 +102,7 @@
   (def body (first-turn :body))
   (assert (= "/backend-api/codex/responses" (first-turn :path)) (first-turn :path))
   (assert (= "env" (headers :authorization)) "the variable's token as a bearer")
-  (assert (= "acct-env" (headers :chatgpt-account-id)) "the account from the token's claims, natively")
+  (assert (= "acct-env" (headers :chatgpt-account-id)) "the account from the token's claims")
   (assert (nil? (headers :x-openai-internal-codex-residency)) "an unconstrained account declares no residency")
   (assert (= "omp" (headers :originator)))
   (assert (= "0.172.0" (headers :version)))
@@ -168,7 +173,9 @@
                (string turn ``
 (do
   (unless (= "omp:openai-codex" (get-in registry [:providers :openai-codex :credential])) (eprint "not the login") (os/exit 1))
-  (when (string/find "e30." (string/format "%j" (native/omp-credentials))) (eprint "a token in the metadata") (os/exit 1))
+  (def facts (string/format "%j" (map native/credential-info ["omp:openai-codex" "OPENAI_CODEX_OAUTH_TOKEN"])))
+  (each secret ["e30." "eyJ" ".stale" ".fresh" "cx-refresh"]
+    (when (string/find secret facts) (eprint "a token in the facts: " secret) (os/exit 1)))
   (send {:messages [{:role :user :content [{:type :text :text "hi"}]}]}))
 ``)))
   (def headers (recovered :headers))

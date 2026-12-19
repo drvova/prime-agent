@@ -1,25 +1,28 @@
 package main
 
 // Durable-storage and approval primitives for versioned behaviour (generations).
-//   (native/sha256 bytes)          -> lowercase hex digest
+//   (native/digest algorithm bytes &opt seed) -> lowercase hex digest: :sha256, :sha1
+//                                    (UUID v5, agent/protocols/openai-responses.janet), or
+//                                    :xxh64 with a 64-bit seed given in hex (Claude Code's
+//                                    billing attestation, agent/protocols/anthropic.janet)
 //   (native/write-atomic path s)   -> true; temp file, fsync, rename, fsync directory
 //   (native/append path bytes)     -> true; append-only write (created 0600), fsync in the
 //                                    background (see Log_Sync)
 //   (native/sync path)             -> true once everything appended to path is fsynced
 //   (native/confirm summary hash)  -> approval token only if a human types "yes" on the
 //                                    controlling terminal. Stdin and model output cannot
-//                                    answer, and isolated workers do not have this native.
+//                                    answer, and workers do not have this native.
 //   (native/approved? hash token)  -> whether the token was minted for that hash
 import "base:runtime"
 import "core:crypto"
 import "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:encoding/hex"
-import "core:encoding/uuid"
-import uuid_legacy "core:encoding/uuid/legacy"
 import "core:fmt"
+import "core:hash/xxhash"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
@@ -28,37 +31,31 @@ import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 
-native_sha256 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+native_digest :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 1)
-	data, ok := jbytes(argv[0])
-	if !ok do janet_panic("native/sha256: expected bytes")
-	digest := hash.hash_string(.SHA256, data, context.temp_allocator)
-	return jstring(string(hex.encode(digest, context.temp_allocator)))
-}
-
-// (native/uuid-v5 namespace name): RFC 4122 name-based (SHA-1) UUID, as Bun.randomUUIDv5;
-// namespace "dns", "url", "oid", "x500" or a UUID string.
-native_uuid_v5 :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 2)
-	ns_text, ns_ok := jbytes(argv[0])
-	name, name_ok := jbytes(argv[1])
-	if !ns_ok || !name_ok do janet_panic("native/uuid-v5: expected bytes")
-	namespace: uuid.Identifier
-	switch ns_text {
-	case "dns": namespace = uuid.Namespace_DNS
-	case "url": namespace = uuid.Namespace_URL
-	case "oid": namespace = uuid.Namespace_OID
-	case "x500": namespace = uuid.Namespace_X500
-	case:
-		parsed, err := uuid.read(ns_text)
-		if err != nil do janet_panic("native/uuid-v5: namespace is not a UUID")
-		namespace = parsed
+	janet_arity(argc, 2, 3)
+	algorithm, algorithm_ok := jbytes(argv[0])
+	data, data_ok := jbytes(argv[1])
+	if !algorithm_ok || !data_ok do janet_panic("native/digest: expected an algorithm and bytes")
+	if algorithm != "sha256" && algorithm != "sha1" && algorithm != "xxh64" do janet_panic("native/digest: the algorithm is :sha256, :sha1 or :xxh64")
+	seed: u64
+	if argc > 2 {
+		text, text_ok := jbytes(argv[2])
+		value, value_ok := strconv.parse_u64_of_base(text, 16)
+		if algorithm != "xxh64" || !text_ok || !value_ok || len(text) > 16 do janet_panic("native/digest: a seed is up to 16 hex digits, for :xxh64")
+		seed = value
 	}
-	return jstring(uuid.to_string(uuid_legacy.generate_v5(namespace, name), context.temp_allocator))
+	defer free_all(context.temp_allocator)
+	digest: []u8
+	switch algorithm {
+	case "sha256": digest = hash.hash_string(.SHA256, data, context.temp_allocator)
+	case "sha1": digest = hash.hash_string(.Insecure_SHA1, data, context.temp_allocator)
+	case:
+		value := u64(xxhash.XXH64(transmute([]u8)data, xxhash.XXH64_hash(seed)))
+		digest = make([]u8, 8, context.temp_allocator)
+		for i in 0 ..< 8 do digest[i] = u8(value >> uint(56 - 8 * i))
+	}
+	return jstring(string(hex.encode(digest, context.temp_allocator)))
 }
 
 // The name prefix of write_atomic's temporary files (checkpoints.odin sweeps stale ones,
@@ -477,18 +474,18 @@ Answer :: enum {
 }
 
 // Set at startup for `omp serve`: the human is a daemon client, not this process's
-// terminal, so a cell's question returns to host Janet (native/session-eval yields
-// {:question text :kind k}) and only native/session-answer, a host native no worker has,
-// carries the human's answer back. Host Janet takes that answer from the prompting client's
+// terminal, so a cell's confirmation returns to host Janet (native/session-eval yields
+// {:question text}) and only native/session-answer, a host native no worker has, carries
+// the human's answer back. Host Janet takes that answer from the prompting client's
 // connection. Evaluated code cannot change the mode.
 questions_to_host: bool
 
-// A question a cell's request needs answered through the host (questions_to_host). The
-// request is performed again with the answer; digest pins what the question showed.
+// A confirmation a cell's request needs answered through the host (questions_to_host).
+// The request is performed again with the answer, and decides natively (only "yes"
+// approves); digest pins what the question showed.
 Asking :: struct {
 	answer:   Maybe(string), // in: the human's answer, on the second performance
 	digest:   string,        // in: the digest asked about; out: the digest to ask about
-	kind:     string,        // out: "confirm" (native decides: only "yes" approves) or "ask"
 	question: string,        // out: set when the human must be asked
 }
 

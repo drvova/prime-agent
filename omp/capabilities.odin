@@ -9,16 +9,16 @@ package main
 // Rust release), whether it needs the web and whether an untrusted turn may ask for it.
 // The policy ({:root :access ...}, parse_policy):
 //   web         {:web true}: public web reads (web.odin) and web search provider requests
-//               with their bound keys (web_search.odin), whatever the access
+//               with their bound keys (credentials.odin CELL_KEYS), whatever the access
 //   checkpoints {:checkpoints dir :restore-checkpoints bool}: snapshots of root kept in dir
 //               (checkpoints.odin); {:checkpoint-count n :checkpoint-bytes n} lower its quota
-//   worktrees   {:worktrees dir :worktree-session name}: git worktrees of the root's
-//               repository kept under dir/<repo key>/<name> (worktree.odin)
-//   hosted      {:hosted names :untrusted-hosted names}: operations host Janet performs
-//               (e.g. subagents, MCP); a request for one returns from native/session-eval
-//               as {:request [op args...]}. Only the names granted at open are forwarded,
-//               for an untrusted turn only those also in untrusted-hosted (the session's
-//               own state, such as todo); every other name is refused here.
+//   hosted      {:hosted names :untrusted-hosted names :human-hosted names}: operations
+//               host Janet performs (e.g. subagents, MCP, the cell's `ask`); a request for
+//               one returns from native/session-eval as {:request [op args...]}. Only the
+//               names granted at open are forwarded, for an untrusted turn only those also
+//               in untrusted-hosted (the session's own state, such as todo); every other
+//               name is refused here. Those in human-hosted wait for the human: they count
+//               as the cell's questions, and their time is given back to it (session.odin).
 //
 // Every file operation goes through a descriptor of the root: paths are first checked
 // lexically, then opened with openat2(RESOLVE_BENEATH), so no symlink, `..` or race
@@ -26,6 +26,7 @@ package main
 // (walk_tree, tools.odin) never follow symlinks and stop at the cell's deadline or on
 // cancellation.
 // Request payload: fields as "<len>:<bytes>", the first being the operation.
+import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -50,8 +51,6 @@ Policy :: struct {
 	restore_checkpoints: bool,   // {:restore-checkpoints true}: restore after the human confirms
 	checkpoint_count:    int,    // the store keeps at most this many checkpoints
 	checkpoint_bytes:    i64,    // and this many bytes of them, pruning the oldest
-	worktrees:           string, // {:worktrees dir}: the worktree store (worktree.odin)
-	worktree_session:    string, // {:worktree-session name}: this session's part of it
 	untrusted:           bool,   // the running cell's turn is untrusted (the trust gate, Op)
 	attachments:         [dynamic]Attachment, // images the running cell read (tools.odin)
 }
@@ -59,6 +58,7 @@ Policy :: struct {
 Hosted :: struct {
 	name:      string,
 	untrusted: bool, // admitted for an untrusted turn
+	human:     bool, // waits for the human (a question of the cell's)
 }
 
 // A native operation. The trust gate (Rust pa-runtime trust/, classes.rs): a turn started
@@ -78,7 +78,7 @@ Op :: struct {
 }
 
 // args has the operation's arity. The cell's deadline is clock^; it moves only by the
-// time a human spends answering a question.
+// time a human spends answering a confirmation.
 Perform :: #type proc(policy: ^Policy, args: []string, clock: ^time.Time, asking: ^Asking) -> (bool, string)
 
 @(rodata)
@@ -95,22 +95,18 @@ OPS := [?]Op {
 	{"checkpoint-list", 0, .Read, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return checkpoint_list(p^)}},
 	{"checkpoint-restore", 1, .Write, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, q: ^Asking) -> (bool, string) {return checkpoint_restore(p^, a[0], t, q)}},
 	{"bash", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_shell(p^, a[0], a[1], t^)}},
+	// A program with arguments (argv env dir input), as bash runs a command line.
+	{"run", 4, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_program(p^, a[0], a[1], a[2], a[3], t^)}},
 	{"job-start", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_start(p, a[0])}},
 	{"job-status", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_status(p, a[0], a[1])}},
 	{"job-wait", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_wait(p, a[0], a[1], t^)}},
 	{"job-cancel", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_cancel(p, a[0])}},
 	{"job-list", 0, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_list(p)}},
-	{"worktree-create", 3, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_create(p^, a[0], a[1], a[2], t^)}},
-	{"worktree-list", 0, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_list(p^, t^)}},
-	{"worktree-diff", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_diff(p^, a[0], t^)}},
-	{"worktree-merge", 3, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_merge(p^, a[0], a[1], a[2], t^)}},
-	{"worktree-remove", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return worktree_remove(p^, a[0], a[1], t^)}},
 	{"fetch", 2, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_fetch(a[0], a[1], t^)}},
-	// Web search providers (web.odin, web_search.odin): method url headers body credential
+	// Web search providers (web.odin, credentials.odin CELL_KEYS): method url headers body credential
 	// prefix max-bytes; and whether a search key is held.
 	{"web-api", 7, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_request(a[0], a[1], a[2], a[3], a[4], a[5], a[6], t^)}},
-	{"web-key", 1, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return true, "yes" if search_key_set(a[0]) else "no"}},
-	{"ask", 1, .None, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, q: ^Asking) -> (bool, string) {return ask_user(a[0], t, q)}},
+	{"web-key", 1, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return true, "yes" if cell_key_held(a[0]) else "no"}},
 }
 
 @(private = "file")
@@ -130,6 +126,7 @@ MAX_READ_FILE :: 64 * 1024 * 1024
 MAX_GREP_FILE :: 8 * 1024 * 1024
 MAX_CAP_OUTPUT :: 256 * 1024
 MAX_VISITED :: 200_000
+MAX_RUN_OUTPUT :: 64 * 1024 * 1024
 MAX_WALK_DEPTH :: 32
 
 // {:root path :access :read|:write|:shell}; no root means no capabilities.
@@ -140,12 +137,14 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 	policy.web = janet_truthy(jfield(limits, "web")) != 0
 	hosted, hosted_ok := operation_names(jfield(limits, "hosted"))
 	admitted, admitted_ok := operation_names(jfield(limits, "untrusted-hosted"))
-	if !hosted_ok || !admitted_ok do return policy, "hosted operations are lists of names in lowercase letters and dashes"
+	human, human_ok := operation_names(jfield(limits, "human-hosted"))
+	if !hosted_ok || !admitted_ok || !human_ok do return policy, "hosted operations are lists of names in lowercase letters and dashes"
 	for name in hosted {
 		if _, native := find_op(name); native do return policy, "a native operation cannot be hosted"
-		append(&policy.hosted, Hosted{strings.clone(name), slice.contains(admitted, name)})
+		append(&policy.hosted, Hosted{strings.clone(name), slice.contains(admitted, name), slice.contains(human, name)})
 	}
 	for name in admitted do if !slice.contains(hosted, name) do return policy, "untrusted-hosted names only hosted operations"
+	for name in human do if !slice.contains(hosted, name) do return policy, "human-hosted names only hosted operations"
 	root, has_root := jbytes(jfield(limits, "root"))
 	access := jfield(limits, "access")
 	if !has_root do return policy, nil
@@ -178,14 +177,6 @@ parse_policy :: proc(limits: Janet) -> (policy: Policy, refusal: cstring) {
 		if n := jfield(limits, "checkpoint-count"); jis(n, .Number) do policy.checkpoint_count = int(clamp(janet_unwrap_number(n), 1, MAX_STORE_CHECKPOINTS))
 		if n := jfield(limits, "checkpoint-bytes"); jis(n, .Number) do policy.checkpoint_bytes = i64(clamp(janet_unwrap_number(n), 1, MAX_STORE_BYTES))
 	}
-	if store, has_store := jbytes(jfield(limits, "worktrees")); has_store && store != "" {
-		if !filepath.is_abs(store) do return policy, "the worktree store must be an absolute path"
-		session, has_session := jbytes(jfield(limits, "worktree-session"))
-		if !has_session do session = "no-session"
-		if session == "" || session == "." || session == ".." || strings.contains_any(session, "/\x00") do return policy, "the worktree session must be one path component"
-		policy.worktrees = strings.clone(store)
-		policy.worktree_session = strings.clone(session)
-	}
 	return policy, nil
 }
 
@@ -197,8 +188,6 @@ release_policy :: proc(policy: Policy) {
 	if policy.root_fd >= 0 do linux.close(policy.root_fd)
 	delete(policy.root)
 	delete(policy.checkpoints)
-	delete(policy.worktrees)
-	delete(policy.worktree_session)
 	for h in policy.hosted do delete(h.name)
 	delete(policy.hosted)
 }
@@ -220,12 +209,13 @@ operation_names :: proc(value: Janet) -> ([]string, bool) {
 	return names, true
 }
 
-// The fields of a request whose operation host Janet performs, or nil.
-hosted_request :: proc(policy: Policy, payload: string) -> []string {
-	fields, valid := decode_fields(payload)
-	if !valid || untrusted_refusal(policy, fields[0]) != "" do return nil
-	for h in policy.hosted do if h.name == fields[0] do return fields
-	return nil
+// The fields of a request whose operation host Janet performs (nil if none), and whether
+// it waits for the human.
+hosted_request :: proc(policy: Policy, payload: string) -> (fields: []string, human: bool) {
+	decoded, valid := decode_fields(payload)
+	if !valid || untrusted_refusal(policy, decoded[0]) != "" do return nil, false
+	for h in policy.hosted do if h.name == decoded[0] do return decoded, h.human
+	return nil, false
 }
 
 @(private = "file")
@@ -370,8 +360,8 @@ needs :: proc(policy: Policy, level: Access) -> string {
 
 // Performs one request; the reply is the result text or an error message.
 // Everything it allocates is temporary; the caller frees it after answering.
-// A request that must ask the human through the host fills asking.question instead
-// (questions_to_host) and is performed again with the answer.
+// A request that must have the human confirm through the host fills asking.question
+// instead (questions_to_host) and is performed again with the answer.
 perform :: proc(policy: ^Policy, payload: string, clock: ^time.Time, asking: ^Asking) -> (ok: bool, reply: string) {
 	context.allocator = context.temp_allocator
 	fields, valid := decode_fields(payload)
@@ -441,5 +431,65 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	strings.write_i64(&b, i64(time.duration_milliseconds(time.diff(started, time.now()))))
 	strings.write_byte(&b, '\n')
 	strings.write_string(&b, text)
+	return true, strings.to_string(b)
+}
+
+// argv (its words NUL-separated) in dir (relative to root; "": root), with env's changes
+// (NUL-separated: "NAME=value" sets, "NAME" unsets) to the host's environment and input
+// on stdin, until it exits, at the cell's deadline or on cancellation (run_command). Like
+// bash it has the user's authority: neither dir nor the program is confined to root.
+// Reply: "<exit status or -signal> <stdout bytes>\n<stdout><stderr>", each stream at most
+// MAX_RUN_OUTPUT.
+@(private = "file")
+run_program :: proc(policy: Policy, words, changes, dir, input: string, deadline: time.Time) -> (bool, string) {
+	if words == "" do return false, "run: no program"
+	args := strings.split(words, "\x00", context.temp_allocator)
+	shown := strings.join(args, " ", context.temp_allocator)
+	argv := make([dynamic]cstring, context.temp_allocator)
+	append(&argv, "sh", "-c", `exec "$@"`, "sh")
+	for a in args do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
+	append(&argv, nil)
+	changed := strings.split(changes, "\x00", context.temp_allocator) if changes != "" else nil
+	env := make([dynamic]cstring, context.temp_allocator)
+	host_env, _ := os.environ(context.temp_allocator)
+	outer: for entry in host_env {
+		for c in changed do if c[:strings.index_byte(c, '=') if strings.contains_rune(c, '=') else len(c)] == entry[:max(strings.index_byte(entry, '='), 0)] do continue outer
+		append(&env, strings.clone_to_cstring(entry, context.temp_allocator))
+	}
+	for c in changed do if strings.contains_rune(c, '=') do append(&env, strings.clone_to_cstring(c, context.temp_allocator))
+	append(&env, nil)
+	cwd := policy.root if dir == "" else dir if filepath.is_abs(dir) else strings.concatenate({policy.root, "/", dir}, context.temp_allocator)
+	fds: [3]linux.Fd
+	for i in 0 ..< 3 {
+		fd, err := linux.memfd_create("omp-run", {.CLOEXEC})
+		if err != .NONE || !replace_content(fd, input if i == 0 else "") {
+			if err == .NONE do linux.close(fd)
+			for j in 0 ..< i do linux.close(fds[j])
+			return false, "cannot create the command's buffers"
+		}
+		fds[i] = fd
+	}
+	defer for fd in fds do linux.close(fd)
+	code, end := run_command(raw_data(argv[:]), raw_data(env[:]), cwd, posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2]), .None, deadline)
+	switch end {
+	case .Exited:
+	case .Not_Started: return false, strings.concatenate({"could not start ", shown}, context.temp_allocator)
+	case .Cancelled, .Timed_Out: return false, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
+	}
+	streams: [2]string
+	for &text, i in streams {
+		st, ok := file_stat(fds[i + 1])
+		if !ok || int(st.size) > MAX_RUN_OUTPUT do return false, strings.concatenate({shown, ": output too large"}, context.temp_allocator)
+		data := make([]u8, int(st.size), context.temp_allocator)
+		if !pread_all(fds[i + 1], data) do return false, strings.concatenate({"cannot read the output of ", shown}, context.temp_allocator)
+		text = string(data)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_int(&b, code)
+	strings.write_byte(&b, ' ')
+	strings.write_int(&b, len(streams[0]))
+	strings.write_byte(&b, '\n')
+	strings.write_string(&b, streams[0])
+	strings.write_string(&b, streams[1])
 	return true, strings.to_string(b)
 }

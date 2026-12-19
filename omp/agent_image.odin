@@ -14,9 +14,9 @@ package main
 //   host     the bindings MODULES and agent/cli.janet add to the host's environment,
 //            marshaled as image.odin marshals a worker's (core values, natives and the
 //            environment by name), plus the guarded file functions (store.odin) by name
-//   isolate, session  the worker images (image.odin) of MODULES, and of MODULES and
-//            agent/cell-api.janet, made by `omp --image` children as at runtime
-// A worker of an embedded host loads its kind's image from its own executable (hash
+//   session  the worker image (image.odin) of MODULES and agent/cell-api.janet, made by
+//            an `omp --image` child as at runtime
+// A worker of an embedded host loads that image from its own executable (hash
 // argument "embedded"): the bytes are the executable's, which nothing at runtime writes,
 // so there is no memfd to hand over or hash to check; the sandbox still follows.
 import "core:crypto/sha2"
@@ -41,17 +41,17 @@ EMBEDDED_IMAGE :: "embedded" // a worker's image hash argument: its own executab
 CELL_API_FILE :: "agent/cell-api.janet"
 
 Agent_Image :: struct {
-	abi, modules, host, isolate, session: string,
+	abi, modules, host, session: string,
 }
 
-// Set when the host runs from the embedded image: worker_image hands out its worker images
-// for exactly the file lists agent/isolation.janet names under the root.
+// Set when the host runs from the embedded image: worker_image hands out its worker image
+// for exactly the file list agent/isolation.janet names under the root.
 @(private = "file")
 embedded: struct {
 	active:           bool,
 	root:             string,
 	modules:          []string,
-	isolate, session: Worker_Image,
+	session:          Worker_Image,
 }
 
 // What an image's marshaled values refer to by name: Janet's build and every native name.
@@ -93,11 +93,10 @@ parse_image :: proc(image: []u8) -> (parsed: Agent_Image, ok: bool) {
 		case "abi": parsed.abi = body
 		case "modules": parsed.modules = body
 		case "host": parsed.host = body
-		case "isolate": parsed.isolate = body
 		case "session": parsed.session = body
 		}
 	}
-	return parsed, parsed.abi != "" && parsed.modules != "" && parsed.host != "" && parsed.isolate != "" && parsed.session != ""
+	return parsed, parsed.abi != "" && parsed.modules != "" && parsed.host != "" && parsed.session != ""
 }
 
 has_embedded_image :: proc() -> bool {
@@ -126,8 +125,7 @@ load_embedded_agent :: proc(env: ^Janet_Table, root: string) -> bool {
 	modules := strings.split_lines(image.modules)
 	define_modules(env, modules)
 	embedded = {active = true, root = root, modules = modules}
-	embedded.isolate = {state = .Ready, memfd = -1, hash = EMBEDDED_IMAGE, kind = "isolate"}
-	embedded.session = {state = .Ready, memfd = -1, hash = EMBEDDED_IMAGE, kind = "session"}
+	embedded.session = {state = .Ready, memfd = -1, hash = EMBEDDED_IMAGE}
 	return true
 }
 
@@ -138,22 +136,13 @@ define_modules :: proc(env: ^Janet_Table, modules: []string) {
 	janet_def(env, "omp/modules", janet_wrap_array(list), "agent/MODULES: the agent's modules in load order.")
 }
 
-// The embedded worker image for these files, if they are exactly the module list (and
-// agent/cell-api.janet for a session) under the root.
-embedded_worker_image :: proc(kind: string, files: []string) -> ^Worker_Image {
-	if !embedded.active do return nil
-	image := &embedded.isolate
-	expected := len(embedded.modules)
-	if kind == "session" {
-		image = &embedded.session
-		expected += 1
-		if len(files) != expected || files[expected - 1] != root_path(embedded.root, CELL_API_FILE) do return nil
-	} else if kind != "isolate" {
-		return nil
-	}
-	if len(files) != expected do return nil
+// The embedded worker image for these files, if they are exactly the module list and
+// agent/cell-api.janet under the root.
+embedded_worker_image :: proc(files: []string) -> ^Worker_Image {
+	if !embedded.active || len(files) != len(embedded.modules) + 1 do return nil
 	for m, i in embedded.modules do if files[i] != root_path(embedded.root, m) do return nil
-	return image
+	if files[len(files) - 1] != root_path(embedded.root, CELL_API_FILE) do return nil
+	return &embedded.session
 }
 
 @(private = "file")
@@ -161,22 +150,18 @@ root_path :: proc(root, file: string) -> string {
 	return strings.concatenate({root, "/", file}, context.temp_allocator)
 }
 
-// In a worker: its kind's image from its own executable.
-embedded_worker_blob :: proc(env: ^Janet_Table, kind: string) -> ([]u8, bool) {
+// In a worker: the worker image from its own executable.
+embedded_worker_blob :: proc(env: ^Janet_Table) -> ([]u8, bool) {
 	image, ok := parse_image(embedded_image)
 	if !ok || image.abi != image_abi(env) do return nil, false
-	switch kind {
-	case "isolate": return transmute([]u8)image.isolate, true
-	case "session": return transmute([]u8)image.session, true
-	}
-	return nil, false
+	return transmute([]u8)image.session, true
 }
 
 // The host's registry: image_registry's names and the guarded file functions, which
 // every module binds instead of core's (guard_key_files).
 @(private = "file")
 host_registry :: proc(pristine, env: ^Janet_Table, reverse: bool) -> ^Janet_Table {
-	registry := image_registry(pristine, env, nil, reverse)
+	registry := image_registry(pristine, env, reverse)
 	if registry == nil do return nil
 	for name in GUARDED_CORE {
 		key := jsymbol(strings.clone_to_cstring(fmt.tprintf("omp/guarded/%s", name), context.temp_allocator))
@@ -246,14 +231,12 @@ build_image_main :: proc(args: []string) -> int {
 	session_files := make([dynamic]string)
 	append(&session_files, ..files[:])
 	append(&session_files, CELL_API_FILE)
-	for kind in ([]string{"isolate", "session"}) {
-		blob, ok := build_worker_blob(kind, files[:] if kind == "isolate" else session_files[:])
-		if !ok {
-			fmt.eprintln("cannot build the", kind, "worker image")
-			return 1
-		}
-		section(&out, kind, blob)
+	blob, blob_ok := build_worker_blob(session_files[:])
+	if !blob_ok {
+		fmt.eprintln("cannot build the session worker image")
+		return 1
 	}
+	section(&out, "session", blob)
 	if write_err := os.write_entire_file(out_path, out.buf[:]); write_err != nil {
 		fmt.eprintln("cannot write", out_path)
 		return 1
@@ -263,10 +246,10 @@ build_image_main :: proc(args: []string) -> int {
 
 // A worker image made as at runtime (image.odin), read back from its memfd.
 @(private = "file")
-build_worker_blob :: proc(kind: string, files: []string) -> ([]u8, bool) {
+build_worker_blob :: proc(files: []string) -> ([]u8, bool) {
 	image: ^Worker_Image
 	for _ in 0 ..< 2 {
-		image, _ = worker_image(kind, files, 120 * time.Second)
+		image, _ = worker_image(files, 120 * time.Second)
 		if image != nil do break
 	}
 	if image == nil do return nil, false

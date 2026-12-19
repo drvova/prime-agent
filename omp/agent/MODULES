@@ -1,5 +1,6 @@
 agent/contracts.janet
 agent/json.janet
+agent/question.janet
 agent/paths.janet
 agent/yaml.janet
 agent/omp-config.janet
@@ -38,6 +39,7 @@ agent/compaction.janet
 agent/ttsr.janet
 agent/system-prompt.janet
 agent/isolation.janet
+agent/worktree.janet
 agent/generations.janet
 agent/user-cells.janet
 agent/assembly.janet

@@ -106,20 +106,14 @@ foreign treesitter {
 	ts_node_has_error :: proc(self: TS_Node) -> bool ---
 	ts_node_child_count :: proc(self: TS_Node) -> u32 ---
 	ts_node_child :: proc(self: TS_Node, index: u32) -> TS_Node ---
-	ts_node_parent :: proc(self: TS_Node) -> TS_Node ---
-	ts_node_eq :: proc(self, other: TS_Node) -> bool ---
-	ts_node_is_null :: proc(self: TS_Node) -> bool ---
 	ts_node_is_extra :: proc(self: TS_Node) -> bool ---
-	ts_node_next_named_sibling :: proc(self: TS_Node) -> TS_Node ---
-	ts_node_prev_named_sibling :: proc(self: TS_Node) -> TS_Node ---
-	ts_node_child_by_field_name :: proc(self: TS_Node, name: cstring, name_length: u32) -> TS_Node ---
-	ts_node_named_descendant_for_point_range :: proc(self: TS_Node, start, end: TS_Point) -> TS_Node ---
 	ts_tree_cursor_new :: proc(node: TS_Node) -> TS_Tree_Cursor ---
 	ts_tree_cursor_delete :: proc(self: ^TS_Tree_Cursor) ---
 	ts_tree_cursor_current_node :: proc(self: ^TS_Tree_Cursor) -> TS_Node ---
 	ts_tree_cursor_goto_first_child :: proc(self: ^TS_Tree_Cursor) -> bool ---
 	ts_tree_cursor_goto_next_sibling :: proc(self: ^TS_Tree_Cursor) -> bool ---
 	ts_tree_cursor_goto_parent :: proc(self: ^TS_Tree_Cursor) -> bool ---
+	ts_tree_cursor_current_field_name :: proc(self: ^TS_Tree_Cursor) -> cstring ---
 	ts_language_abi_version :: proc(self: ^TS_Language) -> u32 ---
 }
 
@@ -888,145 +882,18 @@ ast_search :: proc(policy: Policy, path, globs, excludes, flags, lang_name, patt
 }
 
 // ---------------------------------------------------------------------------
-// Syntax queries for the edit tool (crates/ast block.rs): the block a hashline `N*` locator
-// names, and the enclosing-block boundary lines an edit preview shows beside its window.
+// The parse tree near given lines, for the edit tool's rules (agent/omp-tools.janet: the
+// block a hashline `N*` locator names, the boundary lines an edit preview shows).
 //
-//   "syntax" path text request -> "none" when path's language has no grammar (or the text
-//   fails to parse for "bounds"); else "ok" and the answer on the following lines:
-//     "block L1 L2 .."      one line per Ln: "START END" (1-based, inclusive) or "-"
-//     "bounds S-E S-E .."   the boundary lines, space-separated (possibly none)
+//   "syntax" path text lines -> "none" when path's language has no grammar or text is
+//   empty; else JSON, the nodes in tree order: the root, every node whose lines meet one
+//   of lines ("S-E ...", 1-based, inclusive), and every child of a node that meets one.
+//   Anonymous leaves (tokens) are left out. A node is
+//     [parent, named, extra, has_error, kind, child_fields, start_byte, end_byte,
+//      start_row, start_column, end_row, end_column]
+//   parent: its parent's index (-1 for the root); child_fields: the field names its
+//   children have; rows and columns 0-based, columns in bytes, as tree-sitter gives them.
 // The text is given, not read: the caller holds the tagged snapshot it is editing.
-
-MAX_SYNTAX_SOURCE :: 4 * 1024 * 1024 // past this the edit tool treats a file as having no grammar
-
-@(private = "file")
-node_start_line :: proc(n: TS_Node) -> int {return int(ts_node_start_point(n).row) + 1}
-
-// The last line holding a byte of n: an end at column 0 belongs to the line before.
-@(private = "file")
-node_content_end_line :: proc(n: TS_Node) -> int {
-	p := ts_node_end_point(n)
-	return int(p.row if p.column > 0 || p.row == 0 else p.row - 1) + 1
-}
-
-@(private = "file")
-node_kind :: proc(n: TS_Node) -> string {return string(ts_node_type(n))}
-
-@(private = "file")
-first_content_column :: proc(line_text: string) -> (int, bool) {
-	for i in 0 ..< len(line_text) do if line_text[i] != ' ' && line_text[i] != '\t' do return i, true
-	return 0, false
-}
-
-// A comment with a doc marker: `///` (not `////`, `/// <…>` or `///<`) or `/** */` (not
-// `/**/` or `/***`).
-@(private = "file")
-is_doc_comment :: proc(n: TS_Node, src: []u8) -> bool {
-	if !ts_node_is_extra(n) || !strings.contains(node_kind(n), "comment") do return false
-	text := node_text(src, n)
-	if strings.has_prefix(text, "///") && !strings.has_prefix(text, "////") && !strings.has_prefix(strings.trim_left(text[3:], " \t\n\r\v\f"), "<") do return true
-	return strings.has_prefix(text, "/**") && !strings.has_prefix(text, "/**/") && !strings.has_prefix(text, "/***")
-}
-
-@(private = "file")
-is_first_doc_comment :: proc(n: TS_Node, src: []u8) -> bool {
-	below := n
-	for prev := ts_node_prev_named_sibling(n); !ts_node_is_null(prev); prev = ts_node_prev_named_sibling(prev) {
-		if !ts_node_is_extra(prev) || node_content_end_line(prev) + 1 < node_start_line(below) do return true
-		if is_doc_comment(prev, src) do return false
-		below = prev
-	}
-	return true
-}
-
-// The end of the declaration below the comment run a doc comment opens (its own end when a
-// blank line or the container's end comes first); ok false when that declaration has an error.
-@(private = "file")
-documented_item_end :: proc(n: TS_Node) -> (int, bool) {
-	above := n
-	for next := ts_node_next_named_sibling(n); !ts_node_is_null(next); next = ts_node_next_named_sibling(next) {
-		if node_start_line(next) > node_content_end_line(above) + 1 do break
-		if !ts_node_is_extra(next) {
-			if ts_node_has_error(next) do return 0, false
-			return node_content_end_line(next), true
-		}
-		above = next
-	}
-	return node_content_end_line(n), true
-}
-
-// A Rust outer attribute: `#[...]`, or a comment with an outer doc marker.
-@(private = "file")
-is_outer_attribute :: proc(n: TS_Node) -> bool {
-	return node_kind(n) == "attribute_item" || (ts_node_is_extra(n) && !ts_node_is_null(ts_node_child_by_field_name(n, "outer", 5)))
-}
-
-@(private = "file")
-is_first_outer_attribute :: proc(n: TS_Node) -> bool {
-	for prev := ts_node_prev_named_sibling(n); !ts_node_is_null(prev); prev = ts_node_prev_named_sibling(prev) {
-		if is_outer_attribute(prev) do return false
-		if !ts_node_is_extra(prev) do return true
-	}
-	return true
-}
-
-// The last line of the block n opens: n's own, or the annotated item's when n is the first
-// outer attribute (Rust) or the first doc comment of a run above a declaration.
-@(private = "file")
-block_end :: proc(n: TS_Node, src: []u8) -> (int, bool) {
-	if !is_outer_attribute(n) {
-		if is_doc_comment(n, src) && is_first_doc_comment(n, src) do return documented_item_end(n)
-		return node_content_end_line(n), true
-	}
-	if is_first_outer_attribute(n) {
-		for next := ts_node_next_named_sibling(n); !ts_node_is_null(next); next = ts_node_next_named_sibling(next) {
-			if ts_node_has_error(next) do return 0, false
-			if !ts_node_is_extra(next) && node_kind(next) != "attribute_item" do return node_content_end_line(next), true
-		}
-	}
-	return node_start_line(n), true
-}
-
-// A statement-sequence container (Go statement_list, Python block, …) that node merely
-// opens: climbing into it would swallow the following sibling statements.
-@(private = "file")
-is_statement_sequence :: proc(parent, n: TS_Node) -> bool {
-	switch node_kind(parent) {
-	case "statement_list", "block", "body_statement", "statements", "body", "indented_block", "block_mapping", "block_sequence", "import_list", "hash_literal_body":
-	case: return false
-	}
-	if ts_node_start_byte(parent) != ts_node_start_byte(n) do return false
-	end_row := ts_node_end_point(n).row
-	next := ts_node_next_named_sibling(n)
-	skipped_extra := false
-	for !ts_node_is_null(next) && ts_node_is_extra(next) {
-		skipped_extra = true
-		next = ts_node_next_named_sibling(next)
-	}
-	if ts_node_is_null(next) do return skipped_extra
-	start := ts_node_start_point(next)
-	return start.row > end_row && start.column == ts_node_start_point(n).column
-}
-
-// The span of the outermost named node beginning on line (1-based), not the root (block.rs
-// resolve_block); ok false when no block begins there.
-@(private = "file")
-block_at :: proc(tree: ^TS_Tree, src: []u8, lines: []string, line: int) -> (start, end: int, ok: bool) {
-	if line < 1 || line > len(lines) do return
-	col := first_content_column(lines[line - 1]) or_return
-	root := ts_tree_root_node(tree)
-	row := u32(line - 1)
-	leaf := ts_node_named_descendant_for_point_range(root, TS_Point{row, u32(col)}, TS_Point{row, u32(col + 1)})
-	if ts_node_is_null(leaf) || ts_node_start_point(leaf).row != row do return
-	n := leaf
-	for parent := ts_node_parent(n); !ts_node_is_null(parent); parent = ts_node_parent(n) {
-		if ts_node_eq(parent, root) || ts_node_start_point(parent).row != row || is_statement_sequence(parent, n) do break
-		n = parent
-	}
-	if ts_node_has_error(n) do return
-	end = block_end(n, src) or_return
-	return node_start_line(n), end, true
-}
 
 @(private = "file")
 Line_Range :: struct {
@@ -1034,87 +901,87 @@ Line_Range :: struct {
 }
 
 @(private = "file")
-visible :: proc(ranges: []Line_Range, line: int) -> bool {
-	for r in ranges do if line >= r.start && line <= r.end do return true
+Syntax_Export :: struct {
+	out:    strings.Builder,
+	ranges: []Line_Range,
+	count:  int,
+}
+
+@(private = "file")
+meets :: proc(ranges: []Line_Range, n: TS_Node) -> bool {
+	start, end := int(ts_node_start_point(n).row) + 1, int(ts_node_end_point(n).row) + 1
+	for r in ranges do if r.start <= end && r.end >= start do return true
 	return false
 }
 
-// Boundary lines of every multi-line named node (not the root) with one endpoint line
-// visible and the other not: the endpoint outside the window (block.rs collect_boundaries).
+// Writes the cursor's node with parent; its index.
 @(private = "file")
-collect_boundaries :: proc(cursor: ^TS_Tree_Cursor, ranges: []Line_Range, depth: int, out: ^map[int]bool) {
+export_row :: proc(e: ^Syntax_Export, cursor: ^TS_Tree_Cursor, parent: int) -> int {
 	n := ts_tree_cursor_current_node(cursor)
-	raw_start, raw_end := node_start_line(n), int(ts_node_end_point(n).row) + 1
-	hit := false
-	for r in ranges do if r.start <= raw_end && r.end >= raw_start {hit = true; break}
-	if !hit do return
-	if depth > 0 && ts_node_is_named(n) {
-		start, end := node_start_line(n), node_content_end_line(n)
-		if end > start {
-			sv, ev := visible(ranges, start), visible(ranges, end)
-			if sv && !ev do out[end] = true
-			else if ev && !sv do out[start] = true
-		}
-	}
+	b := &e.out
+	if e.count > 0 do strings.write_byte(b, ',')
+	strings.write_byte(b, '[')
+	strings.write_int(b, parent)
+	for flag in ([?]bool{ts_node_is_named(n), ts_node_is_extra(n), ts_node_has_error(n)}) do strings.write_string(b, ",true" if flag else ",false")
+	strings.write_byte(b, ',')
+	write_json_string(b, string(ts_node_type(n)))
+	fields := make([dynamic]string, context.temp_allocator)
 	if ts_tree_cursor_goto_first_child(cursor) {
 		for {
-			collect_boundaries(cursor, ranges, depth + 1, out)
+			if name := ts_tree_cursor_current_field_name(cursor); name != nil && !slice.contains(fields[:], string(name)) do append(&fields, string(name))
 			if !ts_tree_cursor_goto_next_sibling(cursor) do break
 		}
 		ts_tree_cursor_goto_parent(cursor)
 	}
+	strings.write_byte(b, ',')
+	write_json_string(b, strings.join(fields[:], " ", context.temp_allocator))
+	start, end := ts_node_start_point(n), ts_node_end_point(n)
+	for v in ([?]u32{ts_node_start_byte(n), ts_node_end_byte(n), start.row, start.column, end.row, end.column}) {
+		strings.write_byte(b, ',')
+		strings.write_int(b, int(v))
+	}
+	strings.write_byte(b, ']')
+	e.count += 1
+	return e.count - 1
 }
 
-ast_syntax :: proc(path, text, request: string, deadline: time.Time) -> (bool, string) {
-	words := strings.fields(request, context.temp_allocator)
-	if len(words) == 0 || (words[0] != "block" && words[0] != "bounds") do return false, "unknown syntax request"
+// The cursor's node, and when it meets the lines its children (and theirs, for those that meet).
+@(private = "file")
+export_tree :: proc(e: ^Syntax_Export, cursor: ^TS_Tree_Cursor, parent: int) {
+	index := export_row(e, cursor, parent)
+	if !meets(e.ranges, ts_tree_cursor_current_node(cursor)) || !ts_tree_cursor_goto_first_child(cursor) do return
+	for {
+		child := ts_tree_cursor_current_node(cursor)
+		if meets(e.ranges, child) do export_tree(e, cursor, index)
+		else if ts_node_is_named(child) || ts_node_child_count(child) > 0 do export_row(e, cursor, index)
+		if !ts_tree_cursor_goto_next_sibling(cursor) do break
+	}
+	ts_tree_cursor_goto_parent(cursor)
+}
+
+ast_syntax :: proc(path, text, lines: string, deadline: time.Time) -> (bool, string) {
+	ranges := make([dynamic]Line_Range, context.temp_allocator)
+	for w in strings.fields(lines, context.temp_allocator) {
+		dash := strings.index_byte(w, '-')
+		start, start_ok := strconv.parse_int(w[:max(dash, 0)], 10)
+		end, end_ok := strconv.parse_int(w[dash + 1:], 10)
+		if dash < 0 || !start_ok || !end_ok do return false, "lines are S-E ranges"
+		append(&ranges, Line_Range{start, end})
+	}
 	l := ast_language_by_path(path)
 	if l == nil || len(text) == 0 do return true, "none"
 	language, _ := ast_grammar(l)
-	if language == nil || (words[0] == "bounds" && len(text) > MAX_SYNTAX_SOURCE) do return true, "none"
-	src := transmute([]u8)text
-	tree := ast_parse(language, src, deadline)
+	if language == nil do return true, "none"
+	tree := ast_parse(language, transmute([]u8)text, deadline)
 	if tree == nil do return false, "cancelled" if interrupted() else "the cell's time ran out"
 	defer ts_tree_delete(tree)
-	out := strings.builder_make(context.temp_allocator)
-	strings.write_string(&out, "ok")
-	if words[0] == "block" {
-		lines := strings.split(text, "\n", context.temp_allocator)
-		for w in words[1:] {
-			strings.write_byte(&out, '\n')
-			start, end, ok := block_at(tree, src, lines, strconv.parse_int(w, 10) or_else 0)
-			if !ok {
-				strings.write_byte(&out, '-')
-				continue
-			}
-			strings.write_int(&out, start)
-			strings.write_byte(&out, ' ')
-			strings.write_int(&out, end)
-		}
-		return true, strings.to_string(out)
-	}
-	root := ts_tree_root_node(tree)
-	if ts_node_has_error(root) do return true, "none"
-	ranges := make([dynamic]Line_Range, context.temp_allocator)
-	for w in words[1:] {
-		dash := strings.index_byte(w, '-')
-		if dash < 0 do return false, "unknown syntax request"
-		start := strconv.parse_int(w[:dash], 10) or_else 0
-		end := strconv.parse_int(w[dash + 1:], 10) or_else 0
-		if start > 0 && end >= start do append(&ranges, Line_Range{start, end})
-	}
-	found := make(map[int]bool, context.temp_allocator)
-	cursor := ts_tree_cursor_new(root)
+	e := Syntax_Export{out = strings.builder_make(context.temp_allocator), ranges = ranges[:]}
+	strings.write_byte(&e.out, '[')
+	cursor := ts_tree_cursor_new(ts_tree_root_node(tree))
 	defer ts_tree_cursor_delete(&cursor)
-	if len(ranges) > 0 do collect_boundaries(&cursor, ranges[:], 0, &found)
-	sorted := make([dynamic]int, context.temp_allocator)
-	for line in found do append(&sorted, line)
-	slice.sort(sorted[:])
-	strings.write_byte(&out, '\n')
-	for line, i in sorted {
-		if i > 0 do strings.write_byte(&out, ' ')
-		strings.write_int(&out, line)
-	}
-	return true, strings.to_string(out)
+	export_tree(&e, &cursor, -1)
+	strings.write_byte(&e.out, ']')
+	// Past this the edit tool treats the file as having no grammar.
+	if strings.builder_len(e.out) > MAX_AST_OUTPUT do return true, "none"
+	return true, strings.to_string(e.out)
 }
-

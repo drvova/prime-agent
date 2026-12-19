@@ -394,16 +394,6 @@ jwt_payload :: proc(token: string) -> json.Object {
 
 // --- Token endpoint -----------------------------------------------------------------------
 
-@(private = "file")
-collect_token :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size_t {
-	context = runtime.default_context()
-	body := (^[dynamic]u8)(user)
-	n := int(size * count)
-	if len(body) + n > MAX_TOKEN_RESPONSE do return 0
-	append(body, ..data[:n])
-	return c.size_t(n)
-}
-
 // application/x-www-form-urlencoded as URLSearchParams writes it.
 @(private = "file")
 form_encode :: proc(b: ^strings.Builder, s: string) {
@@ -476,29 +466,26 @@ token_post :: proc(url: string, params: [][2]string, as_json: bool, headers: [][
 	}
 	if as_json do strings.write_byte(&payload, '}')
 	data := strings.to_string(payload)
+	given := make([dynamic]Header, context.temp_allocator)
+	for h in headers do append(&given, Header{h[0], h[1]})
+	append(&given, Header{"Content-Type", "application/json" if as_json else "application/x-www-form-urlencoded"})
+	list, refusal := request_headers(origin, given[:])
+	defer curl.slist_free_all(list)
+	if refusal != "" do return 0, "", refusal
 	error_buffer: [curl.ERROR_SIZE]u8
-	e := curl_easy(url, &error_buffer)
+	e := curl_easy(url, &error_buffer, list, "POST", data, true)
 	if e == nil do return 0, "", "cannot start a request"
 	defer curl.easy_cleanup(e)
-	list: ^curl.slist
-	defer curl.slist_free_all(list)
-	for h in headers {
-		list = curl.slist_append(list, strings.clone_to_cstring(strings.concatenate({h[0], ": ", h[1]}, context.temp_allocator), context.temp_allocator))
-	}
-	list = curl.slist_append(list, "Content-Type: application/json" if as_json else "Content-Type: application/x-www-form-urlencoded")
-	received := make([dynamic]u8, context.temp_allocator)
+	received := Buffered{body = make([dynamic]u8, context.temp_allocator), limit = MAX_TOKEN_RESPONSE}
 	curl.easy_setopt(e, .TIMEOUT_MS, c.long(timeout_ms if timeout_ms > 0 else DEFAULT_TIMEOUT_MS))
-	curl.easy_setopt(e, .HTTPHEADER, list)
-	curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(data)))
-	curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(data))
-	curl.easy_setopt(e, .WRITEFUNCTION, collect_token)
+	curl.easy_setopt(e, .WRITEFUNCTION, collect_buffered)
 	curl.easy_setopt(e, .WRITEDATA, &received)
 	if code := curl.easy_perform(e); code != .E_OK {
 		return 0, "", strings.concatenate({"request to ", url, " failed: ", curl_failure(code, &error_buffer)})
 	}
 	response_code: c.long
 	curl.easy_getinfo(e, .RESPONSE_CODE, &response_code)
-	return int(response_code), string(received[:]), ""
+	return int(response_code), string(received.body[:]), ""
 }
 
 // The members OMP's mapCredentials (+ the provider's credential map) gives a token
@@ -811,31 +798,37 @@ oauth_register :: proc(name, provider, db_path: string, row, expires: i64, data:
 	oauth_live[strings.clone(name)] = live
 }
 
-// (native/claude-code-user-id name install-id session-id) -> Claude Code's metadata.user_id
-// for an Anthropic OAuth request (OMP anthropic-identity.ts generateClaudeJsonUserId):
-// {"device_id","account_uuid"?,"session_id"} with the device id derived from OMP's install
-// id and the login's account (deriveClaudeDeviceId); the account is the bound login's.
-native_claude_code_user_id :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 3)
-	name, name_ok := jbytes(argv[0])
-	install, install_ok := jbytes(argv[1])
-	session, session_ok := jbytes(argv[2])
-	if !name_ok || !install_ok || !session_ok do janet_panic("native/claude-code-user-id: expected bytes")
-	account := ""
-	if live, found := oauth_live[name]; found do account = live.account
-	seed := strings.concatenate({"omp-claude-device-id-v2\x00", install, "\x00", account}, context.temp_allocator) if account != "" else strings.concatenate({"omp-claude-device-id-v1:", install}, context.temp_allocator)
-	device := string(hex.encode(hash.hash_string(.SHA256, seed, context.temp_allocator), context.temp_allocator))
-	account_field := strings.concatenate({",\"account_uuid\":", json_quote(account)}, context.temp_allocator) if account != "" else ""
-	return jstring(strings.concatenate({"{\"device_id\":", json_quote(device), account_field, ",\"session_id\":", json_quote(session), "}"}, context.temp_allocator))
+// Non-secret facts of an OAuth login or a Codex token for (native/credential-info),
+// credentials.odin: an oauth login's access-token expiry (epoch ms) and its account (the
+// row's accountId; Claude Code's metadata.user_id is made from it in Janet), and the
+// identity claims of a Codex token (OMP getCodexAccountId, getCodexResidency) read from its
+// unverified JWT payload: only CODEX_CLAIMS, only text without control bytes. Never the
+// token, its signature or any other claim.
+@(private = "file")
+CODEX_CLAIMS :: [?]string{"chatgpt_account_id", "chatgpt_data_residency", "chatgpt_compute_residency"}
+
+oauth_credential_facts :: proc(name, secret: string, out: ^Janet_Table) {
+	def: ^Oauth_Provider
+	if live, found := oauth_live[name]; found {
+		def = live.def
+		janet_table_put(out, jkeyword("expires"), janet_wrap_number(f64(live.expires)))
+		if live.account != "" && plain_text(live.account) do janet_table_put(out, jkeyword("account"), jstring(live.account))
+	}
+	for &p in OAUTH_PROVIDERS do if p.token_env != "" && p.token_env == name do def = &p
+	if def == nil || !def.codex_profile || secret == "" do return
+	auth, _ := jwt_payload(secret)["https://api.openai.com/auth"].(json.Object)
+	claims := janet_table(i32(len(CODEX_CLAIMS)))
+	for claim in CODEX_CLAIMS {
+		if value, ok := auth[claim].(json.String); ok && plain_text(value) do janet_table_put(claims, jstring(claim), jstring(value))
+	}
+	janet_table_put(out, jkeyword("claims"), janet_wrap_table(claims))
 }
 
-// The bound login's access-token expiry (epoch ms), if name is an oauth login.
-oauth_expires :: proc(name: string) -> (i64, bool) {
-	live, found := oauth_live[name]
-	if !found do return 0, false
-	return live.expires, true
+// Text a fact may carry to Janet: no control bytes (so no header can be split by it).
+@(private = "file")
+plain_text :: proc(s: string) -> bool {
+	for ch in transmute([]u8)s do if ch < 0x20 || ch == 0x7f do return false
+	return true
 }
 
 @(private = "file")
@@ -901,40 +894,6 @@ native_credential_fresh :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		job.refused = strings.clone(secret)
 	}
 	await_thread(refresh_work, refresh_done, job)
-}
-
-// Request headers an access token implies (sent with it, never seen by Janet): a Codex
-// token's ChatGPT account (OMP getCodexAccountId: chatgpt-account-id) and its workspace's
-// data residency (getCodexResidency: x-openai-internal-codex-residency, unless the request
-// names one; an unconstrained account sends none). name: the bound credential, an oauth
-// login ("omp:<provider>") or the provider's token variable.
-Token_Header :: struct {
-	name, value:  string,
-	caller_wins:  bool, // a request header of the same name is kept instead
-}
-
-token_headers :: proc(name, secret: string, allocator := context.temp_allocator) -> []Token_Header {
-	def: ^Oauth_Provider
-	if live, found := oauth_live[name]; found do def = live.def
-	for &p in OAUTH_PROVIDERS do if p.token_env != "" && p.token_env == name do def = &p
-	if def == nil || !def.codex_profile do return nil
-	auth, _ := jwt_payload(secret)["https://api.openai.com/auth"].(json.Object)
-	if auth == nil do return nil
-	out := make([dynamic]Token_Header, allocator)
-	if account, ok := auth["chatgpt_account_id"].(json.String); ok && account != "" {
-		append(&out, Token_Header{"chatgpt-account-id", strings.clone(account, allocator), false})
-	}
-	// The first present claim is authoritative (data residency, then compute residency).
-	for claim in ([?]string{"chatgpt_data_residency", "chatgpt_compute_residency"}) {
-		value, ok := auth[claim].(json.String)
-		if !ok || strings.trim_space(value) == "" do continue
-		residency := strings.trim_space(value)
-		if strings.to_lower(residency, context.temp_allocator) != "no_constraint" {
-			append(&out, Token_Header{"x-openai-internal-codex-residency", strings.clone(residency, allocator), true})
-		}
-		break
-	}
-	return out[:]
 }
 
 // --- Writing logins -------------------------------------------------------------------------

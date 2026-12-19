@@ -1,10 +1,14 @@
 package main
 
 // Credential bindings are a native security boundary: a secret is only sent to
-// the origins it is bound to, whatever URL Janet asks for. Bindings come from the
-// provider keys (CATALOG_BINDINGS) and OMP_CREDENTIAL_BINDINGS
-// ("NAME=origin,origin;NAME=origin"), read once at startup so evaluated code cannot widen
-// them.
+// the origins it is bound to, whatever URL Janet asks for. One table (bindings) holds
+// every credential: its origins, the one header it may be sent in, whether a cell's web
+// request may carry it, and its secret. Bindings come from the provider keys
+// (CATALOG_BINDINGS), the web search keys (CELL_KEYS), OMP_CREDENTIAL_BINDINGS
+// ("NAME=origin,origin;NAME=origin"), OMP's stored keys (omp_data.odin) and MCP servers,
+// read once at startup so evaluated code cannot widen them. transport.odin
+// request_headers is the one place a secret enters a request.
+// Janet learns only facts: (native/credential-info name &opt url) (below).
 // MCP servers add bindings from the same startup read, of OMP's MCP config files in
 // OMP's precedence (agent/omp-config.janet omp-mcp-files: project .omp/mcp.json,
 // .omp/.mcp.json, the agent dir's mcp.json and .mcp.json, then the project's standalone
@@ -34,29 +38,99 @@ import curl "vendor:curl"
 // may name a variable as "<prefix>${NAME}" (agent/mcp.janet's secret headers).
 AUTH_HEADERS :: [?]string{"authorization", "x-api-key", "x-goog-api-key", "api-key"}
 
+Binding :: struct {
+	origins:     [dynamic]string,
+	header:      string, // the one header it is sent in; "" any of AUTH_HEADERS
+	cell_header: string, // a cell's web request (capability "web-api") may carry it, in this header
+	secret:      string, // "" while the host holds none
+}
+
 @(private = "file")
-bindings: map[string][dynamic]string
+bindings: map[string]^Binding
+
+// The keys of OMP's web search providers (agent/omp-web-search.janet), the only credentials
+// a cell's web request may carry, each in the one header its provider reads, so a cell
+// granted the web cannot send a model provider's key anywhere. model: the key also serves
+// a model provider, so the transport may send it in any AUTH_HEADERS. Self-hosted search:
+// SEARXNG_ENDPOINT binds SEARXNG_TOKEN to its origin and FIRECRAWL_BASE_URL (or
+// FIRECRAWL_API_URL) binds FIRECRAWL_API_KEY to its origin (HTTPS or loopback only, as
+// every binding); either origin may resolve to a private address, which a web request may
+// otherwise never reach (web.odin).
 @(private = "file")
-secrets: map[string]string
-// The one header a credential may be injected into, when bound with one (MCP servers).
+Cell_Key :: struct {
+	name, url, header: string,
+	model:             bool,
+}
+
 @(private = "file")
-credential_headers: map[string]string
+CELL_KEYS := [?]Cell_Key {
+	{"PARALLEL_API_KEY", "https://api.parallel.ai", "x-api-key", false},
+	{"EXA_API_KEY", "https://api.exa.ai", "x-api-key", false},
+	{"FIRECRAWL_API_KEY", "https://api.firecrawl.dev", "authorization", false},
+	{"BRAVE_API_KEY", "https://api.search.brave.com", "x-subscription-token", false},
+	{"TAVILY_API_KEY", "https://api.tavily.com", "authorization", false},
+	{"KAGI_API_KEY", "https://kagi.com", "authorization", false},
+	{"JINA_API_KEY", "https://s.jina.ai", "authorization", false},
+	{"PERPLEXITY_API_KEY", "https://api.perplexity.ai", "authorization", false},
+	{"TINYFISH_API_KEY", "https://api.search.tinyfish.ai", "x-api-key", false},
+	{"KEENABLE_API_KEY", "https://api.keenable.ai", "x-api-key", false},
+	{"SOFYA_API_KEY", "https://sofya.co", "authorization", false},
+	{"SYNTHETIC_API_KEY", "https://api.synthetic.new", "authorization", true},
+	{"DEEPSEEK_API_KEY", "https://api.deepseek.com", "authorization", true},
+	{"SEARXNG_TOKEN", "", "authorization", false},
+}
+
+// Self-hosted search origins (SEARXNG_ENDPOINT, FIRECRAWL_BASE_URL): a web request there
+// may reach a private address.
+@(private = "file")
+self_hosted: [dynamic]string
+
+@(private = "file")
+binding :: proc(name: string) -> ^Binding {
+	if b, found := bindings[name]; found do return b
+	b := new(Binding)
+	bindings[strings.clone(name)] = b
+	return b
+}
 
 @(private = "file")
 bind :: proc(name, url: string) -> bool {
 	origin, ok := url_origin(url, context.allocator)
 	if !ok || len(name) == 0 do return false
-	if name not_in bindings do bindings[strings.clone(name)] = {}
-	for known in bindings[name] do if known == origin do return true
-	append(&bindings[name], origin)
+	b := binding(name)
+	for known in b.origins do if known == origin do return true
+	append(&b.origins, origin)
 	return true
+}
+
+// The web search keys (CELL_KEYS) and the self-hosted search endpoints' bindings.
+@(private = "file")
+bind_cell_keys :: proc() {
+	for key in CELL_KEYS {
+		if key.url != "" do bind(key.name, key.url)
+		b := binding(key.name)
+		b.cell_header = key.header
+		if !key.model && b.header == "" do b.header = key.header
+	}
+	self_host :: proc(variables: []string, key: string) {
+		for variable in variables {
+			endpoint := strings.trim_space(os.get_env(variable, context.temp_allocator))
+			if endpoint == "" do continue
+			origin, ok := url_origin(endpoint, context.allocator)
+			if !ok do return
+			append(&self_hosted, origin)
+			if origin_allowed(origin) do bind(key, endpoint)
+			return
+		}
+	}
+	self_host({"SEARXNG_ENDPOINT"}, "SEARXNG_TOKEN")
+	self_host({"FIRECRAWL_BASE_URL", "FIRECRAWL_API_URL"}, "FIRECRAWL_API_KEY")
 }
 
 load_credential_bindings :: proc() -> bool {
 	// OMP's catalog providers' key variables (generated: catalog_bindings.odin).
 	for b in CATALOG_BINDINGS do bind(b[0], b[1])
-	// OMP's web search providers' keys (web_search.odin).
-	load_search_bindings()
+	bind_cell_keys()
 	// ANTHROPIC_BASE_URL reroutes Anthropic's models to a gateway (as OMP and the SDKs do):
 	// the key goes there too. Read here, before any Janet runs, like every binding.
 	if gateway := os.get_env("ANTHROPIC_BASE_URL", context.temp_allocator); gateway != "" do bind("ANTHROPIC_API_KEY", gateway)
@@ -69,9 +143,9 @@ load_credential_bindings :: proc() -> bool {
 			if !bind(strings.trim_space(name), strings.trim_space(origin)) do return false
 		}
 	}
-	for name in bindings {
+	for name, b in bindings {
 		if value, found := os.lookup_env(name, context.allocator); found && len(value) > 0 {
-			secrets[name] = value
+			b.secret = value
 		}
 		scrub_env(name)
 	}
@@ -231,10 +305,11 @@ bind_mcp_server :: proc(server: string, entry: json.Value, scrub: ^[dynamic]stri
 	if !origin_ok || !origin_allowed(origin) || name in bindings || variable in bindings do return
 	append(scrub, variable)
 	if !bind(name, url) do return
-	credential_headers[strings.clone(name)] = strings.clone(header)
+	b := bindings[name]
+	b.header = strings.clone(header)
 	// Bound even when unset, so a request is refused as "not set" rather than "not bound".
 	if value, found := os.lookup_env(variable, context.allocator); found && len(value) > 0 {
-		secrets[strings.clone(name)] = value
+		b.secret = value
 	}
 }
 
@@ -250,19 +325,11 @@ native_mcp_config_files :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 // Replaces a bound credential's secret (an OAuth login renewed natively, oauth.odin).
 replace_credential_secret :: proc(name, secret: string) {
-	if old, found := secrets[name]; found {
-		mem.zero_slice(transmute([]u8)old)
-		delete(old)
-	}
-	secrets[name] = strings.clone(secret)
-}
-
-// Binds a credential to an origin and, when header is given and the name has none yet, to
-// that one header (web_search.odin). Startup only.
-bind_credential_header :: proc(name, url, header: string) -> bool {
-	if !bind(name, url) do return false
-	if header != "" && name not_in credential_headers do credential_headers[strings.clone(name)] = strings.clone(header)
-	return true
+	b, found := bindings[name]
+	if !found do return
+	mem.zero_slice(transmute([]u8)b.secret)
+	delete(b.secret)
+	b.secret = strings.clone(secret)
 }
 
 // Binds a credential the host read itself at startup (omp_data.odin: OMP's agent.db and
@@ -272,17 +339,31 @@ bind_native_credential :: proc(name: string, origins: []string, secret: string) 
 	if name in bindings || len(origins) == 0 || len(secret) == 0 do return false
 	for origin in origins do if !origin_allowed(origin) do return false
 	for origin in origins do if !bind(name, origin) do return false
-	secrets[strings.clone(name)] = strings.clone(secret)
+	bindings[name].secret = strings.clone(secret)
 	return true
+}
+
+// A credential's binding (nil when the host knows no such name). Native code only.
+credential_binding :: proc(name: string) -> ^Binding {
+	return bindings[name]
 }
 
 // The origins a credential is bound to (nil when unbound).
 credential_origins :: proc(name: string) -> []string {
-	return bindings[name][:] if name in bindings else nil
+	b := bindings[name]
+	return b.origins[:] if b != nil else nil
 }
 
-credential_header :: proc(name: string) -> (string, bool) {
-	return credential_headers[name]
+self_hosted_origin :: proc(origin: string) -> bool {
+	for known in self_hosted do if known == origin do return true
+	return false
+}
+
+// Whether a cell's web request could carry the credential somewhere (capability
+// "web-key"): one of CELL_KEYS, held and bound. Never the secret.
+cell_key_held :: proc(name: string) -> bool {
+	b := bindings[name]
+	return b != nil && b.cell_header != "" && b.secret != "" && len(b.origins) > 0
 }
 
 // Removes a variable from the environment and zeroes its value where it lives, since
@@ -296,11 +377,14 @@ scrub_env :: proc(name: string) {
 }
 
 credential_secret :: proc(name: string) -> (string, bool) {
-	return secrets[name]
+	b := bindings[name]
+	if b == nil || b.secret == "" do return "", false
+	return b.secret, true
 }
 
 credential_bound :: proc(name, origin: string) -> bool {
-	for allowed in bindings[name] do if allowed == origin do return true
+	b := bindings[name]
+	if b != nil do for allowed in b.origins do if allowed == origin do return true
 	return false
 }
 
@@ -328,4 +412,42 @@ origin_allowed :: proc(origin: string) -> bool {
 		if strings.has_prefix(origin, local) do return true
 	}
 	return false
+}
+
+// (native/credential-info name &opt url) -> the facts the host holds about a credential,
+// never its secret (nor a token's signature); nil when it knows nothing of the name:
+//   :available    whether the host holds a secret for it
+//   :origins      the origins it may be sent to
+//   :header       the one header it is sent in (else any of AUTH_HEADERS)
+//   :cell-header  a cell's web request may carry it, in this header (CELL_KEYS)
+//   :bound        with url: whether a request to url may carry it
+//   :source :kind :row :store :gaps   an OMP key (omp_data.odin omp_credential_facts)
+//   :expires :account :claims         an OAuth login, a Codex token (oauth.odin)
+// The one place Janet learns about credentials: which key a provider sends, the account
+// and claims its request shaping needs.
+native_credential_info :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_arity(argc, 1, 2)
+	name, name_ok := jbytes(argv[0])
+	if !name_ok do return janet_wrap_nil()
+	out := janet_table(8)
+	b := bindings[name]
+	if b != nil {
+		janet_table_put(out, jkeyword("available"), janet_wrap_boolean(b.secret != "" ? 1 : 0))
+		origins := janet_array(i32(len(b.origins)))
+		for origin in b.origins do janet_array_push(origins, jstring(origin))
+		janet_table_put(out, jkeyword("origins"), janet_wrap_array(origins))
+		if b.header != "" do janet_table_put(out, jkeyword("header"), jstring(b.header))
+		if b.cell_header != "" do janet_table_put(out, jkeyword("cell-header"), jstring(b.cell_header))
+		oauth_credential_facts(name, b.secret, out)
+	}
+	if argc > 1 && !jis(argv[1], .Nil) {
+		url, url_ok := jbytes(argv[1])
+		origin, origin_ok := url_origin(url)
+		bound := url_ok && origin_ok && origin_allowed(origin) && credential_bound(name, origin)
+		janet_table_put(out, jkeyword("bound"), janet_wrap_boolean(bound ? 1 : 0))
+	}
+	if !omp_credential_facts(name, out) && b == nil do return janet_wrap_nil()
+	return janet_wrap_table(out)
 }

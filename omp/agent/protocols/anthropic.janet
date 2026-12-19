@@ -298,12 +298,12 @@
 # :auth), Claude Code's beta profile (an agent-loop request: tools or thinking; else a side
 # query), user agent, x-app and Stainless headers, the session id and per-request
 # attribution headers, ?beta=true; the billing block (cc_version fingerprint, the cch
-# attestation patched natively at send, transport.odin; the request's attribution fields)
+# attestation patched into the encoded body, attest-cch; the request's attribution fields)
 # and Claude Code's identity as the first system blocks; custom tool names prefixed "_"
 # (stripped from the answer's calls, anthropic-decode); 1-hour cache breakpoints where the
-# model keeps them; metadata.user_id (native/claude-code-user-id: the login's account and
-# OMP's install id); diagnostics on the first-party API. A provider cell's :shape
-# (agent/omp-providers.janet applies it when the host bound an oauth row: (native/omp-credentials)
+# model keeps them; metadata.user_id (claude-code-user-id: the login's account and OMP's
+# install id); diagnostics on the first-party API. A provider cell's :shape
+# (agent/omp-providers.janet applies it when the host bound an oauth row: credential-info
 # :kind "oauth").
 (def claude-code-version "2.1.336")
 (defn- claude-code-version-now []
@@ -376,7 +376,7 @@
 
 # A v4-shaped UUID derived from the prompt (promptUuid), the same for its whole tool loop.
 (defn- prompt-uuid [session-id ms turn-index]
-  (def h (native/sha256 (string "claude-code-prompt\0" session-id "\0" (string/format "%d" ms) "\0" turn-index)))
+  (def h (native/digest :sha256 (string "claude-code-prompt\0" session-id "\0" (string/format "%d" ms) "\0" turn-index)))
   (def variant (string/format "%x" (bor 8 (band 3 (scan-number (string/slice h 16 17) 16)))))
   (string (string/slice h 0 8) "-" (string/slice h 8 12) "-4" (string/slice h 13 16) "-" variant
           (string/slice h 17 20) "-" (string/slice h 20 32)))
@@ -400,12 +400,35 @@
 (defn- billing-header [messages turn version]
   (def text (first-user-text messages))
   (def k (string ;(map |(or (code-point-slice text $ (+ $ 1)) "0") [4 7 20])))
-  (def suffix (string/slice (native/sha256 (string "59cf53e54c78" k version)) 0 3))
+  (def suffix (string/slice (native/digest :sha256 (string "59cf53e54c78" k version)) 0 3))
   (string claude-billing-prefix " cc_version=" version "." suffix "; cc_entrypoint=cli; cch=00000;"
           (if (turn :previous-request-id) (string " cc_prev_req=" (turn :previous-request-id) ";") "")
           (if (turn :prompt-id) (string " cc_prompt_id=" (turn :prompt-id) ";") "")
           (if (turn :origin) (string " cc_turn_origin=" (turn :origin) ";") "")
           (if (turn :prompt-index) (string " cc_prompt_index=" (turn :prompt-index) "; cc_turn_index=" (turn :turn-index) ";") "")))
+
+# Claude Code's metadata.user_id (OMP anthropic-identity.ts generateClaudeJsonUserId):
+# {"device_id","account_uuid"?,"session_id"}, the device id derived from OMP's install id
+# and the login's account (deriveClaudeDeviceId).
+(defn- claude-code-user-id [account install session]
+  (def device (native/digest :sha256 (if account
+                                       (string "omp-claude-device-id-v2\0" install "\0" account)
+                                       (string "omp-claude-device-id-v1:" install))))
+  (string `{"device_id":` (json-encode device) (if account (string `,"account_uuid":` (json-encode account)) "")
+          `,"session_id":` (json-encode session) "}"))
+
+# Claude Code's billing attestation (OMP anthropic.ts patchCch): the `cch=00000`
+# placeholder of the billing system block becomes the low 20 bits of XXH64 over the
+# encoded body with the placeholder in place, as 5 hex digits. A body whose placeholder is
+# not within 150 bytes of the billing header's opening goes unattested, as OMP's does.
+(def- cch-seed "4d659218e32a3268")
+(defn- attest-cch [body]
+  (def from (when-let [at (string/find claude-billing-prefix body)] (+ at (length claude-billing-prefix))))
+  (def at (when from (string/find "cch=00000" body from)))
+  (if (and at (<= (- at from) 150))
+    (string (string/slice body 0 (+ at 4)) (string/slice (native/digest :xxh64 body cch-seed) 11)
+            (string/slice body (+ at 9)))
+    body))
 
 (defn- with-ttl [x]
   (if (dictionary? (get x :cache_control)) (merge x {:cache_control {:type "ephemeral" :ttl "1h"}}) x))
@@ -454,12 +477,12 @@
     (when (body :tools) (put body :tools (map with-ttl (body :tools))))
     (put body :messages (map (fn [m] (if (indexed? (m :content)) (merge m {:content (map with-ttl (m :content))}) m))
                              (body :messages))))
-  (put body :metadata {:user_id (native/claude-code-user-id (string (or (http :credential) ""))
-                                                            (omp-install-id) (or (request :session-id) (uuid-v4)))})
+  (put body :metadata {:user_id (claude-code-user-id (get (credential-info (http :credential)) :account)
+                                                     (omp-install-id) (or (request :session-id) (uuid-v4)))})
   (when (and (= "main" (turn :class))
              (peg/match ~(* "https://api.anthropic.com" (+ "/" -1)) (string/ascii-lower (http :url))))
     (put body :diagnostics {:previous_message_id (or (turn :previous-message-id) :null)}))
-  (put http :attest "cch")
+  (put http :encode |(attest-cch (json-encode $)))
   (put http :decode {:tool-prefix claude-tool-prefix})
   http)
 

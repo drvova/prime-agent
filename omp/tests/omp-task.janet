@@ -1,6 +1,6 @@
 # OMP's todo, ask and task tools (agent/todo.janet, agent/omp-ask.janet, agent/omp-task.janet)
 # on the native machinery: todo's ops, auto-start rules and summary text, persisted in the
-# session and restored on reopen; ask's restricted HTML forms mapped onto native questions
+# session and restored on reopen; ask's restricted HTML forms mapped onto the cell's questions
 # and answered by a scripted answerer, with OMP's result texts; task's agent definitions,
 # subagents with roles, yield, read-only agents, isolated worktrees and the depth limit,
 # driven by the prompt-scripted fixture model (tests/http-server.janet).
@@ -376,7 +376,21 @@ Option notes:
     (assert (string/has-prefix? "Spawned 1 background agent using task. Failed to schedule 1 spawn: Nobody1: Unknown agent \"nobody\"" mixed) mixed)
     (assert (has? mixed "\n- `Ok` (job `Ok`)") mixed)
     (def none (((tools "task") :run) {:context "" :tasks @[{:agent "nobody" :task "x" :solutionSpace "x"}]}))
-    (assert (string/has-prefix? "Failed to start background task job: Nobody1: Unknown agent" none) none))
+    (assert (string/has-prefix? "Failed to start background task job: Nobody1: Unknown agent" none) none)
+    # Isolated in the background: the worktree travels with the job and its change comes
+    # home when the result is delivered; a refused isolated task's worktree is removed.
+    (def worktrees |(json-decode (or ((eval-cell (waiter :session) `(json-encode (job-list :kind "worktree"))`) :value) "[]")))
+    (def refused (((tools "task") :run) {:context "" :tasks @[{:agent "nobody" :isolated true :task "x" :solutionSpace "x"}]}))
+    (assert (has? refused "Unknown agent") refused)
+    (assert (empty? (worktrees)) "a refused task's worktree is removed")
+    (assert (= "Spawned agent `IsoBg` (job `IsoBg`)."
+               (((tools "task") :run) {:context "" :tasks @[{:name "IsoBg" :isolated true :solutionSpace "x"
+                                                            :task `RUN:(fs-write "bg.txt" "from the background\n")`}]})))
+    (def iso-wait (((tools "wait") :run) {}))
+    (assert (has? iso-wait "Isolation: applied the agent's changes to your checkout (bg.txt).") iso-wait)
+    (assert (= "from the background\n" (string (slurp (string repo "/bg.txt")))) "the change came home")
+    (assert (empty? (worktrees)) "an applied worktree is removed")
+    (os/rm (string repo "/bg.txt")))
 
   # wait collects completions that land close together (OMP's settle window): a model that
   # spawns two children, waits once and answers makes three requests; the later child's

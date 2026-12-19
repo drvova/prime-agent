@@ -12,7 +12,7 @@
 # bundled agents (task, sonic, scout, reviewer, security-reviewer; agent/agents/*.md),
 # then the user's (<agent dir>/agents/*.md) and the project's (nearest .omp/agents/*.md),
 # a later source shadowing an earlier one by name. isolated runs the child in a git
-# worktree of its own (worktree.odin); a completed child's changes are applied to the
+# worktree of its own (agent/worktree.janet); a completed child's changes are applied to the
 # parent's checkout as OMP's task.isolation.apply does.
 #
 # Children finish with their final answer, or (agents with an `output` schema) with the

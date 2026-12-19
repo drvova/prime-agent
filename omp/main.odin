@@ -44,7 +44,6 @@ load_test_switches :: proc() {
 
 main :: proc() {
 	// Workers keep only stdin, stdout, stderr and their image (descriptor 3, if given).
-	if len(os.args) > 1 && os.args[1] == "--worker" do os.exit(worker_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--session" do os.exit(session_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--image" do os.exit(image_main(os.args[2:]))
 	if len(os.args) > 1 && os.args[1] == "--build-image" do os.exit(build_image_main(os.args[2:]))
@@ -115,7 +114,7 @@ VERB_KINDS :: [?]struct {name: string, kind: Verb_Kind} {
 	{"models", .Plain}, {"config", .Plain}, {"sessions-list", .Plain}, {"login", .Plain},
 	{"logout", .Plain}, {"generations", .Plain}, {"migrate", .Plain},
 }
-CLIENT_FILES :: [?]string{"agent/json.janet", "agent/client.janet"}
+CLIENT_FILES :: [?]string{"agent/json.janet", "agent/question.janet", "agent/client.janet"}
 
 verb_kind :: proc(command: string) -> Verb_Kind {
 	for v in VERB_KINDS do if v.name == command do return v.kind
@@ -130,7 +129,7 @@ prebuild_session_image :: proc(root: string) {
 		append(&files, strings.concatenate({root, "/", line}, context.temp_allocator))
 	}
 	append(&files, strings.concatenate({root, "/agent/cell-api.janet"}, context.temp_allocator))
-	worker_image("session", files[:])
+	worker_image(files[:])
 }
 
 run_cli :: proc(env: ^Janet_Table, root: string, from_image: bool) -> int {
@@ -181,17 +180,13 @@ NATIVES :: [?]Native {
 	{"native/daemon-connect", native_daemon_connect, "(native/daemon-connect path)\n\nA stream connected to the daemon's socket at path: only a socket this user owns, served by a process of this user."},
 	{"native/daemon-peer-ok?", native_daemon_peer_ok, "(native/daemon-peer-ok? stream)\n\nWhether the process at the other end of an accepted daemon connection runs as this user."},
 	{"native/omp-models", native_omp_models, "(native/omp-models path)\n\nOMP's models.yml (or models.yaml, models.json) at path, read natively and parsed with every apiKey replaced by its credential name (\"omp:<id>\"); nil when absent."},
-	{"native/omp-credentials", native_omp_credentials, "(native/omp-credentials)\n\nWhich OMP providers have a natively bound key (agent.db, models.yml) and what could not be used; never a secret."},
-	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
-	{"native/claude-code-user-id", native_claude_code_user_id, "(native/claude-code-user-id name install-id session-id)\n\nClaude Code's metadata.user_id JSON for an Anthropic OAuth request; the account is the bound login's (oauth.odin)."},
+	{"native/credential-info", native_credential_info, "(native/credential-info name &opt url)\n\nWhat the host knows of a credential, never its secret: :available :origins :header? :bound? (url), an OMP key's :source :kind :gaps, a login's :expires :account, a Codex token's :claims; nil when unknown (credentials.odin)."},
 	{"native/credential-fresh", native_credential_fresh, "(native/credential-fresh name &opt refused)\n\nRenews an OAuth login's token natively when it is due (oauth.odin): nil, or why an expired one could not be renewed. refused: the provider answered 401, renew now (nil: retry)."},
 	{"native/oauth-login-start", native_oauth_login_start, "(native/oauth-login-start provider)\n\nStarts OMP's PKCE login: {:provider :name :url :redirect-uri :listening :instructions}."},
 	{"native/oauth-login-finish", native_oauth_login_finish, "(native/oauth-login-finish)\n\nWaits for the code (loopback callback or stdin), exchanges and stores it in agent.db: {:provider :row :expires :email? ...}."},
 	{"native/login-api-key", native_login_api_key, "(native/login-api-key provider)\n\nReads an API key from stdin into an agent.db api_key row: {:provider :row :agent-db}."},
 	{"native/oauth-logout", native_oauth_logout, "(native/oauth-logout provider)\n\nRetires the provider's agent.db rows (deleted by user): the number retired."},
 	{"native/mcp-config-files", native_mcp_config_files, "(native/mcp-config-files)\n\nThe MCP config files the host read at startup, in precedence order."},
-	{"native/credential-available?", native_credential_available, "(native/credential-available? name)\n\nWhether the host holds a secret for credential name; never the secret."},
-	{"native/isolate", native_isolate, "(native/isolate files source limits)\n\nEvaluates untrusted source in a sandboxed worker process."},
 	{"native/session-open", native_session_open, "(native/session-open files limits)\n\nStarts a persistent sandboxed evaluation session."},
 	{"native/session-eval", native_session_eval, "(native/session-eval id source seconds &opt untrusted)\n\nEvaluates one cell in a session; an untrusted one passes the trust gate."},
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
@@ -204,16 +199,13 @@ NATIVES :: [?]Native {
 	{"native/process-line", native_process_line, "(native/process-line id seconds)\n\nNext output line, or :timeout, :closed or :cancelled."},
 	{"native/process-frame", native_process_frame, "(native/process-frame id seconds)\n\nNext Content-Length framed message body (LSP), or :timeout, :closed or :cancelled."},
 	{"native/process-close", native_process_close, "(native/process-close id)\n\nKills the helper's process group."},
-	{"native/sha256", native_sha256, "(native/sha256 bytes)"},
-	{"native/uuid-v5", native_uuid_v5, "(native/uuid-v5 namespace name)\n\nName-based (SHA-1) UUID as Bun.randomUUIDv5; namespace dns, url, oid, x500 or a UUID."},
+	{"native/digest", native_digest, "(native/digest algorithm bytes &opt seed)\n\nLowercase hex digest of bytes: :sha256, :sha1, or :xxh64 with a 64-bit seed in hex (store.odin)."},
 	{"native/hashline-tag", native_hashline_tag, "(native/hashline-tag text)\n\nOMP's 4-hex snapshot tag of text (XXH32 of its lines without trailing blanks); pure, also in workers."},
 	{"native/similarity", native_similarity, "(native/similarity a b)\n\n1 - Levenshtein distance / longer length, over code points; pure, also in workers."},
 	{"native/regex-find", native_regex_find, "(native/regex-find pattern text &opt flags)\n\n[start end] of the first match, or nil; flags \"i\" (regex.odin)."},
 	{"native/write-atomic", native_write_atomic, "(native/write-atomic path bytes)\n\nDurably replaces path."},
 	{"native/append", native_append, "(native/append path bytes)\n\nAppends to path (created 0600); fsynced in the background before the next append."},
 	{"native/sync", native_sync, "(native/sync path)\n\nWaits until everything appended to path is fsynced."},
-	{"native/ask-parse", native_ask_parse, "(native/ask-parse question index line)\n\nOne typed line as the answer to a question of an ask: {:answer [..] :note s?} or {:error s}."},
-	{"native/ask-check", native_ask_check, "(native/ask-check question reply)\n\nnil when a client's reply fits the ask's question, else why not."},
 	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},

@@ -53,11 +53,24 @@
 # OMP's compaction methods in its default order (registry.ts DEFAULT_COMPACTION_METHOD_ORDER).
 (def compaction-methods ["remote" "snapcompact" "handoff" "spotlight" "shake" "smolscan" "soft"])
 
-# :reserve-tokens nil means "not configured" (OMP keeps that provenance).
+# OMP's compaction.* settings. :reserve-tokens nil means "not configured" (OMP keeps that
+# provenance). methodOrder takes any value: anything but a list is no method at all
+# (compaction-method-order).
+(def compaction-settings-section
+  (settings-section :compaction "compaction"
+    [["compaction.enabled" :boolean true "Compact the context automatically"]
+     ["compaction.thresholdPercent" :number -1 "Context percentage that triggers compaction (-1: the window less its reserve)"]
+     ["compaction.thresholdTokens" :number -1 "Context tokens that trigger compaction, over thresholdPercent (-1: none)"]
+     ["compaction.reserveTokens" :number nil (string "Tokens kept free for the answer: at least 15% of the window (default " compaction-default-reserve ")")]
+     ["compaction.keepRecentTokens" :number 20000 "Recent tokens kept verbatim by a summary"]
+     ["compaction.summaryMaxTokens" :number nil "Most tokens of a summary"]
+     ["compaction.methodOrder" (fn [_] true) compaction-methods (string "Compaction methods to try, in order, of " (string/join compaction-methods ", "))]
+     ["compaction.asyncEnabled" :boolean true "Prepare a compaction in the background while the turn runs"]
+     ["compaction.midTurnEnabled" :boolean true "Compact between the tool calls of a turn"]
+     ["compaction.handoffTimeoutSeconds" :number 0 "Seconds a handoff summary may take (0: no limit)"]]))
+
 (def compaction-defaults
-  {:enabled true :threshold-percent -1 :threshold-tokens -1 :reserve-tokens nil
-   :keep-recent-tokens 20000 :summary-max-tokens nil :short-summary true
-   :method-order compaction-methods :async-enabled true :mid-turn-enabled true :handoff-timeout-seconds 0})
+  (merge (settings-read compaction-settings-section {}) {:short-summary true}))
 
 (defn- positive [x] (when (and (number? x) (> x 0) (not (nan? x)) (< x math/inf)) x))
 
@@ -71,16 +84,8 @@
 
 # Compaction settings from OMP settings (agent/omp-config.janet omp-settings).
 (defn compaction-settings [settings]
-  (def out @{})
-  (eachp [k path] {:enabled "compaction.enabled" :threshold-percent "compaction.thresholdPercent"
-                   :threshold-tokens "compaction.thresholdTokens" :reserve-tokens "compaction.reserveTokens"
-                   :keep-recent-tokens "compaction.keepRecentTokens" :summary-max-tokens "compaction.summaryMaxTokens"
-                   :method-order "compaction.methodOrder" :async-enabled "compaction.asyncEnabled"
-                   :mid-turn-enabled "compaction.midTurnEnabled"
-                   :handoff-timeout-seconds "compaction.handoffTimeoutSeconds"}
-    (def v (setting settings path))
-    (unless (nil? v) (put out k (if (= k :method-order) (compaction-method-order v) v))))
-  (merge compaction-defaults out))
+  (def s (merge compaction-defaults (settings-read compaction-settings-section settings)))
+  (put s :method-order (compaction-method-order (s :method-order))))
 
 (defn- reserve-floor [s] (or (s :reserve-tokens) compaction-default-reserve))
 

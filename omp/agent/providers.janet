@@ -4,6 +4,13 @@
 # header shape, and the native transport injects the secret.
 
 (def auth-fields [[:header string? true] [:prefix string? true]])
+
+(defn credential-info
+  "What the host knows of credential name, never its secret (native/credential-info,
+  credentials.odin): {:available :origins :header? :bound? (with url) :source? :kind? ...}.
+  nil for an unknown name, and in an isolated worker (its natives refuse)."
+  [name &opt url]
+  (when (string? name) (try (native/credential-info name url) ([_] nil))))
 (defn- auth? [x] (contract-decode auth-fields x) true)
 
 (def protocol-fields
@@ -93,7 +100,9 @@
    [:default string? false]        # catalog: the provider's default model
    # Protocol options: the provider speaks a dialect of its protocol (Responses {:codex true}).
    [:options dictionary? false]
-   [:shape function? false]])      # (fn [http-request model-request] http-request)
+   # (fn [http-request model-request] http-request); the shaped request may name its body's
+   # encoder, :encode (fn [body] bytes), json-encode by default.
+   [:shape function? false]])
 
 (defn new-provider-registry [] @{:protocols @{} :providers @{} :models @{}})
 
@@ -175,13 +184,19 @@
   (put request :provider id)
   (put request :endpoint endpoint)
   (put request :options (cell :options))
+  # The credential the request goes with (its facts: credential-info) and the provider's
+  # configured headers, for a dialect that derives headers from them (Codex).
+  (put request :credential (cell :credential))
+  (put request :configured-headers (cell :headers))
   (when (and (nil? (request :max-tokens)) (info :max-output))
     (put request :max-tokens (min (info :max-output) default-output-cap)))
   (def wire ((protocol :request) request))
   (def http (http-request cell protocol "POST" (wire :path) (wire :body) endpoint))
   (merge-into (http :headers) (or (wire :headers) {}))
   (def shaped (if (cell :shape) ((cell :shape) http request) http))
-  (put shaped :body (json-encode (shaped :body))))
+  (def encode (or (shaped :encode) json-encode))
+  (put shaped :encode nil)
+  (put shaped :body (encode (shaped :body))))
 
 (defn provider-stream [registry id]
   (def [_ protocol] (provider-cell registry id))

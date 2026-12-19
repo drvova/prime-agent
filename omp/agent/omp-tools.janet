@@ -14,8 +14,8 @@
 #      {:timed-out true :output} | {:cancelled true :output}
 #      :tags @{path @{tag true}}: the snapshot tags this session has shown
 #      :registers @{name lines}: hashline named registers, kept across calls
-#      :syntax (fn [path text request]) -> the "syntax" capability's reply (treesitter.odin):
-#      block spans for hashline `N*` locators, block boundaries for edit previews
+#      :syntax (fn [path text lines]) -> the "syntax" capability's reply (treesitter.odin): the
+#      parse tree near lines, for hashline `N*` locators and edit previews (omp-syntax-blocks)
 #      :image (fn [path]) -> "none" | "large <mime> <size>" | "<mime> <size> <attachment>"
 #      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}}
 # read may return {:content [blocks]} instead of text: an image block carries base64 :data,
@@ -555,12 +555,179 @@
 (defn- file-bytes [file text]
   (string (if (file :bom) "\xEF\xBB\xBF" "") (if (file :crlf) (string/replace-all "\n" "\r\n" text) text)))
 
-(defn- syntax-reply
-  "The \"syntax\" capability's reply as lines after its status, or nil (no grammar, or no io)."
-  [io path text request]
+# Syntax rules of the edit tool (crates/ast block.rs) over the parse tree near the lines
+# asked about (io :syntax, the "syntax" capability; treesitter.odin owns the grammars): the
+# block a hashline `N*` locator names, and the boundary lines an edit preview shows.
+
+(def- max-syntax-source (* 4 1024 1024)) # past this a preview uses the bracket scan
+
+(defn- syntax-tree
+  "The nodes of text's parse tree on the line spans [[start end] ...], in tree order (the
+  root first; :parent and :children linked), or nil when path's language has no grammar."
+  [io path text spans]
   (when-let [syntax (and io (io :syntax))]
-    (def reply (syntax path text request))
-    (unless (= reply "none") (slice (string/split "\n" reply) 1))))
+    (def reply (syntax path text (string/join (map (fn [[s e]] (string s "-" e)) spans) " ")))
+    (unless (= reply "none")
+      (def nodes (seq [[parent named extra err kind fields sb eb sr sc er ec] :in (json-decode reply)]
+                   @{:parent parent :named named :extra extra :error err :kind kind
+                     :fields (string/split " " fields) :sb sb :eb eb :sr sr :sc sc :er er :ec ec :children @[]}))
+      (each n nodes
+        (when (>= (n :parent) 0)
+          (def parent (nodes (n :parent)))
+          (put n :at (length (parent :children)))
+          (array/push (parent :children) n)
+          (put n :parent parent)))
+      (put (nodes 0) :parent nil)
+      nodes)))
+
+(defn- node-start [n] (+ 1 (n :sr)))
+(defn- node-end
+  "The last line holding a byte of n: an end at column 0 belongs to the line before."
+  [n]
+  (+ 1 (if (or (pos? (n :ec)) (zero? (n :er))) (n :er) (- (n :er) 1))))
+
+(defn- named-siblings
+  "n's named siblings after it (step 1) or before it (step -1), nearest first."
+  [n step]
+  (if-let [parent (n :parent)]
+    (let [kids (parent :children)]
+      (filter |($ :named) (if (pos? step) (slice kids (+ 1 (n :at))) (reverse (slice kids 0 (n :at))))))
+    @[]))
+
+(defn- doc-comment?
+  "A comment with a doc marker: `///` (not `////`, `/// <…>` or `///<`) or `/** */` (not
+  `/**/` or `/***`)."
+  [n text]
+  (def t (string/slice text (n :sb) (n :eb)))
+  (and (n :extra) (string/find "comment" (n :kind))
+       (or (and (string/has-prefix? "///" t) (not (string/has-prefix? "////" t))
+                (not (string/has-prefix? "<" (string/triml (string/slice t 3) " \t\n\r\v\f"))))
+           (and (string/has-prefix? "/**" t) (not (string/has-prefix? "/**/" t)) (not (string/has-prefix? "/***" t))))))
+
+(defn- first-doc-comment? [n text]
+  (var below n)
+  (var first true)
+  (var done false)
+  (each prev (named-siblings n -1)
+    (unless done
+      (cond
+        (or (not (prev :extra)) (< (+ 1 (node-end prev)) (node-start below))) (set done true)
+        (doc-comment? prev text) (do (set first false) (set done true))
+        (set below prev))))
+  first)
+
+(defn- documented-item-end
+  "The end of the declaration below the comment run a doc comment opens (its own end when a
+  blank line or the container's end comes first); nil when that declaration has an error."
+  [n]
+  (var above n)
+  (var result [(node-end n)])
+  (var done false)
+  (each next (named-siblings n 1)
+    (unless done
+      (cond
+        (> (node-start next) (+ 1 (node-end above))) (set done true)
+        (not (next :extra)) (do (set done true) (set result (unless (next :error) [(node-end next)])))
+        (set above next))))
+  (first result))
+
+(defn- outer-attribute?
+  "A Rust outer attribute: `#[...]`, or a comment with an outer doc marker."
+  [n]
+  (or (= "attribute_item" (n :kind)) (and (n :extra) (has-value? (n :fields) "outer"))))
+
+(defn- block-end
+  "The last line of the block n opens: n's own, or the annotated item's when n is the first
+  outer attribute (Rust) or the first doc comment of a run above a declaration; nil when
+  that item has an error."
+  [n text]
+  (cond
+    (not (outer-attribute? n))
+    (if (and (doc-comment? n text) (first-doc-comment? n text)) (documented-item-end n) (node-end n))
+    (let [before (find |(or (outer-attribute? $) (not ($ :extra))) (named-siblings n -1))]
+      (and before (outer-attribute? before)))
+    (node-start n)
+    (do
+      (var result [(node-start n)])
+      (var done false)
+      (each next (named-siblings n 1)
+        (unless done
+          (cond
+            (next :error) (do (set done true) (set result nil))
+            (and (not (next :extra)) (not= "attribute_item" (next :kind))) (do (set done true) (set result [(node-end next)])))))
+      (first result))))
+
+(def- statement-sequences
+  (tabseq [k :in ["statement_list" "block" "body_statement" "statements" "body" "indented_block"
+                  "block_mapping" "block_sequence" "import_list" "hash_literal_body"]] k true))
+
+(defn- statement-sequence?
+  "A statement-sequence container (Go statement_list, Python block, …) that n merely opens:
+  climbing into it would swallow the following sibling statements."
+  [parent n]
+  (when (and (statement-sequences (parent :kind)) (= (parent :sb) (n :sb)))
+    (def after (named-siblings n 1))
+    (def next (find |(not ($ :extra)) after))
+    (if (nil? next)
+      (truthy? (first after))
+      (and (> (next :sr) (n :er)) (= (next :sc) (n :sc))))))
+
+(defn- block-at
+  "[start end] of the outermost named node beginning on line (1-based), short of the root
+  (block.rs resolve_block); nil when no block begins there."
+  [nodes text lines line]
+  (when (<= 1 line (length lines))
+    (def row (- line 1))
+    (when-let [col (find-index |(not (or (= $ (chr " ")) (= $ (chr "\t")))) (lines row))]
+      # The deepest named node holding the line's first character (tree-sitter's
+      # named_descendant_for_point_range), else the root.
+      (def root (nodes 0))
+      (var leaf root)
+      (var node root)
+      (while node
+        (set node (find |(and (or (< ($ :sr) row) (and (= ($ :sr) row) (<= ($ :sc) col)))
+                              (or (> ($ :er) row) (and (= ($ :er) row) (> ($ :ec) col))))
+                        (node :children)))
+        (when (and node (node :named)) (set leaf node)))
+      (when (= row (leaf :sr))
+        (var n leaf)
+        (var climbing true)
+        (while climbing
+          (def parent (n :parent))
+          (if (or (nil? parent) (= parent root) (not= row (parent :sr)) (statement-sequence? parent n))
+            (set climbing false)
+            (set n parent)))
+        (unless (n :error)
+          (when-let [end (block-end n text)] @[(node-start n) end]))))))
+
+(defn omp-syntax-blocks
+  "For each of lines (1-based), [start end] of the block beginning on it, or nil; nil
+  instead when path's language has no grammar (or io no :syntax)."
+  [io path text lines]
+  (def text-lines (string/split "\n" text))
+  (def asked (distinct (filter |(<= 1 $ (length text-lines)) lines)))
+  (when-let [nodes (syntax-tree io path text (map |[$ $] asked))]
+    (map |(block-at nodes text text-lines $) lines)))
+
+(defn omp-syntax-bounds
+  "The off-window boundary lines of the multi-line named nodes crossing the visible line
+  spans [[start end] ...]: of each with one end line visible and the other not, that
+  other (block.rs collect_boundaries), sorted; nil when path's language has no grammar,
+  the text is too large or does not parse cleanly."
+  [io path text spans]
+  (when (<= (length text) max-syntax-source)
+    (when-let [nodes (syntax-tree io path text spans)]
+      (unless ((first nodes) :error)
+        (defn visible? [line] (some (fn [[s e]] (<= s line e)) spans))
+        (def found @{})
+        (each n (slice nodes 1)
+          (def start (node-start n))
+          (def end (node-end n))
+          (when (and (n :named) (> end start) (some (fn [[s e]] (and (<= s (+ 1 (n :er))) (>= e start))) spans))
+            (def [sv ev] [(visible? start) (visible? end)])
+            (cond (and sv (not ev)) (put found end true)
+                  (and ev (not sv)) (put found start true))))
+        (sort (keys found))))))
 
 (defn- line-tokens
   "jsdiff's line tokens: each line with its \"\\n\"."
@@ -699,11 +866,8 @@
         (if (and (not (empty? spans)) (<= n (+ 1 ((last spans) 1))))
           (put (last spans) 1 n)
           (array/push spans @[n n])))
-      (if-let [reply (and path (syntax-reply io path (string/join lines "\n")
-                                             (string "bounds " (string/join (map |(string ($ 0) "-" ($ 1)) spans) " "))))]
-        (seq [w :in (string/split " " (get reply 0 "")) :when (not (empty? w))
-              :let [n (scan-number w)] :unless (visible n)]
-          [n (get lines (- n 1) "")])
+      (if-let [found (and path (omp-syntax-bounds io path (string/join lines "\n") spans))]
+        (seq [n :in found :unless (visible n)] [n (get lines (- n 1) "")])
         (lexical-bracket-context lines visible)))))
 
 (defn- insert-context-rows [rows context]
@@ -1379,11 +1543,9 @@
   (fn [lines]
     (def wanted (filter |(nil? (spans $)) (distinct lines)))
     (unless (empty? wanted)
-      (def reply (syntax-reply io path text (string "block " (string/join (map string wanted) " "))))
-      (unless reply (put spans :no-grammar true))
-      (eachp [i n] wanted
-        (def w (get reply i "-"))
-        (put spans n (if (= w "-") false (map scan-number (string/split " " w))))))
+      (def found (omp-syntax-blocks io path text wanted))
+      (unless found (put spans :no-grammar true))
+      (eachp [i n] wanted (put spans n (or (get found i) false))))
     spans))
 
 (defn- blank? [lines n] (empty? (string/trim (get lines (- n 1) ""))))

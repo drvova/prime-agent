@@ -112,7 +112,7 @@
   # web/hosted: the session model's swap first (it fails: named in the note), then the
   # session model; the server blocks become OMP's answer, sources and citations, and the
   # -site: scope removes the off-scope source.
-  (def text (search {:query "janet fibers -site:example.com" :max_tokens 300} {:role "web/hosted"}))
+  (def text (search {:query "janet fibers -site:example.com" :max_tokens 300} {:model-roles-web "web/hosted"}))
   (assert (= text (string "Note: answered by Anthropic after Anthropic failed (Anthropic API error (500): boom)\n"
                           "Note: synthesized answer by anthropic-test/claude-x hosted search, not a result list; check claims against the cited sources\n"
                           "Note: removed 1 source outside `-site:example.com`; the answer text is unfiltered and may draw on them\n"
@@ -133,7 +133,7 @@
   # A provider/model entry on Responses: the web_search tool, required, sources included;
   # annotated sources first (with their cited text), then the consulted ones.
   (array/clear requests)
-  (def text (search {:query "janet fibers site:janet-lang.org"} {:role "openai-test/gpt-x"}))
+  (def text (search {:query "janet fibers site:janet-lang.org"} {:model-roles-web "openai-test/gpt-x"}))
   (assert (= text (string "Note: synthesized answer by openai-test/gpt-x hosted search, not a result list; check claims against the cited sources\n"
                           "Note: removed 2 sources outside `site:janet-lang.org`; the answer text is unfiltered and may draw on them\n"
                           "Fibers are coroutines.\n\n## Sources\n1 source\n[1] Fibers\n    https://janet-lang.org/docs/fibers/\n    Fibers\n\n"
@@ -151,6 +151,6 @@
   # the default chain it is skipped.
   ((agent :set-model) :openai-test "gpt-plain" nil)
   (array/clear requests)
-  (assert (= "Error: The session model has no web search grounding." (search {:query "x"} {:role "web/hosted" :fallbacks []})))
+  (assert (= "Error: The session model has no web search grounding." (search {:query "x"} {:model-roles-web "web/hosted" :retry-fallback-chains-web []})))
   (assert (empty? requests))
   (print "hosted web search fixtures passed"))

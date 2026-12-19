@@ -170,11 +170,19 @@
       (def bad (run-tool tools {:id "b" :name "ast_edit" :arguments {:ops @[] :paths @["."]}}))
       (assert (and (bad :error) (= "invalid field ops" (get-in bad [:content 0 :text]))))))
   (close-eval-session tool-session)
-  # Syntax queries for the edit tool, cases from crates/ast block.rs: the block a hashline
-  # `N*` locator names, and the boundary lines an edit preview adds.
-  (defn syntax [path code request] (value s (string/format "(cap/call \"syntax\" %j %j %j)" path code request)))
-  (defn spans [path code & lines] (syntax path code (string "block " (string/join (map string lines) " "))))
-  (defn bounds [path code & ranges] (syntax path code (string "bounds " (string/join ranges " "))))
+  # Syntax rules of the edit tool (omp-tools.janet over the "syntax" capability's tree),
+  # cases from crates/ast block.rs: the block a hashline `N*` locator names ("ok" then
+  # "START END" or "-" per line), and the boundary lines an edit preview adds.
+  (value s `(def syntax-io {:syntax (fn [path text lines] (cap/call "syntax" path text lines))})`)
+  (defn spans [path code & lines]
+    (value s (string/format ``(if-let [found (omp-syntax-blocks syntax-io %j %j %j)]
+                                (string/join ["ok" ;(map |(if $ (string/join (map string $) " ") "-") found)] "\n")
+                                "none")`` path code (array ;lines))))
+  (defn bounds [path code & ranges]
+    (def spans (map |(map scan-number (string/split "-" $)) ranges))
+    (value s (string/format ``(if-let [found (omp-syntax-bounds syntax-io %j %j %j)]
+                                (string "ok\n" (string/join (map string found) " "))
+                                "none")`` path code spans)))
   (assert (= "none" (spans "x.unknownext" "function x() {\n}\n" 1)))
   (when (have? "typescript")
     (def ts "function x() {\n  if (y) {\n  }\n}\n")

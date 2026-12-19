@@ -15,8 +15,9 @@
   (when (os/lstat p) (os/rm p)))
 
 # op -> [arity owner's-row untrusted-row]; "todo" and "rlm-query" are hosted (the session
-# grants them; only todo is admitted for an untrusted turn), "mcp-list" is a hosted name
-# this session did not grant, and "chmod" no operation at all.
+# grants them; only todo is admitted for an untrusted turn), "ask" is hosted by every
+# session (agent/isolation.janet) and not admitted for an untrusted turn, "mcp-list" is a
+# hosted name this session did not grant, and "chmod" no operation at all.
 (def expected
   {"lines" [3 "rr++++++" "rr++++++"]
    "walk" [6 "rr++++++" "rr++++++"]
@@ -34,15 +35,11 @@
    "job-wait" [2 "ssssss++" "uuuuuuuu"]
    "job-cancel" [1 "ssssss++" "uuuuuuuu"]
    "job-list" [0 "ssssss++" "uuuuuuuu"]
-   "worktree-create" [3 "ssssss++" "uuuuuuuu"]
-   "worktree-list" [0 "ssssss++" "uuuuuuuu"]
-   "worktree-diff" [1 "ssssss++" "uuuuuuuu"]
-   "worktree-merge" [3 "ssssss++" "uuuuuuuu"]
-   "worktree-remove" [2 "ssssss++" "uuuuuuuu"]
+   "run" [4 "ssssss++" "uuuuuuuu"]
    "fetch" [2 "W+W+W+W+" "uuuuuuuu"]
    "web-api" [7 "W+W+W+W+" "uuuuuuuu"]
    "web-key" [1 "W+W+W+W+" "uuuuuuuu"]
-   "ask" [1 "++++++++" "uuuuuuuu"]
+   "ask" [nil "++++++++" "uuuuuuuu"]
    "todo" [nil "++++++++" "++++++++"]
    "rlm-query" [nil "++++++++" "uuuuuuuu"]
    "mcp-list" [nil "????????" "uuuuuuuu"]

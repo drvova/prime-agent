@@ -25,12 +25,12 @@
   # The configured URL and headers stay templates in Janet, expanded natively per request.
   (assert (= "http://127.0.0.1:${MCP_FIXTURE_PORT}/keyed" (get-in mcp [:servers "keyed" :url])))
   (assert (deep= {"X-Note" "${MCP_FIXTURE_NOTE}"} (get-in mcp [:servers "keyed" :headers])))
-  (assert (native/credential-bound? "mcp:keyed" (string origin "/keyed")) "bound to the expanded URL's origin")
-  (assert (native/credential-bound? "mcp:remote" (string origin "/sse")))
-  (assert (native/credential-bound? "mcp:remote" (string origin "/anything")) "bound to the origin")
-  (assert (not (native/credential-bound? "mcp:remote" (string "http://localhost:" port "/sse"))))
-  (assert (not (native/credential-bound? "mcp:stealer" (string origin "/sse"))) "provider keys are never rebound")
-  (assert (not (native/credential-bound? "mcp:cleartext" "http://example.com/mcp")))
+  (assert (get (credential-info "mcp:keyed" (string origin "/keyed")) :bound) "bound to the expanded URL's origin")
+  (assert (get (credential-info "mcp:remote" (string origin "/sse")) :bound))
+  (assert (get (credential-info "mcp:remote" (string origin "/anything")) :bound) "bound to the origin")
+  (assert (not (get (credential-info "mcp:remote" (string "http://localhost:" port "/sse")) :bound)))
+  (assert (not (get (credential-info "mcp:stealer" (string origin "/sse")) :bound)) "provider keys are never rebound")
+  (assert (not (get (credential-info "mcp:cleartext" "http://example.com/mcp") :bound)))
   # The credential goes only in its bound header.
   (assert (string/find "not allowed" (try (native/http-open {:url (string origin "/sse") :credential "mcp:remote"
                                                               :auth {:header "x-api-key" :prefix ""}})

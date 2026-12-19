@@ -52,8 +52,7 @@
   "Whether a key the native host holds would be sent for credential name (its variable
   was set, or OMP's agent.db/models.yml supplied it); never the key itself."
   [name]
-  # An isolated worker holds no credentials (its natives refuse).
-  (and (string? name) (truthy? (try (native/credential-available? name) ([_] false)))))
+  (truthy? (get (credential-info name) :available)))
 
 # ANTHROPIC_BASE_URL reroutes first-party Anthropic models to a gateway, which takes the
 # key as a bearer token (OMP anthropic-state.ts, anthropic-headers.ts); the host binds the
@@ -174,6 +173,14 @@
 (def default-thinking
   "OMP's default thinking level (settings defaultThinkingLevel)."
   :high)
+
+# The settings of the starting model (agent/contracts.janet settings-section); the launch
+# (agent/cli.janet) reads them.
+(def omp-model-settings
+  (settings-section :model nil
+    [["modelRoles.default" :string nil "The model to start with (provider/id or a search), unless --model"]
+     ["defaultThinkingLevel" :string (string default-thinking)
+      "Thinking level unless --thinking or the model names one: off, minimal, low, medium, high, xhigh or max"]]))
 
 (defn thinking-for
   "The thinking level to request for a model: level (default :high) clamped to its ladder."

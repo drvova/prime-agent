@@ -368,7 +368,7 @@
   (assert (= false (configured :mid-turn-enabled)))
   (assert (= 30 (configured :handoff-timeout-seconds)))
   (assert (deep= @[] ((compaction-settings @{:merged @{"compaction" @{"methodOrder" "soft"}}}) :method-order)) "not a list: none")
-  (assert (deep= compaction-methods ((compaction-settings @{}) :method-order)) "OMP's default order")
+  (assert (deep= (array ;compaction-methods) ((compaction-settings @{}) :method-order)) "OMP's default order")
   (assert (deep= @["handoff" "soft"] (compaction-chain {} :threshold)) "unported methods are unavailable")
   (assert (deep= @["soft"] (compaction-chain {} :overflow)) "no handoff for an input overflow")
   (assert (deep= @["handoff"] (compaction-chain {:method-order ["handoff" "shake"]} :incomplete)))

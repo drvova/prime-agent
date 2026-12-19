@@ -2,7 +2,7 @@ package main
 
 // Streaming HTTP transfers driven from the Janet event loop (curl multi, one per transfer):
 //   (native/http-open request) -> id; policy violations (bad URL, unbound credential,
-//        unsafe header or method) raise a Janet error.
+//        unsafe header or method) raise a Janet error (request_headers below).
 //        request: {:method "POST" :url s :headers {name value} :body s? :credential ref? :auth {:header :prefix}
 //                  :header-templates {name template}? :expand bool?}; templates and, with :expand,
 //                  the URL have OMP's ${NAME} references expanded natively (MCP's configured servers)
@@ -28,7 +28,6 @@ package main
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
-import "core:hash/xxhash"
 import "core:mem"
 import "core:strings"
 import "core:sync"
@@ -51,11 +50,13 @@ curl_cleanup :: proc() {
 	if curl_ready do curl.global_cleanup()
 }
 
-// An easy handle under the host's one network policy (model transfers, OAuth, web reads):
-// http(s) only, no redirects (a caller may enable them), proxies only from native
-// configuration, never from the environment, no signals, any content encoding, libcurl's
-// message in error_buffer (curl_failure).
-curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8) -> ^curl.CURL {
+// The one easy-handle setup, under the host's one network policy (model transfers, MCP,
+// OAuth grants, web reads): http(s) only, no redirects (a caller may enable them), proxies
+// only from native configuration, never from the environment, no signals, any content
+// encoding, libcurl's message in error_buffer (curl_failure); the request's headers (from
+// request_headers), method and body. has_body: a body is sent (POST unless method says
+// otherwise); without one the method defaults to GET.
+curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8, headers: ^curl.slist, method, body: string, has_body: bool) -> ^curl.CURL {
 	e := curl.easy_init()
 	if e == nil do return nil
 	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
@@ -66,7 +67,36 @@ curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8) -> ^curl.CURL
 	curl.easy_setopt(e, .NOSIGNAL, c.long(1))
 	curl.easy_setopt(e, .ACCEPT_ENCODING, cstring(""))
 	curl.easy_setopt(e, .ERRORBUFFER, &error_buffer[0])
+	if headers != nil do curl.easy_setopt(e, .HTTPHEADER, headers)
+	if has_body {
+		curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
+		curl.easy_setopt(e, .COPYPOSTFIELDS, strings.clone_to_cstring(body, context.temp_allocator))
+	}
+	if method != "" && method != (has_body ? "POST" : "GET") {
+		curl.easy_setopt(e, .CUSTOMREQUEST, strings.clone_to_cstring(method, context.temp_allocator))
+	}
 	return e
+}
+
+// A blocking transfer's response body (OAuth grants, web reads): kept up to limit bytes;
+// more stops the transfer (too_large).
+Buffered :: struct {
+	body:      [dynamic]u8,
+	limit:     int,
+	too_large: bool,
+}
+
+collect_buffered :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) -> c.size_t {
+	context = runtime.default_context()
+	b := (^Buffered)(user)
+	n := int(size * count)
+	keep := min(n, b.limit - len(b.body))
+	if keep > 0 do append(&b.body, ..data[:keep])
+	if keep < n {
+		b.too_large = true
+		return 0
+	}
+	return c.size_t(n)
 }
 
 // Why a transfer failed: libcurl's detailed message, else the code's.
@@ -196,7 +226,6 @@ progress :: proc "c" (user: rawptr, dltotal, dlnow, ultotal, ulnow: curl.off_t) 
 	return sync.atomic_load(&cancel_requested) ? 1 : 0
 }
 
-@(private = "file")
 header_safe :: proc(s: string) -> bool {
 	for ch in transmute([]u8)s do if ch == '\r' || ch == '\n' || ch == 0 do return false
 	return true
@@ -207,90 +236,85 @@ policy_message: [512]u8
 
 // Copies the message to static storage so it survives cleanup before the panic.
 @(private = "file")
-refuse :: proc(reason: string, args: ..string) -> cstring {
-	msg := strings.concatenate({reason, ": ", strings.join(args, " ", context.temp_allocator)}, context.temp_allocator)
-	n := min(len(msg), len(policy_message) - 1)
-	copy(policy_message[:n], msg)
+refuse :: proc(reason: string) -> cstring {
+	n := min(len(reason), len(policy_message) - 1)
+	copy(policy_message[:n], reason)
 	policy_message[n] = 0
 	return cstring(&policy_message[0])
 }
 
-@(private = "file")
-build_headers :: proc(request: Janet, origin: string) -> (list: ^curl.slist, refusal: cstring) {
-	auth_header := ""
-	// Headers the bound token implies (oauth.odin token_headers), sent after Janet's.
-	implied: []Token_Header
-	credential := jfield(request, "credential")
-	if !jis(credential, .Nil) {
-		name, _ := jbytes(credential)
-		if !credential_bound(name, origin) do return list, refuse("credential is not bound to origin", name, origin)
-		auth := jfield(request, "auth")
-		header, _ := jbytes(jfield(auth, "header"))
-		prefix, _ := jbytes(jfield(auth, "prefix"))
-		auth_header = strings.to_lower(header, context.temp_allocator)
-		allowed := false
-		for h in AUTH_HEADERS do allowed ||= h == auth_header
-		if bound, has := credential_header(name); has do allowed = bound == auth_header
-		if !allowed || !header_safe(prefix) do return list, refuse("credential header not allowed", header)
-		secret, found := credential_secret(name)
-		if !found do return list, refuse("credential is not set", name)
-		if !header_safe(secret) do return list, refuse("credential contains a line break", name)
-		line := strings.concatenate({auth_header, ": ", prefix, secret}, context.temp_allocator)
+Header :: struct {
+	name, value: string,
+}
+
+// The one request header policy and the one place a secret enters a request (model
+// transfers and MCP through native/http-open, a cell's web request, OAuth grants). The
+// caller's headers go as given, unless unsafe (a line break or NUL, a ':' in the name),
+// reserved for the transport (RESERVED_HEADERS, proxy-*, cookie) or the credential's own.
+// credential (optional): a bound credential's secret goes first, in its header, only to an
+// origin it is bound to. Its header is auth_header (one of AUTH_HEADERS, or the one the
+// binding names), or for a cell (from_cell) the one CELL_KEYS names, a cell carrying no
+// other credential. refusal: why the request may not be sent ("" when it may).
+request_headers :: proc(origin: string, headers: []Header, credential := "", auth_header := "", prefix := "", from_cell := false) -> (list: ^curl.slist, refusal: string) {
+	header := ""
+	if credential != "" {
+		b := credential_binding(credential)
+		if from_cell && (b == nil || b.cell_header == "") do return list, strings.concatenate({"not a web search credential: ", credential}, context.temp_allocator)
+		if !credential_bound(credential, origin) do return list, strings.concatenate({"credential is not bound to origin: ", credential, " ", origin}, context.temp_allocator)
+		if from_cell {
+			header = b.cell_header
+		} else {
+			header = strings.to_lower(auth_header, context.temp_allocator)
+			allowed := false
+			for h in AUTH_HEADERS do allowed ||= h == header
+			if b.header != "" do allowed = b.header == header
+			if !allowed do return list, strings.concatenate({"credential header not allowed: ", auth_header}, context.temp_allocator)
+		}
+		if b.secret == "" do return list, strings.concatenate({"credential is not set: ", credential}, context.temp_allocator)
+		if !header_safe(prefix) || !header_safe(b.secret) do return list, strings.concatenate({"unsafe credential header: ", credential}, context.temp_allocator)
+		line := strings.concatenate({header, ": ", prefix, b.secret}, context.temp_allocator)
 		cline := strings.clone_to_cstring(line, context.temp_allocator)
 		list = curl.slist_append(list, cline)
 		// libcurl keeps its own copy; scrub ours before the temp allocator reuses them.
 		mem.zero_slice(transmute([]u8)line)
 		mem.zero(rawptr(cline), len(line))
-		implied = token_headers(name, secret)
 	}
-	// :headers are sent as given; :header-templates (MCP's configured headers) have OMP's
-	// ${NAME} references expanded here first. A server's own values (a session id) are
-	// never expanded.
+	for h in headers {
+		if h.name == "" || !header_safe(h.name) || !header_safe(h.value) || strings.contains(h.name, ":") {
+			return list, strings.concatenate({"unsafe header: ", h.name}, context.temp_allocator)
+		}
+		lower := strings.to_lower(h.name, context.temp_allocator)
+		if header != "" && lower == header do return list, strings.concatenate({"header would override the credential: ", h.name}, context.temp_allocator)
+		reserved := strings.has_prefix(lower, "proxy-") || lower == "cookie"
+		for r in RESERVED_HEADERS do reserved ||= lower == r
+		if reserved do return list, strings.concatenate({"header is reserved for the transport: ", h.name}, context.temp_allocator)
+		list = curl.slist_append(list, strings.clone_to_cstring(strings.concatenate({h.name, ": ", h.value}, context.temp_allocator), context.temp_allocator))
+	}
+	return list, ""
+}
+
+// A request's :headers as given, then its :header-templates (MCP's configured headers)
+// with OMP's ${NAME} references expanded here. A server's own values (a session id) are
+// never expanded.
+@(private = "file")
+janet_headers :: proc(request: Janet) -> (headers: [dynamic]Header, refusal: string) {
+	headers = make([dynamic]Header, context.temp_allocator)
 	for field in ([?]cstring{"headers", "header-templates"}) {
 		entries: [^]Janet_KV
 		count, capacity: i32
-		headers := jfield(request, field)
-		if !jis(headers, .Nil) && janet_dictionary_view(headers, &entries, &count, &capacity) == 0 {
-			return list, refuse("headers must be a dictionary", "")
-		}
+		value := jfield(request, field)
+		if jis(value, .Nil) do continue
+		if janet_dictionary_view(value, &entries, &count, &capacity) == 0 do return headers, "headers must be a dictionary"
 		for kv in entries[:capacity] {
 			if jis(kv.key, .Nil) do continue
 			name, name_ok := jbytes(kv.key)
-			value, value_ok := jbytes(kv.value)
-			if field == "header-templates" && value_ok do value = expand_env_references(value)
-			if !name_ok || !value_ok || !header_safe(name) || !header_safe(value) || strings.contains(name, ":") {
-				return list, refuse("unsafe header", name)
-			}
-			lower := strings.to_lower(name, context.temp_allocator)
-			if auth_header != "" && lower == auth_header {
-				return list, refuse("header would override the credential", name)
-			}
-			for reserved in RESERVED_HEADERS {
-				if lower == reserved || strings.has_prefix(lower, "proxy-") {
-					return list, refuse("header is reserved for the transport", name)
-				}
-			}
-			// The token's own identity wins over Janet's; a caller-wins header is kept instead.
-			skip := false
-			for &h in implied {
-				if h.name != lower do continue
-				if h.caller_wins {
-					h.name = ""
-				} else {
-					skip = true
-				}
-			}
-			if skip do continue
-			line := strings.concatenate({name, ": ", value}, context.temp_allocator)
-			list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
+			text, text_ok := jbytes(kv.value)
+			if !name_ok || !text_ok do return headers, strings.concatenate({"unsafe header: ", name}, context.temp_allocator)
+			if field == "header-templates" do text = expand_env_references(text)
+			append(&headers, Header{name, text})
 		}
 	}
-	for h in implied {
-		if h.name == "" || !header_safe(h.value) do continue
-		line := strings.concatenate({h.name, ": ", h.value}, context.temp_allocator)
-		list = curl.slist_append(list, strings.clone_to_cstring(line, context.temp_allocator))
-	}
-	return list, nil
+	return headers, ""
 }
 
 @(private = "file")
@@ -327,28 +351,6 @@ transfer_arg :: proc(argv: [^]Janet, name: cstring) -> i32 {
 	return i32(janet_unwrap_number(argv[0]))
 }
 
-// Claude Code's billing attestation (OMP anthropic.ts patchCch): the `cch=00000`
-// placeholder of the billing system block becomes the low 20 bits of XXH64 over the body
-// with the placeholder in place, as 5 hex digits. A body whose placeholder is not within
-// 150 bytes of the billing header's opening goes unattested, as OMP's does. Temporary.
-@(private = "file")
-CCH_SEED :: 0x4d659218e32a3268
-
-@(private = "file")
-attest_cch :: proc(body: string) -> string {
-	marker := strings.index(body, "x-anthropic-billing-header:")
-	if marker < 0 do return body
-	from := marker + len("x-anthropic-billing-header:")
-	at := strings.index(body[from:], "cch=00000")
-	if at < 0 || at > 150 do return body
-	patched := strings.clone(body, context.temp_allocator)
-	digest := xxhash.XXH64(transmute([]u8)patched, CCH_SEED) & 0xfffff
-	digits := "0123456789abcdef"
-	place := from + at + 4
-	for i in 0 ..< 5 do (transmute([]u8)patched)[place + i] = digits[(digest >> uint(4 * (4 - i))) & 0xf]
-	return patched
-}
-
 native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 1)
@@ -360,39 +362,44 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	{
 		defer free_all(context.temp_allocator)
 		// :expand (MCP's configured servers): OMP's ${NAME} references in the URL are
-		// expanded here (as in :header-templates, build_headers), so Janet holds only the
+		// expanded here (as in :header-templates, janet_headers), so Janet holds only the
 		// template; refusals quote the template.
 		expand := janet_truthy(jfield(request, "expand")) != 0
 		template, url_ok := jbytes(jfield(request, "url"))
 		url := expand_env_references(template) if expand && url_ok else template
 		method, _ := jbytes(jfield(request, "method"))
 		body, has_body := jbytes(jfield(request, "body"))
-		if attest, _ := jbytes(jfield(request, "attest")); has_body && attest == "cch" do body = attest_cch(body)
 		origin, origin_ok := url_origin(url)
 		if !url_ok || !origin_ok || !origin_allowed(origin) {
-			refusal = refuse("URL not allowed", template)
+			refusal = refuse(strings.concatenate({"URL not allowed: ", template}, context.temp_allocator))
 		}
 		if method == "" do method = has_body ? "POST" : "GET"
 		known := false
 		for m in METHODS do known ||= m == method
-		if !known do refusal = refuse("method not allowed", method)
-		if len(transfers) >= MAX_TRANSFERS do refusal = refuse("too many open transfers", template)
-		if refusal == nil && !curl_init() do refusal = refuse("libcurl initialization failed", template)
-		headers: ^curl.slist
-		if refusal == nil do headers, refusal = build_headers(request, origin)
+		if !known do refusal = refuse(strings.concatenate({"method not allowed: ", method}, context.temp_allocator))
+		if len(transfers) >= MAX_TRANSFERS do refusal = refuse(strings.concatenate({"too many open transfers: ", template}, context.temp_allocator))
+		if refusal == nil && !curl_init() do refusal = refuse(strings.concatenate({"libcurl initialization failed: ", template}, context.temp_allocator))
 		credential, _ := jbytes(jfield(request, "credential"))
+		headers: ^curl.slist
+		if refusal == nil {
+			given, why := janet_headers(request)
+			auth := jfield(request, "auth")
+			auth_header, _ := jbytes(jfield(auth, "header"))
+			prefix, _ := jbytes(jfield(auth, "prefix"))
+			if why == "" do headers, why = request_headers(origin, given[:], credential, auth_header, prefix)
+			if why != "" do refusal = refuse(why)
+		}
 		if refusal != nil {
 			curl.slist_free_all(headers)
 		} else {
 			t := new(Transfer)
 			t.headers = headers
-			t.easy = curl_easy(url, &t.error_buffer)
+			t.easy = curl_easy(url, &t.error_buffer, headers, method, body, has_body)
 			t.multi = curl.multi_init()
 			e := t.easy
 			curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(CONNECT_TIMEOUT_SECONDS))
 			curl.easy_setopt(e, .LOW_SPEED_LIMIT, c.long(1))
 			curl.easy_setopt(e, .LOW_SPEED_TIME, c.long(STALL_SECONDS))
-			curl.easy_setopt(e, .HTTPHEADER, headers)
 			if share := share_for(credential); share != nil do curl.easy_setopt(e, .SHARE, share)
 			curl.easy_setopt(e, .WRITEFUNCTION, receive)
 			curl.easy_setopt(e, .WRITEDATA, t)
@@ -400,13 +407,6 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			curl.easy_setopt(e, .HEADERDATA, t)
 			curl.easy_setopt(e, .NOPROGRESS, c.long(0))
 			curl.easy_setopt(e, .XFERINFOFUNCTION, progress)
-			if has_body {
-				curl.easy_setopt(e, .POSTFIELDSIZE_LARGE, curl.off_t(len(body)))
-				curl.easy_setopt(e, .COPYPOSTFIELDS, raw_data(body))
-			}
-			if method != (has_body ? "POST" : "GET") {
-				curl.easy_setopt(e, .CUSTOMREQUEST, strings.clone_to_cstring(method, context.temp_allocator))
-			}
 			curl.multi_add_handle(t.multi, e)
 			next_transfer += 1
 			id = next_transfer
@@ -527,28 +527,6 @@ native_http_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 1)
 	release(transfer_arg(argv, "native/http-close: transfer id expected"))
 	return janet_wrap_nil()
-}
-
-// (native/credential-bound? name url): whether the native policy would send the secret.
-native_credential_bound :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 2)
-	name, name_ok := jbytes(argv[0])
-	url, url_ok := jbytes(argv[1])
-	origin, origin_ok := url_origin(url)
-	bound := name_ok && url_ok && origin_ok && origin_allowed(origin) && credential_bound(name, origin)
-	return janet_wrap_boolean(bound ? 1 : 0)
-}
-
-// (native/credential-available? name): whether the host holds a secret for the credential
-// (its variable was set, or OMP's data supplied it). Says nothing about the secret itself.
-native_credential_available :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	janet_fixarity(argc, 1)
-	name, name_ok := jbytes(argv[0])
-	_, found := credential_secret(name)
-	return janet_wrap_boolean((name_ok && found) ? 1 : 0)
 }
 
 // An interrupt cancels the turn it lands in; only a new turn forgets it, so a Ctrl-C that

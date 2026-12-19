@@ -9,7 +9,7 @@
 #    :key? (fn [name]) -> whether the host holds that search key
 #    :hosted (fn [op arg]) -> hosted search on the session's model path (assembly.janet
 #             web-hosted-handler): "resolve" a chain entry to models, "search" through one}
-# both natively enforced (web.odin, web_search.odin): the session's :web grant, public
+# both natively enforced (web.odin, credentials.odin CELL_KEYS): the session's :web grant, public
 # addresses only, and a key reaches only the origin (and header) it is bound to. Keys are
 # never seen here. Options come from the host (omp-web-search-options: the user's settings
 # and environment), never from the model.
@@ -460,7 +460,7 @@
               :request (fn [params ctx key]
                          (def q (params :parsed))
                          (def query (omp-format-search-query q {:phrases true}))
-                         (def full (= "full" (get-in ctx [:options :exa-mode])))
+                         (def full (= "full" (get-in ctx [:options :exa-search-mode])))
                          (def body @{:query query :numResults (or (params :count) 10)})
                          (if full
                            (merge-into body {:type "auto" :contents {:summary {:query query}}})
@@ -513,21 +513,21 @@
                            :request-id (data :id)}))
     "searxng"
     (search-provider "searxng" :key "SEARXNG_TOKEN" :optional-key true :error-label (api-error "SearXNG")
-              :available (fn [ctx has-key] (truthy? (get-in ctx [:options :searxng :endpoint])))
+              :available (fn [ctx has-key] (truthy? (get-in ctx [:options :searxng-endpoint])))
               :missing "SearXNG endpoint not configured. Set searxng.endpoint in settings or SEARXNG_ENDPOINT in environment."
-              :endpoint (fn [ctx] (get-in ctx [:options :searxng :endpoint]))
+              :endpoint (fn [ctx] (get-in ctx [:options :searxng-endpoint]))
               :request (fn [params ctx key]
-                         (def config (get-in ctx [:options :searxng] {}))
+                         (def options (ctx :options))
                          (def query (string/join (filter |(not (string/has-prefix? "!!" $))
                                                          (string/split " " (omp-format-search-query (params :parsed) google-syntax)))
                                                  " "))
                          {:method "GET" :path "/search" :headers {"Accept" "application/json"}
                           :query [["q" query] ["format" "json"] ["pageno" "1"]
                                   ;(if (params :recency) [["time_range" (searxng-range (params :recency))]] [])
-                                  ;(if (config :categories) [["categories" (config :categories)]] [])
-                                  ;(if (config :engines) [["engines" (config :engines)]] [])
-                                  ;(if (config :safesearch) [["safesearch" (string (config :safesearch))]] [])
-                                  ;(if (config :language) [["language" (config :language)]] [])]})
+                                  ;(if (options :searxng-categories) [["categories" (options :searxng-categories)]] [])
+                                  ;(if (options :searxng-engines) [["engines" (options :searxng-engines)]] [])
+                                  ;(if (options :searxng-safesearch) [["safesearch" (string (options :searxng-safesearch))]] [])
+                                  ;(if (options :searxng-language) [["language" (options :searxng-language)]] [])]})
               :response (fn [data params ctx]
                           (def n (clamp-count (params :count) 10 20))
                           (def sources (take n (seq [r :in (results-of data :results) :when (string? (r :url))]
@@ -828,7 +828,7 @@
                           :query (if (q :has-directives) (omp-format-search-query q google-syntax) (q :raw))
                           :max-tokens (params :max-tokens)
                           :hosted-search {:allowed-domains (site-hosts (q :sites))
-                                          :external-web-access (get-in ctx [:options :openai-external-web-access])}})
+                                          :external-web-access (get-in ctx [:options :providers-openai-external-web-access])}})
               :response openai-search-response)})
 
 # ---------------------------------------------------------------------------
@@ -947,8 +947,8 @@
   "The `web` role's candidates in order (resolveRoleChain): modelRoles.web (explicit), then
   retry.fallbackChains.web (explicit) or OMP's default chain."
   [options]
-  (def primary (search-selectors (options :role)))
-  (def fallbacks (options :fallbacks))
+  (def primary (search-selectors (options :model-roles-web)))
+  (def fallbacks (options :retry-fallback-chains-web))
   (def seen @{})
   (def out @[])
   (each [sel explicit] [;(map |[$ true] primary)
@@ -990,7 +990,7 @@
   [args io options]
   (def options (or options {}))
   (def ctx {:options options :now (os/time)})
-  (def family (when (and (options :provider-choice) (args :provider) (not= "auto" (args :provider))) (args :provider)))
+  (def family (when (and (options :providers-web-search-provider-choice) (args :provider) (not= "auto" (args :provider))) (args :provider)))
   (var candidates (omp-web-search-chain options))
   (when family
     (set candidates (filter |(= family ($ :family)) candidates))
@@ -1002,7 +1002,7 @@
   (def params {:query (args :query) :parsed parsed :recency (args :recency) :limit (args :limit)
                :count (or (args :num_search_results) (args :limit)) :num-search-results (args :num_search_results)
                :max-tokens (args :max_tokens) :temperature (args :temperature)})
-  (def keyless-allowed (not= false (options :keyless)))
+  (def keyless-allowed (not= false (options :providers-web-keyless)))
   (var keyless-skipped false)
   (var available-count 0)
   (def failures @[])
@@ -1106,28 +1106,34 @@
 # ---------------------------------------------------------------------------
 # Host side: options from the user's settings and environment, and the model tool.
 
+# OMP's settings of web search, declared once (agent/contracts.janet settings-section).
+(def omp-web-search-settings
+  (settings-section :web-search nil
+    [["web_search.enabled" :boolean true "Offer the web_search tool to sessions granted the web"]
+     ["modelRoles.web" |(or (bytes? $) (indexed? $)) nil "The web role: search engines (web/<name>) or models, first tried first"]
+     ["retry.fallbackChains.web" |(or (bytes? $) (indexed? $)) nil "Engines tried after modelRoles.web (default: OMP's chain)"]
+     ["providers.webSearchProviderChoice" :boolean false "Let the model pick the engine (web_search's provider argument)"]
+     ["providers.webKeyless" :boolean true "Allow search services used without a credential"]
+     ["providers.openaiExternalWebAccess" :boolean true "Let OpenAI's hosted search reach the live web"]
+     ["exa.enabled" :boolean true "Use Exa when its key is set"]
+     ["exa.searchMode" :string nil "Exa's search mode (full: with page contents)"]
+     ["searxng.endpoint" :string nil "A SearXNG instance's URL (else $SEARXNG_ENDPOINT)"]
+     ["searxng.categories" :string nil "SearXNG categories"]
+     ["searxng.engines" :string nil "SearXNG engines"]
+     ["searxng.language" :string nil "SearXNG language"]
+     ["searxng.safesearch" |(or (number? $) (string? $)) nil "SearXNG safesearch level"]]))
+
 (defn omp-web-search-options
-  "The search options of OMP settings s (omp-config `setting`) and the environment."
+  "The search options: omp-web-search-settings of OMP settings s, and the environment's."
   [s]
-  (defn get-setting [path] (setting s path))
-  (def endpoint (or (get-setting "searxng.endpoint") (os/getenv "SEARXNG_ENDPOINT")))
-  {:role (get-setting "modelRoles.web")
-   :fallbacks (get-setting "retry.fallbackChains.web")
-   :provider-choice (= true (get-setting "providers.webSearchProviderChoice"))
-   :keyless (not= false (get-setting "providers.webKeyless"))
-   :exa-mode (get-setting "exa.searchMode")
-   :exa-enabled (get-setting "exa.enabled")
-   :perplexity-model (os/getenv "PI_PERPLEXITY_API_MODEL")
-   :openai-external-web-access (not= false (get-setting "providers.openaiExternalWebAccess"))
-   :firecrawl-base (when-let [b (or (os/getenv "FIRECRAWL_BASE_URL") (os/getenv "FIRECRAWL_API_URL"))]
-                     (def b (string/trim b))
-                     (cond (empty? b) nil
-                           (peg/match ~(* (thru "/v") (set "12") (? "/") -1) b) b
-                           (string (if (string/has-suffix? "/" b) (string/slice b 0 -2) b) "/v2")))
-   :searxng (when endpoint
-              {:endpoint endpoint :categories (get-setting "searxng.categories")
-               :engines (get-setting "searxng.engines") :language (get-setting "searxng.language")
-               :safesearch (get-setting "searxng.safesearch")})})
+  (def options (settings-read omp-web-search-settings s))
+  (unless (options :searxng-endpoint) (put options :searxng-endpoint (os/getenv "SEARXNG_ENDPOINT")))
+  (put options :perplexity-model (os/getenv "PI_PERPLEXITY_API_MODEL"))
+  (put options :firecrawl-base (when-let [b (or (os/getenv "FIRECRAWL_BASE_URL") (os/getenv "FIRECRAWL_API_URL"))]
+                                 (def b (string/trim b))
+                                 (cond (empty? b) nil
+                                       (peg/match ~(* (thru "/v") (set "12") (? "/") -1) b) b
+                                       (string (if (string/has-suffix? "/" b) (string/slice b 0 -2) b) "/v2")))))
 
 (def omp-web-search-description
   `Known URLs/programmatic data → ` "`read`" `.
@@ -1147,7 +1153,7 @@ Prefer primary sources; MUST link citations.`)
    [:max_tokens :number false "Most answer tokens (LLM-backed engines)"]
    [:temperature :number false "Sampling temperature (LLM-backed engines)"]
    [:num_search_results :number false "Results the engine should search"]
-   ;(if (options :provider-choice)
+   ;(if (options :providers-web-search-provider-choice)
       (let [choices ["auto" ;(omp-web-search-families options)]]
         [[:provider |(truthy? (find (fn [c] (= c $)) choices)) false
           "search engine for this request, from the user's configured web chain; omit or auto walks the whole chain with fallback. A named engine never falls back to another: report its failure, and retry without provider only when another engine is acceptable"

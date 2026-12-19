@@ -130,8 +130,14 @@
   (table/clear styles)
   (merge-into styles default-styles (or new-styles {})))
 
-# The theme for options {:dark name :light name :dir themes-dir} (settings theme.dark and
-# theme.light): [theme warning?]. A theme that does not load falls back to dark, with the
+# OMP's theme settings (agent/contracts.janet settings-section): the launch reads them.
+(def tui-settings
+  (settings-section :tui "theme"
+    [["theme.dark" :string "dark" "The theme on a dark terminal background"]
+     ["theme.light" :string "light" "The theme on a light terminal background"]]))
+
+# The theme for options {:dark name :light name :dir themes-dir} (tui-settings): [theme
+# warning?]. A theme that does not load falls back to dark, with the
 # reason as the warning, as OMP does.
 (defn tui-pick-theme [options &named colorfgbg]
   (def bg (when-let [v (or colorfgbg (os/getenv "COLORFGBG"))] (scan-number (or (last (string/split ";" v)) ""))))

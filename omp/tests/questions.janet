@@ -1,4 +1,5 @@
-# Questions through the daemon (agent/daemon.janet, store.odin questions_to_host): a cell's
+# Questions through the daemon (agent/daemon.janet; store.odin questions_to_host for native
+# confirmations, the hosted `ask` for the cell's questions, agent/question.janet): a cell's
 # confirmation (checkpoint restore) or `ask` reaches the client whose turn runs and only
 # that connection's answer settles it; decline, timeout, wrong ids, other connections,
 # disconnects and cancels; cells cannot answer; `tui --socket` attached to `serve`.
@@ -57,7 +58,7 @@
   (assert ready "fixture server did not start")
   (os/mkdir data)
   (os/mkdir work)
-  # A cell outside the daemon (file mode, no question routing): ask has nobody.
+  # A session nobody answers (no :ask): ask has nobody.
   (def plain (open-eval-session :timeout 5))
   (def asked (eval-cell plain `(let [r (ask "Which store?" :choices ["sqlite" "pg"] :default "sqlite")] (string (r :status) "/" (r :answer)))`))
   (assert (= "no_user/sqlite" (asked :value)) (string/format "%q" asked))
@@ -66,7 +67,7 @@
   (assert (not ((eval-cell plain `(native/session-answer 1 true "yes")`) :ok)))
   (assert (string/find "unknown capability" ((eval-cell plain `(cap/call "checkpoint-restore" "0123456789ab" "yes")`) :error)))
   # The full ask (Rust's `ask` with `question`/`choice`): nobody to ask gives every
-  # question's recommended answer; questions are checked natively wherever they are asked.
+  # question's recommended answer; questions are checked in the host wherever they are asked.
   (def form-no-user (eval-cell plain `(let [r (ask [(question :db "Which store?" :choices ["sqlite" (choice "pg" "Postgres" :description "a server")] :recommended "pg")
                                                    (question :ok "Proceed?" :kind :yes-no :recommended false)
                                                    (question :langs "Languages?" :kind :multi :choices ["janet" "odin"] :recommended ["odin"])
@@ -83,36 +84,111 @@
                         [`(ask [{:key "a" :text "x" :kind :text} {:text "y" :kind :text :key "b"}] :choices ["a" "b"])` "takes no :choices"]
                         [`(cap/call "ask" (json-encode {:items [{:text "x" :kind "text"} {:text "y" :kind "text"}]}))` "each question of a form has a key"]
                         [`(cap/call "ask" (json-encode {:items (seq [i :range [0 21]] {:key (string i) :text "x" :kind "text"})}))` "at most 20 questions"]
-                        [`(native/ask-check "{}" "{}")` "unavailable"]]
+                        [`(cap/call "ask" "{not json")` "malformed question"]
+                        [`(cap/call "ask" "[1]")` "malformed question"]
+                        [`(cap/call "ask" "{}" "{}")` "malformed question"]
+                        [`(cap/call "ask" (json-encode {:items []}))` "ask requires at least one question"]
+                        [`(cap/call "ask" (json-encode {:items [{:text "x" :kind "text"}] :timeout 0}))` "ask timeout must be 1 to 86400 seconds"]]
     (def r (eval-cell plain code))
     (assert (and (not (r :ok)) (string/find message (r :error))) (string/format "%s: %q" code r)))
-  # The line syntax every client shares (native, host only): numbers, values, labels, typed
-  # answers, notes after '#', yes/no and decks.
-  (def q (json-encode {:items [{:key "db" :text "Which?" :kind "single" :choices [{:value "sqlite"} {:value "pg" :label "Postgres"}]}
-                               {:key "l" :text "Langs?" :kind "multi" :choices [{:value "janet"} {:value "odin"}]}
-                               {:key "ok" :text "Go?" :kind "yes_no"}
-                               {:key "c" :text "Keep?" :kind "deck" :cards ["a" "b" "c"]}]}))
-  (assert (deep= @{:answer @["pg"] :note "it scales"} (native/ask-parse q 0 "2 # it scales")))
-  (assert (deep= @{:answer @["pg"]} (native/ask-parse q 0 "postgres")))
-  (assert (deep= @{:answer @["mysql"]} (native/ask-parse q 0 "mysql")) "a typed answer of the user's own")
-  (assert ((native/ask-parse q 0 "mysql # why") :error) "a note goes with a choice")
-  (assert (deep= @{:answer @["janet" "odin" "zig"]} (native/ask-parse q 1 "1, odin, zig")))
-  (assert ((native/ask-parse q 1 "zig, c") :error) "at most one typed answer")
-  (assert (deep= @{:answer @["no"]} (native/ask-parse q 2 "N")))
-  (assert ((native/ask-parse q 2 "maybe") :error))
-  (assert (deep= @{:answer @["yes" "skip" "no"]} (native/ask-parse q 3 "y s n")))
-  (assert ((native/ask-parse q 3 "y n") :error) "one per card")
-  (assert ((native/ask-parse q 9 "y") :error))
-  (assert (nil? (native/ask-check q (json-encode {:answer "pg" :more [["janet"] "yes" ["no" "no" "skip"]] :notes [{:item 0 :choice "pg" :note "n"}]}))))
+  # The line syntax every client shares (agent/question.janet, host and clients): numbers,
+  # values, labels, typed answers, notes after '#', yes/no and decks.
+  (def q {:items [{:key "db" :text "Which?" :kind "single" :choices [{:value "sqlite"} {:value "pg" :label "Postgres"}]}
+                  {:key "l" :text "Langs?" :kind "multi" :choices [{:value "janet"} {:value "odin"}]}
+                  {:key "ok" :text "Go?" :kind "yes_no"}
+                  {:key "c" :text "Keep?" :kind "deck" :cards ["a" "b" "c"]}]})
+  (assert (deep= @{:answer @["pg"] :note "it scales"} (question-line q 0 "2 # it scales")))
+  (assert (deep= @{:answer @["pg"]} (question-line q 0 "postgres")))
+  (assert (deep= @{:answer @["pg"]} (question-line q 0 "+2")))
+  (assert (deep= @{:answer @["mysql"]} (question-line q 0 "mysql")) "a typed answer of the user's own")
+  (assert ((question-line q 0 "mysql # why") :error) "a note goes with a choice")
+  (assert (deep= @{:answer @["janet" "odin" "zig"]} (question-line q 1 "1, odin, zig")))
+  (assert (deep= @{:answer @["janet"]} (question-line q 1 "1, janet")) "a value once")
+  (assert ((question-line q 1 "zig, c") :error) "at most one typed answer")
+  (assert (deep= @{:answer @["no"]} (question-line q 2 "N")))
+  (assert ((question-line q 2 "maybe") :error))
+  (assert (deep= @{:answer @["yes" "skip" "no"]} (question-line q 3 "y s n")))
+  (assert (deep= @{:answer @["yes" "skip" "no"]} (question-line q 3 "Y,s,\u00a0n")))
+  (assert ((question-line q 3 "y n") :error) "one per card")
+  (assert (= "no such question" ((question-line q 9 "y") :error)))
+  (assert (= "an answer is a string" ((question-line q 0 nil) :error)))
+  (assert (= "a choice question needs at least two choices" ((question-line {:items [{:text "x" :kind "single" :choices ["a"]}]} 0 "a") :error)))
+  (assert (nil? (question-check-reply (question-parse q) {:answer "pg" :more [["janet"] "yes" ["no" "no" "skip"]] :notes [{:item 0 :choice "pg" :note "n"}]})))
   (each [reply why] [[{:answer "pg" :more [["janet"] "yes"]} "a deck answer"]
                      [{:answer "pg" :more [["janet"] "maybe" ["no" "no" "no"]]} "yes/no"]
                      [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"] "extra"]} "more questions than the form asks"]
                      [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 0 :choice "mysql" :note "n"}]} "not one of the choices"]
                      [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 0 :choice "pg" :note " "}]} "a note is 1 to"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 7 :choice "pg" :note "n"}]} "a note names question 7 the form does not ask"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes [{:item 0.5 :choice "pg" :note "n"}]} "a note is {item, choice, note}"]
+                     [{:answer "pg" :more [["janet"] "yes" ["no" "no" "no"]] :notes {}} "notes is a list"]
+                     [{:answer "pg" :more "x"} "more is a list of answers"]
+                     [{:answer [1]} "an answer is a string"]
                      [{:answer 3} "an answer is a string"]]
-    (def got (native/ask-check q (json-encode reply)))
+    (def got (question-check-reply (question-parse q) reply))
     (assert (and got (string/find why got)) (string/format "%q: %q" reply got)))
+
+  # The schema: every malformed question is refused with why, wherever it is asked.
+  (defn refusal [question] (try (do (question-parse question) nil) ([why] why)))
+  (defn item [& fields] {:items [(struct :text "x" :kind "text" ;fields)]})
+  (each [question why]
+        [[nil "malformed question"]
+         [{:items "x"} "ask requires at least one question"]
+         [(item :kind "essay") "question kind must be text, single, multi, yes_no, or deck"]
+         [(item :kind 1) "question kind must be text, single, multi, yes_no, or deck"]
+         [{:items ["x"]} "each question is an object"]
+         [(item :text "  ") "ask requires a non-empty question"]
+         [(item :text 7) "ask requires a non-empty question"]
+         [(item :text (string/repeat "é" 2001)) "a question is at most 2000 characters"]
+         [(item :key (string/repeat "k" 201)) "a question key is at most 200 characters"]
+         [(item :key false) "ask requires a non-empty question key"]
+         [(item :choices "a") "ask choices must be a list"]
+         [(item :choices ["a" "b"]) "only a choice question has choices"]
+         [(item :kind "single" :choices (seq [i :range [0 21]] (string i))) "a question offers at most 20 choices"]
+         [(item :kind "single" :choices ["a" ""]) "an ask choice is a non-empty string or a choice with a value"]
+         [(item :kind "single" :choices ["a" 2]) "an ask choice is a non-empty string or a choice with a value"]
+         [(item :kind "single" :choices ["a" {:label "B"}]) "ask requires a non-empty choice value"]
+         [(item :kind "single" :choices ["a" {:value "b" :label false}]) "ask requires a non-empty choice label"]
+         [(item :kind "multi" :choices ["a" {:value " a "}]) "ask choices must be distinct"]
+         [(item :kind "single" :choices ["a" "b"] :cards ["c"]) "only a deck has cards"]
+         [(item :kind "deck" :cards "c") "ask cards must be a list of strings"]
+         [(item :kind "deck" :cards ["c" 1]) "ask cards must be strings"]
+         [(item :kind "deck" :cards (seq [i :range [0 51]] "c")) "a deck holds 1 to 50 cards"]
+         [(item :kind "deck" :cards ["c" " "]) "a deck card is 1 to 2000 characters"]
+         [(item :kind "yes_no" :default ["maybe"]) `ask default does not fit the question: a yes/no answer is "yes" or "no"`]
+         [(item :kind "single" :choices ["a" "b"] :default ["x" "y"]) "ask default does not fit the question: a single-choice answer"]
+         [(item :default "x") "ask default must be a list of strings"]
+         [{:items [{:key "a" :text "x" :kind "text"} {:key "a" :text "y" :kind "text"}]} `a form's question keys must be distinct; "a" repeats`]
+         [(merge (item) {:context ""}) "ask requires a non-empty context"]
+         [(merge (item) {:context (string/repeat "c" 20001)}) "a context is at most 20000 characters"]
+         [(merge (item) {:timeout "10"}) "ask timeout is a number of seconds"]
+         [(merge (item) {:timeout 86401}) "ask timeout must be 1 to 86400 seconds"]]
+    (def got (refusal question))
+    (assert (and got (string/has-prefix? why got)) (string/format "%q: %q" question got)))
+  # What fits is normalized: trimmed texts, choices as {:value ...}, empty parts dropped.
+  (assert (deep= {:items [{:key "db" :text "Which?" :kind "single" :choices [{:value " pg"} {:value "lite" :label "SQLite"}] :default ["lite"]}]
+                  :context "why" :timeout 30}
+                 (question-parse {:items [{:key " db " :text " Which? " :kind "single" :choices [" pg" {:value "lite " :label "SQLite" :description nil}]
+                                           :cards [] :default ["lite"]}]
+                                  :context " why " :timeout 30})))
+  # Settlements: only an answer that fits the question the cell asked is the cell's.
+  (def one (question-parse {:items [{:text "x" :kind "single" :choices ["a" "b"] :default ["b"]}]}))
+  (assert (deep= {:status "answered" :answer ["a"] :more [] :notes []} (question-settle one {:status "answered" :answer "a"})))
+  (assert (deep= {:status "declined" :answer [] :more [] :notes []} (question-settle one {:status "answered" :answer ["a" "b"]})))
+  (assert (deep= {:status "declined" :answer [] :more [] :notes []} (question-settle one {:status "answered"})))
+  (assert (deep= {:status "timed_out" :answer ["b"] :more [] :notes []} (question-settle one {:status "timed_out"})))
+  (assert (deep= {:status "interrupted" :answer [] :more [] :notes []} (question-settle one {:status "interrupted"})))
+  (assert (deep= {:status "refused" :error "refused"} (question-settle one {:status "refused" :error 3})))
+  (assert (= "declined" ((question-settle one "answered") :status)))
   (close-eval-session plain)
+  # Time the human takes to answer does not count against the cell's deadline (the hosted
+  # ask is :human-hosted); another hosted operation's time does.
+  (def slow (open-eval-session :timeout 1 :handlers {"slow" (fn [_ _] (ev/sleep 1.5) "done")}
+                               :ask (fn [kind q] (ev/sleep 1.5) {:status "answered" :answer "pg"})))
+  (def waited (eval-cell slow `(let [r (ask "Which?")] (string (r :status) "/" (r :answer)))`))
+  (assert (= "answered/pg" (waited :value)) (string/format "%q" waited))
+  (assert (string/find "time limit" ((eval-cell slow `(cap/call "slow")`) :error)))
+  (close-eval-session slow)
   (write-models-yml data origin {"script" "/script" "gate" "/gate"})
   (def socket (string data "/d.sock"))
   (def daemon (start-daemon socket))

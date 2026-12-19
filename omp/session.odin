@@ -11,12 +11,15 @@ package main
 // session, and the next evaluation starts a fresh one.
 //
 //   (native/session-open files limits)    -> session id
-//        limits: {:memory-mb n :root dir :access :none|:read|:write|:shell}
+//        limits: {:memory-mb n :cpu seconds :root dir :access :none|:read|:write|:shell ...};
+//        :cpu bounds the worker's CPU time (default SESSION_CPU_SECONDS); without :root,
+//        :web or :hosted the session has no capabilities (generation validation)
 //   (native/session-eval id source secs &opt untrusted)
 //        -> {:reply s} | {:error s :reset true :cancelled bool}; an untrusted cell (its turn
 //        was started by outside content) passes the trust gate (capabilities.odin)
 //   (native/session-answer id ok text)    -> as session-eval; answers a hosted request,
-//        or, after {:question text :kind k}, carries the human's answer (text; ok ignored)
+//        or, after {:question text} (a confirmation), carries the human's answer (text;
+//        ok ignored)
 //   (native/session-close id)             -> nil
 //
 // While a cell runs, the worker may send capability requests (`cap/call` in the
@@ -42,7 +45,9 @@ import "core:time"
 
 MAX_CELL_SOURCE :: 4 * 1024 * 1024
 MAX_REPLY :: 1024 * 1024
-SESSION_CPU_SECONDS :: 3600 // per worker lifetime; cells are bounded by wall clock
+SESSION_CPU_SECONDS :: 3600 // per worker lifetime by default; cells are bounded by wall clock
+MAX_MEMORY_MB :: 4096
+MAX_CELL_SECONDS :: 300 // a cell's wall clock
 
 @(private = "file")
 Session :: struct {
@@ -55,19 +60,21 @@ Session :: struct {
 	nonce:    string,
 	policy:   Policy,
 	deadline: time.Time, // of the running cell
-	awaiting: bool,      // a hosted request or a question waits for native/session-answer (counts as busy)
+	awaiting: bool,      // a hosted request or a confirmation waits for native/session-answer (counts as busy)
 	running:  bool,      // a cell thread owns the session until its result is delivered
 	closed:   bool,      // closed while running: the thread stops and the result frees it
 	cancelled: bool,     // native/session-cancel: this session's cells stop as on SIGINT
-	question: string,    // the request waiting for the human's answer, when awaiting one (heap)
+	question: string,    // the request waiting for the human's confirmation, when awaiting one (heap)
 	digest:   string,    // what its question showed (heap)
+	human:    bool,      // the awaited hosted request waits for the human (human-hosted)
 	asked_at: time.Time,
 	questions: int,          // asked by the running cell (at most MAX_CELL_QUESTIONS)
 	credited:  time.Duration, // asking time given back to the running cell's deadline
 }
 
-// A cell may ask the human this many questions, and the time they take to answer is given
-// back to its wall clock up to this much: asking cannot keep a cell alive indefinitely.
+// A cell may ask the human this many questions (confirmations and human-hosted requests,
+// such as `ask`), and the time they take to answer is given back to its wall clock up to
+// this much: asking cannot keep a cell alive indefinitely.
 MAX_CELL_QUESTIONS :: 16
 MAX_QUESTION_CREDIT :: 15 * time.Minute
 
@@ -133,7 +140,9 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	count: i32
 	if janet_indexed_view(argv[0], &entries, &count) == 0 do janet_panic("native/session-open: expected (files limits)")
 	memory := 512
-	if m := jfield(argv[1], "memory-mb"); jis(m, .Number) do memory = clamp(int(janet_unwrap_number(m)), 16, MAX_LIMITS.memory_mb)
+	if m := jfield(argv[1], "memory-mb"); jis(m, .Number) do memory = clamp(int(janet_unwrap_number(m)), 16, MAX_MEMORY_MB)
+	cpu := SESSION_CPU_SECONDS
+	if n := jfield(argv[1], "cpu"); jis(n, .Number) do cpu = clamp(int(janet_unwrap_number(n)), 1, SESSION_CPU_SECONDS)
 
 	refusal: cstring
 	id: i32
@@ -145,15 +154,16 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		crypto.rand_bytes(nonce_bytes[:])
 		nonce := string(hex.encode(nonce_bytes[:], context.allocator))
 		h := runtime.heap_allocator()
-		command := make([]string, 4 + int(count), h)
+		command := make([]string, FILES_AT + int(count), h)
 		command[0] = strings.clone("/proc/self/exe", h)
 		command[1] = strings.clone("--session", h)
 		command[2] = strconv.write_int(make([]u8, 24, h), i64(memory), 10)
-		command[3] = strings.clone("-", h)
+		command[3] = strconv.write_int(make([]u8, 24, h), i64(cpu), 10)
+		command[IMAGE_AT] = strings.clone("-", h)
 		for i in 0 ..< count {
 			path, ok := jbytes(entries[i])
 			if !ok do refusal = "native/session-open: files must be strings"
-			command[4 + i] = strings.clone(path, h)
+			command[FILES_AT + i] = strings.clone(path, h)
 		}
 		in_r, in_w, err1 := os.pipe()
 		out_r, out_w, err2 := os.pipe()
@@ -161,7 +171,7 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		s := new(Session)
 		s^ = {to = in_w, from = out_r, worker_in = in_r, worker_out = out_w, command = command, nonce = nonce, policy = policy}
 		if refusal == nil {
-			image, building := worker_image("session", command[4:])
+			image, building := worker_image(command[FILES_AT:])
 			if image != nil || !building {
 				if !start_worker(s, image) do refusal = "native/session-open: cannot start worker"
 			} else {
@@ -180,13 +190,19 @@ native_session_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_integer(id)
 }
 
+// The worker's arguments: --session memory-mb cpu image-hash file...
+@(private = "file")
+IMAGE_AT :: 4
+@(private = "file")
+FILES_AT :: 5
+
 // Starts the session's worker (with the image when given) and sends it the nonce. Any
 // thread that owns the session.
 @(private = "file")
 start_worker :: proc(s: ^Session, image: ^Worker_Image) -> bool {
 	if image != nil {
-		delete(s.command[3], runtime.heap_allocator())
-		s.command[3] = strings.clone(image.hash, runtime.heap_allocator())
+		delete(s.command[IMAGE_AT], runtime.heap_allocator())
+		s.command[IMAGE_AT] = strings.clone(image.hash, runtime.heap_allocator())
 	}
 	// Cell stderr is discarded: it must neither corrupt frames nor reach the terminal.
 	null := posix.open("/dev/null", {.WRONLY, .CLOEXEC})
@@ -256,7 +272,7 @@ native_session_eval :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	id := i32(janet_unwrap_number(argv[0]))
 	source, source_ok := jbytes(argv[1])
 	untrusted := argc == 4 && janet_truthy(argv[3]) != 0
-	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, f64(MAX_LIMITS.wall_seconds)) : 10
+	seconds := jis(argv[2], .Number) ? clamp(janet_unwrap_number(argv[2]), 0.1, MAX_CELL_SECONDS) : 10
 	s, found := sessions[id]
 	if !source_ok || !jis(argv[0], .Number) || len(source) > MAX_CELL_SOURCE do janet_panic("native/session-eval: expected (id source seconds)")
 	if found && s.running do janet_panic("native/session-eval: a cell is already running in this session")
@@ -279,14 +295,15 @@ native_session_answer :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !found do return not_running()
 	if !s.awaiting do janet_panic("native/session-answer: no hosted request is waiting")
 	set_awaiting(s, false)
-	if s.question != "" {
-		// The waiting request is performed again, on the cell's thread, with the human's
-		// answer; the time spent asking is not charged to the cell, up to its credit.
+	if s.question != "" || s.human {
+		// The time spent asking is not charged to the cell, up to its credit.
 		credit := clamp(time.diff(s.asked_at, time.now()), 0, MAX_QUESTION_CREDIT - s.credited)
 		s.credited += credit
 		s.deadline = time.time_add(s.deadline, credit)
-		start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
+		s.human = false
 	}
+	// A waiting confirmation is performed again, on the cell's thread, with the human's answer.
+	if s.question != "" do start_cell(id, s, "", "", text if len(text) <= MAX_REQUEST else "")
 	// An oversized result becomes an error for the cell; the cell is waiting for an answer.
 	ok := janet_truthy(argv[1]) != 0
 	if len(text) > MAX_REQUEST do ok, text = false, "hosted result exceeds the size limit"
@@ -330,19 +347,19 @@ Cell_Run :: struct {
 	replied:  bool,
 	reply:    string,
 	request:  []string,
-	answer:   Maybe(string), // the human's answer to the session's waiting question
-	kind:     string,        // a question for the human: "confirm" or "ask"
-	question: string,
+	human:    bool,          // the request waits for the human (human-hosted)
+	answer:   Maybe(string), // the human's answer to the session's waiting confirmation
+	question: string,        // a confirmation for the human
 }
 
 // Sends "<kind><len>\n<body>" and serves the cell on a thread; the calling fiber resumes
 // with the reply, a failure or a hosted request (see continue_cell).
 @(private = "file")
-// With an answer, the session's waiting question is answered instead of sending a frame.
-start_cell :: proc(id: i32, s: ^Session, kind, body: string, human: Maybe(string) = nil) -> ! {
+// With a confirmation, the session's waiting one is answered instead of sending a frame.
+start_cell :: proc(id: i32, s: ^Session, kind, body: string, confirmation: Maybe(string) = nil) -> ! {
 	run := new(Cell_Run, runtime.heap_allocator())
 	run.id, run.session = id, s
-	if text, given := human.?; given {
+	if text, given := confirmation.?; given {
 		run.answer = strings.clone(text, runtime.heap_allocator())
 	} else {
 		digits: [24]u8
@@ -380,7 +397,7 @@ continue_cell :: proc(data: rawptr) {
 	} else {
 		if s.pending {
 			s.pending = false
-			image, _ := worker_image("session", s.command[4:], IMAGE_WAIT)
+			image, _ := worker_image(s.command[FILES_AT:], IMAGE_WAIT)
 			if !start_worker(s, image) {
 				run.failure = .Closed
 				return
@@ -404,20 +421,24 @@ continue_cell :: proc(data: rawptr) {
 			run.replied, run.reply = true, strings.clone(body, runtime.heap_allocator())
 			return
 		}
-		if fields := hosted_request(s.policy, body); fields != nil {
+		ok: bool
+		text: string
+		asking: Asking
+		fields, human := hosted_request(s.policy, body)
+		if fields == nil do ok, text = perform(&s.policy, body, &s.deadline, &asking)
+		if (human || asking.question != "") && s.questions >= MAX_CELL_QUESTIONS {
+			ok, text = false, "too many questions to the user in one cell"
+		} else if fields != nil {
+			s.questions += 1 if human else 0
+			run.human = human
 			run.request = make([]string, len(fields), runtime.heap_allocator())
 			for f, i in fields do run.request[i] = strings.clone(f, runtime.heap_allocator())
 			return
-		}
-		asking: Asking
-		ok, text := perform(&s.policy, body, &s.deadline, &asking)
-		if asking.kind != "" && s.questions >= MAX_CELL_QUESTIONS {
-			ok, text = false, "too many questions to the user in one cell"
-		} else if asking.kind != "" {
+		} else if asking.question != "" {
 			s.questions += 1
 			// The human answers through the host (questions_to_host): the request waits in
 			// the session and the question returns to the main thread.
-			run.kind, run.question = asking.kind, strings.clone(asking.question, runtime.heap_allocator())
+			run.question = strings.clone(asking.question, runtime.heap_allocator())
 			s.question = strings.clone(body, runtime.heap_allocator())
 			s.digest = strings.clone(asking.digest, runtime.heap_allocator())
 			return
@@ -457,10 +478,9 @@ cell_result :: proc(data: rawptr, resumed: bool) -> Janet {
 		janet_table_put(result, jkeyword("reply"), jstring(run.reply))
 		return janet_wrap_table(result)
 	}
-	if run.kind != "" {
+	s.asked_at, s.human = time.now(), run.human
+	if run.question != "" {
 		janet_table_put(result, jkeyword("question"), jstring(run.question))
-		janet_table_put(result, jkeyword("kind"), jkeyword("confirm" if run.kind == "confirm" else "ask"))
-		s.asked_at = time.now()
 		set_awaiting(s, true)
 		return janet_wrap_table(result)
 	}
@@ -583,22 +603,24 @@ native_cap_call :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return result
 }
 
-// Entry point of `omp --session memory-mb trusted-file...`; nonce then frames on stdin.
-// Entry point of `omp --session memory-mb image-hash trusted-file...` (the image,
-// unless the hash is "-", on descriptor 3).
+// Entry point of `omp --session memory-mb cpu image-hash trusted-file...` (the image,
+// unless the hash is "-", on descriptor 3); the nonce, then frames, on stdin. The worker
+// inherits no environment (no credentials), writes no file (RLIMIT_FSIZE 0) and has its
+// CPU time (SIGXCPU, then SIGKILL a second later) and address space bounded.
 session_main :: proc(args: []string) -> int {
-	if len(args) < 2 do return 2
-	linux.close_range(4 if image_on_fd3(args[1]) else 3, max(linux.Fd), {})
-	memory, ok := strconv.parse_int(args[0])
-	if !ok || memory <= 0 do return 2
-	if !cap_resource(.CPU, SESSION_CPU_SECONDS, 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
+	if len(args) < FILES_AT - 2 do return 2
+	linux.close_range(4 if image_on_fd3(args[IMAGE_AT - 2]) else 3, max(linux.Fd), {})
+	memory, memory_ok := strconv.parse_int(args[0])
+	cpu, cpu_ok := strconv.parse_int(args[1])
+	if !memory_ok || memory <= 0 || !cpu_ok || cpu <= 0 do return 2
+	if !cap_resource(.CPU, u64(cpu), 1) || !cap_resource(.AS, u64(memory) * 1024 * 1024) ||
 	   !cap_resource(.FSIZE, 0) || !cap_resource(.CORE, 0) {
 		return 2
 	}
 	nonce, nonce_ok := read_line(0, 64)
 	if !nonce_ok do return 2
 	channel_nonce = strings.clone(nonce)
-	env, env_ok := sandboxed_env(args[2:], args[1], "session", SESSION_NATIVES[:])
+	env, env_ok := sandboxed_env(args[FILES_AT - 2:], args[IMAGE_AT - 2])
 	if !env_ok do return 2
 	// Resolved once, before any cell runs: a cell may rebind names in its environment
 	// but cannot replace the function that frames its replies.

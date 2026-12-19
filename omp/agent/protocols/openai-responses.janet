@@ -99,8 +99,9 @@
 # params; replayed items without ids; encrypted reasoning always included; the session
 # id as prompt_cache_key and session-id; OMP's client identity (originator omp, the Codex
 # client version, user agent) and per-session thread/window/turn metadata as headers and
-# client_metadata. The token's account id and residency are added natively (oauth.odin
-# token_headers); Janet never sees the token.
+# client_metadata; the token's ChatGPT account and its workspace's data residency
+# (createCodexHeaders: getCodexAccountId, getCodexResidency) from the identity claims the
+# host reads from the token (credential-info :claims; Janet never sees the token).
 (def codex-client-version
   "The Codex client version presented (OMP CODEX_CLIENT_VERSION; PI_AI_CODEX_CLIENT_VERSION
   replaces it)."
@@ -115,6 +116,23 @@
           (string/slice h 16 20) "-" (string/slice h 20 32)))
 
 (def- uuid-peg (peg/compile ~(* (repeat 8 :h) "-" (repeat 4 :h) "-" (repeat 4 :h) "-" (repeat 4 :h) "-" (repeat 12 :h) -1)))
+
+# RFC 4122 name-based (SHA-1) UUID, as Bun.randomUUIDv5: namespace "dns", "url", "oid",
+# "x500" or a UUID.
+(def- uuid-namespaces
+  {"dns" "6ba7b810-9dad-11d1-80b4-00c04fd430c8" "url" "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
+   "oid" "6ba7b812-9dad-11d1-80b4-00c04fd430c8" "x500" "6ba7b814-9dad-11d1-80b4-00c04fd430c8"})
+(defn uuid-v5 [namespace name]
+  (def ns (get uuid-namespaces namespace namespace))
+  (assert (peg/match uuid-peg ns) "uuid-v5: namespace is not a UUID")
+  (def hex (string/replace-all "-" "" ns))
+  (def ns-bytes (string/from-bytes ;(seq [i :range [0 32 2]] (scan-number (string/slice hex i (+ i 2)) 16))))
+  (def h (buffer (string/slice (native/digest :sha1 (string ns-bytes name)) 0 32)))
+  (defn nibble [i f] (put h i ((string/format "%x" (f (scan-number (string/slice h i (+ i 1)) 16))) 0)))
+  (nibble 12 (fn [_] 5))
+  (nibble 16 |(bor 8 (band $ 3)))
+  (string (string/slice h 0 8) "-" (string/slice h 8 12) "-" (string/slice h 12 16) "-"
+          (string/slice h 16 20) "-" (string/slice h 20 32)))
 
 # OMP's install id (utils dirs.ts getInstallId): <config base>/install-id, created once.
 (var- install-id nil)
@@ -178,7 +196,7 @@
       (array/insert input 0
                     (merge {:type "message" :role "developer" :content [{:type "input_text" :text text}]
                             :internal_chat_message_metadata_passthrough {:content_item_kinds ["model.base_instructions"]}}
-                           (if cache-key {:id (string "msg_" (native/uuid-v5 (native/uuid-v5 "oid" cache-key) text))} {})))))
+                           (if cache-key {:id (string "msg_" (uuid-v5 (uuid-v5 "oid" cache-key) text))} {})))))
   (put body :input input)
   (put body :store false)
   (put body :stream true)
@@ -199,6 +217,17 @@
                  "session-id" (state :id) "thread-id" (state :thread)
                  "x-codex-window-id" (state :window) "x-codex-turn-metadata" turn-metadata})
   (when cache-key (put headers "x-client-request-id" cache-key))
+  # The token's identity: its account always; the first residency claim present decides,
+  # unless the provider's configured headers name one (an unconstrained account: none).
+  (def claims (or (get (credential-info (request :credential)) :claims) {}))
+  (when-let [account (claims "chatgpt_account_id")]
+    (unless (empty? account) (put headers "chatgpt-account-id" account)))
+  (def residency (find |(not (empty? $)) (map |(string/trim (or (claims $) ""))
+                                              ["chatgpt_data_residency" "chatgpt_compute_residency"])))
+  (when (and residency (not= "no_constraint" (string/ascii-lower residency))
+             (not (find |(= "x-openai-internal-codex-residency" (string/ascii-lower $))
+                        (keys (or (request :configured-headers) {})))))
+    (put headers "x-openai-internal-codex-residency" residency))
   # resolveCodexResponsesUrl: a base ending in /codex or /codex/responses is kept.
   (def base (string/trimr (or (request :endpoint) "") "/"))
   {:path (cond (string/has-suffix? "/codex/responses" base) ""

@@ -17,8 +17,9 @@ package main
 // models.yml key to its baseUrl's origin. Where OMP's files are comes from the same Janet
 // that reads them for the agent (agent/omp-config.janet omp-startup-credentials, with
 // agent/yaml.janet), evaluated in a scratch environment before any agent code runs.
-// Janet sees only metadata: (native/omp-credentials), with {:kind "oauth" :expires ms} for
-// a login, and models.yml without its keys: (native/omp-models path) reads the file here
+// Janet sees only facts: (native/credential-info "omp:<provider>") (credentials.odin, with
+// omp_credential_facts below: where the key came from, and why a provider's rows could not
+// be used), and models.yml without its keys: (native/omp-models path) reads the file here
 // and has the scratch environment (kept for this) parse it with every apiKey replaced by
 // its credential name (omp-models-redacted). The same startup read gives the MCP config
 // files (credentials.odin).
@@ -405,38 +406,34 @@ native_omp_models :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return result
 }
 
-// (native/omp-credentials): {:agent-db path :providers {id {:credential :source :kind
-// :expires? :row? :origins}}
-// :gaps [{:provider :row? :reason}]}. No secret is ever part of it.
-native_omp_credentials :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 0)
-	providers := janet_table(i32(len(omp_bound)))
+// The facts of an OMP key for (native/credential-info "omp:<provider>"): {:source
+// "agent.db"|"models.yml" :kind "api_key"|"oauth" :row n? :store path?} when one is bound,
+// and :gaps [{:row? :reason}], the provider's rows that could not be used and the store's
+// own failures (agent.db unreadable). False when there is neither. Never a secret.
+omp_credential_facts :: proc(name: string, out: ^Janet_Table) -> bool {
+	if !strings.has_prefix(name, "omp:") do return false
+	provider := name[len("omp:"):]
+	known := false
 	for b in omp_bound {
-		name := strings.concatenate({"omp:", b.provider}, context.temp_allocator)
-		entry := janet_table(4)
-		janet_table_put(entry, jkeyword("credential"), jstring(name))
-		janet_table_put(entry, jkeyword("source"), jstring(b.source))
-		janet_table_put(entry, jkeyword("kind"), jstring(b.kind))
-		if expires, is_oauth := oauth_expires(name); is_oauth do janet_table_put(entry, jkeyword("expires"), janet_wrap_number(f64(expires)))
-		if b.row != 0 do janet_table_put(entry, jkeyword("row"), janet_wrap_number(f64(b.row)))
-		origins := janet_array(1)
-		for origin in credential_origins(name) do janet_array_push(origins, jstring(origin))
-		janet_table_put(entry, jkeyword("origins"), janet_wrap_array(origins))
-		janet_table_put(providers, jstring(b.provider), janet_wrap_table(entry))
+		if b.provider != provider do continue
+		known = true
+		janet_table_put(out, jkeyword("source"), jstring(b.source))
+		janet_table_put(out, jkeyword("kind"), jstring(b.kind))
+		if b.row != 0 {
+			janet_table_put(out, jkeyword("row"), janet_wrap_number(f64(b.row)))
+			janet_table_put(out, jkeyword("store"), jstring(omp_agent_db))
+		}
 	}
-	gaps := janet_array(i32(len(omp_gaps)))
+	gaps := janet_array(0)
+	count := 0
 	for g in omp_gaps {
-		entry := janet_table(3)
-		if g.provider != "" do janet_table_put(entry, jkeyword("provider"), jstring(g.provider))
+		if g.provider != provider && g.provider != "" do continue
+		count += 1
+		entry := janet_table(2)
 		if g.row != 0 do janet_table_put(entry, jkeyword("row"), janet_wrap_number(f64(g.row)))
 		janet_table_put(entry, jkeyword("reason"), jstring(g.reason))
 		janet_array_push(gaps, janet_wrap_table(entry))
 	}
-	out := janet_table(3)
-	janet_table_put(out, jkeyword("agent-db"), jstring(omp_agent_db))
-	janet_table_put(out, jkeyword("providers"), janet_wrap_table(providers))
-	janet_table_put(out, jkeyword("gaps"), janet_wrap_array(gaps))
-	return janet_wrap_table(out)
+	if count > 0 do janet_table_put(out, jkeyword("gaps"), janet_wrap_array(gaps))
+	return known || count > 0
 }

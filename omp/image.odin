@@ -1,11 +1,11 @@
 package main
 
-// Precompiled worker images. A session or isolate worker compiled every trusted module
+// Precompiled worker images. A session worker compiled every trusted module
 // from source before its first cell (~50 ms); now the host keeps, per list of trusted
 // files, an image of the bindings those files produce in a worker, and a worker
 // unmarshals it (~2 ms) where it would have evaluated the files, before janet_sandbox.
 //
-// Where an image comes from: only from `omp --image kind file...`, a child the host
+// Where an image comes from: only from `omp --image file...`, a child the host
 // starts natively (empty environment, no input, the worker's rlimits, no descriptor but
 // its output), whose VM is built exactly as a worker's (host natives refusing): it
 // evaluates the files and marshals the bindings they added. No cell, model output or
@@ -44,7 +44,6 @@ Worker_Image :: struct {
 	fingerprint: [32]u8, // of the files: as the builder read them once Ready, else at the build's start
 	memfd:       linux.Fd, // sealed; never closed (an image replaced by a rebuild may still be passed on); -1: embedded
 	hash:        string, // hex SHA-256 of the image
-	kind:        string,
 	files:       []string,
 }
 
@@ -54,15 +53,6 @@ images: map[string]^Worker_Image
 images_lock: sync.Mutex
 @(private = "file")
 images_built: sync.Cond
-
-// The worker kinds and the natives their VM defines beyond the refusing host natives.
-worker_extras :: proc(kind: string) -> (extra: []Native, ok: bool) {
-	switch kind {
-	case "session": return SESSION_NATIVES[:], true
-	case "isolate": return nil, true
-	}
-	return nil, false
-}
 
 @(private = "file")
 fingerprint_file :: proc(ctx: ^sha2.Context_256, path: string, st: linux.Stat) {
@@ -90,11 +80,11 @@ fingerprint :: proc(files: []string) -> (digest: [32]u8, ok: bool) {
 // building (one was already being built, e.g. since startup: worth waiting for). A
 // missing or stale image starts a build for later workers. Any thread; an image returned
 // stays valid for the process.
-worker_image :: proc(kind: string, files: []string, wait: time.Duration = 0) -> (^Worker_Image, bool) {
-	if image := embedded_worker_image(kind, files); image != nil do return image, false
+worker_image :: proc(files: []string, wait: time.Duration = 0) -> (^Worker_Image, bool) {
+	if image := embedded_worker_image(files); image != nil do return image, false
 	current, ok := fingerprint(files)
 	if !ok do return nil, false
-	key := strings.join({kind, strings.join(files, "\x00", context.temp_allocator)}, "\x00", context.temp_allocator)
+	key := strings.join(files, "\x00", context.temp_allocator)
 	deadline := time.time_add(time.now(), wait)
 	sync.mutex_lock(&images_lock)
 	defer sync.mutex_unlock(&images_lock)
@@ -110,7 +100,7 @@ worker_image :: proc(kind: string, files: []string, wait: time.Duration = 0) -> 
 		// Missing, stale, or failed with files that changed since: (re)build.
 		h := runtime.heap_allocator()
 		image = new(Worker_Image, h)
-		image^ = {state = .Building, fingerprint = current, kind = strings.clone(kind, h), files = make([]string, len(files), h)}
+		image^ = {state = .Building, fingerprint = current, files = make([]string, len(files), h)}
 		for f, i in files do image.files[i] = strings.clone(f, h)
 		if !found do key = strings.clone(key, h)
 		images[key] = image
@@ -134,7 +124,7 @@ build_image :: proc(data: rawptr) {
 		sync.mutex_unlock(&images_lock)
 	}
 	command := make([dynamic]string, context.temp_allocator)
-	append(&command, "/proc/self/exe", "--image", image.kind)
+	append(&command, "/proc/self/exe", "--image")
 	append(&command, ..image.files)
 	memfd, memfd_err := linux.memfd_create("omp-worker-image", {.CLOEXEC, .ALLOW_SEALING})
 	if memfd_err != .NONE do return
@@ -203,25 +193,23 @@ build_image :: proc(data: rawptr) {
 	state = .Ready
 }
 
-// Entry point of `omp --image kind file...`: writes the image to stdout.
+// Entry point of `omp --image file...`: writes the image to stdout.
 image_main :: proc(args: []string) -> int {
 	linux.close_range(3, max(linux.Fd), {})
-	if len(args) < 2 do return 2
-	extra, known := worker_extras(args[0])
-	if !known do return 2
+	if len(args) < 1 do return 2
 	if !cap_resource(.CPU, 60, 1) || !cap_resource(.AS, 2048 * 1024 * 1024) || !cap_resource(.FSIZE, 0) || !cap_resource(.CORE, 0) {
 		return 2
 	}
 	posix.alarm(60)
 	// A Ctrl-C meant for the host's turn would otherwise end the build for the process.
 	posix.signal(.SIGINT, auto_cast posix.SIG_IGN)
-	env := worker_vm(extra)
+	env := worker_vm()
 	if env == nil do return 2
 	snapshot := janet_table_clone(env)
 	janet_gcroot(janet_wrap_table(snapshot))
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
-	for path in args[1:] {
+	for path in args {
 		cpath := strings.clone_to_cstring(path)
 		before, after: linux.Stat
 		if linux.stat(cpath, &before) != .NONE do return 1
@@ -235,7 +223,7 @@ image_main :: proc(args: []string) -> int {
 	}
 	digest: [32]u8
 	sha2.final(&ctx, digest[:])
-	image, ok := marshal_modules(env, snapshot, image_registry(snapshot, env, extra, true))
+	image, ok := marshal_modules(env, snapshot, image_registry(snapshot, env, true))
 	if !ok do return 1
 	header := fmt.tprintf("%s %d\n", string(hex.encode(digest[:], context.temp_allocator)), len(image))
 	if !write_all(1, transmute([]u8)header) || !write_all(1, image) do return 1
@@ -243,19 +231,20 @@ image_main :: proc(args: []string) -> int {
 }
 
 // What marshaling may refer to rather than copy: core values (Janet's image dictionaries),
-// the worker's natives by name, and the environment itself (closures over (curenv)).
+// the natives by name (a worker's too), and the environment itself (closures over (curenv)).
 // reverse: value -> name, for marshaling; else name -> value. Names are looked up in
 // pristine, the environment as worker_vm made it (before any trusted file).
-image_registry :: proc(pristine, env: ^Janet_Table, extra: []Native, reverse: bool) -> ^Janet_Table {
+image_registry :: proc(pristine, env: ^Janet_Table, reverse: bool) -> ^Janet_Table {
 	dict := jfield(janet_get(janet_wrap_table(pristine), jsymbol("make-image-dict" if reverse else "load-image-dict")), "value")
 	if !jis(dict, .Table) do return nil
 	registry := janet_table_clone(janet_unwrap_table(dict))
 	enter :: proc(registry: ^Janet_Table, name: cstring, value: Janet, reverse: bool) {
+		if janet_type(value) == .Nil do return // a worker's natives are not the host's
 		if reverse do janet_table_put(registry, value, jsymbol(name))
 		else do janet_table_put(registry, jsymbol(name), value)
 	}
 	for n in NATIVES do enter(registry, n.name, jfield(janet_get(janet_wrap_table(pristine), jsymbol(n.name)), "value"), reverse)
-	for n in extra do enter(registry, n.name, jfield(janet_get(janet_wrap_table(pristine), jsymbol(n.name)), "value"), reverse)
+	for n in SESSION_NATIVES do enter(registry, n.name, jfield(janet_get(janet_wrap_table(pristine), jsymbol(n.name)), "value"), reverse)
 	enter(registry, "omp/env", janet_wrap_table(env), reverse)
 	return registry
 }

@@ -1,8 +1,8 @@
 # OMP's `ask` tool (oh-my-pi, MIT: packages/coding-agent/src/tools/ask.ts, tools/html-form,
 # prompts/tools/ask.md, ask-result.md, ask-booldeck-invalid.md, ask-split-radio-groups.md,
-# ask-headless-fork.md) on the native question machinery (question.odin, the cell's `ask`):
-# the model writes one restricted HTML <form>; it is parsed here and asked as a form of
-# native questions, and the answers come back as OMP's result text: `User answers:` and the
+# ask-headless-fork.md) on the cell's `ask` (agent/question.janet): the model writes one
+# restricted HTML <form>; it is parsed here and asked as a form of the cell's questions,
+# and the answers come back as OMP's result text: `User answers:` and the
 # submitted form data as JSON ({name: value}, in form order), then `Option notes:`.
 #
 # Mapping: a radio group or <select> -> a single-choice question (the user may type their
@@ -364,7 +364,7 @@ Several viable choices: pick conservative/standard, proceed, state choice.
 
 (defn- live-options [f] (filter |(not ($ :disabled)) (f :options)))
 
-# A field as a native question (cell-api `question` arguments): [key text kind options].
+# A field as a cell's question (cell-api `question` arguments): [key text kind options].
 (defn- field-plan [f]
   (def options (live-options f))
   (def checked (seq [o :in options :when (o :checked)] (o :value)))

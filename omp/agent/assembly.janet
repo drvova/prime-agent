@@ -17,7 +17,7 @@
 # tool, on :lsp (a new-lsp shared with its subagents) or on one it owns and closes; and the
 # debug tool on :dap (agent/dap.janet, a new-dap), the same way.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
-# :worktrees is the git worktree store (worktree.odin), this session's part named by
+# :worktrees is the git worktree store (agent/worktree.janet), this session's part named by
 # :worktree-session; subagents get none.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
 # nobody to ask. The model's ask tool is offered with :ask.
@@ -267,45 +267,43 @@ you may only read files.`)
           (try (do (put task :root (child-root config (task :cwd))) nil)
             ([err] {:name name :status "refused" :error (string "rlm-spawn: " err)}))))))
 
-# Children run concurrently (at most spawn-parallelism at once) within the cell's
-# remaining time, each on a fresh in-memory context with the parent's reach (never
-# more) one level deeper, in the parent's root or a task's :cwd (child-root). Results
-# keep the order of the tasks.
-(defn- spawn-handler [config]
-  (fn [[tasks-json] seconds]
+# The one spawn: the cell's (rlm-spawn tasks) runs admitted tasks to the end and answers
+# their rows; (rlm-spawn tasks :async true), the model's background task tool
+# (agent/omp-task.janet), answers {:name :job} at once, each task a job of the root agent's
+# registry under a cancel of its own that the parent's cancel reaches (cancel-tree), within
+# :task-seconds (default 3600). Synchronous children run concurrently (at most
+# spawn-parallelism at once) within the cell's remaining time. Either way a child gets a
+# fresh in-memory context with the parent's reach (never more) one level deeper, in the
+# parent's root or a task's :cwd (child-root); rows keep the order of the tasks, a refused
+# task's row says why.
+(defn- spawn-handler [config jobs]
+  (fn [[tasks-json mode] seconds]
     (def tasks (json-decode tasks-json))
     (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "rlm-spawn: 1 to 6 tasks")
+    (def async (= mode "async"))
+    (assert (or jobs (not async)) "rlm-spawn: this session runs no background tasks")
     (def results (admit-tasks config tasks))
-    (def queue (reverse (filter |(nil? (results $)) (range (length tasks)))))
-    (def finished (ev/chan))
-    (def workers (min spawn-parallelism (length queue)))
-    (repeat workers
-      (ev/go (fn []
-               (while (def i (array/pop queue))
-                 (def task (tasks i))
-                 (put results i (try (run-child config seconds (task :name) task)
-                                  ([err] {:name (task :name) :status "error" :error (string err)}))))
-               (ev/give finished true))))
-    (repeat workers (ev/take finished))
+    (if async
+      (let [wave (when (some |(= "all" ($ :wake)) tasks) (omp-jobs-new-wave jobs))]
+        (eachp [i task] tasks
+          (unless (results i)
+            (put results i {:name (task :name)
+                            :job (omp-jobs-start jobs task
+                                                 (fn [job-cancel]
+                                                   (run-child (merge config {:cancel job-cancel}) (or (config :task-seconds) 3600) (task :name) task))
+                                                 (config :cancel) (when (= "all" (task :wake)) wave))}))))
+      (let [queue (reverse (filter |(nil? (results $)) (range (length tasks))))
+            finished (ev/chan)
+            workers (min spawn-parallelism (length queue))]
+        (repeat workers
+          (ev/go (fn []
+                   (while (def i (array/pop queue))
+                     (def task (tasks i))
+                     (put results i (try (run-child config seconds (task :name) task)
+                                      ([err] {:name (task :name) :status "error" :error (string err)}))))
+                   (ev/give finished true))))
+        (repeat workers (ev/take finished))))
     (json-encode results)))
-
-# The model's task tool spawns in the background (agent/omp-task.janet): each admitted task
-# is a job of the root agent's registry, running its child under a cancel of its own that
-# the parent's cancel reaches (cancel-tree), within :task-seconds (default 3600).
-(defn- task-spawn-handler [config jobs]
-  (fn [[tasks-json] seconds]
-    (def tasks (json-decode tasks-json))
-    (assert (and (indexed? tasks) (<= 1 (length tasks) 6)) "task: 1 to 6 tasks")
-    (def refusals (admit-tasks config tasks))
-    (def wave (when (some |(= "all" ($ :wake)) tasks) (omp-jobs-new-wave jobs)))
-    (json-encode
-      (seq [[i task] :pairs tasks]
-        (or (refusals i)
-            {:name (task :name)
-             :job (omp-jobs-start jobs task
-                                  (fn [job-cancel]
-                                    (run-child (merge config {:cancel job-cancel}) (or (config :task-seconds) 3600) (task :name) task))
-                                  (config :cancel) (when (= "all" (task :wake)) wave))})))))
 
 # A cancel and everything under it: its sessions' cells and its background jobs' cancels.
 (defn- cancel-tree [cancel on]
@@ -351,7 +349,7 @@ you may only read files.`)
    # OMP's web_search (agent/omp-web-search.janet) for sessions granted the web, unless
    # web_search.enabled is off; its engines and keys follow the user's settings.
    {:when |(and (omp? $) (get-in $ [:config :web])
-                (not= false (setting (or (get-in $ [:config :settings]) @{}) "web_search.enabled")))
+                ((omp-web-search-options (or (get-in $ [:config :settings]) @{})) :web-search-enabled))
     :worker |(omp-web-search-tool (omp-web-search-options (or (get-in $ [:config :settings]) @{})))}
    {:when |(and (omp? $) (get-in $ [:handlers "lsp"])) :worker (fn [_] lsp-tool)}
    {:when |(and (omp? $) (get-in $ [:handlers "dap"])) :worker (fn [_] debug-tool)}
@@ -386,12 +384,12 @@ you may only read files.`)
     # The session's current model, for hosted web search (set-model below keeps it).
     (def current @{:provider (config :provider) :model (config :model)})
     (when (config :web) (put handlers "web-hosted" (web-hosted-handler (merge config {:context ctx}) current)))
-    (when (< depth (config :max-depth)) (put handlers "rlm-spawn" (spawn-handler config)))
     # The task tool's background jobs (OMP's async task), unless :task-async false.
-    (def jobs (when (and (handlers "rlm-spawn") (< depth (or (config :task-depth) 1)) (not= false (config :task-async))
+    (def spawns (< depth (config :max-depth)))
+    (def jobs (when (and spawns (< depth (or (config :task-depth) 1)) (not= false (config :task-async))
                          (= :omp (or (config :tools) :omp)))
                 (omp-jobs-new)))
-    (when jobs (put handlers "task-spawn" (task-spawn-handler config jobs)))
+    (when spawns (put handlers "rlm-spawn" (spawn-handler config jobs)))
     (when (and (config :mcp) (= :shell (config :access))) (merge-into handlers (mcp-handlers (config :mcp) cancel)))
     (def own-lsp (when (and (= :shell (config :access)) (nil? (config :lsp))) (new-lsp)))
     (when own-lsp (put config :lsp own-lsp))
@@ -400,17 +398,17 @@ you may only read files.`)
     (def own-dap (when (and (= :shell (config :access)) (nil? (config :dap))) (new-dap)))
     (when own-dap (put config :dap own-dap))
     (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
+    (when (config :worktrees) (merge-into handlers (worktree-handlers (config :worktrees) (config :worktree-session))))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     # todo is the session's own state: an untrusted turn may keep it.
                                     :limits {:root (config :root) :access (config :access) :web (config :web)
                                              :untrusted-hosted ["todo"]
                                              :checkpoints (config :checkpoints)
-                                             :restore-checkpoints (config :restore-checkpoints)
-                                             :worktrees (config :worktrees) :worktree-session (config :worktree-session)}))
+                                             :restore-checkpoints (config :restore-checkpoints)}))
     (put (cancel :sessions) session true)
     # Background task results: an isolated job's worktree comes home through a cell (the
-    # session's native worktree policy); the notice is OMP's async-result.
+    # session's worktree store); the notice is OMP's async-result.
     (defn take-results []
       (omp-jobs-take jobs (fn [row]
                             (def reply (eval-cell session (string/format "(tool/task-merge %j)" (json-encode row)) 120))

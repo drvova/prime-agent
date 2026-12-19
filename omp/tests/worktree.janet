@@ -1,5 +1,5 @@
-# Git worktrees from cells (worktree.odin, Rust's kernel worktree-create/worktree-merge and
-# the job verbs on worktrees): natively run git under the session's policy.
+# Git worktrees from cells (agent/worktree.janet, Rust's kernel worktree-create/worktree-merge
+# and the job verbs on worktrees): git run through the session's `run` capability.
 (def base (string (or (os/getenv "TMPDIR") "/tmp") "/prime-worktree-" (os/time) "-"
                   (math/floor (* 1e9 (math/random)))))
 (def repo (string base "/repo"))
@@ -18,9 +18,8 @@
   (string/trim (string (or out ""))))
 
 (defn session [access &opt limits]
-  (open-eval-session :timeout 20
-                     :limits (merge {:root repo :access access :worktrees store :worktree-session "s1"}
-                                    (or limits {}))))
+  (def limits (merge {:root repo :access access :worktree-session "s1"} (or limits {})))
+  (open-eval-session :timeout 20 :handlers (worktree-handlers store (limits :worktree-session)) :limits limits))
 (defn value [s code]
   (def reply (eval-cell s code))
   (assert (reply :ok) (string code " => " (reply :error)))
@@ -69,7 +68,7 @@
     (assert (= (sh "rev-parse" "HEAD") (row :base)))
     (def path (row :path))
     # Kept outside the project: <store>/<16 hex of sha256(repo)>/<session>/<name>.
-    (assert (= (string store "/" (string/slice (native/sha256 (os/realpath repo)) 0 16) "/s1/lane-a") path))
+    (assert (= (string store "/" (string/slice (native/digest :sha256 (os/realpath repo)) 0 16) "/s1/lane-a") path))
     (def record (json-decode (slurp (string path ".json"))))
     (assert (deep= @[:base :baseline :name :path :repo] (sort (keys record))))
     # The uncommitted changes came along; ignored files did not.
@@ -144,7 +143,7 @@
   (assert (empty? (data other `(job-list :kind "worktree")`)))
   (close-eval-session other)
   (def bad (session :shell {:worktree-session "../x"}))
-  (assert (string/find "one path component" (try (do (eval-cell bad `1`) "") ([err] err))))
+  (assert (string/find "one path component" (refusal bad `(worktree-create "x")`)))
   (close-eval-session bad))
 
 (print "Worktree fixtures passed")

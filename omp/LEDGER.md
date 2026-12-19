@@ -14,6 +14,174 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 43 — one subagent spawn path; settings declared once by their owner (audit S7, S8).
+  - Spawn: one host handler, `assembly.janet` `spawn-handler` (the hosted op `rlm-spawn`),
+    with an async mode: synchronous children run in the pool within the cell's time; async
+    ones (`(request "rlm-spawn" tasks "async")`) become jobs as before (own cancel under
+    the parent's, `:task-seconds`, `wake: all` waves). `task-spawn-handler` and the
+    `task-spawn` op are gone. One worker function: `rlm-spawn` (documented eval API) takes
+    `:async true`; it owns worktree checkout, refused-task cleanup and, synchronously, the
+    row's `:worktree`/`:diff`; async rows carry `:checkout` to their job, merged on
+    delivery as before. `tool/task-spawn` is `(omp-task-spawn args {:spawn |(rlm-spawn $ :async true)})`;
+    its duplicated checkout/cleanup is gone. Behavior unchanged (task tool sync/async, the
+    wait settle window, isolation and merge-back, notices).
+  - Settings: `contracts.janet` `settings-section owner prefix rows`, rows `[path check
+    default doc]` with OMP's camelCase paths; `settings-read` (the one reader, over
+    `setting`, which moved there from omp-config, since omp-config also runs in the host's
+    startup scratch env without contracts) gives an owner its values keyed by the path
+    after its prefix in kebab case, an unset or refused value being the default. Owners:
+    compaction (10 keys; `compaction-defaults` derives from the section, the mapping table
+    is gone), web search (13 keys incl. `web_search.enabled`; options are the section plus
+    the environment's, keys renamed accordingly, e.g. `:model-roles-web`,
+    `:searxng-endpoint`; the mapping table and the nested `:searxng` are gone),
+    extensions (`extensions`, `disabledExtensions`, `enabledExtensions`, `cells`), model
+    (`modelRoles.default`, `defaultThinkingLevel`, default derived from `default-thinking`;
+    omp-catalog), TUI (`theme.dark`/`theme.light`), session (`edit.mode`, daemon). No ad
+    hoc `setting` read is left outside contracts and the generic `/settings KEY`/`config get`.
+  - `/settings` lists the set values as before plus every declared key not set
+    (`KEY = default  (default)`); a value its check refuses is marked
+    `(invalid; the default D applies)`; `/settings KEY` of an unset declared key gives its
+    default and doc. Behavior change only for refused values (e.g. `compaction.reserveTokens:
+    "x"` used to reach arithmetic; now the default applies; `cells.<id>` written as a flat
+    dotted top-level key is no longer read).
+  - Tests: `tests/commands.janet` (every one of the 32 keys read before appears in
+    `/settings`; default, invalid and doc rows); `tests/omp-task.janet` (background isolated
+    task: change applied on delivery, worktree removed; a refused isolated task's worktree
+    removed); web-search tests on the new option keys and declared defaults.
+  - QA: full suite green; bench `--only subagents --reps 5`: 5/5 correct, 3 parent requests each.
+  - Measured: agent/ +214 −145 (spawn: assembly+cell-api +49 −61; settings: +165 −84,
+    of which ~45 are the 32 declared rows with docs); tests +63 −28. Concepts removed: 1
+    host handler and hosted op, 1 worker spawn copy, 2 key-mapping tables, the hand-kept
+    compaction defaults, ~11 ad hoc setting reads; added: `:async` on rlm-spawn, one
+    settings-section contract (declare, read, list).
+
+- Slice 42 — git worktrees and the edit tool's syntax rules move to Janet (audit R8, R10).
+  - Worktrees: `worktree.odin` and its five OPS rows are gone. `agent/worktree.janet`
+    (`git-worktree-create/list/diff/merge/remove`) runs in the session's worker over a new
+    generic capability `run` (argv, env changes, dir, stdin → status, stdout, stderr; the
+    `run_command` loop, so its process group dies with the cell), with bash's gate exactly
+    (:shell, refused for untrusted turns). Every worktree op already needed :shell, and a
+    :shell cell can run git itself, so native code gave no extra guarantee. git still gets
+    GIT_TERMINAL_PROMPT=0 and no inherited GIT_INDEX_FILE (snapshots use a scratch index);
+    the store layout, records, session scoping, legacy `prime-agent/worktree/` branches and
+    every reply are unchanged (differential run against the old binary: 35 operations incl.
+    carry of binary/symlink/untracked/deleted files, renames, dry/patch/three-way/conflict/
+    branch/legacy merges, missing checkouts and every refusal: identical output). Where the
+    store is comes from a hosted `worktree-dir` (host Janet: realpath and sha256 key), granted
+    by the assembly when it has `:worktrees`; `:worktrees`/`:worktree-session` left the
+    native policy. Changes: an untrusted turn's refusal names `run` (was `worktree-create`);
+    a bad worktree session name fails the worktree call, not the session; a checkout left
+    without its record (a create stopped at its cell's deadline, which used to get a native
+    30 s cleanup) is removed by the next create of that name; a merge's patch crosses the
+    cell request limit (8 MB); each op starts a few more short processes (sh for the store's
+    files, mktemp/rm for the scratch index).
+  - Syntax: the native `syntax` op returns the parse tree near the asked lines (JSON: root,
+    nodes meeting the lines and their children, without anonymous tokens; kind, flags, child
+    field names, byte and point spans) instead of answers. The block rules (doc comments,
+    Rust outer attributes, statement-sequence stop, named-descendant climb, error refusal) and
+    preview boundaries are `omp-syntax-blocks`/`omp-syntax-bounds` in `omp-tools.janet`;
+    the 4 MB preview cap moved with them. Grammars still load only in the host. Checked
+    against the old op on 215 files in 9 languages (every line's block and 1720 random
+    windows): byte-identical; parse dominates (3300-line file: 18 → 22 ms per query).
+  - Bench `block-op` (26/28 hashline in slices 36/38) is not a regression: it needs the
+    python grammar, and those runs had no OMP_GRAMMAR_PATH. With it: 28/28 before and after.
+  - Tests: capability matrix (worktree rows → `run`), trust (`run`), worktree (handlers,
+    session-name refusal per call), ast (helpers over the Janet functions; expectations
+    unchanged). QA: full suite green; bench `--only edits --reps 2` 28/28 + 28/28, edits.md,
+    workspaces and all 169 model requests identical to before.
+  - Measured: Odin 11560 → 10995 (−565); agent Janet +453 (worktree.janet 291, omp-tools
+    +162). Native ops 25 → 21 (−5 worktree, +1 `run`); hosted +1 (`worktree-dir`); host and
+    worker natives unchanged; tree-sitter bindings −7 +1.
+- Slice 41 — `ask` is a hosted operation; isolated evaluation is a session (audit R7, R11).
+  - `ask`: the question schema (parse, normalize, check a reply, settle, the clients' line
+    syntax) is `agent/question.janet` (in MODULES and the client's files), replacing
+    question.odin (571 lines) and the natives `ask-parse`/`ask-check`. `ask` grants no
+    permission and holds no secret, so it is no longer a native op: every eval session
+    hosts it (`isolation.janet` `open-eval-session`), the handler parses the cell's
+    question in the host and asks through the session's `:ask` (the daemon's
+    `ask-client`, now taking and returning Janet values) or settles `no_user`. Native
+    confirmation stays only for the digest-pinned approvals (checkpoint restore through
+    `Asking`, which lost `kind`, and `native/confirm` for generations); a session's
+    `{:question}` is always a confirmation (`:kind` is gone). Deadline rule: a policy's
+    `:human-hosted` names (only `ask`) wait for the human, so, like confirmations, they
+    count toward the cell's 16 questions and their time is given back to the cell (up to
+    15 min, one credit for both); other hosted operations still run on the cell's clock.
+    Untrusted turns: refused natively as before (hosted, not in `:untrusted-hosted`).
+    Checked: 13,661 generated cases (questions valid and malformed, replies, typed lines)
+    give identical results under the previous binary's natives and the Janet module.
+    Differences: none known except case folding of a typed choice label is ASCII-only
+    (was Unicode simple folding); and a cell in file mode (tests) now reaches a given
+    `:ask` (before, only `serve`-kind hosts routed questions; real verbs are unchanged).
+  - Isolation: `native/isolate`, `omp --worker`, its stdin-file framing, the `isolate`
+    image kind and its embedded section are gone. `isolated-eval` (generation validation)
+    opens a session with no root, web or hosted operation (so no capability, not even
+    `ask`) and `{:cpu 5 :memory-mb 512}`, runs one cell with the 10 s wall clock, closes
+    it. `native/session-open` takes `:cpu` (default 3600 s, at most that); session workers
+    already had RLIMIT_FSIZE 0, CORE 0 and no environment. Worker images now have one kind
+    (`worker_image files`, `omp --image file...`). Differences for a candidate: a write to
+    the raw `stdout` file fails the cell ("cell wrote to the session channel"; `print`
+    is captured as before) and a resource kill reads "session worker ended (crash or
+    resource limit)" instead of "CPU limit exceeded"/"output limit exceeded".
+  - Tests: `capability-matrix.janet` unchanged but the `ask` row (arity nil: hosted, still
+    `++++++++`/`uuuuuuuu`). `questions.janet`: the line-syntax and reply checks ported to
+    the Janet functions; new schema refusals (31 malformed shapes, every message), the
+    normalized form, settlements, malformed `cap/call "ask"` payloads, and the deadline
+    rule (a 1 s cell waits 1.5 s for an answer and completes; a 1.5 s non-human hosted
+    call times it out). `isolation.janet`: capabilities refused (`lines`, `fetch`, `ask`,
+    a hosted name), the CPU limit ends a spin (and the default 5 s one within 4–9 s),
+    printed output capped at 64 KB, forged frames still fail.
+  - QA: full suite green; `package.sh` (reproducible image, smoke from the embedded image).
+  - Measured: Odin 11560 → 10764 (+156 −952); agent +329 −66 (`question.janet` 270);
+    tests +129 −40. Native ABI 49 → 46 (−isolate, −ask-parse, −ask-check; worker
+    `cap/call` unchanged). Concepts removed: a second worker mode and framing, an image
+    kind, the native question schema and the ask op, the confirm/ask kind; added: the
+    `:human-hosted` policy list.
+- Slice 40 — one credential-injecting request builder, one binding table, one credential
+  fact native; provider auth shaping moved to Janet (audit R4, R6).
+  - One builder: `transport.odin` `request_headers` is the one header policy and the one
+    place a secret enters a request, used by `native/http-open` (models, MCP), a cell's web
+    request (`web.odin`) and OAuth token grants (`oauth.odin` `token_post`). The two copies
+    disagreed (web refused `cookie`, the transport did not); the stricter applies
+    everywhere: unsafe names/values, `RESERVED_HEADERS`, `proxy-*` and `cookie` refused,
+    and no header may override the credential's. `curl_easy` is the one easy-handle setup
+    (headers, method, body too); `Buffered`/`collect_buffered` the one blocking body sink.
+  - One binding table: `credentials.odin` `bindings` holds each credential's origins, its
+    one header, its cell header and its secret (the `secrets` and `credential_headers`
+    maps are gone). `web_search.odin` is folded in as `CELL_KEYS` (entries a cell's web
+    request may carry, each in its fixed header); "web-key" is `cell_key_held`.
+  - One fact native: `(native/credential-info name &opt url)` replaces `omp-credentials`,
+    `credential-bound?`, `credential-available?` and `claude-code-user-id`: `:available
+    :origins :header :cell-header :bound` (url), an OMP key's `:source :kind :row :store
+    :gaps`, a login's `:expires :account`, a Codex token's `:claims` (allowlisted
+    `chatgpt_account_id`, `chatgpt_data_residency`, `chatgpt_compute_residency`, no
+    control bytes). Never a token, refresh token, key or signature. Janet's
+    `credential-info` (providers.janet) wraps it; `omp-apply-providers` asks it per
+    provider (`info-of` replaces it in tests).
+  - To Janet (no secret needed): Claude Code's cch attestation (`anthropic.janet`
+    `attest-cch`, through a shape's `:encode`), `metadata.user_id`
+    (`claude-code-user-id` from `:account`), the Codex account/residency headers (Codex
+    dialect from `:claims`; residency yields to the provider's configured header, as OMP's
+    `!headers.has`). `native/digest :sha256|:sha1|:xxh64 bytes &opt seed` replaces
+    `native/sha256` and `native/uuid-v5` (now Janet, `openai-responses.janet` `uuid-v5`).
+    Kept native: refresh, lease, compare-and-set write, PKCE, the token-endpoint table.
+  - Behavior notes: refusal texts unified ("unsafe credential header: NAME" for a bad
+    prefix or secret, also in the transport); `cookie` refused in transport requests (MCP
+    already refused it in config); the Codex identity headers go with the Codex dialect
+    only (were added to any request carrying a Codex token); an unbound `SEARXNG_TOKEN`
+    is now scrubbed from the environment too (still "not bound to origin").
+  - Tests: `tests/omp-oauth.janet` and `tests/codex.janet` dump every fact Janet can reach
+    for the fixture logins and token variables (with and without URLs) and grep for each
+    fixture token, refresh token, JWT part and signature; the cch is recomputed from the
+    body received; `tests/omp-config.janet` reads OMP keys and gaps per provider, the
+    host/agent agreement through `:store`.
+  - QA: full suite green. Raw request capture (anthropic OAuth with startup refresh, Codex
+    token variable, Codex login 401 → recovery refresh → retry, six web search keys from a
+    cell), old vs new binary: request lines, header sets and bodies byte-identical
+    (cch 555b3/968c4 both); header order differs only where the Codex identity headers now
+    sit among Janet's headers and where a search key now goes first, like every credential.
+  - Measured: Odin 11560 → 11494 (+392 −458); agent Janet +112 −43; tests +89 −65; native
+    ABI 49 → 45 (−6: omp-credentials, credential-bound?, credential-available?,
+    claude-code-user-id, sha256, uuid-v5; +2: credential-info, digest).
 - Slice 39 — QA fixes to the consolidation (slices 34–38). Each found failing first.
   - Host-owned cell ids: an approved generation declaring `{:id :core}` was activated
     through `replace-cell`, which stopped the daemon's core cell (then /help: "no command

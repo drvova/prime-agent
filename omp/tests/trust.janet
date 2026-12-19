@@ -38,7 +38,7 @@
                      [`(job-list)` "job-list"] [`(web-read "https://example.com")` "fetch"]
                      [`(checkpoint "c")` "checkpoint-create"] [`(checkpoint :list true)` "checkpoint-list"]
                      [`(ask "may I?")` "ask"] [`(rlm-query "hi")` "rlm-query"] [`(mcp-list :search "x")` "mcp-list"]
-                     [`(worktree-create "w")` "worktree-create"]]
+                     [`(worktree-create "w")` "run"]]
     (def reply (cell code))
     (assert (and (not (reply :ok)) (string/find (string "refused for an untrusted turn: " call) (reply :error)))
             (string/format "%s: %q" code reply)))

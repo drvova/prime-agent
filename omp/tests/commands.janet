@@ -240,7 +240,25 @@
   (ok (send id "/settings compaction.enabled false"))
   (assert (= "compaction.enabled = false  (this session)" (said (ok (send id "/settings compaction.enabled")))))
   (assert (= true (setting (omp-settings dirs) "compaction.enabled")) "nothing written")
-  (assert (= "compaction.thresholdTokens is not set" (said (ok (send id "/settings compaction.thresholdTokens")))))
+  (assert (= "compaction.thresholdTokens is not set (default -1): Context tokens that trigger compaction, over thresholdPercent (-1: none)"
+             (said (ok (send id "/settings compaction.thresholdTokens")))))
+  (assert (= "nothing.here is not set" (said (ok (send id "/settings nothing.here")))))
+  # Every setting read before the settings were declared (slice 43) is listed, set or not.
+  (def listing (said (ok (send id "/settings"))))
+  (each key ["compaction.enabled" "compaction.thresholdPercent" "compaction.thresholdTokens" "compaction.reserveTokens"
+             "compaction.keepRecentTokens" "compaction.summaryMaxTokens" "compaction.methodOrder"
+             "compaction.asyncEnabled" "compaction.midTurnEnabled" "compaction.handoffTimeoutSeconds"
+             "web_search.enabled" "modelRoles.web" "retry.fallbackChains.web" "providers.webSearchProviderChoice"
+             "providers.webKeyless" "providers.openaiExternalWebAccess" "exa.enabled" "exa.searchMode"
+             "searxng.endpoint" "searxng.categories" "searxng.engines" "searxng.language" "searxng.safesearch"
+             "modelRoles.default" "defaultThinkingLevel" "theme.dark" "theme.light" "edit.mode"
+             "extensions" "disabledExtensions" "enabledExtensions" "cells"]
+    (assert (string/find (string "\n" key " = ") (string "\n" listing)) (string "/settings lists " key)))
+  (assert (string/find "compaction.keepRecentTokens = 20000  (default)" listing))
+  (assert (string/find "compaction.enabled = false  (this session)\n" listing))
+  (ok (send id "/settings compaction.keepRecentTokens \"many\""))
+  (assert (= "compaction.keepRecentTokens = \"many\"  (this session)  (invalid; the default 20000 applies)"
+             (said (ok (send id "/settings compaction.keepRecentTokens")))))
 
   # /resume, /new, /exit: actions for the client.
   (assert (string/find id (said (ok (send id "/resume")))))

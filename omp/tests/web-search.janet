@@ -35,10 +35,13 @@
 # The chain: OMP's default, or the role then its fallbacks; families for the provider argument.
 (assert (deep= @["parallel" "hosted" "exa" "firecrawl" "searxng" "startpage" "duckduckgo" "ecosia" "google" "mojeek" "public"]
                (omp-web-search-families {})))
-(def chain (omp-web-search-chain {:role "web/brave" :fallbacks ["web/tavily" "anthropic/claude-x"]}))
+(def chain (omp-web-search-chain {:model-roles-web "web/brave" :retry-fallback-chains-web ["web/tavily" "anthropic/claude-x"]}))
 (assert (deep= @[["brave" true] ["tavily" true] ["anthropic" true]] (map |[($ :family) ($ :explicit)] chain)))
 (def opts (omp-web-search-options @{"modelRoles" @{"web" "web/kagi"} "providers" @{"webKeyless" false "webSearchProviderChoice" true}}))
-(assert (and (= "web/kagi" (opts :role)) (= false (opts :keyless)) (opts :provider-choice)))
+(assert (and (= "web/kagi" (opts :model-roles-web)) (= false (opts :providers-web-keyless)) (opts :providers-web-search-provider-choice)))
+(assert (and (opts :web-search-enabled) (opts :exa-enabled) (opts :providers-openai-external-web-access)
+             (nil? (opts :retry-fallback-chains-web))) "the declared defaults")
+(assert (= true ((omp-web-search-options @{"providers" @{"webKeyless" "no"}}) :providers-web-keyless)) "a refused value is the default")
 
 # Fake providers: each records its request and answers in its API's shape.
 (def requests @{})

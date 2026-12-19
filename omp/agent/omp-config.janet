@@ -142,6 +142,7 @@
 # legacy settings.json), project (.omp/config.yml and .omp/settings.json, the YAML over the
 # JSON), then overrides (a map in the same nesting, e.g. CLI flags). Maps merge deeply;
 # anything else replaces. A file that does not parse is reported in :errors and skipped.
+# Each key's owner declares it and reads it through agent/contracts.janet settings-read.
 (defn omp-settings [dirs &opt overrides]
   (def agent (dirs :agent-dir))
   (def project (dirs :project-dir))
@@ -155,18 +156,6 @@
   @{:global (global :value) :project (local :value) :merged merged
     :sources [;(global :sources) ;(local :sources)]
     :errors [;(global :errors) ;(local :errors)]})
-
-# One setting by its dotted path ("compaction.enabled"): the nested value, else a key
-# written with the dots in it, else default.
-(defn setting [settings path &opt default]
-  (def root (or (get settings :merged) settings))
-  (def parts (string/split "." path))
-  (var at root)
-  (each p parts (set at (when (dictionary? at) (get at p))))
-  (cond
-    (not (nil? at)) at
-    (not (nil? (get root path))) (get root path)
-    default))
 
 # --- models.yml ----------------------------------------------------------------------
 

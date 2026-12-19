@@ -49,9 +49,9 @@ new OMP session in the client's directory.
     capabilities.odin, worker.odin, process.odin, jobs.odin
                                      the sandboxed eval worker, its native capabilities,
                                      processes, background jobs
-    store.odin, session.odin, checkpoints.odin, sqlite.odin, worktree.odin
-                                     approvals, durable storage, checkpoints, git worktrees
-    terminal.odin, question.odin, image.odin, treesitter.odin, web*.odin, ...
+    store.odin, session.odin, checkpoints.odin, sqlite.odin
+                                     approvals, durable storage, checkpoints
+    terminal.odin, image.odin, treesitter.odin, web*.odin, ...
     agent/MODULES                    the load order of the Janet modules (the one declaration)
     agent/*.janet                    the agent: loop, protocols, tools, sessions, TUI, daemon
     agent/cells/                     built-in cells (providers, the model catalog)

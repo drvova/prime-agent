@@ -159,8 +159,8 @@ providers:
   (assert (= 131072 (get-in (provider-model registry :local-llm "qwen3-coder") [:context])))
   # Applied with what the host bound: the key OMP stores is the one sent.
   (def applied (omp-apply-providers (standard-registry) models
-                                    {:providers {"local-llm" {:credential "omp:local-llm" :source "agent.db"}
-                                                 "anthropic" {:credential "omp:anthropic" :source "agent.db"}}}))
+                                    (fn [name &opt url]
+                                      (when (index-of name ["omp:local-llm" "omp:anthropic"]) {:source "agent.db"}))))
   (assert (= "omp:local-llm" (get-in applied [:providers :local-llm :credential])))
   (assert (nil? (get-in applied [:providers :env-provider :credential])) "no key bound: none named")
   (assert (= :anthropic-messages (get-in applied [:providers :env-provider :protocol])))
@@ -174,31 +174,34 @@ providers:
   (spit script (string/format ``
 (do
 (def port %d)
-(def c (native/omp-credentials))
+(def names ["anthropic" "command-provider" "env-provider" "literal-provider" "local-llm" "openai" "groq" "github-copilot"
+            "mystery" "unset-provider" "plain-http"])
+(def c (tabseq [n :in names :let [info (native/credential-info (string "omp:" n))] :when info] n info))
 (def fail @[])
 (defn check [ok what] (unless ok (array/push fail what)))
-(check (= %j (c :agent-db)) "agent-db path")
-(check (deep= @["anthropic" "command-provider" "env-provider" "literal-provider" "local-llm"] (sort (keys (c :providers)))) (string/format "providers %%j" (keys (c :providers))))
-(check (= "agent.db" (get-in c [:providers "anthropic" :source])) "anthropic from agent.db")
-(check (= 1 (get-in c [:providers "anthropic" :row])) "the first row")
-(check (= "omp:anthropic" (get-in c [:providers "anthropic" :credential])) "credential name")
-(check (deep= @["https://api.anthropic.com:443"] (get-in c [:providers "anthropic" :origins])) "standard origin")
-(check (= "agent.db" (get-in c [:providers "local-llm" :source])) "agent.db wins over models.yml")
-(check (= "models.yml" (get-in c [:providers "env-provider" :source])) "env-provider")
-(check (native/credential-bound? "omp:anthropic" "https://api.anthropic.com/v1/messages") "bound to anthropic")
-(check (not (native/credential-bound? "omp:anthropic" "https://evil.example.com/")) "not elsewhere")
-(check (native/credential-bound? "omp:env-provider" "https://env.example.com/v1/messages") "env provider bound")
-(check (native/credential-bound? "omp:literal-provider" "https://literal.example.com/x") "literal bound")
+(check (= %j (get-in c ["anthropic" :store])) "agent-db path")
+(check (deep= @["anthropic" "command-provider" "env-provider" "literal-provider" "local-llm"] (sort (seq [[n i] :pairs c :when (i :source)] n)))
+       (string/format "providers %%j" (keys c)))
+(check (= "agent.db" (get-in c ["anthropic" :source])) "anthropic from agent.db")
+(check (= 1 (get-in c ["anthropic" :row])) "the first row")
+(check (= "api_key" (get-in c ["anthropic" :kind])) "a key")
+(check (deep= @["https://api.anthropic.com:443"] (get-in c ["anthropic" :origins])) "standard origin")
+(check (= "agent.db" (get-in c ["local-llm" :source])) "agent.db wins over models.yml")
+(check (= "models.yml" (get-in c ["env-provider" :source])) "env-provider")
+(check (get (credential-info "omp:anthropic" "https://api.anthropic.com/v1/messages") :bound) "bound to anthropic")
+(check (not (get (credential-info "omp:anthropic" "https://evil.example.com/") :bound)) "not elsewhere")
+(check (get (credential-info "omp:env-provider" "https://env.example.com/v1/messages") :bound) "env provider bound")
+(check (get (credential-info "omp:literal-provider" "https://literal.example.com/x") :bound) "literal bound")
 (check (nil? (os/getenv "OMP_FIXTURE_ENV_KEY")) "the variable is scrubbed")
-(def reasons (tabseq [g :in (c :gaps)] (string (g :provider) "/" (or (g :row) 0)) (g :reason)))
+(def reasons (tabseq [[n info] :pairs c g :in (or (info :gaps) [])] (string n "/" (or (g :row) 0)) (g :reason)))
 (check (string/find "sealed" (reasons "openai/3")) "sealed row")
 (check (string/find "disabled: revoked" (reasons "groq/4")) "disabled row")
 (check (string/find "oauth" (reasons "github-copilot/5")) "oauth row")
 (check (string/find "another api_key" (reasons "anthropic/2")) "second row")
 (check (string/find "no endpoint" (reasons "mystery/7")) "unknown provider")
 (check (string/find "UNSET_FIXTURE_VARIABLE is not set" (reasons "unset-provider/0")) "unset variable")
-(check (= "models.yml" (get-in c [:providers "command-provider" :source])) "a !command key is run natively")
-(check (native/credential-bound? "omp:command-provider" "https://command.example.com/v1") "command provider bound")
+(check (= "models.yml" (get-in c ["command-provider" :source])) "a !command key is run natively")
+(check (get (credential-info "omp:command-provider" "https://command.example.com/v1") :bound) "command provider bound")
 (check (string/find "neither HTTPS" (reasons "plain-http/0")) "plain http elsewhere")
 (check (not (string/find "sk-" (string/format "%%j" c))) "no secret in the metadata")
 # The transport injects the agent.db key for the provider's endpoint.
@@ -219,15 +222,16 @@ providers:
 (check (deep= @["authorization: Bearer sk-local"] seen) (string/format "header %%j" seen))
 # The stored keys never reach Janet: neither host Janet nor a cell (even one whose root holds
 # the OMP data, e.g. omp in ~) reads agent.db itself.
-(check (not ((protect (slurp (c :agent-db))) 0)) "host Janet reads agent.db")
+(def agent-db (get-in c ["anthropic" :store]))
+(check (not ((protect (slurp agent-db)) 0)) "host Janet reads agent.db")
 # models.yml holds literal keys: Janet reads it only through native/omp-models, redacted.
-(def models-file (string/slice (c :agent-db) 0 -10))
+(def models-file (string/slice agent-db 0 -10))
 (check (not ((protect (slurp (string models-file "/models.yml"))) 0)) "host Janet reads models.yml")
 (def m (omp-models (omp-dirs)))
 (check (= 6 (length (m :providers))) "the agent still reads models.yml")
 (check (not (string/find "sk-" (string/format "%%q" m))) "no literal key in the agent's models.yml")
 (check (= "omp:literal-provider" (get-in m [:providers "literal-provider" "apiKey"])) "named, not held")
-(def cell (open-eval-session :timeout 20 :limits {:root (string/slice (c :agent-db) 0 -10) :access :read}))
+(def cell (open-eval-session :timeout 20 :limits {:root models-file :access :read}))
 (each request [`(cap/call "lines" "agent.db" "1" "")` `(cap/call "search" "sk-" "agent.db" "" "" "" "5")`]
   (def reply (eval-cell cell request))
   (check (and (not (reply :ok)) (string/find "credential store" (reply :error))) (string/format "cell reads agent.db: %%j" reply)))
@@ -240,10 +244,13 @@ providers:
 
   # The host's startup read and the agent resolve OMP's dirs the same way (one omp-dirs).
   (def agree (string base "/agree.janet"))
-  (spit agree (string/format ``(def c (native/omp-credentials))
-(unless (and (= (c :agent-db) ((omp-dirs) :agent-db)) (= (c :agent-db) %j) (= (omp-agent-dir) %j))
-  (eprint "host " (c :agent-db) " agent " ((omp-dirs) :agent-db)) (os/exit 1))``
-                             (string home "/.cfg/profiles/work/agent/agent.db") (string home "/.cfg/profiles/work/agent")))
+  (def profile-agent (string home "/.cfg/profiles/work/agent"))
+  (each d [(string home "/.cfg") (string home "/.cfg/profiles") (string home "/.cfg/profiles/work") profile-agent] (os/mkdir d))
+  (spit (string profile-agent "/agent.db") (slurp "tests/fixtures/omp/agent.db"))
+  (spit agree (string/format ``(def store (get (native/credential-info "omp:anthropic") :store))
+(unless (and (= store ((omp-dirs) :agent-db)) (= store %j) (= (omp-agent-dir) %j))
+  (eprint "host " store " agent " ((omp-dirs) :agent-db)) (os/exit 1))``
+                             (string profile-agent "/agent.db") profile-agent))
   (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules agree]
                            :e (merge env {"PI_CONFIG_DIR" ".cfg" "OMP_PROFILE" "work" "PI_CODING_AGENT_DIR" "/ignored"})))
           "host and agent agree on a profile under PI_CONFIG_DIR")
@@ -251,5 +258,5 @@ providers:
   # Sealed or not, nothing breaks without an OMP install.
   (def bare-env @{"PATH" (os/getenv "PATH") "HOME" (string base "/nowhere")})
   (def bare (string base "/bare.janet"))
-  (spit bare `(def c (native/omp-credentials)) (unless (and (empty? (c :providers)) (empty? (c :gaps))) (os/exit 1))`)
+  (spit bare `(when (some |(native/credential-info (string "omp:" $)) ["anthropic" "openai" "local-llm"]) (os/exit 1))`)
   (assert (= 0 (os/execute [(os/getenv "OMP_BIN") ;modules bare] :e bare-env)) "no OMP data"))

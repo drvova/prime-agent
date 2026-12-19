@@ -29,7 +29,7 @@
   (def checked (validate-generation store v1))
   (assert (= :validated (checked :status)) (string/format "%j" checked))
   (def summary (approval-summary store v1))
-  (assert (string/find (native/sha256 (slurp (string root "/" v1 "/source.janet"))) summary))
+  (assert (string/find (native/digest :sha256 (slurp (string root "/" v1 "/source.janet"))) summary))
   (assert (string/find "\"add\"" summary) "the reviewer sees the source")
   (assert (= :approved ((approve-generation store v1 :by "reviewer") :status)))
   (activate-generation store runtime v1)
@@ -193,7 +193,7 @@
   # verify for the same hash and capabilities; another label, or a label with other
   # capabilities, does not. New approvals sign "omp generation".
   (defn label-hash [label manifest caps]
-    (native/sha256 (string label "\nsource " (manifest :hash) "\ncapabilities " caps)))
+    (native/digest :sha256 (string label "\nsource " (manifest :hash) "\ncapabilities " caps)))
   (def legacy (stage-generation store {:cell :math :source json-cell :rationale "legacy" :proposed-by "model"
                                        :tests jt :capabilities ["json"]}))
   (validate-generation store legacy)

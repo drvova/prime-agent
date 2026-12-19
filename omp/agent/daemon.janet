@@ -28,8 +28,9 @@
 #      {"type":"done","status":s,"usage":{...},"error":s?}
 #   -> {"type":"answer","id":q,"answer":s}  (on the prompt's connection; null declines an ask)
 #      an ask's answer is the first question's value(s) (a string or a list), "more" the
-#      others' in order and "notes" [{"item","choice","note"}]; checked natively, a reply
-#      that does not fit the question is refused and the question stays open
+#      others' in order and "notes" [{"item","choice","note"}]; checked against the question
+#      (agent/question.janet), a reply that does not fit it is refused and the question
+#      stays open
 #                                   <- {"type":"answered","id":q} | {"type":"answer-refused",...}
 #   -> {"type":"cancel","session":s} <- {"type":"cancel","session":s,"cancelled":bool}
 #   -> {"type":"history","session":s} <- {"type":"history","session":s,"total":n,
@@ -90,13 +91,14 @@
 (def min-question-timeout 5)
 (def max-turn-questions 32)
 
-# Asks the human at conn (the connection of the turn that asked) and waits; returns what
-# the native side expects: for :confirm the answer text (only "yes" approves), for :ask a
-# settlement {status, answer?, more?, notes?} that the native side checks again against
-# the question the cell asked (question.odin). text is, for :ask, the question as the
-# native side normalized it. asker is the turn's state: :answers is its open question.
+# Asks the human at conn (the connection of the turn that asked) and waits. For :confirm
+# (a native confirmation) text is the summary and the result the answer text the native
+# side decides on (only "yes" approves); for :ask text is the cell's question as
+# agent/question.janet normalized it and the result a settlement {status, answer?, more?,
+# notes?}, which is checked again against the question the cell asked (question-settle).
+# asker is the turn's state: :answers is its open question.
 (defn- ask-client [daemon asker conn kind text]
-  (def q (when (= kind :ask) (json-decode text)))
+  (def q (when (= kind :ask) text))
   (def outcome
     (cond
       (>= (or (asker :asked) 0) max-turn-questions) [:refused "too many questions this turn"]
@@ -123,24 +125,27 @@
   (def [how answer] outcome)
   (if (= kind :confirm)
     (case how :answer answer :timed-out "timed_out" :no-user "no_user" "cancelled")
-    (json-encode
-      (case how
-        :refused {:status "refused" :error answer}
-        :answer (if (nil? (answer :answer)) {:status "declined"} (merge {:status "answered"} answer))
-        {:status (case how :timed-out "timed_out" :no-user "no_user" "cancelled")}))))
+    (case how
+      :refused {:status "refused" :error answer}
+      :answer (if (nil? (answer :answer)) {:status "declined"} (merge {:status "answered"} answer))
+      {:status (case how :timed-out "timed_out" :no-user "no_user" "cancelled")})))
 
 # A client's answer to an open question: for a confirmation a string (or null), for an
-# ask {answer, more?, notes?} checked natively against the question (native/ask-check), so
-# an answer that does not fit is refused and the question stays open. null declines.
+# ask {answer, more?, notes?} checked against the question (question-check-reply), so an
+# answer that does not fit is refused and the question stays open. null declines.
 (defn- answer-fits [open request]
   (def answer (request :answer))
   (cond
     (= :confirm (open :kind)) (if (or (nil? answer) (string? answer)) nil "an answer is a string")
     (nil? answer) nil
-    (native/ask-check (open :question)
-                      (json-encode {:answer answer :more (request :more) :notes (request :notes)}))))
+    (question-check-reply (open :question) request)))
 
 (def- model-name-peg (peg/compile ~(* (<- (to "/")) "/" (<- (some 1)))))
+
+# The session's own settings (agent/contracts.janet settings-section).
+(def- session-settings
+  (settings-section :session "edit"
+    [["edit.mode" :string nil "The edit tool's input: replace (default) or hashline"]]))
 
 # Session settings overrides ({"a.b" value}) as the nested settings they stand for.
 (defn- settings-tree [overrides]
@@ -201,7 +206,7 @@
                                        :root cwd :access access :web (not= false (request :web))
                                        :reasoning level
                                        :settings settings
-                                       :edit-mode (when (= "hashline" (setting settings "edit.mode")) :hashline)
+                                       :edit-mode (when (= "hashline" ((settings-read session-settings settings) :mode)) :hashline)
                                        :context ctx
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
@@ -721,29 +726,42 @@
                                       (if (c :enabled) "" "  (disabled)"))))
                           "\n"))))
 
-# Settings as dotted keys and their values, sorted.
+# Settings as dotted keys and their values.
 (defn- flat-settings [value &opt prefix out]
-  (def out (or out @[]))
+  (def out (or out @{}))
   (if (and (dictionary? value) (not (empty? value)))
-    (each k (sort (keys value))
-      (flat-settings (value k) (if prefix (string prefix "." k) (string k)) out))
-    (when prefix (array/push out [prefix value])))
+    (eachp [k v] value (flat-settings v (if prefix (string prefix "." k) (string k)) out))
+    (when prefix (put out prefix value)))
   out)
 
-# /settings: the effective settings (files, then this session's overrides); /settings KEY
-# one; /settings KEY VALUE (JSON, else text) overrides it for this session, which reopens
-# so every part reads it (the eval session restarts). Nothing is written to the files.
+# /settings: the effective settings (files, then this session's overrides) and every
+# declared setting not set, with its default; /settings KEY one, with its doc when
+# declared; /settings KEY VALUE (JSON, else text) overrides it for this session, which
+# reopens so every part reads it (the eval session restarts). Nothing is written to the
+# files. A value its declaration refuses is marked: its default applies.
 (defn- cmd-settings [cmd]
   (def [key raw] (let [parts (string/split " " (cmd :arg) 0 2)] [(parts 0) (get parts 1)]))
   (def overrides (or ((override-of (cmd :daemon) (cmd :name)) :settings) {}))
   (def settings (omp-settings (get-in cmd [:agent :dirs]) (settings-tree overrides)))
-  (defn show [k v] (string k " = " (json-encode v) (if (has-key? overrides k) "  (this session)" "")))
+  (defn show [k v]
+    (def row (settings-declared k))
+    (string k " = " (json-encode v) (if (has-key? overrides k) "  (this session)" "")
+            (if (and row (not (settings-valid? row v))) (string "  (invalid; the default " (json-encode (row 2)) " applies)") "")))
+  (defn unset [row] (string (row 0) " = " (json-encode (row 2)) "  (default)"))
   (cond
     (empty? key)
-    (let [rows (flat-settings (settings :merged))]
-      (out cmd (if (empty? rows) "No settings." (string/join (map |(show ;$) rows) "\n"))
+    (let [set-values (flat-settings (settings :merged))
+          rows (merge-into (tabseq [[k v] :pairs set-values] k (show k v))
+                           (tabseq [section :in settings-sections row :in (section :rows)
+                                    :when (nil? (setting settings (row 0)))]
+                             (row 0) (unset row)))]
+      (out cmd (string/join (map rows (sort (keys rows))) "\n")
            "\nFrom: " (string/join (or (settings :sources) []) ", ")))
-    (nil? raw) (let [v (setting settings key)] (out cmd (if (nil? v) (string key " is not set") (show key v))))
+    (nil? raw) (let [v (setting settings key)
+                     row (settings-declared key)]
+                 (out cmd (cond (not (nil? v)) (show key v)
+                                row (string key " is not set (default " (json-encode (row 2)) "): " (row 3))
+                                (string key " is not set"))))
     (let [value (try (json-decode raw) ([_] raw))
           o (override-of (cmd :daemon) (cmd :name))]
       (put o :settings (merge (or (o :settings) {}) {key value}))

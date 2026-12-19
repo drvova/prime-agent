@@ -157,18 +157,25 @@
   # goes out shaped as Claude Code's.
   (run-child (string/format ``
 (do
-(def c (native/omp-credentials))
 (def fail @[])
 (defn check [ok what] (unless ok (array/push fail what)))
-(def a (get-in c [:providers "anthropic"]))
-(check (and a (= "oauth" (a :kind)) (= "omp:anthropic" (a :credential)) (= 1 (a :row))) (string/format "anthropic %%j" a))
+(def a (native/credential-info "omp:anthropic"))
+(check (and a (= "oauth" (a :kind)) (= "agent.db" (a :source)) (= 1 (a :row)) (= "acc-1" (a :account))) (string/format "anthropic %%j" a))
 (check (> (a :expires) (* 1000 (os/clock :realtime))) "refreshed at startup")
 (check (deep= @["%s:%d"] (a :origins)) (string/format "bound to the models.yml origin %%j" (a :origins)))
-(def x (get-in c [:providers "openai-codex"]))
+(def x (native/credential-info "omp:openai-codex"))
 (check (and x (= "oauth" (x :kind)) (deep= @["https://chatgpt.com:443"] (x :origins))) (string/format "codex %%j" x))
-(check (find |(and (= "github-copilot" ($ :provider)) (string/find "oauth" ($ :reason))) (c :gaps)) "copilot gap")
-(check (not (string/find "at-" (string/format "%%j" c))) "no token in the metadata")
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs)) c))
+(check (deep= @{"chatgpt_account_id" "ws-2"} (x :claims)) (string/format "the token's identity claims only %%j" (x :claims)))
+(check (find |(string/find "oauth" ($ :reason)) (get (native/credential-info "omp:github-copilot") :gaps)) "copilot gap")
+# Everything Janet can learn of these credentials, for any URL: no token, refresh token or
+# signature of the fixtures (nor of what the refreshes minted) is in it.
+(def facts (string/format "%%j" (seq [n :in ["omp:anthropic" "omp:openai-codex" "omp:github-copilot" "ANTHROPIC_API_KEY"
+                                             "OPENAI_CODEX_OAUTH_TOKEN" "omp:nobody"]
+                                     url :in [nil "%s:%d/v1/messages" "https://chatgpt.com/backend-api"]]
+                                 (native/credential-info n url))))
+(each secret ["at-" "rt-" "cx-" "e30." "eyJ" ".sig" "gho" "ghr"]
+  (check (not (string/find secret facts)) (string "a secret in the facts: " secret)))
+(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
 (def cell (get-in registry [:providers :anthropic]))
 (check (deep= {:header "authorization" :prefix "Bearer "} (cell :auth)) "bearer")
 (def message (provider-call registry :anthropic
@@ -183,9 +190,9 @@
 # The answer's call comes back under the tool's own name; the request id is recorded.
 (check (= "lookup" (get-in message [:content 0 :name])) (string/format "prefix stripped %%j" (message :content)))
 (check (= "req_abc" (message :request-id)) "request id")
-(check (> (get-in (native/omp-credentials) [:providers "anthropic" :expires]) (+ (* 1000 (os/clock :realtime)) 3600000)) "renewed before the request")
+(check (> (get (native/credential-info "omp:anthropic") :expires) (+ (* 1000 (os/clock :realtime)) 3600000)) "renewed before the request")
 (unless (empty? fail) (eprint "failed: " (string/join fail ", ")) (os/exit 1)))
-`` "http://127.0.0.1" port))
+`` "http://127.0.0.1" port "http://127.0.0.1" port))
 
   # Codex: a form-encoded refresh grant with its refresh_reason; the identity from the new
   # token's claims merged into the stored row.
@@ -226,13 +233,16 @@
     (assert (= v (get-in sent [:headers k])) (string k ": " (get-in sent [:headers k]))))
   (assert (peg/match ~(* (repeat 8 :h) "-" (repeat 4 :h) "-4" (repeat 3 :h) "-" (repeat 4 :h) "-" (repeat 12 :h) -1)
                      (get-in sent [:headers "x-client-request-id"])))
-  # The billing block (its cch attested natively), the identity, then the prompt with a
+  # The billing block (its cch attested: XXH64 of the body sent with the placeholder in
+  # place, checked here), the identity, then the prompt with a
   # 1-hour breakpoint.
   (def system (get-in sent [:body :system]))
   (def billing (peg/match ~(* "x-anthropic-billing-header: cc_version=2.1.336.ceb; cc_entrypoint=cli; cch=" (<- (repeat 5 (range "09" "af")))
                               "; cc_prev_req=req_prev; cc_prompt_id=" ,prompt-id "; cc_turn_origin=human; cc_prompt_index=2; cc_turn_index=2;" -1)
                           (get-in system [0 :text])))
   (assert (and billing (not= "00000" (billing 0))) (get-in system [0 :text]))
+  (def unattested (string/replace (string "cch=" (billing 0) ";") "cch=00000;" (sent :raw)))
+  (assert (= (billing 0) (string/slice (native/digest :xxh64 unattested "4d659218e32a3268") 11)) "the attestation")
   (assert (deep= @[@{:type "text" :text "You are Claude Code, Anthropic's official CLI for Claude."}
                    @{:type "text" :text "be brief" :cache_control @{:type "ephemeral" :ttl "1h"}}]
                  (array/slice system 1)) (string/format "%j" system))
@@ -241,7 +251,7 @@
   (assert (= "_lookup" (get-in sent [:body :messages 1 :content 0 :name])))
   # metadata.user_id: the device id from OMP's install id and the login's account.
   (def install (string/trim (slurp (string home "/.omp/install-id"))))
-  (assert (= (string `{"device_id":"` (native/sha256 (string "omp-claude-device-id-v2\0" install "\0acc-1"))
+  (assert (= (string `{"device_id":"` (native/digest :sha256 (string "omp-claude-device-id-v2\0" install "\0acc-1"))
                      `","account_uuid":"acc-1","session_id":"sess-1"}`)
              (get-in sent [:body :metadata :user_id])) (get-in sent [:body :metadata :user_id]))
   (assert (nil? (get-in sent [:body :diagnostics])) "diagnostics go to the first-party API only")
@@ -264,7 +274,7 @@
   (def before (length (seen :token)))
   (run-child ``
 (do
-(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs)) (native/omp-credentials)))
+(def registry (omp-apply-providers (standard-registry) (omp-models (omp-dirs))))
 (def message (provider-call registry :anthropic {:model "claude-opus-5-5" :messages [{:role :user :content [{:type :text :text "hi"}]}]}))
 (unless (nil? (message :error-message)) (eprint (message :error-message)) (os/exit 1)))
 ``)
@@ -314,7 +324,7 @@
     (assert (= client-id (body :client_id)))
     (assert (= (query "state") (body :state)) "the state goes with the exchange")
     (assert (= (string "http://localhost:" callback-port "/callback") (body :redirect_uri)))
-    (assert (= (query "code_challenge") (base64url (hex-bytes (native/sha256 (body :code_verifier))))) "PKCE S256")
+    (assert (= (query "code_challenge") (base64url (hex-bytes (native/digest :sha256 (body :code_verifier))))) "PKCE S256")
     (assert (= "S256" (query "code_challenge_method")))
     (assert (= "true" (query "code")) "Anthropic's code=true")
     (assert (= (string/replace-all ":" "%3A" (string/replace-all " " "+" "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"))

@@ -1,6 +1,7 @@
-# Untrusted source runs in a sandboxed worker process; every escape route is refused natively.
-# native/isolate suspends the calling fiber (its worker runs on a thread), so the fixtures
-# run in one fiber: a top-level form that waits would leave the next form running first.
+# Untrusted source (a generation's candidate) runs in a fresh sandboxed session worker with no
+# capabilities; every escape route is refused natively. The cell suspends the calling fiber
+# (it runs on a thread), so the fixtures run in one fiber: a top-level form that waits would
+# leave the next form running first.
 (ev/call (fn []
   (def ok (isolated-eval "(def x 40) (print \"side\") (+ x 2)"))
   (assert (deep= {:ok true :value "42" :output "side\n"} ok) (string/format "%j" ok))
@@ -25,17 +26,22 @@
                 `(file/open "/etc/hostname")`
                 `(native/http-open {:url "https://example.com"})`
                 `(http-stream {:url "https://example.com"} (fn [_ _]))`
-                `(native/isolate [] "1" {})`
+                `(native/session-open [] {})`
+                `(cap/call "lines" "a" "0" "0")`
+                `(cap/call "fetch" "https://example.com" "1")`
+                `(cap/call "ask" "{}")`
+                `(cap/call "todo" "get")`
                 `(require "spork")`
                 `(ffi/native)`]
     (assert (refused? escape) (string "escape not refused: " escape)))
 
   # The reply is a frame with a nonce only native code knows, not the last output line:
-  # source writing a reply-shaped line, a guessed frame, or ending the worker after writing
-  # one cannot pose as the reply; nor can it rewind stdin to read the nonce.
+  # source writing a reply-shaped line (the channel then fails the cell), a guessed frame,
+  # or ending the worker after writing one cannot pose as the reply; nor can it rewind
+  # stdin to read the nonce.
   (def forged `{"ok":true,"value":"forged","output":""}`)
   (def real (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) "real"` forged)))
-  (assert (= "real" (real :value)) (string/format "%j" real))
+  (assert (= "cell wrote to the session channel" (real :error)) (string/format "%j" real))
   (def crashed (isolated-eval (string/format `(file/write stdout "\n" %j "\n") (file/flush stdout) (while true)` forged)
                               :limits {:cpu 1 :wall 3}))
   (assert (and (not (crashed :ok)) (not= "forged" (crashed :value))) (string/format "%j" crashed))
@@ -45,16 +51,22 @@
   (def rewound (isolated-eval `(file/seek stdin :set 0) (string (file/read stdin :all))`))
   (assert (or (not (rewound :ok)) (= "nil" (rewound :value)) (= "" (rewound :value))) (string/format "%j" rewound))
 
-  # Resource limits end runaway candidates without affecting the host.
+  # Resource limits end runaway candidates without affecting the host: the CPU limit (not
+  # the wall clock) ends a spinning one; by default after 5 s of CPU, within 10 s.
   (def spin (isolated-eval "(forever)" :limits {:cpu 1 :wall 5}))
-  (assert (= "CPU limit exceeded" (spin :error)) (string/format "%j" spin))
+  (assert (= "session worker ended (crash or resource limit)" (spin :error)) (string/format "%j" spin))
+  (def started (os/clock :monotonic))
+  (def default-spin (isolated-eval "(forever)" :limits {:wall 20}))
+  (def took (- (os/clock :monotonic) started))
+  (assert (and (= "session worker ended (crash or resource limit)" (default-spin :error)) (< 4 took 9))
+          (string/format "%j after %.1f s" default-spin took))
   (def sleepy (isolated-eval "(while true (ev/sleep 1))" :limits {:wall 1}))
   (assert (not (sleepy :ok)))
   (def hog (isolated-eval "(def b @\"\") (forever (buffer/push b (string/repeat \"x\" 1000000)))"
                           :limits {:memory-mb 64 :wall 20}))
   (assert (not (hog :ok)) (string/format "%j" hog))
-  (assert (= "output limit exceeded"
-             ((isolated-eval `(file/write stdout (string/repeat "x" 2000000))`) :error)))
+  (assert (not ((isolated-eval `(file/write stdout (string/repeat "x" 2000000))`) :ok)))
+  (assert (= 65536 (length ((isolated-eval `(prin (string/repeat "x" 2000000))`) :output))) "printed output is capped")
   (assert (= "ok" ((isolated-eval `"ok"`) :value)) "host still usable after limits")
   (print "Isolated worker fixtures passed")))
 

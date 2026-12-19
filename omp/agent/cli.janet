@@ -36,7 +36,7 @@
 # bound natively.
 (defn- omp-registry [dirs]
   (def r (standard-registry))
-  (omp-apply-providers r (omp-models dirs) (native/omp-credentials))
+  (omp-apply-providers r (omp-models dirs))
   r)
 
 # Runs (f daemon base) on a daemon with the one base every command shares: the registry,
@@ -265,7 +265,8 @@ Logged in to " (login :name) (if who (string " as " who) "")
         (string (string/join files "\n") "\n\n" prompt)))
 
 (defn- pick-model [registry settings options]
-  (def selector (or (options :model) (setting settings "modelRoles.default")))
+  (def configured (settings-read omp-model-settings settings))
+  (def selector (or (options :model) (configured :model-roles-default)))
   (def picked (if selector
                 (let [selector (if (and (options :provider) (not (string/find "/" selector)))
                                  (string (options :provider) "/" selector) selector)]
@@ -278,7 +279,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
                       (errorf "no model matches %s (omp models lists them)" selector)))
                 (or (default-model registry)
                     (error "no model available: set a provider key (e.g. ANTHROPIC_API_KEY) or --model"))))
-  (def level (or (options :thinking) (picked :thinking) (setting settings "defaultThinkingLevel")))
+  (def level (or (options :thinking) (picked :thinking) (configured :default-thinking-level)))
   (merge picked {:thinking (thinking-for (picked :info) (when level (keyword level)))}))
 
 (defn- launch-command [args]
@@ -332,8 +333,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
               status)
             (tui-run {:session name :provider (string (model :provider)) :model (model :model)
                       :thinking (fields :thinking) :omp (not (options :no-session))
-                      :theme {:dark (setting settings "theme.dark") :light (setting settings "theme.light")
-                              :dir (string (dirs :agent-dir) "/themes")}
+                      :theme (merge (settings-read tui-settings settings) {:dir (string (dirs :agent-dir) "/themes")})
                       :prompt fields :signals true :initial (unless (empty? prompt) prompt)
                       :request (fn [request on-message] (daemon-local daemon request on-message))
                       :saved-sessions (fn [] (map |($ :id) (omp-list-sessions dirs)))})))))))

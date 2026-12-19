@@ -505,7 +505,7 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		shown := string(hex.encode(digest, context.temp_allocator))
 		given, answered := asking.answer.?
 		if !answered {
-			asking.kind, asking.question, asking.digest = "confirm", strings.to_string(question), shown
+			asking.question, asking.digest = strings.to_string(question), shown
 			return true, ""
 		}
 		if asking.digest != shown do return false, "the workspace changed while the user was asked; nothing was restored"

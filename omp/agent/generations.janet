@@ -115,7 +115,7 @@
 
 (defn- verified-source [store manifest]
   (def source (slurp (path store (manifest :id) "source.janet")))
-  (assert (= (manifest :hash) (native/sha256 source))
+  (assert (= (manifest :hash) (native/digest :sha256 source))
           (string "generation " (manifest :id) " source does not match its hash"))
   (string source))
 
@@ -162,7 +162,7 @@
   (def p (contract-decode proposal-fields proposal))
   (each test (or (p :tests) []) (contract-decode test-fields test))
   (check-quota store p)
-  (def hash (native/sha256 (p :source)))
+  (def hash (native/digest :sha256 (p :source)))
   # Unique even for the same source staged twice in one second.
   (def id (string (p :cell) "-" (os/time) "-" (string/slice hash 0 12) "-"
                   (string/join (map |(string/format "%02x" $) (os/cryptorand 3)))))
@@ -236,7 +236,7 @@
 (defn- approved-content [manifest &opt label]
   (def capabilities (capability-list (manifest :capabilities)))
   (assert (capabilities? capabilities) "unknown capability")
-  (native/sha256 (string (or label approval-label) "\nsource " (manifest :hash)
+  (native/digest :sha256 (string (or label approval-label) "\nsource " (manifest :hash)
                          "\ncapabilities " (string/join (map string capabilities) " "))))
 
 (defn- approval-valid? [manifest]

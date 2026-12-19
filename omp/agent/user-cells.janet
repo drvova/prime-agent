@@ -67,16 +67,25 @@
     (string/has-prefix? "/" path) path
     (string (dirs :cwd) "/" path)))
 
-(defn- string-list [x] (if (indexed? x) (filter string? x) []))
+# OMP's extension settings, declared once (agent/contracts.janet settings-section).
+(def user-cell-settings
+  (settings-section :extensions nil
+    [["extensions" :array [] "Extension files or directories to load (~ and cwd-relative); entries not strings are skipped"]
+     ["disabledExtensions" :array [] "Discovered extensions not to load: extension-module:<name>"]
+     ["enabledExtensions" :array [] "Extensions loaded despite disabledExtensions"]
+     ["cells" :object {} "Each cell's settings by id: cells.<id>, checked by the cell's :settings"]]))
+
+(defn- string-list [x] (filter string? x))
 
 # [sources refusals]: sources are {:path :name :origin}, in load order without duplicates.
 (defn user-cell-sources [dirs settings &named extensions no-extensions]
   (def sources @[])
   (def refusals @[])
   (def seen @{})
+  (def configured (settings-read user-cell-settings settings))
   (def disabled (if no-extensions {}
-                  (tabseq [id :in (string-list (setting settings "disabledExtensions"))
-                           :unless (has-value? (string-list (setting settings "enabledExtensions")) id)]
+                  (tabseq [id :in (string-list (configured :disabled-extensions))
+                           :unless (has-value? (string-list (configured :enabled-extensions)) id)]
                     id true)))
   (defn add [path origin filtered]
     (def real (or (os/realpath path) path))
@@ -94,7 +103,7 @@
   (unless no-extensions
     (each e (cell-entries (string (dirs :project-dir) "/extensions")) (add e :project true))
     (each e (cell-entries (string (dirs :agent-dir) "/extensions")) (add e :user true))
-    (each p (string-list (setting settings "extensions")) (add-configured p :settings)))
+    (each p (string-list (configured :extensions)) (add-configured p :settings)))
   (each p (or extensions []) (add-configured p :flag))
   [sources refusals])
 
@@ -107,7 +116,7 @@
   value)
 
 (defn- cell-settings [settings id]
-  (def value (setting settings (string "cells." id)))
+  (def value (get-in (settings-read user-cell-settings settings) [:cells (string id)]))
   (if (dictionary? value) (tabseq [[k v] :pairs value] (keyword k) v) value))
 
 # The one cell loader. Sources come from the origins in order, first id wins: approved

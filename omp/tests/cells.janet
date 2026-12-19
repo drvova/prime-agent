@@ -48,10 +48,10 @@
 (each cell provider-cells
   (when (cell :credential)
     (each name (or (cell :env) [(cell :credential)])
-      (assert (native/credential-bound? name (cell :endpoint))
+      (assert (get (credential-info name (cell :endpoint)) :bound)
               (string "credential not natively bound: " (cell :id) " " name)))
     (each [_ info] (pairs (get-in registry [:models (cell :id)]))
       (when (info :endpoint)
-        (assert (native/credential-bound? (cell :credential) (info :endpoint))
+        (assert (get (credential-info (cell :credential) (info :endpoint)) :bound)
                 (string "lane not natively bound: " (cell :id) " " (info :endpoint)))))))
 (print "Standard provider cell fixtures passed")
