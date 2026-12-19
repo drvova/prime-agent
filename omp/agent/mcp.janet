@@ -187,8 +187,10 @@
 (defn- stdio-send [conn message]
   (case (native/process-send (conn :process) (string (json-encode (merge {:jsonrpc "2.0"} message)) "\n"))
     :cancelled (error "cancelled")
-    :timeout (error "the MCP server is not reading")
-    :closed (error "the MCP server is gone")))
+    :timeout (errorf "MCP server '%s' is not reading" (conn :name))
+    # Gone, whether a write or a read finds it first: one report, and the next use reopens it.
+    :closed (do (put conn :ended true)
+              (errorf "MCP server '%s' closed its connection" (conn :name)))))
 
 # Exchanges on one stdio connection take turns (cells of concurrent sessions share it),
 # so each response is read by the request that awaits it; an answer to a request whose

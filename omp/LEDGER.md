@@ -14,6 +14,19 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 51 — a stdio MCP server found gone on a write. CI's first build to link failed
+  `tests/mcp.janet`: on the faster runner the write to a server that had already exited
+  noticed first, raising "the MCP server is gone" where a read raises "MCP server 'NAME'
+  closed its connection". The write path also never retired the connection (the read path
+  does), so a server that died mid-session failed every call until a reload.
+  - `stdio-send` reports `:closed` in the read path's words and marks the connection
+    `:ended`, the existing mark the HTTP lane sets for a session the server ended: the next
+    use reopens it. `:timeout` names the server too.
+  - Test: mcp.janet's `deaf` server (POSIX sh builtins, no PATH) closes its input before it
+    lists its tools, so each call's write fails deterministically; two calls must report it
+    and start it twice. Red without the fix (the old message; with the message alone, one
+    start), green 3/3 with it; full suite green; the fixture checked under dash with an
+    empty environment.
 - Slice 50 — libcurl >= 7.81 (Ubuntu 22.04's) at build and run time. CI (ubuntu-24.04,
   libcurl 8.5.0) never linked: `native/http-wait` called `curl_multi_waitfds` (8.8.0).
   - Transfers are driven through curl's event interface (7.15.4): a per-transfer

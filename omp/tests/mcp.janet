@@ -1,13 +1,23 @@
 # MCP over stdio: the client, and cells reaching servers through hosted operations.
+(def deaf-starts (string (or (os/getenv "TMPDIR") "/tmp") "/prime-mcp-deaf-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
+# Builtins only: servers get no PATH. The host expands ${NAME} in arguments; these name no variable.
+(def deaf-script
+  `echo started >> "$DEAF_STARTS"
+  answer() { id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+  read line; answer '{"capabilities":{"tools":{}}}'
+  read line
+  read line; exec 0<&-; answer '{"tools":[{"name":"t","inputSchema":{"type":"object"}}]}'`)
 (def servers {:fixture {:command (os/getenv "OMP_BIN") :args ["agent/json.janet" "tests/mcp-server.janet"]
                         :env {:MCP_FIXTURE "configured"}}
               :referenced {:command (os/getenv "OMP_BIN") :args ["agent/json.janet" "tests/mcp-server.janet"]
                            :env {:MCP_FIXTURE {:env "OMP_BIN"}}}
               :unset {:command "true" :env {:MCP_FIXTURE {:env "OMP_MCP_UNSET_VARIABLE"}}}
-              :missing {:command "/nonexistent/server"}})
+              :missing {:command "/nonexistent/server"}
+              # Lists its tools only after closing its input, so a call's write is what fails.
+              :deaf {:command "/bin/sh" :args ["-c" deaf-script] :env {:DEAF_STARTS deaf-starts}}})
 (def mcp (new-mcp servers))
 (defer (mcp-close mcp)
-  (assert (deep= @["fixture" "missing" "referenced" "unset"] (mcp-server-names mcp)))
+  (assert (deep= @["deaf" "fixture" "missing" "referenced" "unset"] (mcp-server-names mcp)))
   (assert (= (os/getenv "OMP_BIN") (mcp-call-tool mcp "referenced" "env" {})) "{\"env\": NAME} references resolve")
   (assert (string/find "reference for 'MCP_FIXTURE' is unavailable" (try (mcp-tools mcp "unset") ([e] e))))
   (assert (deep= @["add" "fail" "env" "gate" "hold" "cancelled"] (map |($ :name) (mcp-tools mcp "fixture"))) "pages are followed")
@@ -17,6 +27,12 @@
   (assert (string/find "has no tool 'nope'" (try (mcp-call-tool mcp "fixture" "nope" {}) ([e] e))))
   (def missing-reason (try (mcp-tools mcp "missing" 5) ([e] e)))
   (assert (string/find "closed its connection" missing-reason) (string/format "%q" missing-reason))
+  # A write that finds the server gone reports it as a read does, and the next call reopens it.
+  (defer (os/rm deaf-starts)
+    (each starts [1 2]
+      (def deaf-reason (try (mcp-call-tool mcp "deaf" "t" {} 5) ([e] e)))
+      (assert (string/find "MCP server 'deaf' closed its connection" deaf-reason) (string/format "%q" deaf-reason))
+      (assert (= starts (length (string/find-all "started" (slurp deaf-starts)))) "the next call reopens it")))
   (assert (string/find "unknown MCP server" (try (mcp-tools mcp "other") ([e] e))))
 
   # A call waits off the event loop: the server holds its answer until this fiber, still
@@ -50,7 +66,7 @@
   # Cells reach MCP only with shell access, through hosted operations.
   (def owner (open-eval-session :timeout 20 :handlers (mcp-handlers mcp) :limits {:root "." :access :shell}))
   (defer (close-eval-session owner)
-    (assert (= "@[\"fixture\" \"missing\" \"referenced\" \"unset\"]" ((eval-in-session owner `(map |($ :connectionId) (mcp-list :kind "connections"))`) :value)))
+    (assert (= "@[\"deaf\" \"fixture\" \"missing\" \"referenced\" \"unset\"]" ((eval-in-session owner `(map |($ :connectionId) (mcp-list :kind "connections"))`) :value)))
     (assert (string/find "name a server" ((eval-in-session owner `(mcp-list)`) :error)))
     (assert (= "6" ((eval-in-session owner `(length (mcp-list "fixture"))`) :value)))
     (assert (= "5" ((eval-in-session owner `((mcp-call "fixture" "add" {:a 2 :b 3}) :sum)`) :value)))
