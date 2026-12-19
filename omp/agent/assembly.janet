@@ -5,10 +5,14 @@
 #
 # config: {:registry r :provider id :model m :context ctx? :root dir
 #          :access kw :web bool :store generations-store? :runtime rt? :system s?
-#          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
+#          :steps n? :context-budget n? :depth n :max-depth n :deadline t? :mcp client?
 #          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
 #          :tools :omp|:eval :edit-mode :replace|:hashline :agents defs :task-depth n
-#          :task-async bool :task-seconds n :lsp lsp? :dap dap? :spill-root dir?}
+#          :task-async bool :task-seconds n :lsp lsp? :dap dap? :spill-root dir? :settings s?}
+# :steps caps a turn's model requests and :context-budget hides older tool results past it
+# (agent/loop.janet); neither is set by default, as OMP has neither: compaction bounds the
+# context and the loop guard (agent/loop-guard.janet, :settings) steers a repeating model.
+# :settings are OMP's (agent/config.janet load-settings).
 # :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash, todo, ask and task beside eval; they
 # run as cells of the same session (agent/coding-tools.janet), :eval offers eval alone.
 # :edit-mode picks the edit tool's input (and read's display) as OMP's edit.mode does.
@@ -238,14 +242,11 @@ you may only read files.`)
   (def started (os/clock :monotonic))
   (def child (open-agent child-config))
   (when definition (task-prepare-child child definition))
+  (def budget (task-budget-child child (get definition :name) (or (config :settings) {})))
   (defer ((child :close))
     (def result ((child :run) (if definition (task-user-prompt (task :prompt)) (task :prompt))))
-    (def [yielded failed] (or (task-child-outcome child) []))
-    (merge {:name name
-            :status (cond failed "error"
-                          (case (result :status) :complete "done" :aborted "cancelled" (string (result :status))))
-            :answer (or yielded (when (result :message) (text-of (get-in result [:message :content]))))
-            :error (or failed (get-in result [:failure :message]))}
+    (merge {:name name}
+           (task-child-report child result budget)
            (if definition
              {:model (child-config :model) :duration (math/round (* 1000 (- (os/clock :monotonic) started)))}
              {}))))
@@ -342,12 +343,16 @@ you may only read files.`)
             (def {:jobs jobs :cancel cancel :config config :take-results take-results} s)
             {:name "wait" :description wait-description :params []
              :run (fn [_]
+                    # Nothing delivered (nothing owed, or the window elapsed) is OMP's useless
+                    # poll: the loop guard skips it instead of ending a repetition.
                     (if (jobs-owed? jobs)
                       (let [window (+ (os/clock :monotonic) wait-window)]
                         (jobs-await jobs cancel (min window (or (config :deadline) window)) wait-settle)
                         (when (cancel :cancelled) (error "cancelled"))
-                        (wait-report (take-results) (jobs-running jobs)))
-                      wait-nothing))})}
+                        (def entries (take-results))
+                        (def report [{:type :text :text (wait-report entries (jobs-running jobs))}])
+                        (if (empty? entries) {:content report :useless true} {:content report}))
+                      {:content [{:type :text :text wait-nothing}] :useless true}))})}
    # OMP's web_search (agent/web-search.janet) for sessions granted the web, unless
    # web_search.enabled is off; its engines and keys follow the user's settings.
    {:when |(and (omp? $) (get-in $ [:config :web])
@@ -374,7 +379,7 @@ you may only read files.`)
 (set open-agent
   (fn open-agent [config]
     (def depth (or (config :depth) 0))
-    (def config (merge {:depth depth :max-depth 2 :steps 24 :context-budget 100000} config))
+    (def config (merge {:depth depth :max-depth 2} config))
     # One cancel per root turn, shared with its subagents (they inherit :cancel): the
     # daemon's cancel of one session stops its model streams and its sessions' cells only.
     (def cancel (or (config :cancel) @{:cancelled false :sessions @{}}))
@@ -498,7 +503,10 @@ you may only read files.`)
     # OMP's compaction (agent/compaction.janet): the threshold/overflow hook, async
     # speculation and /compact, per the session's compaction.* settings.
     (def compaction (compaction-hooks agent :settings (compaction-settings (or (config :settings) @{})) :window window))
-    (put agent :hooks {:model-request [;(get-in session-prompt [:hooks :model-request] []) ;(compaction :model-request)]})
+    # OMP's tool-call loop guard (agent/loop-guard.janet), per model.toolCallLoopGuard.*.
+    (def loop-guard (loop-guard-hook agent (or (config :settings) @{})))
+    (put agent :hooks {:model-request [;(get-in session-prompt [:hooks :model-request] []) ;(compaction :model-request)
+                                       ;(if loop-guard [loop-guard] [])]})
     (when session-prompt (ttsr-restore (session-prompt :watcher) ctx))
     # Finished background results join the conversation at the next model request, and a
     # turn the model ends while task results are owed waits for them (agent/loop.janet :hold).
@@ -517,10 +525,9 @@ you may only read files.`)
       @{:set-model set-model :window window :compaction compaction
         # /compact [mode] [focus] (agent/compaction.janet).
         :compact (compaction :compact)
-        # A root turn starts uncancelled; a subagent's turn is part of its parent's.
+        # A subagent's turn is part of its parent's (its cancel).
         # untrusted-source names the outside source of an untrusted turn (nil: the owner's).
         :run (fn [prompt &opt on-event untrusted-source]
-               (when (zero? depth) (put cancel :cancelled false) (cancel-sessions false))
                (def untrusted (not (nil? untrusted-source)))
                (put turn :untrusted untrusted)
                (put session :untrusted untrusted)
@@ -530,6 +537,10 @@ you may only read files.`)
                (def text (if untrusted (marked-untrusted untrusted-source prompt) prompt))
                (defer (do (put turn :untrusted false) (put session :untrusted false) (end-jobs))
                  (if runtime (run-hook runtime :turn turn-of text) (turn-of text))))
+        # A root turn starts uncancelled once it is claimed (the daemon claims it before its
+        # input hooks and commands run), never inside :run: a cancel requested after the
+        # claim must not be cleared by a later :run (a command's :prompt continuation).
+        :claim (fn [] (when (zero? depth) (put cancel :cancelled false) (cancel-sessions false)))
         :cancel (fn [] (cancel-tree cancel true))
         :close (fn [] (end-jobs) ((compaction :close))
                  (put (cancel :sessions) session nil) (close-eval-session session)

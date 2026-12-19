@@ -217,7 +217,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
    [:append-system-prompt [] "TEXT" "append to the system prompt"]
    [:access [] "LEVEL" "none|read|write|shell: the native policy of tools (default shell)"]
    [:web [] "yes|no" "public web reads from tools (default yes)"]
-   [:steps [] "N" "model requests per turn (default 24)"]
+   [:steps [] "N" "most model requests per turn (default: no limit)"]
    [:extension ["-e"] "PATH" "load an extension cell (a .janet file or a directory; repeatable)"]
    [:no-extensions [] nil "load only -e cells, not .omp/extensions, ~/.omp/agent/extensions or `extensions:`"]
    [:version ["-v"] nil "print the version"]
@@ -318,7 +318,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
                    :thinking (when (model :thinking) (string (model :thinking)))
                    :pin-model (truthy? (options :model))
                    :access (string access) :web (not= "no" (options :web))
-                   :steps (when (options :steps) (scan-number (options :steps)))})
+                   :steps (integer-option options :steps)})
       (with-daemon dirs
         {:registry registry :no-session (options :no-session) :can-ask (not print-mode)
          :tools (if (= "eval" (options :tools)) :eval :omp)

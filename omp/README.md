@@ -86,8 +86,8 @@ Requests (client to daemon); each ends with one of its replies, or `error`:
   - `pin-model` boolean (optional): the given model wins over the one a reopened OMP session recorded
   - `interactive` boolean (optional): commands ask for pickers (command actions) instead of listing text
   - `untrusted` (optional): the outside source of the text (e.g. a relayed webhook), 1 to 200 characters: the turn runs untrusted; a client can only lower trust
-  - `steps` (optional): a positive integer, this turn's step limit (default 24)
-  - `context-budget` (optional): a positive integer, this turn's context budget in tokens (default 100000)
+  - `steps` (optional): a positive integer, this turn's limit of model requests (default none)
+  - `context-budget` (optional): a positive integer, this turn's context budget in tokens: older tool results are hidden past it (default none; compaction bounds the context)
 - `sessions` -> `sessions`. The open sessions.
 - `state` -> `state`. The open session's state (only the session when it is not open).
   - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it

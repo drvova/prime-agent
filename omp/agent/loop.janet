@@ -2,7 +2,7 @@
 #
 # Tools are declared with define-tool (agent/lifecycle.janet).
 # An agent is {:context ctx :call (fn [request on-event] assistant-message) :model s
-#              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
+#              :system s? :tools {name tool} :budget steps? :retries n? :max-tokens n?
 #              :runtime rt? :context-budget tokens?}.
 # With a :context-budget, old tool results are hidden (fit-context) before each request.
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
@@ -12,7 +12,11 @@
 # rules) wrap closest to the model call or tool, inside the runtime's.
 # A :model-request hook may answer a message carrying :inject [{:message m :meta meta?}]:
 # the reply is dropped (not recorded), the messages are recorded instead and the step is
-# asked again (it counts against the budget).
+# asked again. The budget counts only requests that reach the model (:call); an empty
+# :inject is no injection, and more than max-injections in a row error the turn.
+# Without a :budget a turn has no step cap (OMP has none): it ends when the model stops,
+# is cancelled, reaches :deadline or fails; the loop guard (agent/loop-guard.janet) steers a
+# model that repeats itself.
 # An agent's :hold (fn [] [{:message m :meta meta?}] or nil) may keep a turn open when the
 # model ends it: while background work owes the turn results, it waits for them and
 # returns them to record (an empty list when the wait was cancelled or timed out), and the
@@ -32,7 +36,9 @@
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]
     {:name name :description (tool :description) :parameters (or (tool :schema) (contract-schema (tool :params)))}))
 
-# A tool returns text, or {:content blocks} for a result with images (the read tool's).
+# A tool returns text, or {:content blocks} for a result with images (the read tool's);
+# {:content blocks :useless true} flags a result as contextually useless (OMP's, e.g. a wait
+# with nothing to wait for), which the loop guard (agent/loop-guard.janet) reads.
 (defn run-tool [tools call]
   (def tool (get tools (call :name)))
   (def [ok value]
@@ -46,7 +52,9 @@
       [false (string "unknown tool " (call :name))]))
   (def result {:role :tool-result :id (call :id) :name (call :name)
                :content (if (dictionary? value) (value :content) [{:type :text :text value}])})
-  (if ok result (merge result {:error true})))
+  (cond (not ok) (merge result {:error true})
+        (and (dictionary? value) (value :useless)) (merge result {:useless true})
+        result))
 
 # Costs (present for catalog models with prices) sum like the token counts.
 (defn- add-usage [total u]
@@ -110,35 +118,49 @@
   (put request :turn (request-turn (agent :context)))
   request)
 
+# Injections spend no step, so consecutive ones without a model request between them are
+# bounded: the built-in hooks inject at most once each per request (the loop guard per
+# recorded turn, the budget notice once, background results once drained; TTSR injects
+# after its request reached the model), so more than this is a hook that never lets the
+# model run.
+(def- max-injections 16)
+
 # on-event receives the model's stream events and {:type :tool-result :name :result}
 # after each tool runs.
-# Runs one user turn to completion, a failure, the step budget or the agent's :deadline
+# Runs one user turn to completion, a failure, the step budget (if any) or the agent's :deadline
 # (an (os/clock :monotonic) time, checked before each model request).
 # Returns {:status :complete|:length|:error|:aborted|:budget|:timeout :message m? :usage u}.
 (defn agent-turn [agent prompt &named on-event]
   (def ctx (agent :context))
   (def budget (agent :budget))
-  (assert (and (int? budget) (> budget 0)) "positive step budget required")
+  (assert (or (nil? budget) (and (int? budget) (> budget 0))) "a step budget is a positive integer")
   # A subagent's turn is part of its parent's: it must not forget the parent's interrupt.
   (unless (agent :nested) (native/turn-start))
-  (record-entry ctx {:role :user :content [{:type :text :text prompt}]}
-                {:timestamp (math/floor (* 1000 (os/clock :realtime)))})
+  # The prompt's entry marks where this turn starts (the loop guard's turn boundary).
+  (put agent :prompt-entry (record-entry ctx {:role :user :content [{:type :text :text prompt}]}
+                                         {:timestamp (math/floor (* 1000 (os/clock :realtime)))}))
   (var result nil)
   (var total nil)
   (var step 0)
-  (while (and (nil? result) (< step budget))
+  # Injections since the last request that reached the model.
+  (var injections 0)
+  (defn reach [request on-event] (++ step) (set injections 0) (call-model agent request on-event))
+  (while (and (nil? result) (or (nil? budget) (< step budget)))
     (when (get-in agent [:cancel :cancelled])
       (set result {:status :aborted})
       (break))
     (when (and (agent :deadline) (>= (os/clock :monotonic) (agent :deadline)))
       (set result {:status :timeout})
       (break))
-    (++ step)
-    (def message (extended agent :model-request (partial call-model agent)
-                           (agent-request agent) on-event))
+    (def message (extended agent :model-request reach (agent-request agent) on-event))
     (set total (add-usage total (message :usage)))
-    (if-let [injected (message :inject)]
-      (each {:message m :meta meta} injected (record-entry ctx m meta))
+    (def injected (when-let [i (message :inject)] (unless (empty? i) i)))
+    (cond
+      (and injected (> (++ injections) max-injections))
+      (set result {:status :error
+                   :failure {:message (string "the :model-request hooks injected messages " max-injections
+                                              " times in a row without a model request (a hook that injects on every call)")}})
+      injected (each {:message m :meta meta} injected (record-entry ctx m meta))
       (do
         (unless (empty? (message :content))
           (record-entry ctx {:role :assistant :content (message :content)}

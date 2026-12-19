@@ -38,6 +38,7 @@ agent/ask-tool.janet
 agent/task.janet
 agent/jobs.janet
 agent/compaction.janet
+agent/loop-guard.janet
 agent/ttsr.janet
 agent/system-prompt.janet
 agent/isolation.janet

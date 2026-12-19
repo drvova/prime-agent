@@ -27,10 +27,13 @@
     (+= i 2))
   [options (array/slice args i)])
 
-(defn- integer-option [options name default]
-  (def value (if-let [v (options name)] (scan-number v) default))
-  (assert (and (int? value) (pos? value)) (string "--" name " must be a positive integer"))
-  value)
+# A given option's positive integer (anything else is an error), else default (nil: none).
+(defn- integer-option [options name &opt default]
+  (if-let [v (options name)]
+    (let [value (scan-number v)]
+      (assert (and (int? value) (pos? value)) (string "--" name " must be a positive integer"))
+      value)
+    default))
 
 # [codepoint byte-length] of the UTF-8 sequence at i, or nil if it is invalid.
 (defn- utf8-at [s i]
@@ -165,12 +168,12 @@
 (def- turn-option-names [:provider :model :session :steps :context-budget :access :web])
 (def- local-option-names [;turn-option-names :restore-checkpoints])
 # The fields of a daemon prompt request from these options. The step and context budgets
-# are sent only when given, so the daemon's defaults apply otherwise.
+# are sent only when given: a turn has neither by default.
 (defn- prompt-fields [turn options]
   {:cwd (os/cwd) :provider (string (turn :provider)) :model (turn :model)
    :access (string (turn :access)) :web (turn :web)
-   :steps (when (options :steps) (turn :steps))
-   :context-budget (when (options :context-budget) (turn :context-budget))
+   :steps (turn :steps)
+   :context-budget (turn :context-budget)
    :restore-checkpoints (= "yes" (options :restore-checkpoints))})
 
 # The options of a prompt, checked by the protocol's fields (agent/protocol.janet) before
@@ -181,8 +184,8 @@
    :session (contract-check session-field (or (options :session) "default"))
    :access (keyword (contract-check access-field (or (options :access) "shell")))
    :web (not= "no" (options :web))
-   :steps (integer-option options :steps (prompt-defaults :steps))
-   :context-budget (integer-option options :context-budget (prompt-defaults :context-budget))})
+   :steps (integer-option options :steps)
+   :context-budget (integer-option options :context-budget)})
 
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 

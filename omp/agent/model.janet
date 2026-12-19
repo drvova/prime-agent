@@ -27,7 +27,7 @@
                                     :tool-call tool-call-block) true]]
    :tool-result [[:role keyword? true] [:id string? true] [:name string? true]
                  [:content (blocks-of :text text-block :image image-block) true]
-                 [:error boolean? false]]})
+                 [:error boolean? false] [:useless boolean? false]]})
 
 (defn- message-list? [messages]
   (assert (indexed? messages) "messages must be a list")

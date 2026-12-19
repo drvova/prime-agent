@@ -238,6 +238,11 @@ Option notes:
       (def result ((a :run) prompt))
       [a (result :status) (text-of (get-in result [:message :content]))]))
   (defn call [tool args] (string "CALL:" tool " " (json-encode args)))
+  # The wait tool's text; a wait that delivered nothing is flagged useless (OMP's idle poll).
+  (defn wait-text [tools]
+    (def r (((tools "wait") :run) {}))
+    (assert (= (r :useless) (or (= wait-nothing (text-of (r :content))) nil)) (string/format "%q" r))
+    (text-of (r :content)))
   # The synchronous task tool (:task-async false): results come back in the call.
   (def sync {:task-async false})
 
@@ -298,6 +303,12 @@ Option notes:
   (assert (nil? (os/stat (string repo "/made.txt"))) "a read-only agent wrote nothing")
   (assert (has? (blocks 3) `status="failed (exit 1)"`) (blocks 3))
   (assert (has? (blocks 3) `Unknown agent "nobody"`) (blocks 3))
+  # A child runs under its soft request budget (task.softRequestBudget), not its parent's
+  # limits: one that keeps working is stopped at 1.5x it.
+  (def [_ _ looped] (run (merge sync {:settings {"task.softRequestBudget" 2}})
+                         (call "task" {:context "" :tasks [{:name "Looper" :task "STEPS:50" :solutionSpace "x"}]})))
+  (assert (has? looped `status="failed (exit 1)"`) looped)
+  (assert (has? looped "Soft request budget exceeded (3 requests; budget 2)") looped)
 
   # Depth: a child has no task tool, and its cells cannot spawn task agents either.
   (def [_ _ deep] (run sync (call "task" {:context "" :tasks [{:name "Kid" :task (call "task" {:context "" :tasks []}) :solutionSpace "x"}]})))
@@ -351,23 +362,23 @@ Option notes:
   (def waiter (agent))
   (defer ((waiter :close))
     (def tools (get-in waiter [:agent :tools]))
-    (assert (= wait-nothing (((tools "wait") :run) {})))
+    (assert (= wait-nothing (wait-text tools)))
     (def spawned (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}
                                                             {:name "Slow" :task `RUN:(bash "sleep 4")` :solutionSpace "x"}]}))
     (assert (= "Spawned 2 background agents using task.\n- `Fast` (job `Fast`)\n- `Slow` (job `Slow`)" spawned) spawned)
-    (def first-wait (((tools "wait") :run) {}))
+    (def first-wait (wait-text tools))
     (assert (peg/match ~(* "## Completed (1)\n\n### Fast [task] — completed\nLabel: Fast\n```\n<task-result id=\"Fast\""
                            (thru "saw: 3\n</output>\n</task-result>\n```\n\n## Still Running (1)\n\n- `Slow` [task] — Slow") -1)
                        first-wait) first-wait)
-    (def second-wait (((tools "wait") :run) {}))
+    (def second-wait (wait-text tools))
     (assert (string/has-prefix? "## Completed (1)\n\n### Slow [task] — completed" second-wait) second-wait)
-    (assert (= wait-nothing (((tools "wait") :run) {})))
+    (assert (= wait-nothing (wait-text tools)))
     # wake "all": a finished sibling waits for its wave; the wave is delivered whole.
     (def wave (((tools "task") :run) {:context "" :wake "all"
                                       :tasks @[{:name "Quick" :task "RUN:1" :solutionSpace "x"}
                                               {:name "Later" :task `RUN:(bash "sleep 1")` :solutionSpace "x"}]}))
     (assert (has? wave "2 of them share one wave (`wake: \"all\"`)") wave)
-    (def together (((tools "wait") :run) {}))
+    (def together (wait-text tools))
     (assert (string/has-prefix? "## Completed (2)" together) together)
     (assert (not (has? together "Still Running")) together)
     # Refusals: one bad task of two is reported; all bad fails the call.
@@ -386,7 +397,7 @@ Option notes:
     (assert (= "Spawned agent `IsoBg` (job `IsoBg`)."
                (((tools "task") :run) {:context "" :tasks @[{:name "IsoBg" :isolated true :solutionSpace "x"
                                                             :task `RUN:(fs-write "bg.txt" "from the background\n")`}]})))
-    (def iso-wait (((tools "wait") :run) {}))
+    (def iso-wait (wait-text tools))
     (assert (has? iso-wait "Isolation: applied the agent's changes to your checkout (bg.txt).") iso-wait)
     (assert (= "from the background\n" (string (slurp (string repo "/bg.txt")))) "the change came home")
     (assert (empty? (worktrees)) "an applied worktree is removed")
@@ -402,7 +413,7 @@ Option notes:
     (assert (= "Spawned agent `Fast` (job `Fast`)." (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}]})))
     (def listed (cell `(string/format "%j" (map |[($ :job) ($ :kind) ($ :label)] (job-list)))`))
     (assert (= `@[("bash-1" :bash "sleep 1; echo built") ("Fast" :task "Fast")]` listed) listed)
-    (def both (((tools "wait") :run) {}))
+    (def both (wait-text tools))
     (assert (string/has-prefix? "## Completed (2)" both) both)
     (assert (has? both "### Fast [task] — completed\nLabel: Fast\n```\n<task-result id=\"Fast\"") both)
     (assert (has? both "### bash-1 [bash] — completed\nLabel: sleep 1; echo built\n```\nbuilt\n```") both)
@@ -412,7 +423,7 @@ Option notes:
     (cell `(def server (bash "sleep 30" :background true))`)
     (cell `(bash "echo oops; exit 2" :background true)`)
     (((tools "task") :run) {:context "" :tasks @[{:name "Quick" :task "RUN:1" :solutionSpace "x"}]})
-    (def some (((tools "wait") :run) {}))
+    (def some (wait-text tools))
     (assert (has? some "### bash-3 [bash] — failed\nLabel: echo oops; exit 2\n```\noops\n\n[exit code 2]\n```") some)
     (assert (has? some "### Quick [task] — completed") some)
     (assert (has? some "## Still Running (1)\n\n- `bash-2` [bash] — sleep 30") some)
@@ -427,7 +438,7 @@ Option notes:
                                 (text-of (get-in r [:message :content]))) (string/format "%q" r))
     (assert (= "running" (cell `((job-status server) :status)`)) "the bash job outlived the turn")
     (assert (= "true" (cell `(job-cancel server)`)))
-    (assert (= wait-nothing (((tools "wait") :run) {})) "a job the cell cancelled is delivered"))
+    (assert (= wait-nothing (wait-text tools)) "a job the cell cancelled is delivered"))
 
   # wait collects completions that land close together (OMP's settle window): a model that
   # spawns two children, waits once and answers makes three requests; the later child's

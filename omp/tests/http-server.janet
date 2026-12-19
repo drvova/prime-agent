@@ -57,21 +57,38 @@
                                                                           :finish_reason "stop"}]}) "\n\n")
            "data: [DONE]\n\n"))
 
-# "CALL:<tool> <json arguments>" calls that tool. A subagent's assignment (OMP's "Complete
-# assignment thoroughly:" wrapper) is obeyed as its prompt.
+# "CALL:<tool> <json arguments>" calls that tool. "STEPS:<n>" calls eval (new code each
+# time) until n tool results follow it, then answers "steps: <n>"; messages the harness
+# injects (<system-...>, [budget notice]) do not end it. A subagent's assignment (OMP's
+# "Complete assignment thoroughly:" wrapper) is obeyed as its prompt.
 (def- assignment-wrapper "Complete assignment thoroughly:\n\n")
+(defn- script-text [message]
+  # OMP's date/cwd reminder leads the first user message; the script reads what follows.
+  (def raw-text (as-> (if (string? (message :content)) (message :content) "") t
+                      (if-let [m (peg/match ~(* "<system-reminder>" (thru "</system-reminder>") (any (set "\n ")) (<- (any 1))) t)]
+                        (m 0) t)))
+  (if (string/has-prefix? assignment-wrapper raw-text) (string/slice raw-text (length assignment-wrapper)) raw-text))
+(def- steps-peg (peg/compile ~(* "STEPS:" (<- (some :d)) -1)))
 (defn- scripted-turn [conn req]
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
-  # OMP's date/cwd reminder leads the first user message; the script reads what follows.
-  (def raw-text (as-> (if (string? (last-message :content)) (last-message :content) "") t
-                      (if-let [m (peg/match ~(* "<system-reminder>" (thru "</system-reminder>") (any (set "\n ")) (<- (any 1))) t)]
-                        (m 0) t)))
-  (def text (if (string/has-prefix? assignment-wrapper raw-text) (string/slice raw-text (length assignment-wrapper)) raw-text))
+  (def text (script-text last-message))
+  (def prompt-at (find-index |(and (= "user" ($ :role))
+                                   (not (string/has-prefix? "<system-" (script-text $)))
+                                   (not (string/has-prefix? "[budget" (script-text $))))
+                             (reverse messages)))
+  (def steps (when prompt-at
+               (def at (- (length messages) 1 prompt-at))
+               (when-let [n (peg/match steps-peg (script-text (messages at)))]
+                 [(scan-number (n 0)) (count |(= "tool" ($ :role)) (array/slice messages at))])))
   (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
   (def call (peg/match ~(* "CALL:" (<- (to " ")) " " (<- (any 1))) text))
   (def delta
     (cond
+      (and steps (< (steps 1) (steps 0)))
+      {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"
+                     :function {:name "eval" :arguments (json-encode {:code (string "(+ 1 " (steps 1) ")")})}}]}
+      steps {:content (string "steps: " (steps 1))}
       (= "tool" (last-message :role)) {:content (string "saw: " text)}
       (and call (not= "tool" (last-message :role)))
       {:tool_calls [{:index 0 :id (string "call_" (length messages)) :type "function"

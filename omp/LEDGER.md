@@ -14,6 +14,87 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 57 — turns run as long as OMP's: no default step cap or context budget, and OMP's
+  tool-call loop guard as the safety net. A turn stopped after 24 model requests (status
+  `budget`) and hid old tool results past a 100k-token estimate before compaction could
+  act, so ordinary multi-file work ended mid-task and lost context on large-window models.
+  Found by the slice-56 audit.
+  - Limits: `agent/loop.janet` takes no `:budget` as no cap (a turn ends when the model
+    stops, is cancelled, reaches its `:deadline` or fails); `open-agent` sets neither
+    `:steps` nor `:context-budget`; the protocol's `steps`/`context-budget` fields (and
+    `--steps`, `--context-budget`) are explicit opt-ins documented there as "default none"
+    (`prompt-defaults` is gone, so the daemon and client take the request's value as is; a
+    given value that is not a positive integer is an error, never "no limit"). The step
+    count is of requests that reach the model: a hook's injected messages spend none, so
+    more than 16 injections in a row without a model request error the turn (the built-in
+    hooks inject at most once each between requests; an empty `:inject` is no injection).
+    Without a cap, a daemon turn would outlive a client that went (Ctrl-C on `omp ask
+    --socket`, a crashed TUI): when a connection closes, the turns its prompts started are
+    cancelled (a session's turns from other connections go on; a prompt whose client went
+    while it was queued or while its session opened does not start). A cancel holds from
+    the turn's claim (`:claim`, called by the daemon before input hooks and commands run),
+    not from `:run`, which no longer clears it: a cancel landing in an input hook, or before
+    a command's `:prompt` continuation, is never lost. Compaction alone bounds the context by default. `recall` stays: an explicit
+    `--context-budget` and hidden entries replayed from a session file still produce stubs.
+  - Loop guard (`agent/loop-guard.janet`; OMP tool-call-loop-guard.ts,
+    settings-tool-call-loop-guard.ts, stream-guards.ts LoopGuards, the two redirect
+    templates verbatim): both detections (`repeated_tool_call`: the same calls by exact
+    canonical arguments, intent fields dropped, or with prose digits erased while the
+    assistant's text repeats, path/URL and paging keys kept verbatim, digits in path-like
+    tokens kept; `unresolved_tool_call`: consecutive turns that called only tools the agent
+    does not have, winning a tie), resets on a turn without tool calls or of exempt calls
+    only, except an idle exempt poll (every result flagged `useless`, nothing else injected)
+    that is skipped, and the reported call (the first non-exempt one; the latest for
+    unresolved). A tool result may carry OMP's `useless` flag (`{:content … :useless true}`
+    from a tool; on the message contract and in the session file); omp's wait sets it when
+    it delivered nothing (nothing owed, or its window elapsed), as OMP's does.
+    Settings `model.toolCallLoopGuard.enabled` (true), `.threshold` (5), `.exemptTools`
+    (`wait`, `vibe_wait`) through the settings section. It is a `:model-request` hook: before
+    a request it records the newest assistant entry not yet recorded with its tool results,
+    and on a detection answers `:inject` with the `<system-interrupt>` corrective as a user
+    message, so the order of the other hooks does not matter. A turn first recorded after
+    the next prompt (it ended without another request: cancelled, out of steps or time)
+    still counts, but its corrective is dropped rather than delivered after the user's new
+    message (the loop marks each turn's prompt entry, `:prompt-entry`); OMP records at turn
+    end and skips an aborted turn. Subagents get the guard, as OMP's subagent sessions do
+    (they are built by `open-agent`).
+  - Subagents: a child inherited its parent's 24 (or the parent's `--steps`). Now OMP's soft
+    request budget (task/executor.ts, task/settings.ts): `task.softRequestBudget` (200),
+    bundled scout/sonic ceilings of 100, `task.agentSoftRequestBudget` by name; the
+    `[budget notice]` is injected once when the budget is crossed
+    (`task.softRequestBudgetNotice`, counted by an innermost hook, so only requests that
+    reach the model) and the child stops at 1.5x with OMP's "Soft request budget exceeded
+    (N requests; budget B)" as its error, unless it yielded (a yield on its last allowed
+    request is its result). Budgets must be non-negative integers (0: none; null clears an
+    agent's entry), as OMP's validation requires; anything else is the default. Bench task
+    runs change with this: their children now get the soft budget instead of the
+    `--steps` they inherited.
+  - Not ported: OMP's forced final yield after a budget stop (the reminder ladder and its 5
+    grace requests; the notice leaves out "you will be asked to report whatever you
+    have"); OMP's `noop` flag (no omp tool sets it), wait's news/elapsed distinctions beyond
+    "delivered nothing", and `exemptionAlias` for tools run as bash commands; the advisor's
+    loop guard; live re-reading of changed settings (read when the session opens); the
+    corrective is persisted as a user message, not a `tool-call-loop-redirect` custom
+    message.
+  - Checks: `tests/turn-limits.janet` (new). Red against main: the 40-request turn stopped
+    `budget`, a 150k-token context had stubs, no corrective (threshold, unresolved), the
+    detector and soft-budget functions were missing. Tests of behaviour main already had
+    (an explicit `:steps` cap, an explicit budget hiding, exempt and disabled guards) were
+    shown to discriminate by mutation (cap ignored, budget ignored, exemptions or the
+    enabled setting ignored, resets removed). Review fixes, each red with only that fix
+    reverted: an alternating repeat/useless-wait loop was never detected
+    (`tests/turn-limits.janet`) and wait carried no flag (`tests/task.janet`); an orphaned
+    daemon turn held its session past a 60 s deadline (`tests/cli.janet`, the fixture's new
+    `STEPS:<n>` script; `tests/questions.janet` now expects the gone client's turn
+    cancelled); `--steps abc`/`--context-budget 1e` ran with no limit; a 30-step daemon turn
+    stopped at 24; invalid budgets were taken; a corrective spent a step under `--steps 6`
+    and the notice an extra one; a yield on the last request reported `budget`; a task
+    child ran without its soft budget (`tests/task.janet`); a corrective owed by a turn out
+    of steps landed after the next prompt. Second review, likewise: a cancel during an input
+    hook was cleared by `:run` and the turn reached the model; a client gone while its
+    session opened still had its turn started; a hook injecting on every call (or answering
+    an empty `:inject`) looped forever (with the bound reverted the run hung until killed;
+    with the empty case reverted it errored instead of ending). Full suite.
 - Slice 56 — skills work: `read skill://<name>` and `read rule://<name>` resolve. The system
   prompt tells the model "Matching skill → MUST read skill://<name> first" and lists
   rule://, but read had no such URLs (the read failed "no such file or directory"), so a
@@ -1320,9 +1401,8 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 ## Remaining (ordered)
 
 1. Live verification against real providers (the sandbox gateway was rate-limited).
-2. The slice-56 audit's highest-impact gaps, in order: the 24-request turn cap and 100k
-   context budget; LSP diagnostics after write/edit; bash's 300 s cap and lost shell state;
-   `@path` mentions; model roles for subagents.
+2. The slice-56 audit's highest-impact gaps, in order: LSP diagnostics after write/edit;
+   bash's 300 s cap and lost shell state; `@path` mentions; model roles for subagents.
 3. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
 4. Delete `agent/migrate.janet` (with its MODULES line, verb, `tests/migrate.janet` and the
    Rust fixtures `tests/compat.janet` reads through `rust-messages`) once Prime-era data is
@@ -1330,9 +1410,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Compatibility gaps (known)
 
-- Found by the slice-56 audit (not listed before): a turn stops after 24 model requests
-  (`:steps`) and tool results past a 100k-token estimate are hidden (`:context-budget`),
-  where OMP has no step cap and compacts at the model's window; no LSP diagnostics after
+- Found by the slice-56 audit (not listed before): no LSP diagnostics after
   write/edit (OMP's `lsp.diagnosticsOnWrite`, on by default); `@path` mentions in a prompt
   are not read in; no steering/queued messages while a turn runs (`/queue`, `/btw`); OMP's
   default edit mode `sloppy` (and `patch`/`apply_patch`) is missing; no `find` tool; no

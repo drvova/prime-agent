@@ -268,6 +268,79 @@
   (when-let [y (get-in child [:agent :yielded])]
     (if (y :error) [nil (y :error)] [(json-encode (y :data)) nil])))
 
+# OMP's soft per-subagent request budget (task/executor.ts SOFT_REQUEST_BUDGET,
+# resolveSoftRequestBudget, buildBudgetNotice; task/settings.ts): crossing it injects a
+# wrap-up notice, and at 1.5x the run is stopped (the child's turn ends :budget). OMP then
+# drives the stopped child to one forced final yield; that ladder is not ported, so the
+# notice leaves out its "you will be asked to report" clause. Budgets are request counts,
+# non-negative integers (0: none); a value that is not one is the default, as OMP's
+# settings validation refuses it.
+(defn- request-count? [v] (and (int? v) (>= v 0)))
+(def task-settings
+  (settings-section :task "task"
+    [["task.softRequestBudget" request-count? 200 "Soft per-subagent request budget: a wrap-up notice when crossed, stopped at 1.5x (0: none)"]
+     ["task.softRequestBudgetNotice" :boolean true "Inject the wrap-up notice when a subagent crosses its soft request budget"]
+     ["task.agentSoftRequestBudget" (fn [m] (and (dictionary? m) (all |(or (nil? $) (request-count? $)) (values m)))) {}
+      "Soft request budget by agent name, replacing task.softRequestBudget (0: none; null: unset)"]]))
+
+# Bundled agents' ceilings; the configured budget can only lower them.
+(def- soft-request-budgets {"scout" 100 "sonic" 100})
+
+(defn task-request-budget
+  "OMP resolveSoftRequestBudget: the soft request budget of a child running agent name
+  under settings (0: none)."
+  [name settings]
+  (def s (settings-read task-settings settings))
+  (def configured (s :soft-request-budget))
+  (cond
+    (get-in s [:agent-soft-request-budget name]) (get-in s [:agent-soft-request-budget name])
+    (zero? configured) 0
+    (min configured (get soft-request-budgets name configured))))
+
+(defn task-budget-child
+  "Bounds an opened child's turn by its soft request budget (task-request-budget): a stop at
+  1.5x it (its turn then ends :budget) and, unless task.softRequestBudgetNotice is false,
+  OMP's notice injected once before the request after it. Returns the budget."
+  [child name settings]
+  (def agent (child :agent))
+  (def budget (task-request-budget name settings))
+  (def stop (math/ceil (* 1.5 budget)))
+  (put agent :budget (when (pos? budget) stop))
+  (when (and (pos? budget) ((settings-read task-settings settings) :soft-request-budget-notice))
+    (var requests 0)
+    (var sent false)
+    (def text (string "[budget notice] You have used " budget " requests in this run (soft budget: " budget
+                      "). Wrap up now: finish the current step and deliver your final report. At " stop
+                      " requests the run is force-stopped."))
+    # Innermost (agent/lifecycle.janet wrap-hooks): what reaches it reaches the model, so it
+    # counts model requests only.
+    (def notice
+      (fn [next request on-event]
+        (if (and (= requests budget) (not sent))
+          (do (set sent true)
+            {:inject [{:message {:role :user :content [{:type :text :text text}]}}] :content @[] :usage (usage)})
+          (do (++ requests) (next request on-event)))))
+    (put agent :hooks (merge (or (agent :hooks) {})
+                             {:model-request [notice ;(get-in agent [:hooks :model-request] [])]})))
+  budget)
+
+(defn task-child-report
+  "A finished child's {:status :answer :error}: its yield, if it yielded, wins over how its
+  turn ended (a yield on the last allowed request ends it :budget); a child stopped by its
+  soft request budget (task-budget-child, budget) says so."
+  [child result budget]
+  (def [yielded failed] (or (task-child-outcome child) []))
+  (def done (or failed (not (nil? yielded))))
+  {:status (cond failed "error"
+                 yielded "done"
+                 (case (result :status) :complete "done" :aborted "cancelled" (string (result :status))))
+   :answer (or yielded (when (result :message) (text-of (get-in result [:message :content]))))
+   :error (or failed
+              (unless done
+                (or (get-in result [:failure :message])
+                    (when (= :budget (result :status))
+                      (string "Soft request budget exceeded (" (math/ceil (* 1.5 budget)) " requests; budget " budget ")")))))})
+
 # ---------------------------------------------------------------------------
 # The call (cell side): validation, worktrees, spawning, merging, <task-result> blocks
 

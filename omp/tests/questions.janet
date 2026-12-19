@@ -234,7 +234,9 @@
     (assert (= "changed" (string (slurp (string work "/a.txt")))))
     (assert (= 2 (count |(= "answer-refused" $) (types seen))) (string/format "%q" (types seen)))
 
-    # A client that goes away: nobody answers (no_user), not the unattended test switch.
+    # A client that goes away: nobody answers (no_user), not the unattended test switch,
+    # and the turn its prompt started is cancelled (its cells with it); the session serves
+    # the next prompt.
     (spit (string work "/a.txt") "original")
     (def conn (native/daemon-connect socket))
     (:write conn (string (json-encode {:type "prompt" :session "s" :text `RUN:(def c (checkpoint "x")) (fs-write "a.txt" "gone") (def r ((checkpoint :restore (c :id)) :status))`
@@ -242,8 +244,8 @@
     (def buf @"")
     (while (and (not (string/find `"question"` buf)) (:read conn 4096 buf)))
     (:close conn)
-    (def [_ seen] (turn "s" "RUN:r" (fn [_] nil)))
-    (assert (string/find "saw: no_user" (said seen)) (said seen))
+    (def [done seen] (turn "s" "RUN:1" (fn [_] nil)))
+    (assert (and (= "complete" (done :status)) (string/find "a new session started" (said seen))) (said seen))
     (assert (= "gone" (string (slurp (string work "/a.txt")))))
 
     # The cell's ask: choices reach the client; the answer is the cell's; a timeout gives

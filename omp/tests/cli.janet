@@ -191,15 +191,34 @@
     (def d-file (find |(= "RUN:(def y 41)" (first (session-texts ($ :path)))) (sessions-of work)))
     (assert (and d-file (= 8 (length (session-texts (d-file :path))))) "both turns are in the session file")
     # ask forwards the turn's step budget: one step is not enough for a cell and its answer;
-    # the next turn without --steps has the default budget again.
+    # the next turn without --steps has no step cap again.
     (def limited (ask "--steps" "1" "--context-budget" "50000" "RUN:(+ y 1)"))
     (assert (and (= 1 (limited :exit)) (string/find "[budget;" (limited :err))) (string (limited :out) (limited :err)))
     (assert (= 0 ((ask "RUN:(+ y 1)") :exit)))
     (def refused (daemon-request socket {:type "prompt" :session "d" :text "hi" :cwd work :provider "script" :model "m"
                                          :steps 0} (fn [_] nil)))
     (assert (and (= "error" (refused :type)) (string/find "positive integer" (refused :error))) (string/format "%q" refused))
+    # A daemon turn has no default step cap: 30 tool steps and the answer complete.
+    (def long-turn (ask "STEPS:30"))
+    (assert (and (= 0 (long-turn :exit)) (string/find "steps: 30" (long-turn :out))) (string (long-turn :out) (long-turn :err)))
+    # A budget that is not a positive integer is refused, never read as "no limit".
+    (each [flag value] [["--steps" "abc"] ["--context-budget" "1e"]]
+      (def bad (ask flag value "hi"))
+      (assert (and (= 1 (bad :exit)) (string/find (string flag " must be a positive integer") (bad :err)))
+              (string (bad :out) (bad :err))))
+    (def bad-launch (prime-in work "-p" "--no-session" "--model" "script/m" "--steps" "abc" "hi"))
+    (assert (and (= 1 (bad-launch :exit)) (string/find "--steps must be a positive integer" (bad-launch :err)))
+            (string (bad-launch :out) (bad-launch :err)))
     (def listed-sessions (prime "sessions" "--socket" socket))
     (assert (string/has-prefix? "d  m  " (listed-sessions :out)) (listed-sessions :out))
+    # A client that goes mid-turn takes the turn its prompt started with it: the session is
+    # free for the next prompt at once, not after an endless turn.
+    (try (daemon-request socket {:type "prompt" :session "o" :text "STEPS:100000000" :cwd work :provider "script" :model "m"}
+                         |(when (= "tool-result" ($ :type)) (error "client gone")))
+      ([err] (assert (= "client gone" err) err)))
+    (def after (ev/with-deadline 60
+                 (daemon-request socket {:type "prompt" :session "o" :text "hi" :cwd work :provider "script" :model "m"} (fn [_] nil))))
+    (assert (= "complete" (after :status)) (string/format "%q" after))
     (assert (= 1 ((prime-in work "ask" "--socket" socket "--provider" "script" "--model" "m" "--session" "../x" "hi") :exit)))
 
     # Deltas reach the client while the model's response is still streaming: the fixture

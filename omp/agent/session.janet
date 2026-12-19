@@ -516,7 +516,7 @@
            :provider (m :provider) :api (m :api) :response-id (m :responseId) :request-id (m :requestId)}]]))
     "toolResult" [[(merge {:role :tool-result :id (string (m :toolCallId)) :name (string (or (m :toolName) ""))
                            :content (content-blocks (m :content) opts report "tool result")}
-                          (if (m :isError) {:error true} {}))
+                          (if (m :isError) {:error true} {}) (if (m :useless) {:useless true} {}))
                    nil]]
     "custom" (if (m :excludeFromContext) [] (user (content-blocks (m :content) opts report "custom message")))
     "hookMessage" (user (content-blocks (m :content) opts report "custom message"))
@@ -622,7 +622,8 @@
      :requestId (meta :request-id)
      :timestamp ms}
     :tool-result {:role "toolResult" :toolCallId (message :id) :toolName (message :name)
-                  :content (session-blocks (message :content)) :isError (truthy? (message :error)) :timestamp ms}))
+                  :content (session-blocks (message :content)) :isError (truthy? (message :error))
+                  :useless (when (message :useless) true) :timestamp ms}))
 
 # --- writing -------------------------------------------------------------------------
 

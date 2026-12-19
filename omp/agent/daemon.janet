@@ -29,13 +29,24 @@
     nil))
 
 # One client connection: write sends a message to it; questions are the ids it may answer.
+# A connection: :turns are the sessions whose turns its prompts are running ({name agent}).
 (defn daemon-connection [write]
-  @{:write write :questions @{} :open true})
+  @{:write write :questions @{} :open true :turns @{}})
 
 (defn- send [conn message]
   (protocol-decode daemon-messages message)
   (when (conn :open)
     (try ((conn :write) message) ([_] (put conn :open false)))))
+
+# Cancels the running turn of a session's agent (its streams, cells, subagents and open
+# question); whether one was running.
+(defn- cancel-turn [agent]
+  (def asker (when agent (agent :asker)))
+  (def hit (truthy? (and asker (asker :running))))
+  (when hit
+    ((agent :cancel))
+    (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
+  hit)
 
 (defn- one-at-a-time [daemon name f]
   (unless (get-in daemon [:turns name]) (put (daemon :turns) name (ev/chan 1)))
@@ -959,11 +970,19 @@
      (one-at-a-time daemon name
        (fn []
          (def agent (agent-for daemon request))
+         # A turn whose client has gone (while it was queued, or while agent-for opened the
+         # session) is not started; from here to :running nothing yields, so a close after
+         # this check finds the turn in (conn :turns).
+         (unless (conn :open) (break))
+         (put (conn :turns) name agent)
          (def text (request :text))
          (def untrusted (request :untrusted))
          (def asker (agent :asker))
-         (put (agent :agent) :budget (get request :steps (prompt-defaults :steps)))
-         (put (agent :agent) :context-budget (get request :context-budget (prompt-defaults :context-budget)))
+         (put (agent :agent) :budget (request :steps))
+         (put (agent :agent) :context-budget (request :context-budget))
+         # The turn is claimed: from here a cancel (a cancel request, the client going)
+         # holds until the turn ends, whatever runs before the model (input hooks, commands).
+         ((agent :claim))
          (put asker :running true)
          (put asker :asked 0)
          (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
@@ -989,7 +1008,7 @@
              (bytes? r) (do (send conn {:type "text" :delta (string r)}) {:status :complete :usage (usage)})
              (and (dictionary? r) (r :status)) r
              (error "an :input hook answers next's result, or text when it handled the input")))
-         (def result (defer (do (put asker :running false) (put asker :ask nil))
+         (def result (defer (do (put asker :running false) (put asker :ask nil) (put (conn :turns) name nil))
                        (if (not untrusted)
                          (handled (run-hook runtime :input dispatch text))
                          (dispatch text))))
@@ -1011,13 +1030,8 @@
            (send conn {:type "answered" :id id})))))
    "cancel"
    (fn [daemon request conn]
-     (let [agent (get-in daemon [:agents (request :session)])
-           asker (when agent (agent :asker))
-           hit (truthy? (and asker (asker :running)))]
-       (when hit
-         ((agent :cancel))
-         (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
-       (send conn {:type "cancel" :session (request :session) :cancelled hit})))
+     (send conn {:type "cancel" :session (request :session)
+                 :cancelled (cancel-turn (get-in daemon [:agents (request :session)]))}))
    "history"
    (fn [daemon request conn]
      (send conn (merge {:type "history"} (session-history daemon (request :session) (request :cwd)))))
@@ -1074,13 +1088,16 @@
 (def- max-request (* 1024 1024))
 
 # Each request runs in its own fiber, so the connection is read (answers, cancels) while
-# a turn runs; writes are serialized. When the client goes, its open questions get no_user.
+# a turn runs; writes are serialized. When the client goes, its open questions get no_user
+# and the turns its prompts started are cancelled: nobody is left to see or stop them (a
+# session's turns started from other connections go on).
 (defn- serve-connection [daemon stream]
   (def lock (ev/lock))
   (def conn (daemon-connection
               (fn [message] (ev/with-lock lock (:write stream (string (json-encode message) "\n"))))))
   (defer (do (put conn :open false)
            (each open (values (conn :questions)) (ev/give (open :answers) [:no-user]))
+           (each agent (values (conn :turns)) (cancel-turn agent))
            (:close stream))
     (def pending @"")
     (forever

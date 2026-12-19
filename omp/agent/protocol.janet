@@ -26,9 +26,6 @@
   [:access (must (one-of "none" "read" "write" "shell") "access must be none, read, write or shell") false
    "none, read, write or shell (default)"])
 
-# A prompt's turn limits when the request gives none.
-(def prompt-defaults {:steps 24 :context-budget 100000})
-
 (def daemon-requests
   "Every request kind: :doc, :fields, the reply that ends it (:replies) and the messages
   that may come before (:events)."
@@ -54,9 +51,9 @@
              [:interactive :boolean false "commands ask for pickers (command actions) instead of listing text"]
              [:untrusted (must |(and (string? $) (<= 1 (length $) 200)) "untrusted names the outside source, 1 to 200 characters")
               false "the outside source of the text (e.g. a relayed webhook), 1 to 200 characters: the turn runs untrusted; a client can only lower trust"]
-             [:steps (positive-integer "steps") false (string "a positive integer, this turn's step limit (default " (prompt-defaults :steps) ")")]
+             [:steps (positive-integer "steps") false "a positive integer, this turn's limit of model requests (default none)"]
              [:context-budget (positive-integer "context-budget") false
-              (string "a positive integer, this turn's context budget in tokens (default " (prompt-defaults :context-budget) ")")]]}
+              "a positive integer, this turn's context budget in tokens: older tool results are hidden past it (default none; compaction bounds the context)"]]}
    "answer"
    {:doc ``Answers an open question, only on the connection of the prompt that asked. A
      confirmation's answer is a string (only "yes" approves). An ask's is the first question's
