@@ -7,3 +7,7 @@
 # Vendored and third-party files keep their bytes exactly as committed.
 vendor/** -text
 scripts/release/native-compat/** -text
+
+# Wire fixtures keep exact bytes (CRLF framing is under test).
+odin-port/tests/fixtures/** -text
+omp/tests/fixtures/** -text

@@ -1,0 +1,12 @@
+data: {"candidates":[{"content":{"parts":[{"text":"**Locating the file**\n\nThe user wants the config. ","thought":true}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":1210,"candidatesTokenCount":0,"totalTokenCount":1210,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"I should read `config.toml` first.","thought":true}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":1210,"candidatesTokenCount":0,"totalTokenCount":1210,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"Let me read the config — één moment."}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":1210,"candidatesTokenCount":0,"totalTokenCount":1210,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"config.toml","limit":200}},"thoughtSignature":"CiQBjz1rX0tWm8Y+9kq2/Lr7ZfQxw=="}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":1210,"candidatesTokenCount":0,"totalTokenCount":1210,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"list_dir","args":{"path":"."}}}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":1210,"candidatesTokenCount":0,"totalTokenCount":1210,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+
+data: {"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1210,"cachedContentTokenCount":1024,"candidatesTokenCount":41,"totalTokenCount":1395,"thoughtsTokenCount":144,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1210}],"cacheTokensDetails":[{"modality":"TEXT","tokenCount":1024}]},"modelVersion":"gemini-3-pro-preview","responseId":"tEhfabCdLqyOz7IPx7mF0Ag"}
+

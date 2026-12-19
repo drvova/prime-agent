@@ -1,0 +1,50 @@
+{
+ "path": "/v1/messages",
+ "auth": {
+  "header": "x-api-key",
+  "prefix": ""
+ },
+ "headers": {
+  "anthropic-version": "2023-06-01",
+  "accept": "application/json",
+  "anthropic-dangerous-direct-browser-access": "true",
+  "anthropic-beta": "interleaved-thinking-2025-05-14"
+ },
+ "message": {
+  "content": [
+   {
+    "type": "thinking",
+    "thinking": "think",
+    "thinkingSignature": "sig"
+   },
+   {
+    "type": "toolCall",
+    "id": "t1",
+    "name": "lookup",
+    "arguments": {
+     "a": 1
+    }
+   }
+  ],
+  "stopReason": "toolUse",
+  "stopReasonRaw": null,
+  "errorMessage": null,
+  "responseId": "msg_1",
+  "responseModel": null,
+  "usage": {
+   "input": 1,
+   "output": 5,
+   "cacheRead": 0,
+   "cacheWrite": 0,
+   "totalTokens": 6,
+   "cost": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 0
+   }
+  },
+  "reasoningTokens": "not tracked: pa_types::ai::Usage has no reasoning field (reasoning is folded into output)"
+ }
+}
