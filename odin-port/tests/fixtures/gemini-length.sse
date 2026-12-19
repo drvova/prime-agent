@@ -1,0 +1,10 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Thinking about lengths.","thought":true,"thoughtSignature":"c2lnQQ=="}],"role":"model"},"index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Xk9xaPzQBu2Fz7IP0sKQ8AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":" More thought.","thought":true}],"role":"model"},"index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Xk9xaPzQBu2Fz7IP0sKQ8AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"Signed again.","thought":true,"thoughtSignature":"c2lnQg=="}],"role":"model"},"index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Xk9xaPzQBu2Fz7IP0sKQ8AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"The answer is"}],"role":"model"},"index":0}],"modelVersion":"gemini-2.5-flash","responseId":"Xk9xaPzQBu2Fz7IP0sKQ8AQ"}
+
+data: {"candidates":[{"content":{"parts":[{"text":" cut"}],"role":"model"},"index":0,"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":3,"thoughtsTokenCount":60,"totalTokenCount":75},"modelVersion":"gemini-2.5-flash","responseId":"Xk9xaPzQBu2Fz7IP0sKQ8AQ"}
+

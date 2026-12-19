@@ -1,0 +1,11 @@
+{
+  "order": 1042,
+  "customer": "Lindqvist AB",
+  "lines": [
+    {"sku": "SKU-1017", "qty": 3},
+    {"sku": "SKU-1342", "qty": 12},
+    {"sku": "SKU-1588", "qty": 1},
+    {"sku": "SKU-1730", "qty": 7},
+    {"sku": "SKU-1901", "qty": 2}
+  ]
+}
