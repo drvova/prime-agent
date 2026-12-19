@@ -194,7 +194,7 @@
                     (p-recent :messages)))
           (string/format "%q" p-recent))
   (def kid-recent (cell "p" `(job-list "kid" :kind "agents" :recent true)`))
-  (assert (and (find |(= "assistant" ($ :role)) (kid-recent :messages)) (find |(deep= @["eval"] ($ :tool-calls)) (kid-recent :messages))
+  (assert (and (find |(= "assistant" ($ :role)) (kid-recent :messages)) (find |(deep= @["<untrusted-event source=\"child:kid\">eval</untrusted-event>"] ($ :tool-calls)) (kid-recent :messages))
                (all |(string/has-prefix? "<untrusted-event source=\"child:kid\">" ($ :text)) (kid-recent :messages)))
           (string/format "%q" kid-recent))
   (def own (cell "q" `(job-list "q" :kind "agents" :recent true)`))

@@ -9,7 +9,8 @@ package main
 //   (native/cell-env macros extras) -> a new environment table
 //     macros: also bind the allowed macros (used only to expand a form; the form is then
 //             compiled against an environment without them, so a macro, which inserts
-//             core values into its expansion, is never a value the cell can call)
+//             core values into its expansion, is never a value the cell can call; a core
+//             value an expansion calls is replaced by the cell core's, native/cell-inserted)
 //     extras: {symbol janet-function}, the host functions the capabilities grant; a
 //             native or anything but a Janet function is refused, as is a core name.
 // The lists are taken from the pristine core environment at startup, before any host
@@ -28,7 +29,9 @@ package main
 // with: :ok, :error, :user6 (a host call the caller performs, outside the fiber), ...,
 // :interrupt when its time ran out, :memory when it allocated more than bytes, or
 // :too-large when it built a tuple or struct too large to compare (whatever it stopped
-// with). A stopped call's fiber is marked finished (finish_fiber), never to be resumed. An interrupt is not masked by try, protect or defer (they catch errors
+// with). A fiber that stopped otherwise than with :ok, :error or :user6 is marked finished
+// with the fibers it was resuming (finish_fiber), never to be resumed. An interrupt is not
+// masked by try, protect or defer (they catch errors
 // and user signals 0-4), so it reaches this resume, which marks it handled before any other
 // Janet code runs; since host code never runs in the fiber, it only ever stops the cell's own
 // code. Time between resumes counts only when charged.
@@ -56,12 +59,14 @@ package main
 // of n levels is 2^n as a tree). So no tuple or struct a cell can reach is larger than
 // CELL_VALUE_NODES as a tree (see there: what builds one is checked, native/cell-value,
 // and a cell's compiled code is verified to build none unchecked, native/cell-code); one
-// comparison then walks at most that.
+// comparison then walks at most that, and one call that inserts many keys (table, struct,
+// table/to-struct) at most that in all (check_keys).
 //
 // Retention: (native/cell-retained roots thunks limit) measures what a generation holds
 // between calls (generations.janet check-retained, after each call), walking its objects as
 // the collector does, from what the host holds of it and from its compiled code's
-// constants, through its and the core's closures, to the host's functions, where it stops.
+// constants, through its and the core's closures and the fibers they reach (their stacks,
+// as janet_mark_fiber), to the host's functions, where it stops.
 import "base:runtime"
 import "core:math"
 import "core:strings"
@@ -171,6 +176,19 @@ snapshot_cell_core :: proc(core: ^Janet_Table) {
 		if janet_pcall(janet_unwrap_function(maker), 2, &args[0], &checked, nil) != 0 do panic("cell_env.odin: cannot check a constructor")
 		janet_table_put(janet_unwrap_table(cell_functions), key, checked)
 	}
+	// What a cell calls in place of each core value an allowed macro inserts (native/cell-inserted).
+	inserted := janet_table(i32(len(functions) + len(INSERTED_CONTROL)))
+	for name in functions {
+		key := jsymbol(name)
+		janet_table_put(inserted, jfield(janet_get(janet_wrap_table(core), key), "value"), janet_get(cell_functions, key))
+	}
+	for name in INSERTED_CONTROL {
+		value := jfield(janet_get(janet_wrap_table(core), jsymbol(name)), "value")
+		assert(janet_type(value) != .Nil, string(name))
+		janet_table_put(inserted, value, value)
+	}
+	cell_inserted = janet_wrap_struct(janet_table_to_struct(inserted))
+	janet_gcroot(cell_inserted)
 	// The core's function definitions (the cell core's and all they reach): a closure of one
 	// (partial's, a checked constructor) holds what a cell gave it, and the walk of what a
 	// cell retains goes through it; it stops at any other function that is not the cell's.
@@ -190,6 +208,26 @@ VALUE_CHECKED :: [?]cstring {"drop", "drop-until", "drop-while", "juxt*", "pairs
 
 @(private = "file")
 core_defs: map[^Func_Def]bool
+
+// Inserted values: an allowed macro's expansion holds core values it calls (try's fiber/new,
+// match's slice for [a & rest], seq's put, ...), which the compiler calls as they are. So
+// in a cell's code (generations.janet check-values and construct-checked) such a value may
+// stand only at the head of a call, and is replaced there by what native/cell-inserted maps
+// it to: the cell core's binding of the same name (the guarded or checked one), or itself for
+// the fiber control of try, protect, defer and edefer (INSERTED_CONTROL: the fiber it makes
+// runs the cell's own code within the same call's bounds, and its status and signal are what
+// the expansion reads and passes on). Any other inserted value is refused. Which values the
+// allowed macros insert must be rechecked on a Janet upgrade (a new one is refused, not run).
+//   (native/cell-inserted) -> {core-value value-the-cell-calls}
+@(private = "file")
+INSERTED_CONTROL :: [?]cstring{"fiber/new", "fiber/status", "propagate", "resume"}
+@(private = "file")
+cell_inserted: Janet
+
+native_cell_inserted :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	janet_fixarity(argc, 0)
+	return cell_inserted
+}
 
 @(private = "file")
 add_core_def :: proc(def: ^Func_Def) {
@@ -251,13 +289,14 @@ native_cell_env :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // what remains of the call's memory. put and errorf are the core's Janet functions, done
 // here with janet_put and the core string/format. The other core functions allocate at most
 // a small multiple of what they read (a table or struct of n arguments, an escaped error
-// message), or loop in Janet, where the watchdog sees them.
+// message), or loop in Janet, where the watchdog sees them. table, struct and
+// table/to-struct are guarded for their time (KEY_GUARDS).
 @(private = "file")
 Guard :: enum {
 	Array_Concat, Array_Join, Array_New, Array_New_Filled, Buffer, Buffer_Format, Buffer_Format_At,
 	Buffer_New, Buffer_New_Filled, Buffer_Push, Buffer_Push_At, Buffer_Push_String, Describe,
 	Errorf, Keyword, Put, Range, Slice, String, String_Bytes, String_Find_All, String_Format,
-	String_Join, String_Repeat, String_Replace_All, String_Split, Struct, Symbol, Table_New,
+	String_Join, String_Repeat, String_Replace_All, String_Split, Struct, Symbol, Table, Table_New,
 	Table_To_Struct, Tuple, Tuple_Brackets, Tuple_Join, Tuple_Slice,
 }
 
@@ -265,6 +304,15 @@ Guard :: enum {
 // each result is checked (check_value).
 @(private = "file")
 VALUE_GUARDS :: bit_set[Guard]{.Slice, .Struct, .Table_To_Struct, .Tuple, .Tuple_Brackets, .Tuple_Join, .Tuple_Slice}
+
+// The guarded core functions that insert many keys in one call (see Comparison: each
+// insertion compares its key with those of the same hash, an equal one always): the keys'
+// summed size as trees is checked first (check_keys). The core's other ways of making a
+// table or struct insert one key per instruction (put, the Janet loops of merge, zipcoll,
+// from-pairs, ...), copy one (table/clone) or, struct/to-table, take the keys of a struct,
+// already bounded so as a value.
+@(private = "file")
+KEY_GUARDS :: bit_set[Guard]{.Struct, .Table, .Table_To_Struct}
 
 @(private = "file")
 GUARDS := [Guard]struct {
@@ -299,6 +347,7 @@ GUARDS := [Guard]struct {
 	.String_Split       = {"string/split", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.String_Split, n, a)}},
 	.Struct             = {"struct", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Struct, n, a)}},
 	.Symbol             = {"symbol", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Symbol, n, a)}},
+	.Table              = {"table", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Table, n, a)}},
 	.Table_New          = {"table/new", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Table_New, n, a)}},
 	.Table_To_Struct    = {"table/to-struct", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Table_To_Struct, n, a)}},
 	.Tuple              = {"tuple", proc "c" (n: i32, a: [^]Janet) -> Janet {return guarded(.Tuple, n, a)}},
@@ -314,6 +363,10 @@ core_function: [Guard]Janet_CFunction
 @(private = "file")
 guarded :: proc "c" (g: Guard, argc: i32, argv: [^]Janet) -> Janet {
 	charge(result_size(g, argv[:max(argc, 0)]))
+	if g in KEY_GUARDS {
+		context = runtime.default_context()
+		check_keys(g, argv[:max(argc, 0)])
+	}
 	#partial switch g {
 	case .Put:
 		janet_fixarity(argc, 3)
@@ -425,7 +478,7 @@ result_size :: proc "contextless" (g: Guard, args: []Janet) -> f64 {
 		s := text(args, 2)
 		matches := occurrences(from(args, 3, s), text(args, 0), false)
 		size = f64(len(s)) + f64(matches) * max(f64(len(text(args, 1)) - len(text(args, 0))), 0)
-	case .Slice, .Struct, .Table_To_Struct, .Tuple, .Tuple_Brackets, .Tuple_Slice:
+	case .Slice, .Struct, .Table, .Table_To_Struct, .Tuple, .Tuple_Brackets, .Tuple_Slice:
 		// At most what they read (a struct about 4 times): their result is checked after.
 	case .Put:
 		// An array or a buffer grows to hold the index.
@@ -665,9 +718,12 @@ charge :: proc "contextless" (need: f64) {
 // Values: comparing two tuples or structs (=, compare, a table's or struct's key) walks
 // them together as trees inside one native call, and a cell can share parts (a DAG,
 // (set t [t t]) 40 times is 2^40 as a tree). So no tuple or struct a cell can reach is
-// larger than CELL_VALUE_NODES as a tree (each value counted at each reference; a table,
-// array or other value is one, as comparison does not enter it): such a value costs at most
-// that much to compare with any other. The ways a cell gets one, each bounded:
+// larger than CELL_VALUE_NODES as a tree (each value counted at each reference; a string,
+// which compares by its bytes, as one per STRING_NODE_BYTES too; a table, array or other
+// value is one, as comparison does not enter it): such a value costs at most that much to
+// compare with any other. One call that inserts many keys (table, struct, table/to-struct)
+// compares each with those of the same hash, so their summed size is bounded the same way
+// (check_keys). The ways a cell gets one, each bounded:
 //   its source's constants (checked as it is loaded: generations.janet check-compiled),
 //   its own instructions (none builds one: a tuple or struct in its code is a call of the
 //     checked constructor, and the compiled code is verified to hold no mktup, mkbtp or
@@ -678,6 +734,17 @@ charge :: proc "contextless" (need: f64) {
 //     VALUE_CHECKED, and the rest return what they were given or tables, arrays and text),
 //   the host (cell-data: at most cell-data-max-nodes values, shared parts counted each time).
 CELL_VALUE_NODES :: 1_000_000
+// About what comparing this many bytes of two strings costs (memcmp) against a node's step.
+@(private = "file")
+STRING_NODE_BYTES :: 128
+
+// A leaf as a comparison counts it: one, a string one per STRING_NODE_BYTES too.
+@(private = "file")
+leaf_size :: proc "contextless" (x: Janet) -> int {
+	if !jis(x, .String) do return 1
+	s, _ := jbytes(x)
+	return 1 + len(s) / STRING_NODE_BYTES
+}
 
 // The size as a tree of each tuple or struct a cell builds, by its address: kept for one
 // resume, while the collector is locked, so building on a checked value costs its width.
@@ -722,11 +789,11 @@ open_tree :: proc "contextless" (x: Janet) -> (frame: Tree_Frame, ok: bool) {
 @(private = "file")
 tree_size :: proc(x: Janet, sizes: ^map[rawptr]int, limit: int) -> int {
 	root, ok := open_tree(x)
-	if !ok do return 1
+	if !ok do return leaf_size(x)
 	flat, count := true, 1
 	for item, i in root.items[:root.n] {
 		if jis(item, .Tuple) || jis(item, .Struct) do flat = false
-		if !root.pairs || !jis(root.items[i - i % 2], .Nil) do count += 1
+		if !root.pairs || !jis(root.items[i - i % 2], .Nil) do count += leaf_size(item)
 	}
 	if flat do return count // nothing nested: no walk
 	if size, known := sizes[root.node]; known do return size
@@ -743,7 +810,7 @@ tree_size :: proc(x: Janet, sizes: ^map[rawptr]int, limit: int) -> int {
 			}
 			top.i += 1
 			frame, nested := open_tree(child)
-			size := 1
+			size := leaf_size(child)
 			if nested {
 				known: bool
 				if size, known = sizes[frame.node]; !known {
@@ -787,9 +854,44 @@ check_value :: proc(x: Janet) {
 		too_large = over(x, &sizes)
 		delete(sizes)
 	}
-	if !too_large do return
+	if too_large do too_large_value()
+}
+
+@(private = "file")
+too_large_value :: proc "contextless" () -> ! {
 	if cell_call.vm != nil do stop_call(.Value)
-	janet_panic("an activated cell built a tuple or struct of more than 1000000 values (shared parts counted each time) and was stopped")
+	janet_panic("an activated cell built a tuple or struct of more than 1000000 values, or a table or struct whose keys are as many together (shared parts counted each time), and was stopped")
+}
+
+// Stops the running cell call (or, outside one, refuses) when the keys a guarded call
+// inserts (KEY_GUARDS: table's and struct's arguments k v ..., table/to-struct's table's
+// keys) are more than CELL_VALUE_NODES together as trees. table/to-struct's prototype is
+// refused: a chain of them would put many keys in one struct/proto-flatten (thaw).
+@(private = "file")
+check_keys :: proc(g: Guard, args: []Janet) {
+	sizes := &value_sizes
+	local: map[rawptr]int
+	defer delete(local)
+	if cell_call.vm == nil {
+		sizes = &local // not kept: the collector may run before the next check
+	} else if len(value_sizes) > 4 * CELL_VALUE_NODES {
+		clear(&value_sizes)
+	}
+	total := 0
+	add :: proc(key: Janet, total: ^int, sizes: ^map[rawptr]int) {
+		total^ += tree_size(key, sizes, CELL_VALUE_NODES)
+		if total^ > CELL_VALUE_NODES do too_large_value()
+	}
+	#partial switch g {
+	case .Table, .Struct:
+		for i := 0; i < len(args); i += 2 do add(args[i], &total, sizes)
+	case .Table_To_Struct:
+		if len(args) > 1 do janet_panic("table/to-struct: in a cell, a struct has no prototype")
+		if len(args) == 1 && jis(args[0], .Table) {
+			t := (^Table)(janet_unwrap_pointer(args[0]))
+			for kv in t.data[:t.capacity] do if !jis(kv.key, .Nil) do add(kv.key, &total, sizes)
+		}
+	}
 }
 
 //   (native/cell-value x) -> x, or the call is stopped (see check_value)
@@ -802,9 +904,9 @@ native_cell_value :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 //   (native/cell-code thunk) -> thunk
 // Refuses a cell's compiled form (thunk, its definitions nested ones included) that could
-// build a tuple or struct unchecked: an instruction that makes one (JOP_MAKE_TUPLE,
-// _BRACKET_TUPLE, _STRUCT: a bracket or struct literal left in its code, a quasiquote, a
-// destructuring (def [a & r] x)), a constant larger than check_value allows, or a function
+// build a tuple or struct unchecked, or a table without check_keys: an instruction that makes
+// one (JOP_MAKE_TUPLE, _BRACKET_TUPLE, _STRUCT, _TABLE: a bracket, struct or table literal left
+// in its code, a quasiquote, a destructuring (def [a & r] x)), a constant larger than check_value allows, or a function
 // whose named rest parameter (& xs, &keys k: the call frame makes it of the arguments) is
 // not checked first, as generations.janet construct-checked compiles it:
 // (push rest) (ldc f native/cell-value) (call _ f). &named's struct has no name.
@@ -816,8 +918,8 @@ native_cell_code :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		code := def.bytecode[:def.bytecode_length]
 		for instruction in code {
 			switch instruction & 0xFF {
-			case JOP_MAKE_STRUCT, JOP_MAKE_TUPLE, JOP_MAKE_BRACKET_TUPLE:
-				janet_panic("generation: a cell builds tuples and structs with tuple, struct and the like, not a quasiquote or a destructuring with &")
+			case JOP_MAKE_STRUCT, JOP_MAKE_TABLE, JOP_MAKE_TUPLE, JOP_MAKE_BRACKET_TUPLE:
+				janet_panic("generation: a cell builds tuples, structs and tables with tuple, struct, table and the like, not a quasiquote or a destructuring with &")
 			}
 		}
 		for constant in def.constants[:def.constants_length] do check_value(constant)
@@ -849,6 +951,8 @@ JOP_CALL :: 53
 @(private = "file")
 JOP_MAKE_STRUCT :: 67
 @(private = "file")
+JOP_MAKE_TABLE :: 68
+@(private = "file")
 JOP_MAKE_TUPLE :: 69
 @(private = "file")
 JOP_MAKE_BRACKET_TUPLE :: 70
@@ -870,7 +974,19 @@ Fiber :: struct {
 	flags, frame, stackstart, stacktop, capacity, maxstack: i32,
 	env:                                                  rawptr,
 	data:                                                 [^]Janet,
+	child:                                                ^Fiber,
+	last_value:                                           Janet,
 }
+// A call's frame on a fiber's stack: JANET_FRAME_SIZE values just below its slots.
+@(private = "file")
+Stack_Frame :: struct {
+	func:             ^Function,
+	pc:               rawptr,
+	env:              ^Func_Env,
+	prevframe, flags: i32,
+}
+@(private = "file")
+FRAME_SIZE :: 4
 @(private = "file")
 Array :: struct {
 	gc:              GC_Head,
@@ -943,7 +1059,8 @@ Function :: struct {
 }
 #assert(size_of(Tuple_Head) == 32 && size_of(Struct_Head) == 40 && size_of(String_Head) == 24)
 #assert(size_of(Abstract_Head) == 32 && size_of(Table) == 48 && size_of(Array) == 32)
-#assert(offset_of(Fiber, data) == 48 && size_of(Func_Env) == 32 && size_of(Function) == 24)
+#assert(offset_of(Fiber, data) == 48 && offset_of(Fiber, child) == 56 && offset_of(Fiber, last_value) == 64)
+#assert(size_of(Stack_Frame) == FRAME_SIZE * size_of(Janet) && size_of(Func_Env) == 32 && size_of(Function) == 24)
 #assert(offset_of(Func_Def, flags) == 88 && offset_of(Func_Def, named_args_count) == 128)
 
 // A fiber's status bits (src/core/fiber.h: JANET_FIBER_STATUS_MASK, _OFFSET) and the status a
@@ -954,18 +1071,42 @@ STATUS_MASK :: 0x3F0000
 @(private = "file")
 STATUS_ERROR :: 1
 
+// Marks fiber finished, with the fibers it was resuming (a try's, nested: its child chain,
+// which the VM keeps to continue them), each let go of its child: never to be resumed.
 @(private = "file")
 finish_fiber :: proc "contextless" (fiber: rawptr) {
-	f := (^Fiber)(fiber)
-	f.flags = (f.flags & ~i32(STATUS_MASK)) | (STATUS_ERROR << 16)
+	for f := (^Fiber)(fiber); f != nil; {
+		f.flags = (f.flags & ~i32(STATUS_MASK)) | (STATUS_ERROR << 16)
+		next := f.child
+		f.child = nil
+		f = next
+	}
 }
 
+// Whether the collector copies out of fiber the frames closures hold (janet_env_maybe_detach:
+// dead, error, user0-4) rather than keeping it whole.
+@(private = "file")
+fiber_finished :: proc "contextless" (fiber: ^Fiber) -> bool {
+	s := janet_fiber_status(fiber)
+	return s == 0 || s == STATUS_ERROR || s >= 4 && s <= 8
+}
+
+// Verifies the status bits and the child link where cell_env.odin reads and sets them: a
+// fiber that resumed one which yielded holds it as its child.
 @(private = "file")
 check_fiber_status :: proc() {
-	fiber: Janet
-	if janet_dostring(janet_core_env(nil), "(fiber/new (fn [] 1))", "cell_env.odin", &fiber) != 0 do panic("cell_env.odin: no fiber")
-	finish_fiber(janet_unwrap_fiber(fiber))
-	if janet_fiber_status(janet_unwrap_fiber(fiber)) != STATUS_ERROR do panic("cell_env.odin: Janet's fiber status is not where cell_env.odin sets it")
+	pair: Janet
+	source :: "(def c (fiber/new (fn [] (yield 1)) :e)) (def p (fiber/new (fn [] (resume c)) :y)) (resume p) [p c]"
+	if janet_dostring(janet_core_env(nil), source, "cell_env.odin", &pair) != 0 do panic("cell_env.odin: no fiber")
+	data: [^]Janet
+	n: i32
+	janet_indexed_view(pair, &data, &n)
+	parent, child := (^Fiber)(janet_unwrap_fiber(data[0])), (^Fiber)(janet_unwrap_fiber(data[1]))
+	if parent.child != child do panic("cell_env.odin: Janet's fiber child is not where cell_env.odin reads it")
+	finish_fiber(parent)
+	if janet_fiber_status(parent) != STATUS_ERROR || janet_fiber_status(child) != STATUS_ERROR || parent.child != nil {
+		panic("cell_env.odin: Janet's fiber status is not where cell_env.odin sets it")
+	}
 }
 
 // The walk's own: kept from one walk to the next (unless one was large).
@@ -982,9 +1123,16 @@ walk_stack: [dynamic]Janet
 // definitions, nested ones included, are the cell's), counting each object once, until more
 // than limit bytes are found. A function is entered (its closure environments) when its
 // definition is the cell's or the core's (partial's closure holds what a cell gave it);
-// any other (a host-call stub, the scope handle) is the host's and ends the walk there. An
-// environment still on a fiber's stack is its frame's values (the collector copies them
-// out of a finished fiber, the only kind that holds a cell's, see finish_fiber).
+// any other (a host-call stub, the scope handle) is the host's and ends the walk there. A
+// fiber (a try's, which `([e f] ...)` hands the cell, or one a closure's environment is on)
+// is walked as the collector marks it (janet_mark_fiber): its last value, its argument
+// stack, each frame's function, environment and values, and the fiber it is resuming; but
+// the values of a host function's frame (run-fiber's own, a host-call stub's: what the host
+// passes or is passed while the call runs) and its environment table, which the host sets
+// (the cell's own, whose bindings are its compiled forms' constants, or the host's: a cell
+// cannot set one, and a try's fiber inherits it). A closure's environment still on a finished
+// fiber's stack is the values of its frame the closure uses (the collector copies them out,
+// janet_env_detach); on any other fiber, that whole fiber.
 native_cell_retained :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 3)
@@ -1055,7 +1203,25 @@ native_cell_retained :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		case .Abstract:
 			bytes += f64(size_of(Abstract_Head)) + f64(((^Abstract_Head)(uintptr(p) - size_of(Abstract_Head))).size)
 		case .Fiber:
-			bytes += f64(size_of(Fiber)) + f64((^Fiber)(p).capacity) * size_of(Janet)
+			fiber := (^Fiber)(p)
+			bytes += f64(size_of(Fiber)) + f64(fiber.capacity) * size_of(Janet)
+			append(stack, fiber.last_value)
+			if fiber.stacktop > fiber.stackstart do append(stack, ..fiber.data[fiber.stackstart:fiber.stacktop])
+			for i, j := fiber.frame, fiber.stackstart - FRAME_SIZE; i > 0; {
+				frame := (^Stack_Frame)(&fiber.data[i - FRAME_SIZE])
+				if frame.func != nil do append(stack, janet_wrap_function(frame.func))
+				if env := frame.env; env != nil && !(env in seen) {
+					// Its values are this frame's (below), or a copy of them once detached.
+					seen[env] = true
+					bytes += f64(size_of(Func_Env)) + (f64(env.length) * size_of(Janet) if env.offset == 0 else 0)
+				}
+				if j > i && (frame.func == nil || frame.func.def in cell_defs || frame.func.def in core_defs) {
+					append(stack, ..fiber.data[i:j])
+				}
+				j = i - FRAME_SIZE
+				i = frame.prevframe
+			}
+			if fiber.child != nil do append(stack, janet_wrap_fiber(fiber.child))
 		case .Function:
 			f := (^Function)(p)
 			if f.def == nil do continue
@@ -1065,10 +1231,21 @@ native_cell_retained :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			for env in envs {
 				if env == nil || env in seen do continue
 				seen[env] = true
-				values := ([^]Janet)(env.as)
-				if env.offset > 0 do values = (^Fiber)(env.as).data[env.offset:]
 				bytes += f64(size_of(Func_Env)) + f64(env.length) * size_of(Janet)
-				if values != nil do append(stack, ..values[:env.length])
+				if env.offset < 0 do continue // only unmarshalling makes one
+				if env.offset == 0 {
+					if env.as != nil do append(stack, ..([^]Janet)(env.as)[:env.length])
+					continue
+				}
+				fiber := (^Fiber)(env.as)
+				if !fiber_finished(fiber) {
+					append(stack, janet_wrap_fiber(fiber))
+					continue
+				}
+				// What janet_env_detach copies: the frame's values its function's closures use.
+				values := fiber.data[env.offset:][:env.length]
+				used := (^Stack_Frame)(&fiber.data[env.offset - FRAME_SIZE]).func.def.closure_bitset
+				for value, k in values do if used == nil || used[k >> 5] & (1 << (u32(k) & 31)) != 0 do append(stack, value)
 			}
 		}
 	}
@@ -1078,7 +1255,11 @@ native_cell_retained :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 @(private = "file")
 SIGNAL_NAMES :: [?]cstring{"ok", "error", "debug", "yield", "user0", "user1", "user2", "user3", "user4", "user5", "user6", "user7", "interrupt", "await"}
 @(private = "file")
-SIGNAL_INTERRUPT :: 12
+SIGNAL_OK :: 0
+@(private = "file")
+SIGNAL_ERROR :: 1
+@(private = "file")
+SIGNAL_HOST_CALL :: 10 // user6
 
 native_cell_resume :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
@@ -1137,9 +1318,10 @@ native_cell_resume :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		w.armed, w.fired, w.stop = false, false, .None
 	}
 	sync.mutex_unlock(&w.mutex)
-	// A stopped call's fiber is never resumed: finished, so it holds only what closures it
-	// made still reach.
-	if stop != .None || sig == SIGNAL_INTERRUPT do finish_fiber(fiber)
+	// A fiber that stopped otherwise than by returning, an error or a host call is never
+	// resumed: finished, with the fibers it was resuming, so each holds only what closures
+	// made in it still reach.
+	if stop != .None || !(sig == SIGNAL_OK || sig == SIGNAL_ERROR || sig == SIGNAL_HOST_CALL) do finish_fiber(fiber)
 	names := SIGNAL_NAMES
 	signal: cstring = "memory" if stop == .Memory else "too-large" if stop == .Value else names[sig] if int(sig) < len(names) else "error"
 	result := janet_array(5)

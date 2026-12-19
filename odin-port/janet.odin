@@ -52,6 +52,7 @@ foreign janet {
 	janet_table :: proc(capacity: i32) -> ^Janet_Table ---
 	janet_table_put :: proc(t: ^Janet_Table, key, value: Janet) ---
 	janet_table_clone :: proc(t: ^Janet_Table) -> ^Janet_Table ---
+	janet_table_to_struct :: proc(t: ^Janet_Table) -> rawptr ---
 	janet_array :: proc(capacity: i32) -> rawptr ---
 	janet_array_push :: proc(array: rawptr, x: Janet) ---
 	janet_wrap_array :: proc(x: rawptr) -> Janet ---
@@ -65,6 +66,7 @@ foreign janet {
 	janet_length :: proc(x: Janet) -> i32 ---
 	janet_root_fiber :: proc() -> rawptr ---
 	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
+	janet_wrap_function :: proc(function: rawptr) -> Janet ---
 	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
 	janet_unwrap_fiber :: proc(x: Janet) -> rawptr ---
 	janet_continue_signal :: proc(fiber: rawptr, input: Janet, out: ^Janet, signal: c.int) -> c.int ---

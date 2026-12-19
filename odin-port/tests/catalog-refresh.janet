@@ -156,6 +156,16 @@
   (def pc (prime-at "/catalog/prime/models" pdir))
   (assert (= (native/credential-scope "PRIME_TEST_KEY" "team-a") ((pc :prime) :scope)))
   (assert (= 64 (length ((pc :prime) :scope))))
+  # Thirteenth review: only the Prime Inference credential has a scope. A host started without
+  # PRIME_INFERENCE_CREDENTIAL (so PRIME_API_KEY) refuses the test key, which it holds bound.
+  (def scope-probe (string base "/scope-probe.janet"))
+  (spit scope-probe `(print (string/format "%j" [(native/credential-scope "PRIME_TEST_KEY" "team-a") (native/credential-scope "PRIME_API_KEY" "team-a")]))`)
+  (def scoped (os/spawn [(os/getenv "PRIME_ODIN") scope-probe] :pe
+                        {"PRIME_TEST_KEY" "test-secret" "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
+                         "PATH" (os/getenv "PATH") :out :pipe}))
+  (def scoped-out (string/trim (string (:read (scoped :out) :all))))
+  (assert (= 0 (os/proc-wait scoped)))
+  (assert (= "(nil nil)" scoped-out) scoped-out)
   (os/setenv "PI_OFFLINE" "1")
   (refresh-catalog pc :force true)
   (assert (= 0 (prime-fetches)) "PI_OFFLINE: no request")

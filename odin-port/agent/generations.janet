@@ -58,8 +58,8 @@
 (defn- stopped-memory []
   (string "an activated cell allocated more than its " (/ cell-memory-bytes 1024 1024) " MiB and was stopped"))
 (defn- stopped-value []
-  (string "an activated cell built a tuple or struct of more than 1000000 values "
-          "(shared parts counted each time) and was stopped"))
+  (string "an activated cell built a tuple or struct of more than 1000000 values, or a table or struct "
+          "whose keys are as many together (shared parts counted each time), and was stopped"))
 
 # A loaded generation: :roots, a weak-keyed table of what the host holds of it (each bounded
 # function, which the host holds as long as it may call it, with the cell's function and the
@@ -211,15 +211,19 @@
 
 
 # A macro's expansion may insert core values the cell must not hold (try inserts fiber/new,
-# resume and fiber/status; seq the loop macro): such a value may only be called where the
-# expansion put it, at the head of a call outside any quote. Anywhere else (an argument, a
-# bracket tuple, a literal, anything quoted) only the environment's own values may appear.
+# resume and fiber/status; match's [a & rest] slice; seq put): such a value may only be
+# called where the expansion put it, at the head of a call outside any quote, and only if
+# native/cell-inserted (cell_env.odin) names what the cell calls instead (the cell core's
+# guarded or checked binding of the same name, put in its place by construct-checked, or try's
+# fiber control as it is); any other is refused. Anywhere else (an argument, a bracket tuple,
+# a literal, anything quoted) only the environment's own values may appear.
 # Two forms the compiler turns into instructions that allocate without the checks a cell's
 # memory has (cell_env.odin) are refused, quoted or not: (set (ds key) v), which grows an
 # array or buffer to any index (a cell calls put, which is guarded), and a splice, which
 # copies a value once per ; with no check between (a cell calls apply, array/concat or
 # tuple/join).
 (defn- check-values [form allowed]
+  (def inserted (native/cell-inserted))
   (defn foreign? [v] (and (or (function? v) (cfunction? v)) (not (get allowed v))))
   (defn walk [x quoted]
     (when (tuple? x)
@@ -232,7 +236,10 @@
       (let [quoted (or quoted (index-of (first x) ['quote 'quasiquote]))
             call (and (not quoted) (= :parens (tuple/type x)))]
         (eachp [i v] x
-          (unless (and call (= i 0) (or (function? v) (cfunction? v))) (walk v quoted))))
+          (if (and call (= i 0) (or (function? v) (cfunction? v)))
+            (unless (or (get allowed v) (get inserted v))
+              (error (string "generation: a macro inserted a core value a cell cannot call (" (describe v) ")")))
+            (walk v quoted))))
       (or (array? x) (table? x) (struct? x))
       (each v (if (dictionary? x) (kvs x) x) (walk v quoted))
       (foreign? x)
@@ -242,11 +249,14 @@
 
 # A tuple or struct a cell builds is checked (native/cell-value, cell_env.odin), so none it
 # holds is larger as a tree than one native comparison may walk. In checked code (after
-# check-values), a bracket tuple or struct that is not all literal data becomes a call of the
-# checked constructor (checked :tuple, :struct), and a function's rest parameter (& xs,
-# &keys k) is checked first (checked :value); fn parameters, def and var patterns and quoted
-# forms are left as they are.
+# check-values), a bracket tuple or struct that is not all literal data, and every table
+# (the instruction that makes one inserts all its keys at once), becomes a call of the
+# checked constructor (checked :tuple, :struct, :table), a function's rest parameter (& xs,
+# &keys k) is checked first (checked :value), and a core value a macro inserted at a call's
+# head becomes what the cell calls instead (native/cell-inserted); fn parameters, def and
+# var patterns and quoted forms are left as they are.
 (defn- construct-checked [form checked]
+  (def inserted (native/cell-inserted))
   (defn literal? [x]
     (cond
       (or (number? x) (string? x) (keyword? x) (boolean? x) (nil? x)) true
@@ -277,10 +287,13 @@
           'fn (code-fn x)
           'def (keep-syntax x [;(tuple/slice x 0 2) ;(map code (tuple/slice x 2))])
           'var (keep-syntax x [;(tuple/slice x 0 2) ;(map code (tuple/slice x 2))])
-          (keep-syntax x (tuple/slice (map code x))))
+          (if (empty? x) x
+            (let [head (first x)]
+              (keep-syntax x [(if (or (function? head) (cfunction? head)) (get inserted head head) (code head))
+                              ;(map code (tuple/slice x 1))]))))
         (struct? x) (if (literal? x) x (call nil (checked :struct) ;(map code (kvs x))))
         (array? x) (map code x)
-        (table? x) (from-pairs (seq [[k v] :pairs x] [(code k) (code v)]))
+        (table? x) (call nil (checked :table) ;(map code (kvs x)))
         x)))
   (code form))
 
@@ -298,7 +311,8 @@
   (def expand-env (capability-env cell capabilities true))
   (def env (capability-env cell capabilities false))
   (def allowed (tabseq [[_ binding] :pairs env] (binding :value) true))
-  (def checked {:tuple (get-in env ['tuple :value]) :struct (get-in env ['struct :value]) :value native/cell-value})
+  (def checked {:tuple (get-in env ['tuple :value]) :struct (get-in env ['struct :value])
+                :table (get-in env ['table :value]) :value native/cell-value})
   # While it loads, its top-level bindings are what it holds.
   (put (cell :roots) env true)
   (var value nil)

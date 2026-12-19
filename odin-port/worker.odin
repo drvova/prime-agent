@@ -37,8 +37,8 @@ spawn_worker :: proc(command: []string, stdin, stdout, stderr: posix.FD, image: 
 }
 
 // The VM of a worker before its trusted files: the core, every host native refusing
-// (but the pure native/cell-env, native/error-kind, native/cell-resume, native/cell-value,
-// native/cell-code and native/cell-retained) and the worker's own natives. nil if Janet cannot start.
+// (but the pure native/cell-env, native/cell-inserted, native/error-kind, native/cell-resume,
+// native/cell-value, native/cell-code and native/cell-retained) and the worker's own natives. nil if Janet cannot start.
 worker_vm :: proc(extra: []Native) -> ^Janet_Table {
 	if janet_init() != 0 do return nil
 	env := janet_core_env(nil)
@@ -48,6 +48,7 @@ worker_vm :: proc(extra: []Native) -> ^Janet_Table {
 	// and the kind of a native error (agent/cell-api.janet branches on it).
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(native_unavailable), "Unavailable in a worker.")
 	janet_def(env, "native/cell-env", janet_wrap_cfunction(native_cell_env), nil)
+	janet_def(env, "native/cell-inserted", janet_wrap_cfunction(native_cell_inserted), nil)
 	janet_def(env, "native/error-kind", janet_wrap_cfunction(native_error_kind), nil)
 	janet_def(env, "native/cell-resume", janet_wrap_cfunction(native_cell_resume), nil)
 	janet_def(env, "native/cell-value", janet_wrap_cfunction(native_cell_value), nil)

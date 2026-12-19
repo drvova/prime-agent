@@ -93,6 +93,9 @@ load_credential_bindings :: proc() -> bool {
 		scrub_env(name)
 	}
 	scrub_env("PRIME_CREDENTIAL_BINDINGS")
+	if name := os.get_env("PRIME_INFERENCE_CREDENTIAL", context.allocator); name != "" {
+		prime_inference_credential = name
+	}
 	load_mcp_credentials()
 	load_models_credentials()
 	// Children run as the same user: without this they could read the secrets from the
@@ -344,7 +347,14 @@ credential_secret :: proc(name: string) -> (string, bool) {
 // Rust's Prime Inference scope key (pa-models prime_inference.rs scope_key): HMAC-SHA256
 // over the team id, keyed by the credential, with Rust's domain separation. Janet learns the
 // fingerprint a cache is stored under (Rust writes it to the cache file too), never the key.
-// (native/credential-scope name team) -> lowercase hex, or nil when the credential is unset.
+// Only the Prime Inference credential has a scope: PRIME_API_KEY, or the name
+// PRIME_INFERENCE_CREDENTIAL gives at startup (the tests' loopback key), so no other secret
+// is ever used as an HMAC key for Janet.
+// (native/credential-scope name team) -> lowercase hex, or nil when the credential is unset
+// or is not the Prime Inference credential.
+@(private = "file")
+prime_inference_credential := "PRIME_API_KEY"
+
 native_credential_scope :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
@@ -352,6 +362,7 @@ native_credential_scope :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	name, name_ok := jbytes(argv[0])
 	team, team_ok := jbytes(argv[1])
 	if !name_ok || !team_ok do janet_panic("native/credential-scope: expected (name team)")
+	if name != prime_inference_credential do return janet_wrap_nil()
 	secret, found := credential_secret(name)
 	if !found || len(secret) == 0 do return janet_wrap_nil()
 	message := strings.concatenate({"prime-agent:private-prime-authorization:v1\x00", team}, context.temp_allocator)

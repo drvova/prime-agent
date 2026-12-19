@@ -478,6 +478,56 @@
                                            "(do (var n 0) (repeat 3 (++ n)) n) (seq [x :range [0 10] :let [y (* 2 x)] :until (> x 2) :when (even? x)] y)]") []))
           "seq, tabseq, repeat and loop's modifiers expand (as-macro)")
   (assert (fails? |(load-cell-source "(as-macro (fn [] (os/exit 1)))" [])) "a cell's own as-macro only indexes a form")))
+  ((fn twelfth-review []
+  # Twelfth review: a core value an allowed macro inserts is called as the cell core's (match's
+  # [_ & r] built its tuple with the core's slice, unchecked: = on two 2^30 trees hung the
+  # host), and one call that inserts many keys (table, struct, a table or struct literal) is
+  # bounded by their summed size as trees (one table call compared two equal 17-level trees
+  # 10000 times), a string counting its bytes as comparison does.
+  (defn refusal [code] (try (do (load-cell-source code []) nil) ([e] (string e))))
+  (defn too-large-value? [code]
+    (def err (refusal code))
+    (and err (string/find "built a tuple or struct of more than 1000000 values, or a table or struct whose keys are as many together" err)))
+  (def began (os/clock :monotonic))
+  (assert (too-large-value? "(var a [1]) (for i 0 40 (set a (match @[0 a a] [_ & r] r))) a") "match's rest is checked")
+  (def inserted (native/cell-inserted))
+  (def own (native/cell-env false {}))
+  (each name ['slice 'put 'take] (assert (= (inserted (eval name)) (get-in own [name :value])) (string name " is the cell's")))
+  (assert (not= slice (inserted slice)) "the guarded slice")
+  (each control [fiber/new resume fiber/status propagate] (assert (= control (inserted control)) "try's fiber control"))
+  (assert (nil? (inserted os/exit)) "nothing else")
+  # What the allowed macros insert has a counterpart (recheck on a Janet upgrade).
+  (def own-values (tabseq [[_ b] :pairs own] (b :value) true))
+  (defn walk [x]
+    (cond (or (function? x) (cfunction? x)) (assert (or (own-values x) (inserted x)) (describe x))
+          (or (tuple? x) (array? x)) (each v x (walk v))
+          (dictionary? x) (eachp [k v] x (walk k) (walk v))))
+  (each src ["(match x [a & r] r {:a a} a [1 2] 3 (@ y) 4 [_ (b (odd? b))] b _ 0)" "(case x 1 2 [1 2] 3 4)"
+             "(seq [i :range [0 3] :when (odd? i) :let [j 1] :before (f) :after (g) :repeat 2 :while true :until false] i)"
+             "(catseq [i :in [1] [k v] :pairs t k :keys t j :iterate (f) d :down [3 0] r :range-to [0 3] e :down-to [3 0]] [i])" "(tabseq [k :keys t] k 1)"
+             "(loop [i :in xs :unless (f) :before 1 :after 2] 1)" "(each x xs x)" "(eachk k t k)" "(eachp [k v] t k)"
+             "(for i 0 3 i)" "(forv i 0 3 i)" "(repeat 3 1)" "(forever 1)" "(try 1 ([e f] e))" "(protect 1)" "(defer 1 2)"
+             "(edefer 1 2)" "(with [x 1 f] x)" "(if-with [x 1] 2 3)" "(when-with [x 1] 2)" "(if-let [x 1] 2 3)" "(when-let [x 1] 2)"
+             "(-?> x f g)" "(-?>> x f g)" "(as?-> x $ (f $))" "(as-> x $ (f $))" "(assert x)" "(assert x \"m\")"
+             "(default x 1)" "(toggle x)" "(++ x)" "(+= x 1)" "(cond 1 2 3)" "(and 1 2)" "(or 1 2)" "(juxt f g)"
+             "(short-fn (f $ $&))" "(defn f [& xs] 1)" "(let [[a b] x {:a c} y] 1)" "(comment 1)" "(unless 1 2)"
+             "(if-not 1 2 3)" "(match x @[a] a @{:a a} a)" "(match x [a b & r] r)"]
+    (walk (macex (parse src))))
+  (def dag "(defn dag [] (var a [1 1]) (for i 0 17 (set a [a a])) a) (def t1 (dag)) (def t2 (dag)) (def t3 t2) ")
+  (def many "(def args @[t1 0]) (for i 0 50 (array/push args t2 i)) ")
+  (def text "(def s1 (string/repeat \"x\" 1e6)) (def s2 (string/repeat \"x\" 1e6)) ")
+  (each code [(string dag many "(length (apply table args))") (string dag many "(length (apply struct args))")
+              (string dag "(length @{t1 0 t2 1 t3 2})") (string dag "(length {t1 0 t2 1 t3 2})")
+              (string dag "(def t @{}) (for i 0 3 (put t [t2 i] i)) (table/to-struct t)")
+              (string text "(def args @[s1 0]) (for i 0 200 (array/push args s2 i)) (length (apply table args))")
+              (string text "(= (apply tuple (array/new-filled 200 s1)) (apply tuple (array/new-filled 200 s2)))")]
+    (assert (too-large-value? code) code))
+  (assert (< (- (os/clock :monotonic) began) 5) "each is stopped before it compares")
+  (assert (string/find "a struct has no prototype" (refusal "(table/to-struct @{:a 1} {:b 2})")))
+  (assert (deep= [@{[1 2] 4 "a" 1} {:a 1 "b" 2} {:a 1} @{:k 2} 1]
+                 (load-cell-source (string "(def k :k) [(table [1 2] 3 [1 2] 4 \"a\" 1) {:a 1 (string \"b\") 2} "
+                                           "(table/to-struct @{:a 1}) @{k (+ 1 1)} (length (table (string/repeat \"x\" 1e5) 1))]") []))
+          "tables and structs as before")))
   # Memory: each call may allocate cell-memory-bytes (as Janet counts it), whether in a loop
   # the watchdog sees or in one core call that would make far more than it reads.
   (set cell-memory-bytes (* 8 1024 1024))
@@ -569,7 +619,9 @@
     runtime)
   (each body ["(array/push keep (buffer/new-filled 1000000))"
               "(when (= call \"spin\") (def big (buffer/new-filled 5000000)) (set keep (fn [] big)) (while true nil))"
-              "(set keep [keep (partial identity (buffer/new-filled 1000000))])"]
+              "(set keep [keep (partial identity (buffer/new-filled 1000000))])"
+              # Twelfth review: the fiber of a try that ([e f] ...) hands the cell, its stack included.
+              "(array/push keep (try (do (def big (buffer/new-filled 1000000)) (when (> (length big) 0) (error :x)) big) ([e f] f)))"]
     (def runtime (keeper body))
     (var failed nil)
     (for i 0 8
@@ -577,6 +629,19 @@
       (when (and (not failed) err (string/find "holds" err)) (set failed err)))
     (assert (and failed (string/find "holds more than its 4 MiB" failed)) (string body ": " failed))
     (assert (held? |(run-hook runtime :tool identity "x")) "every later call fails"))
+  (assert (held? |(load-cell-source (string "(def a @[]) (for i 0 5 (array/push a (try (do (def big (buffer/new-filled 1000000)) "
+                                            "(when (> (length big) 0) (error :x)) big) ([e f] f))))") []))
+          "a try's fiber at load")
+  # A call stopped inside a try's fiber finishes that fiber too, so a closure made in it keeps
+  # only what it uses of its frame (the nested fiber, with big on its stack, was kept whole).
+  (def spun (keeper (string "(when (= call \"spin\") (try (do (def big (buffer/new-filled 3000000)) "
+                            "((fn [] (var y 1) (array/push keep (fn [] y)) (while true nil))) big) ([e] nil)))")))
+  (gccollect)
+  (def spun-rss (rss-kb))
+  (repeat 4 (assert (stopped? |(run-hook spun :tool identity "spin"))))
+  (assert (= "x" (run-hook spun :tool identity "x")) "what it uses is all it holds")
+  (gccollect)
+  (assert (< (- (rss-kb) spun-rss) (* 8 1024)) (string "the host's memory grew by " (- (rss-kb) spun-rss) " KiB"))
   (def counter (keeper "(set keep (+ 1 (if (number? keep) keep 0)))"))
   (for i 0 1000 (run-hook counter :tool identity "x"))
   (assert (= "x" (run-hook counter :tool identity "x")) "a cell holding little runs on")

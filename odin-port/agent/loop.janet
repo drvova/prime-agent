@@ -1,7 +1,7 @@
 # Agent orchestration over normalized messages.
 #
 # Tools are declared with define-tool (agent/lifecycle.janet).
-# An agent is {:context ctx :call (fn [request on-event] assistant-message) :model s
+# An agent is {:context ctx :call (fn [request on-event &opt cancel] assistant-message) :model s
 #              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
 #              :runtime rt? :context-budget tokens? :keep-recent tokens?}.
 # With a :context-budget, old tool results are hidden (fit-context) before each request
@@ -11,7 +11,10 @@
 # (compact-context, Rust's threshold compaction at the pre-turn boundary), and a request the
 # provider refuses as too long is retried once after a compaction (Rust's overflow
 # compact-and-retry). :reserve (settings compaction.reserveTokens) sizes the summary calls.
-# :call is usually (partial provider-call registry id); tests inject scripted calls.
+# :call is usually (partial provider-call registry id); tests inject scripted calls. A call
+# gets a cancel ({:cancelled bool}, the transport's) as its third argument only when the
+# agent has a :call-cancel (a background summary's own, start-background); else it uses
+# the session's.
 # A turn that ends on its own compacts too when due (Rust's settled-turn boundary), or, with
 # a :background-percent (settings compaction.backgroundPercent), starts the summary in the
 # background past that share of the budget; :compaction-strategy :stub (compaction.strategy)
@@ -50,7 +53,9 @@
   (var message nil)
   (var attempt 0)
   (while (nil? message)
-    (def reply ((agent :call) request on-event))
+    (def reply (if-let [cancel (agent :call-cancel)]
+                 ((agent :call) request on-event cancel)
+                 ((agent :call) request on-event)))
     (if (and (get-in reply [:failure :retryable]) (empty? (reply :content))
              (< attempt (or (agent :retries) 0)))
       (do (os/sleep (* (or (agent :backoff) 1) (math/pow 2 attempt))) (++ attempt))
@@ -92,13 +97,18 @@
 # :start|:done|:skipped|:failed :reason :threshold|:overflow|:manual :tokens-before n?
 # :first-kept id? :error s?}. Returns {:first-kept :tokens-before :usage} (the usage of
 # every summary call it waited for), or {:skipped why} / {:failed why :usage u?} (nothing
-# recorded).
-(defn- summary-completer [agent]
+# recorded; the usage of the calls made, a cancelled one's partial usage included).
+# The completer meters every reply it gets into (meter :usage), whatever becomes of the
+# summary: the one owner of what the summary calls cost. cancel, when given, is the
+# calls' own (a background summary's).
+(defn- summary-completer [agent meter &opt cancel]
   (fn [request]
     (def pick (when-let [f (agent :summary-model)] (f request)))
-    (def caller (if pick (merge agent {:call (pick :call)}) agent))
-    (extended caller :model-request (partial call-model caller)
-              (merge request {:model (if pick (pick :model) (agent :model))}) nil)))
+    (def caller (merge agent (if pick {:call (pick :call)} {}) (if cancel {:call-cancel cancel} {})))
+    (def reply (extended caller :model-request (partial call-model caller)
+                         (merge request {:model (if pick (pick :model) (agent :model))}) nil))
+    (put meter :usage (add-usage (meter :usage) (get reply :usage)))
+    reply))
 
 (defn- plan-for [agent &opt instructions]
   (prepare-compaction (agent :context) :keep (agent :keep-recent) :budget (agent :context-budget)
@@ -111,26 +121,55 @@
 # was not compacted since and what it would leave is under the soft ceiling, else (or when
 # it failed, or the compaction names instructions) it is discarded and the compaction
 # summarizes as before. Only a session that outlives its turn has :background-percent (the
-# daemon's; not `run`). (agent :background): {:fiber :plan :done chan :result? :error?}.
+# daemon's, children's too: their usage reaches the parent's family as their turns' and
+# close's do; not `run`). (agent :background): {:fiber :plan :waiters :meter :cancel
+# :outcome? :discarded?}; :cancel is the run's own cancel (under the session's, so the
+# session's cancel reaches it too), which its summary calls' transport observes.
+# A summary not adopted (stale, failed, discarded by a /compact with instructions or by the
+# session's close) is billed to the next turn (:unbilled; returned by close-background) as
+# far as its calls got: a running one is cancelled and billed when its calls return.
+# What the run's calls cost: its meter (every reply, a failed or cancelled run's too), else
+# a finished summary's own usage.
+(defn- bill-discarded [agent run]
+  (def [kind value] (or (run :outcome) []))
+  (put agent :unbilled (add-usage (agent :unbilled) (or (get-in run [:meter :usage]) (when (= kind :ok) (value :usage))))))
+
 (defn- start-background [agent]
   (def plan (plan-for agent))
   (unless (plan :skip)
-    (def run @{:plan plan :waiters @[]})
+    (def cancel (table/setproto @{} (or (agent :cancel) @{})))
+    (def run @{:plan plan :waiters @[] :meter @{} :cancel cancel})
     (put agent :background run)
     (put run :fiber
          (ev/go (fn []
-                  (def outcome (try [:ok (summarize-compaction plan (summary-completer agent))]
+                  (def outcome (try [:ok (summarize-compaction plan (summary-completer agent (run :meter) cancel))]
                                  ([err] [:error (string err)])))
                   (put run :outcome outcome)
+                  (when (run :discarded) (bill-discarded agent run))
                   (each ch (run :waiters) (ev/give ch true)))))))
 
+# Discards the background summary; returns its run (nil when there was none).
 (defn stop-background [agent]
   (when-let [run (agent :background)]
     (put agent :background nil)
-    (unless (run :outcome) (try (ev/cancel (run :fiber) "discarded") ([_] nil)))))
+    (put run :discarded true)
+    (if (run :outcome) (bill-discarded agent run) (put (run :cancel) :cancelled true))
+    run))
 
-# The prepared summary, waited for; nil when there is none, or it no longer fits. A
-# discarded summary's usage is billed to the next turn (:unbilled).
+# At the session's close: the background summary discarded, a running one's calls waited for
+# (they stop at the cancel within a transport slice; at most close-wait seconds), and the
+# usage no turn billed (:unbilled) returned, nil when none.
+(def- close-wait 10)
+(defn close-background [agent]
+  (when-let [run (stop-background agent)]
+    (def end (+ (os/clock :monotonic) close-wait))
+    (while (and (nil? (run :outcome)) (< (os/clock :monotonic) end)) (ev/sleep 0.02)))
+  (def unbilled (agent :unbilled))
+  (put agent :unbilled nil)
+  unbilled)
+
+# The prepared summary, waited for; nil when there is none, or it no longer fits (then
+# billed to the next turn, bill-discarded).
 (defn- adopt-background [agent]
   (when-let [run (agent :background)]
     (put agent :background nil)
@@ -146,7 +185,7 @@
                       (background-ceiling (agent :context-budget) (agent :background-percent) (agent :keep-recent)))))
     (if fits
       [(run :plan) value]
-      (do (when (= kind :ok) (put agent :unbilled (add-usage (agent :unbilled) (value :usage)))) nil))))
+      (do (bill-discarded agent run) nil))))
 
 (defn- compact [agent reason on-event tokens-before &opt instructions]
   (defn emit [event]
@@ -154,14 +193,16 @@
   (emit {:status :start :tokens-before tokens-before})
   (def adopted (if instructions (do (stop-background agent) nil) (adopt-background agent)))
   (def plan (if adopted (adopted 0) (plan-for agent instructions)))
+  (def meter @{})
   (if (plan :skip)
     (do (emit {:status :skipped :error (plan :skip)}) {:skipped (plan :skip)})
     (try
-      (let [summarized (if adopted (adopted 1) (summarize-compaction plan (summary-completer agent)))
+      (let [summarized (if adopted (adopted 1) (summarize-compaction plan (summary-completer agent meter)))
             r (commit-compaction (agent :context) plan summarized tokens-before)]
         (emit {:status :done :tokens-before (r :tokens-before) :first-kept (r :first-kept)})
         r)
-      ([err] (emit {:status :failed :error (string err)}) {:failed (string err)}))))
+      ([err] (emit {:status :failed :error (string err)})
+             (if (meter :usage) {:failed (string err) :usage (meter :usage)} {:failed (string err)})))))
 
 # A user's /compact (Rust's session command, instructions optional): the session's history
 # summarized now, whatever the budget, through the same compaction. Returns compact's result.

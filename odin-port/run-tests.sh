@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 HOST=$(realpath "${PRIME_ODIN:-../prime-odin}")
 export PRIME_ODIN=$HOST PRIME_TEST_PORT=${PRIME_TEST_PORT:-18471} PRIME_TEST_KEY=test-secret
 export PRIME_CREDENTIAL_BINDINGS="PRIME_TEST_KEY=http://127.0.0.1:$PRIME_TEST_PORT"
+# The Prime Inference credential (native/credential-scope) is the test key in tests.
+export PRIME_INFERENCE_CREDENTIAL=PRIME_TEST_KEY
 # Test-only approvals: answered without a terminal, keyed by a throwaway approval key.
 KEYS=$(mktemp -d)
 trap 'rm -rf "$KEYS"' EXIT

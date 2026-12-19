@@ -214,9 +214,11 @@
     (respond conn "200 OK" "text/html"
              `<title>Probe</title><p id="fetch">fetch pending</p><p id="ws">ws pending</p><p id="img">img pending</p>`
              `<p id="xhr">xhr pending</p><p id="local">local pending</p>`
+             # set is defined before the image: a refusal can answer before a later script runs,
+             # and an onerror that found no set left the image pending (the Evaluate never ended).
+             `<script>function set(id, text) { document.getElementById(id).textContent = text; }</script>`
              `<img src="http://169.254.169.254/latest/meta-data/logo.png" onload="set('img','img reached')" onerror="set('img','img blocked')">`
-             `<script>function set(id, text) { document.getElementById(id).textContent = text; }`
-             `fetch('http://10.255.255.1/secret').then(() => set('fetch', 'fetch reached'), () => set('fetch', 'fetch blocked'));`
+             `<script>fetch('http://10.255.255.1/secret').then(() => set('fetch', 'fetch reached'), () => set('fetch', 'fetch blocked'));`
              `const ws = new WebSocket('ws://192.168.1.1/'); ws.onopen = () => set('ws', 'ws reached'); ws.onerror = () => set('ws', 'ws blocked');`
              `const x = new XMLHttpRequest(); x.open('GET', 'http://[fd00::1]/'); x.onload = () => set('xhr', 'xhr reached'); x.onerror = () => set('xhr', 'xhr blocked'); x.send();`
              `fetch('/browser/js').then(r => set('local', r.ok ? 'local ok' : 'local bad'), () => set('local', 'local failed'));</script>`)

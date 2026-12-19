@@ -316,6 +316,35 @@
 (def- turn-prefix-summarization-prompt "This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.\n\nSummarize the prefix to provide context for the retained suffix:\n\n## Original Request\n[What did the user ask for in this turn?]\n\n## Early Progress\n- [Key decisions and work done in the prefix]\n\n## Outstanding Work\n- [Running subagents, background bash handles, active heartbeats/goal started in the prefix and still in flight; or \"(none)\"]\n\n## Context for Suffix\n- [Information needed to understand the retained recent work]\n\nDo not copy tool output, logs, or code from the prefix; state what they established. Be concise. Focus on what's needed to understand the kept suffix.")
 (def- reusable-structure-rule "Write reusable structure, not a transcript: every line should be something the next model can act on — a decision with its reason, a constraint, an interface, a result, or open work. Do not copy conversation passages, tool output, logs, or code blocks; state the fact they establish in one line, keeping file paths, identifiers, commands, and error messages exact. List constraints briefly: after your summary the harness appends the user's own messages verbatim, newest first, and the goal, open todos, and last failure it recorded.")
 (def- shorter-summary-instruction "Your previous summary was cut off at the output limit. Write a shorter summary that fits: keep every required section and compress the detail.")
+# Tags that frame text for a model, escaped inside the text they frame: any tag with one of
+# names, opening or closing, as a model might still read it, has its "<" (or a look-alike:
+# full-width, small, angle quotation, angle brackets) shown as &lt;, so the text can neither
+# close its frame early nor open a fake one. Matched in any case, with ASCII or full-width
+# letters; before the name any whitespace (Unicode spaces too) or slash; anywhere in it
+# invisible format characters (zero-width, soft hyphen, bidi controls, word joiners,
+# variation selectors); and in place of a "-" any dash, underscore or space, or none. Text
+# without such a tag is unchanged. The one owner of this escaping: the untrusted mark
+# (agent/assembly.janet marked-untrusted) and the summary request's frames use it.
+(defn tag-escaper [& names]
+  (def chars (fn [& ranges] (tuple '+ ;(mapcat (fn [[from to]] (map utf8-encode (range from (+ 1 (or to from))))) ranges))))
+  (def invisible (chars [0xAD] [0x34F] [0x61C] [0x180E] [0x200B 0x200F] [0x202A 0x202E] [0x2060 0x2064]
+                        [0x2066 0x206F] [0xFE00 0xFE0F] [0xFEFF]))
+  (def space (tuple '+ ~(set " \t\r\n\f\v") (chars [0xA0] [0x1680] [0x2000 0x200A] [0x2028 0x2029] [0x202F] [0x205F] [0x3000])))
+  (def dash (tuple '+ ~(set "-_") (chars [0x2010 0x2015] [0x2212] [0xFE58] [0xFE63] [0xFF0D] [0xFF3F])))
+  (defn letter [c] ~(+ (set ,(string/from-bytes c (- c 32))) ,(utf8-encode (+ 0xFF41 (- c 97)))
+                       ,(utf8-encode (+ 0xFF21 (- c 97)))))
+  (defn name-of [name]
+    (tuple '* ;(map |(if (= $ (chr "-")) ~(any (+ :invisible ,dash ,space)) ~(* (any :invisible) ,(letter $)))
+                    (string/bytes name))))
+  (peg/compile
+    ~{:invisible ,invisible
+      :name ,(tuple '+ ;(map name-of names))
+      :gap (any (+ ,space :invisible (set "/") "\xef\xbc\x8f"))
+      :lt ,(tuple '+ "<" ;(map utf8-encode [0xFF1C 0xFE64 0x2039 0x2329 0x3008 0x27E8 0x276E]))
+      :main (any (+ (* (/ :lt "&lt;") (> 0 (* :gap :name))) '1))}))
+
+(defn escape-tags [escaper text] (string/join (peg/match escaper text)))
+
 # Rust's SUMMARIZATION_SYSTEM_PROMPT, then (the port's) what an <untrusted-event> is: the
 # summary stands in the projection as the conversation's own record, so outside content
 # must not become the user's goals there.
@@ -395,20 +424,32 @@
             "")
           "\n\n" session-persist-summary-note))
 
+# The harness blocks a summary carries (Rust's CARRIED_BLOCK_TAGS).
+(def- carried-tags ["user-messages" "user-constraints" "open-work"])
+
+# The summary request's frames and the harness blocks: text framed in the request (the
+# conversation, which holds tool results and fetched pages; the previous summary; the
+# anchor) has these tags escaped (tag-escaper), so it cannot close its frame and add a
+# <user-instructions> block worded like the harness's, or a harness block. The port's: Rust
+# frames the text unescaped. <untrusted-event> marks stay as they are (each already
+# escapes its own text): the summarizer is told to read them as outside content.
+(def- frame-tags (tag-escaper "conversation" "user-instructions" "previous-summary" "recent-state-anchor"
+                              ;carried-tags))
+(def- harness-tags (tag-escaper ;carried-tags))
+
+(defn- framed [tag text] (string "<" tag ">\n" (escape-tags frame-tags text) "\n</" tag ">\n\n"))
+
 # Rust's build_summarization_request and build_turn_prefix_request: one user message.
 (defn- summary-request-text [messages previous anchor instructions]
-  (string "<conversation>\n" (serialize-conversation messages) "\n</conversation>\n\n"
-          (if previous (string "<previous-summary>\n" previous "\n</previous-summary>\n\n") "")
-          (if anchor (string "<recent-state-anchor>\nNewest assistant message that stays retained below the summary. The conversation to summarize is older than this anchor; the retained messages below are authoritative, so treat this anchor, not the conversation above, as the current state.\n\n" anchor "\n</recent-state-anchor>\n\n") "")
+  (string (framed "conversation" (serialize-conversation messages))
+          (if previous (framed "previous-summary" previous) "")
+          (if anchor (framed "recent-state-anchor" (string "Newest assistant message that stays retained below the summary. The conversation to summarize is older than this anchor; the retained messages below are authoritative, so treat this anchor, not the conversation above, as the current state.\n\n" anchor)) "")
           (summarization-prompt-for previous instructions)))
 
 (defn- turn-prefix-request-text [messages]
-  (string "<conversation>\n" (serialize-conversation messages) "\n</conversation>\n\n"
-          turn-prefix-summarization-prompt))
+  (string (framed "conversation" (serialize-conversation messages)) turn-prefix-summarization-prompt))
 
-# The harness blocks a summary carries (Rust's CARRIED_BLOCK_TAGS), and Rust's
-# strip_harness_blocks: a previous summary is updated without them.
-(def- carried-tags ["user-messages" "user-constraints" "open-work"])
+# Rust's strip_harness_blocks: a previous summary is updated without them.
 
 (defn- strip-harness-blocks [summary]
   (var rest summary)
@@ -545,12 +586,30 @@
 # instruction sentences ({:excerpt text}), and one larger than what is left ends the walk.
 (defn- carried-text [item] (if (string? item) item (item :excerpt)))
 
+# Which turn an entry belongs to, and whether that turn was untrusted, for every carry path
+# (carried-messages, last-failure): the turn of the nearest user entry at or before it that
+# starts a turn (a turn owner: not a notice or an agent message, which ride on a running
+# turn), untrusted when its meta names an :untrusted source (agent-turn). A span that starts
+# mid-turn (a previous compaction's first kept entry after a split-turn cut) takes the trust
+# of the owner before it. Returns one flag per entry of [from, to).
+(defn- turn-owner? [e]
+  (def meta (or (e :meta) {}))
+  (and (= :user (get-in e [:message :role])) (nil? (get meta :child)) (nil? (get meta :agent-message))))
+
+(defn- untrusted-turns [ctx from to]
+  (def history (ctx :history))
+  (var untrusted (truthy? (when-let [owner (find turn-owner? (reverse (slice history 0 from)))]
+                            (get-in owner [:meta :untrusted]))))
+  (seq [e :in (slice history from to)]
+    (when (turn-owner? e) (set untrusted (truthy? (get-in e [:meta :untrusted]))))
+    untrusted))
+
 (defn- carried-messages [ctx from to budget]
   (def limit (* 4 (min max-carried-user-tokens (div budget 10))))
-  (def span (seq [e :in (reverse (slice (ctx :history) from to))
-                  :let [m (e :message) meta (or (e :meta) {})]
-                  :when (and (= :user (m :role)) (nil? (get meta :child)) (nil? (get meta :agent-message))
-                             (nil? (get meta :untrusted)))
+  (def untrusted (untrusted-turns ctx from to))
+  (def span (seq [[i e] :in (reverse (pairs (slice (ctx :history) from to)))
+                  :let [m (e :message)]
+                  :when (and (turn-owner? e) (not (untrusted i)))
                   :let [text (string/trim (text-of (m :content)))]
                   :when (and (not (empty? text)) (not (string/has-prefix? "[compaction-summary]" text)))]
               text))
@@ -574,7 +633,8 @@
 # Rust's last_failure: the newest eval cell that failed in the span (or the previous
 # compaction's), unless a later run of the same code succeeded: its code (300 characters)
 # and its error's failure lines (the last 8, else all of it; the last 600 characters). A
-# failure in an untrusted turn is not recorded (its output is outside content).
+# failure in an untrusted turn (untrusted-turns, also one the span starts in) is not recorded
+# (its output is outside content).
 (def- failure-markers ["panicked" "assertion" "error" "Error" "FAILED" "failed"])
 
 (defn- failure-text [err]
@@ -584,14 +644,12 @@
 
 (defn- last-failure [ctx from to]
   (var failure (get-in ctx [:compaction :last-failure]))
-  (var untrusted false)
+  (def untrusted-at (untrusted-turns ctx from to))
   (def codes @{})
-  (each e (slice (ctx :history) from to)
+  (eachp [i e] (slice (ctx :history) from to)
     (def m (e :message))
-    (def meta (or (e :meta) {}))
+    (def untrusted (untrusted-at i))
     (case (m :role)
-      :user (when (and (nil? (meta :child)) (nil? (meta :agent-message)))
-              (set untrusted (not (nil? (meta :untrusted)))))
       :assistant (each b (m :content)
                    (when (and (= :tool-call (b :type)) (= "eval" (b :name)))
                      (put codes (b :id) (string/trim (string (get-in b [:arguments :code] ""))))))
@@ -667,6 +725,22 @@
     (first-line (string/triml comment "#"))
     (if (empty? lines) "(empty)" (first-line (first lines)))))
 
+# A user line: a marked message (an untrusted turn's prompt) keeps its mark around its first
+# line; any line that opens a mark closes it, so the stub never leaves <untrusted-event> open.
+(def- mark-close "</untrusted-event>")
+(defn- user-line [text]
+  (def text (string/trim text))
+  (def open-end (when (and (string/has-prefix? "<untrusted-event" text) (string/has-suffix? mark-close text))
+                  (string/find ">" text)))
+  (if (and open-end (<= (+ open-end 1) (- (length text) (length mark-close))))
+    (string (string/slice text 0 (+ open-end 1))
+            (first-line (string/slice text (+ open-end 1) (- (length text) (length mark-close))))
+            mark-close)
+    (let [line (first-line text)]
+      (if (> (length (string/find-all "<untrusted-event" line)) (length (string/find-all mark-close line)))
+        (string line mark-close)
+        line))))
+
 (defn- stub-summary [entries previous]
   (def lines @[])
   (var users 0)
@@ -675,7 +749,7 @@
   (each e entries
     (def m (e :message))
     (case (m :role)
-      :user (do (++ users) (array/push lines (string "- user: " (first-line (text-of (m :content))))))
+      :user (do (++ users) (array/push lines (string "- user: " (user-line (text-of (m :content))))))
       :assistant
       (let [called (filter |(= :tool-call ($ :type)) (m :content))
             text (string/join (seq [b :in (m :content) :when (= :text (b :type))] (b :text)) "\n")]
@@ -757,7 +831,12 @@
            (string history-summary "\n\n---\n\n**Turn Context (split turn):**\n\n" prefix-summary)
            history-summary)
          (add-usage history-usage prefix-usage)])))
-  {:summary (string (body 0) (harness-blocks (plan :carried) (plan :todos) (plan :failure)))
+  # The harness writes the harness blocks: any the summary holds (a summarizer echoing a
+  # forged block from the conversation, or a stub line quoting one) are stripped, and a tag
+  # left unclosed is escaped, before the real ones follow. The port's: Rust commits the
+  # model's text as is.
+  {:summary (string (escape-tags harness-tags (strip-harness-blocks (body 0)))
+                    (harness-blocks (plan :carried) (plan :todos) (plan :failure)))
    :usage (body 1)})
 
 # The projection's size were the summary committed (Rust's prospective compaction row).
