@@ -307,6 +307,57 @@
     (each expected ["(1/5)" "2) Postgres - a server" "(recommended: sqlite)" "card 2: b.txt" "(answer yes or no)" "Setup *now*"]
       (assert (string/find expected form-err) (string expected " missing: " form-err)))
 
+    # `run` is a client of a daemon in its own process: the same line client answers on
+    # stdin (a form question by question, sanitized and quoted under a header), a
+    # confirmation's "yes" restores, and the unattended test answer never applies.
+    (defn run-with [input & args]
+      (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "PRIME_ODIN") "run"
+                           "--provider" "script" "--model" "m" ;args]
+                          :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+      (when input (:write (proc :in) input))
+      (:close (proc :in))
+      (def out (string (:read (proc :out) :all)))
+      (def err (string (:read (proc :err) :all)))
+      {:exit (os/proc-wait proc) :out out :err err})
+    (def run-form (run-with "2 # it scales\n1,3\nmaybe\ny\ny s\n\x1b[2Jprime\n" "--session" "r" form-cell))
+    (assert (= 0 (run-form :exit)) (run-form :err))
+    (assert (string/find `answered|pg|@["janet" "rust"]|true|@[true :skip]|^[[2Jprime|db=pg:it scales` (run-form :out)) (run-form :out))
+    (assert (not (string/find "\e" (string (run-form :out) (run-form :err)))) "every text is sanitized under run")
+    (each expected ["[question from the agent]" "  | Setup *now*" "  | (1/5)" "2) Postgres - a server" "(recommended: sqlite)"
+                    "card 2: b.txt" "(answer yes or no)"]
+      (assert (string/find expected (run-form :err)) (string expected " missing: " (run-form :err))))
+    (spit (string work "/a.txt") "original")
+    (def run-restore (run-with "yes\n" "--session" "r" "--access" "write" "--restore-checkpoints" "yes" restore-cell))
+    (assert (string/find "saw: restored 1" (run-restore :out)) (string (run-restore :out) (run-restore :err)))
+    (assert (and (string/find "Type yes to approve" (run-restore :err)) (not (string/find "\e[2J" (run-restore :err)))))
+    (assert (= "original" (string (slurp (string work "/a.txt")))))
+    # At the end of input nobody is there: no_user, the recommended answer, and later
+    # questions of the turn are not asked; the test-only unattended "yes" restores nothing.
+    (def run-eof (run-with nil "--session" "r" (ask-cell `"Which store?" :choices ["sqlite" "pg"] :default "pg"`)))
+    (assert (string/find "saw: no_user/pg" (run-eof :out)) (string (run-eof :out) (run-eof :err)))
+    (def run-unattended (run-with nil "--session" "r" "--access" "write" "--restore-checkpoints" "yes" restore-cell))
+    (assert (string/find "saw: no_user 0" (run-unattended :out)) (string (run-unattended :out) (run-unattended :err)))
+    (assert (= "changed" (string (slurp (string work "/a.txt")))))
+    # Ctrl-C (SIGINT) while a question is open cancels it and the turn.
+    (def interrupted (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "PRIME_ODIN") "run"
+                                "--provider" "script" "--model" "m" "--session" "r" (ask-cell `"Name?"`)]
+                               :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+    (def interrupted-err @"")
+    (def asked-at (ev/chan 1))
+    (ev/go (fn [] (try (ev/with-deadline 30 (while (and (not (string/find "(empty declines): " interrupted-err))
+                                                        (:read (interrupted :err) 4096 interrupted-err))))
+                    ([_] nil))
+             (ev/give asked-at true)))
+    (ev/take asked-at)
+    (assert (string/find "(empty declines): " interrupted-err) interrupted-err)
+    (os/proc-kill interrupted false :int)
+    (def interrupted-out (string (:read (interrupted :out) :all)))
+    (:read (interrupted :err) :all interrupted-err)
+    (assert (= 1 (os/proc-wait interrupted)) (string interrupted-out interrupted-err))
+    (assert (string/find "[question cancelled]" interrupted-err) interrupted-err)
+    (assert (string/find "[aborted;" interrupted-err) interrupted-err)
+    (:close (interrupted :in))
+
     # `tui --socket`: attached to the daemon, streams the turn, answers the question inline,
     # and Ctrl-C cancels a running turn.
     (spit (string work "/a.txt") "original")

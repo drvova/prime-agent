@@ -622,7 +622,7 @@
   :model and :thinking (\"off\" \"minimal\" \"low\" \"medium\" \"high\" \"xhigh\" \"max\") choose the
   child's model and effort; :better true first has a read-only helper check the prompt as
   a brief against the repository and fix it. :root true starts a resident top-level daemon
-  session on the prompt instead (serve or tui; a depth-0 session only):
+  session on the prompt instead (serve, tui or chat; a depth-0 session only):
   {:active-session-id :session-id :name :session-file :model}.
   A list of up to 6 {:name :prompt :model? :thinking?} tasks returns a row per task once all
   have settled or :timeout-ms (default 1800000) has passed (those still running go on:

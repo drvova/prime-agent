@@ -31,9 +31,9 @@ main :: proc() {
 	}
 	if !file_mode && slice.contains(SESSION_COMMANDS, os.args[1]) do worker_image("session", session_files(root))
 	load_approval_settings()
-	// The daemon's and the TUI's (in-process daemon) clients answer questions themselves.
-	questions_to_host = !file_mode && (os.args[1] == "serve" || os.args[1] == "tui")
-	questions_to_terminal = !file_mode && (os.args[1] == "run" || os.args[1] == "chat")
+	// Every command whose turns run cells serves them through the daemon (serve's socket, or
+	// in process for run, chat and tui), whose client answers questions.
+	questions_to_host = !file_mode && slice.contains(SESSION_COMMANDS, os.args[1])
 	load_web_settings()
 	load_settings()
 	if !load_credential_bindings() {

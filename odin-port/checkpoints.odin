@@ -17,8 +17,8 @@ package main
 // (ignore.odin; Rust's shadow git store skips the same), read through the root
 // descriptor without following symlinks. Restoring is off unless the session was opened
 // with {:restore-checkpoints true} (Rust's replCanRestoreCheckpoints), and then happens
-// only after a human answers yes on the terminal, or under `serve` through the asking
-// daemon client (questions_to_host, store.odin); restore writes and removes only
+// only after a human answers yes: through the asking daemon client (questions_to_host,
+// store.odin: serve, run, chat, tui), else (file mode) on the terminal; restore writes and removes only
 // beneath the root descriptor. .gitignore files are always captured, and a path the
 // checkpoint holds is restored even if ignored now; an ignored path the checkpoint lacks
 // is never removed, and those changed since the checkpoint are named in the question.
@@ -611,7 +611,7 @@ checkpoint_restore :: proc(policy: Policy, id: string, deadline: ^time.Time, ask
 		return "no"
 	}
 	given, asked, refusal := ask_user(asking, deadline, {kind = "confirm", shown = summary, digest = string(hex.encode(digest, context.temp_allocator)),
-		changed = "the workspace changed while the user was asked; nothing was restored", anywhere = true, terminal = terminal, data = &summary})
+		changed = "the workspace changed while the user was asked; nothing was restored", terminal = terminal, data = &summary})
 	switch asked {
 	case .Refused: return false, refusal
 	case .Waiting: return true, ""

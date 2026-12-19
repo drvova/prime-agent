@@ -27,8 +27,9 @@
 # Session names, access and the working directory are validated here; the eval
 # session's reach is enforced natively as everywhere else.
 #
-# Questions: in `serve` the native side yields a cell's question to host Janet instead of
-# asking a terminal (store.odin questions_to_host). It is sent only to the connection
+# Questions: under every command that runs cells (serve, and run, chat and tui, whose
+# daemon is in process: daemon-local) the native side yields a cell's question to host
+# Janet (store.odin questions_to_host). It is sent only to the connection
 # whose prompt is running, under an unguessable id, and only an answer from that
 # connection settles it; a confirmation is approved only by "yes", decided natively.
 # Unanswered within the question timeout it settles as timed_out (a confirmation
@@ -48,9 +49,10 @@
     nil))
 
 (defn new-daemon [config]
-  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?}
-  # shared by every session. :turns holds one token channel per session name while a turn
-  # or close of it runs.
+  # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?
+  # :roots?} shared by every session (:roots false: a cell's rlm-spawn :root is refused, as
+  # under `run`, whose process ends with its turn). :turns holds one token channel per
+  # session name while a turn or close of it runs.
   @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
 
 (defn- session-name [request] (checked-session-name (request :session)))
@@ -85,11 +87,22 @@
     "this turn's context budget; default the session's (the settings' compaction, else 100000)"]
    [:reasoning |(checked-thinking-level $ "reasoning") false
     (string "the session's thinking level from this turn on (Rust's --thinking; off for none, the "
-            "provider's default); without it the session keeps its level, a new one defaultThinkingLevel")]])
+            "provider's default); without it the session keeps its level, a new one defaultThinkingLevel")]
+   [:settle :boolean false
+    (string "after the turn, drive the session to rest (Rust's print mode, `run`): until no child of it "
+            "runs, each notice they leave is taken in a turn streamed here, and a second done (their "
+            "usage) follows when one ran")]])
 
-# One client connection: write sends a message to it; questions are the ids it may answer.
+# One client connection: write sends a message to it; questions are the ids it may answer;
+# :user is whether a human is still there to answer them (user-gone).
 (defn daemon-connection [write]
-  @{:write write :questions @{} :open true})
+  @{:write write :questions @{} :open true :user true})
+
+# Nobody answers at conn any more (its client went, or its input ended): its open questions
+# and every later one settle no_user.
+(defn- user-gone [conn]
+  (put conn :user false)
+  (each open (values (conn :questions)) (ev/give (open :answers) [:no-user])))
 
 (defn- send [conn message]
   (when (conn :open)
@@ -117,7 +130,7 @@
   (def outcome
     (cond
       (>= (or (asker :asked) 0) max-turn-questions) [:refused "too many questions this turn"]
-      (not (conn :open)) [:no-user]
+      (not (and (conn :open) (conn :user))) [:no-user]
       (let [id (string "q" (string/join (map |(string/format "%02x" $) (os/cryptorand 12))))
             answers (ev/chan 4)
             limit (daemon :question-timeout)
@@ -199,7 +212,7 @@
                                        :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
                                        :worktree-session name
                                        :restore-checkpoints (= true (request :restore-checkpoints))
-                                       :create-root (fn [spec] (create-root daemon spec))
+                                       :create-root (unless (= false (config :roots)) (fn [spec] (create-root daemon spec)))
                                        :on-notice (fn [] (wake-session daemon name))
                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
         (put agent :cwd cwd)
@@ -240,11 +253,14 @@
           (put asker :running true)
           (put asker :asked 0)
           (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
-          (def result (defer (do (put asker :running false) (put asker :ask nil))
-                        ((agent :run) (request :text) |(when-let [m (event-message $)] (send conn m))
-                                      (request :untrusted))))
-          (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
-                      :error (get-in result [:failure :message])}))))
+          (defn on-event [event] (when-let [m (event-message event)] (send conn m)))
+          (defn done [result]
+            (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
+                        :error (get-in result [:failure :message])}))
+          (defer (do (put asker :running false) (put asker :ask nil))
+            (done ((agent :run) (request :text) on-event (request :untrusted)))
+            (when (request :settle)
+              (when-let [woken ((agent :settle) on-event)] (done woken)))))))
     "answer"
     (let [id (request :id)
           open (when (string? id) (get-in conn [:questions id]))
@@ -300,16 +316,19 @@
     (put (agent :agent) :reasoning (spec :reasoning))
     (def conn (daemon-connection (fn [_] nil)))
     (put conn :open false)
+    (put conn :user false)
     (ev/go (fn [] (try (daemon-handle daemon request conn) ([_] nil))))
     {:active-session-id name :session-id name :name name :model (spec :model)
      :session-file (string (get-in daemon [:config :sessions-dir]) "/" name ".jdn")}))
 
-# One request handled in this process (the in-process TUI): messages go to on-message;
-# a question carries :send, which sends a request (an answer) on the same connection.
+# One request handled in this process (run, chat, the in-process TUI): messages go to
+# on-message; a question carries :send, which sends a request (an answer) on the same
+# connection, and :no-user, which says nobody will answer at it (user-gone).
 (defn daemon-local [daemon request on-message]
   (def conn (daemon-connection nil))
   (put conn :write (fn [m] (on-message (if (= "question" (m :type))
-                                         (merge m {:send |(daemon-handle daemon $ conn)})
+                                         (merge m {:send |(daemon-handle daemon $ conn)
+                                                   :no-user |(user-gone conn)})
                                          m))))
   (try (daemon-handle daemon request conn)
     ([err] (on-message {:type "error" :error (string err)}))))
@@ -327,7 +346,7 @@
   (def conn (daemon-connection
               (fn [message] (ev/with-lock lock (:write stream (string (json-encode message) "\n"))))))
   (defer (do (put conn :open false)
-           (each open (values (conn :questions)) (ev/give (open :answers) [:no-user]))
+           (user-gone conn)
            (:close stream))
     (def pending @"")
     (forever

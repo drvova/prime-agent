@@ -44,52 +44,67 @@
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
-# The options over the settings of this directory (agent/settings.janet session-choice).
-(defn- with-local-agent [options f]
-  (def turn (turn-config options))
+# The session service in this process (agent/daemon.janet): run, chat and tui are its
+# clients, as ask and `tui --socket` are serve's. Turns open their session over the settings
+# of the working directory (agent/settings.janet session-choice, in the daemon).
+(defn- with-local-daemon [config f]
   (def base (base-config))
-  (def choice (session-choice (os/cwd) (base :registry) turn))
-  (def agent (open-agent (merge base choice
-                                {:access (turn :access) :web (turn :web) :steps (or (turn :steps) default-turn-steps)
-                                 :context-budget (or (turn :context-budget) (choice :context-budget))
-                                 :root (os/cwd)
-                                 :log (string (base :sessions-dir) "/" (turn :session) ".jdn")
-                                 :checkpoints (string (base :checkpoints-dir) "/" (turn :session))
-                                 :worktree-session (turn :session)
-                                 :restore-checkpoints (turn :restore-checkpoints)})))
-  (defer (do ((agent :close)) (mcp-close (base :mcp)))
-    (f agent)))
+  (def daemon (new-daemon (merge base config)))
+  (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
+    (f daemon base)))
 
-(defn- local-turn [agent prompt &opt untrusted]
-  (def result ((agent :run) prompt |(when-let [m (event-message $)] (show m)) untrusted))
-  (show {:type "done" :status (string (result :status)) :usage (result :usage)
-         :error (get-in result [:failure :message])})
-  result)
+# One prompt of a line client in process (run, chat), shown as `ask` shows a served one; its
+# questions are answered on stdin and Ctrl-C during one cancels the turn (line-display).
+# Returns the turn's last message: done, or an error.
+(defn- local-prompt [daemon turn fields]
+  (def cancel |(daemon-local daemon {:type "cancel" :session (turn :session)} (fn [_] nil)))
+  (def show (line-display :cancel cancel))
+  (var last nil)
+  (daemon-local daemon (merge (prompt-fields turn) {:type "prompt" :session (turn :session)} fields)
+                (fn [m]
+                  (when (and (nil? last) (index-of (m :type) ["done" "error"])) (set last m))
+                  (show m)))
+  last)
 
+# A run's process ends with its turn, so it keeps no resident session (:roots false), and
+# it settles the session first (Rust's print mode): its children finish and their notices run.
 (defn- run-command [options words]
   (assert (not (empty? words)) "prompt required")
-  (with-local-agent options
-    (fn [agent]
-      (def status ((local-turn agent (string/join words " ") (options :untrusted)) :status))
-      # Rust's print mode settles the session: its children finish and their notices run.
-      (when-let [woken ((agent :settle) |(when-let [m (event-message $)] (show m)))]
-        (show {:type "done" :status (string (woken :status)) :usage (woken :usage)
-               :error (get-in woken [:failure :message])}))
-      (if (= :complete status) 0 1))))
+  (def turn (turn-config options))
+  (with-local-daemon {:roots false}
+    (fn [daemon _]
+      (def last (local-prompt daemon turn {:text (string/join words " ") :untrusted (options :untrusted)
+                                           :settle true}))
+      (if (and last (= "done" (last :type)) (= "complete" (last :status))) 0 1))))
 
+# Prompts are read without blocking the event loop, so the session's children run on
+# while chat waits, and a notice wakes the session as in the TUI. A request the daemon
+# refuses (the session cannot open) ends the chat; a turn that fails does not.
 (defn- chat-command [options _]
-  (with-local-agent options
-    (fn [agent]
-      (eprint "Prime Agent — session " (or (options :session) "default") ". /exit to leave, Ctrl-C stops a turn.")
+  (def turn (turn-config options))
+  (with-local-daemon {}
+    (fn [daemon base]
+      # A model the options and settings cannot choose fails here, before the first prompt.
+      (session-choice (os/cwd) (base :registry) turn)
+      (eprint "Prime Agent — session " (turn :session) ". /exit to leave, Ctrl-C stops a turn.")
+      (var status 0)
+      (prin "> ")
+      (flush)
       (forever
-        (def line (getline "> "))
-        (when (or (nil? line) (empty? line)) (break))
-        (def prompt (string/trim line))
-        (cond
-          (= prompt "/exit") (break)
-          (empty? prompt) nil
-          (local-turn agent prompt)))
-      0)))
+        (def line (read-line))
+        (when (nil? line) (break))
+        (if (= :interrupt line)
+          # Ctrl-C while the session's children ran on: they stop.
+          (daemon-local daemon {:type "cancel" :session (turn :session)} (fn [_] nil))
+          (let [prompt (string/trim line)]
+            (when (= prompt "/exit") (break))
+            (unless (empty? prompt)
+              (when (= "error" ((local-prompt daemon turn {:text prompt}) :type))
+                (set status 1)
+                (break)))
+            (prin "> ")
+            (flush))))
+      status)))
 
 (defn- serve-command [options _]
   (def base (base-config))
@@ -102,29 +117,31 @@
 
 # Without --socket the daemon runs in this process: during a turn Ctrl-C raises SIGINT,
 # which cancels it natively (except while a question is open); questions are answered
-# inline either way (main.odin routes them to the host for `tui`). With --socket the TUI
-# attaches to a running `serve`: Ctrl-C sends a cancel request.
+# inline either way. With --socket the TUI attaches to a running `serve`: Ctrl-C sends a
+# cancel request.
 (defn- tui-command [options _]
   (def turn (turn-config options))
-  # The model shown and sent: the options over this directory's settings (the daemon applies
-  # the settings' thinking level and context budget to the session it opens).
-  (def base (unless (options :socket) (base-config)))
-  (def choice (session-choice (os/cwd) (if base (base :registry) ((load-runtime) :registry)) turn))
   (defn saved-sessions [dir]
     (fn [] (seq [file :in (or (os/dir dir) [])
                  :let [name (string/slice file 0 (max 0 (- (length file) 4)))]
                  :when (and (string/has-suffix? ".jdn" file) (session-name? name))]
              name)))
-  (def ui {:session (turn :session) :provider (string (choice :provider)) :model (choice :model)
-           :prompt (merge (prompt-fields turn) {:provider (string (choice :provider)) :model (choice :model)})})
+  # The model shown and sent: the options over this directory's settings (the daemon applies
+  # the settings' thinking level and context budget to the session it opens).
+  (defn ui [registry]
+    (def choice (session-choice (os/cwd) registry turn))
+    {:session (turn :session) :provider (string (choice :provider)) :model (choice :model)
+     :prompt (merge (prompt-fields turn) {:provider (string (choice :provider)) :model (choice :model)})})
   (if (options :socket)
-    (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))
-                        :saved-sessions (saved-sessions (data-dir "sessions"))}))
-    (let [daemon (new-daemon base)]
-      (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
-        (tui-run (merge ui {:signals true
-                            :request (fn [request on-message] (daemon-local daemon request on-message))
-                            :saved-sessions (saved-sessions (base :sessions-dir))}))))))
+    (tui-run (merge (ui ((load-runtime) :registry))
+                    {:request (fn [request on-message] (daemon-request (options :socket) request on-message))
+                     :saved-sessions (saved-sessions (data-dir "sessions"))}))
+    (with-local-daemon {}
+      (fn [daemon base]
+        (tui-run (merge (ui (base :registry))
+                        {:signals true
+                         :request (fn [request on-message] (daemon-local daemon request on-message))
+                         :saved-sessions (saved-sessions (base :sessions-dir))}))))))
 
 (defn- models-command [options _]
   (def models (provider-list-models ((load-runtime) :registry) (keyword (options :provider))))

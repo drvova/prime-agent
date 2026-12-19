@@ -116,6 +116,25 @@
   (assert (= 0 (os/proc-wait chat-proc)))
   (assert (string/find "saw: 42" chat-out) chat-out)
 
+  # chat is a client of a daemon in its own process and reads prompts without blocking it:
+  # a child spawned in one turn runs on while chat waits for the next prompt (its second
+  # model call needs the event loop), and its notice wakes the session (the durable log
+  # holds the woken turn).
+  (def idle-proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` work (os/getenv "PRIME_ODIN") "chat"
+                            "--provider" "script" "--model" "m" "--session" "idle"]
+                           :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+  (:write (idle-proc :in) (string `RUN:(rlm-spawn "RUN:(bash \"sleep 1\")" :name "kid")` "\n"))
+  (def idle-log (string data "/sessions/idle.jdn"))
+  (defn woken? [] (truthy? (when (os/stat idle-log) (string/find "echo: [child-exited" (slurp idle-log)))))
+  (var woken false)
+  (for attempt 0 400 (unless woken (set woken (woken?)) (unless woken (ev/sleep 0.025))))
+  (:write (idle-proc :in) "/exit\n")
+  (:close (idle-proc :in))
+  (:read (idle-proc :out) :all)
+  (def idle-err (string (:read (idle-proc :err) :all)))
+  (assert (= 0 (os/proc-wait idle-proc)) idle-err)
+  (assert woken "the child ran and its notice woke the session while chat waited for a prompt")
+
   # The daemon serves turns over a user-only socket and keeps sessions alive.
   (def socket (string data "/d.sock"))
   (def daemon (os/spawn [(os/getenv "PRIME_ODIN") "serve" "--socket" socket] :pe (merge child-env {:err :pipe})))
@@ -179,8 +198,9 @@
     (each name ["pa" "pb"]
       (assert (deep= ["complete" @["met\n"]] (results name)) (string/format "%q" results))))
 
-  # Under run, a cell's ask goes to the terminal: the question shown escaped under a header,
-  # a choice answered by its number, an empty line declining.
+  # Under run, a cell's ask goes to its in-process daemon's line client, on a terminal here:
+  # the question shown escaped and quoted under a header, a choice answered by its number,
+  # an empty line declining.
   (if-let [script (find |(os/stat (string $ "/script")) (string/split ":" (or (os/getenv "PATH") "")))]
     (let [pty (os/spawn [(string script "/script") "-q" "-c" `exec "$PRIME_ODIN" run --provider script --model m --session asked "$ASK_PROMPT"` "/dev/null"]
                         :pe (merge child-env {"PRIME_ODIN" (os/getenv "PRIME_ODIN") :in :pipe :out :pipe
@@ -201,11 +221,12 @@
       (defer (unless finished (try (os/proc-kill pty true) ([_] nil)))
         (read-until "(empty declines): ")
         (assert (string/find "[question from the agent]" screen))
-        (assert (string/find `Name?\x1b[31m` screen) (string/format "the question is shown escaped: %q" screen))
+        (assert (and (string/find `| Name?^[[31m` screen) (not (string/find "\e[31m" screen)))
+                (string/format "the question is shown escaped: %q" screen))
         (assert (string/find "2) bob" screen))
         (:write (pty :in) "2\r")
         (read-until "Free?")
-        (read-until "Answer (empty declines): ")
+        (read-until "your answer (empty declines): ")
         (:write (pty :in) "\r")
         (read-until "saw: bob/declined")
         (assert (= 0 (os/proc-wait pty)))

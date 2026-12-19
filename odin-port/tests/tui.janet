@@ -305,8 +305,8 @@
         (read-until pty screen "\e[?1049l")
         (assert (string/find "\e[?1049l" screen) "the terminal is restored on exit")
         (assert (= 0 (os/proc-wait pty)))
-    # `run` asks a cell's form on its terminal, question by question; a line that does not
-    # fit is asked again, agent text is escaped, Enter alone takes the recommendation.
+    # `run` asks a cell's form on its terminal through its in-process daemon's line client,
+    # question by question; a line that does not fit is asked again, agent text is escaped.
     (let [cell `RUN:(let [r (ask [(question :db "Store\e[2J?" :choices ["sqlite" (choice "pg" "Postgres")] :recommended "sqlite")
                                   (question :keep "Keep?" :kind :deck :cards ["a" "b"])
                                   (question :go "Go?" :kind :yes-no)] :context "Setup")]
@@ -318,15 +318,15 @@
                         :pe (merge child-env {:in :pipe :out :pipe}))
           screen @""]
       (defer (unless (pty :return-code) (os/proc-kill pty) (os/proc-wait pty))
-        (assert (read-until pty screen "Answer with a number") screen)
+        (assert (read-until pty screen "Answer, a number") screen)
         (assert (and (string/find "  | Setup" screen) (string/find "2) Postgres" screen) (string/find "(recommended: sqlite)" screen)) screen)
-        (assert (and (string/find "Store\\x1b[2J?" screen) (not (string/find "\e[2J" screen))) "the agent's text is escaped")
+        (assert (and (string/find "  | Store^[[2J?" screen) (not (string/find "\e[2J" screen))) "the agent's text is escaped")
         (:write (pty :in) "2 # managed\n")
         (assert (read-until pty screen "card 2: b") screen)
         (:write (pty :in) "y\n")
         (assert (read-until pty screen "for each of the 2 cards") screen)
         (:write (pty :in) "y s\n")
-        (assert (read-until pty screen "Answer yes or no") screen)
+        (assert (read-until pty screen "Answer, yes or no") screen)
         (:write (pty :in) "no\n")
         (assert (read-until pty screen `saw: answered|pg|@[true :skip]|false|@[("pg" "managed")]`) screen)
         (os/proc-wait pty)))

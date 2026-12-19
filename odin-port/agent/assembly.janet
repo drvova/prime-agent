@@ -13,7 +13,7 @@
 # :worktrees is the git worktree store (worktree.odin), this session's part named by
 # :worktree-session; a subagent gets a part of its own (<parent's>.<child name>), as Rust
 # gives every child kernel its own.
-# :create-root is the daemon's (serve, tui): how a depth-0 session's rlm-spawn :root starts
+# :create-root is the daemon's (serve, tui, chat): how a depth-0 session's rlm-spawn :root starts
 # a resident top-level session; :on-notice, also the daemon's, wakes an idle session when a
 # child's notice reaches it.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
@@ -784,14 +784,14 @@ the rewritten prompt, ready to send as is
     (json-encode (try (hypotheses-ranked (self :session) (request :task) (request :rows))
                    ([err] (error (string "rlm-spawn: " err)))))))
 
-# Rust's rlm-spawn root: a resident top-level session of the daemon (serve, tui) on the
+# Rust's rlm-spawn root: a resident top-level session of the daemon (serve, tui, chat) on the
 # prompt, with this session's provider, access and reach (never more), created only from a
 # depth-0 session; config :create-root is the daemon's.
 (defn- root-handler [config]
   (fn [[payload] seconds]
     (def request (json-decode payload))
     (unless (and (config :create-root) (zero? (config :depth)))
-      (error "rlm-spawn: :root needs a daemon-backed depth-0 session (serve or tui)"))
+      (error "rlm-spawn: :root needs a daemon-backed depth-0 session (serve, tui or chat)"))
     (def prompt (request :prompt))
     (assert (and (string? prompt) (not (empty? (string/trim prompt)))) "rlm-spawn: the prompt must not be empty")
     (def cwd (try (child-root config (request :cwd)) ([err] (error (string "rlm-spawn: " err)))))

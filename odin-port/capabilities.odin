@@ -18,8 +18,8 @@ package main
 //   worktrees {:worktrees dir :worktree-session name}: git worktrees of the root's repository
 //           kept under dir/<repo key>/<name> (worktree.odin); every operation needs :shell
 //   ask     a question or form for the user (question.odin), allowed at any access: answered through a daemon
-//           client or the TUI (questions_to_host, store.odin), on the terminal under run/chat
-//           (questions_to_terminal), otherwise {"status":"no_user"}
+//           client (questions_to_host, store.odin: serve's, or the in-process one of run,
+//           chat and tui), otherwise {"status":"no_user"}
 //   hosted  operations host Janet performs (e.g. subagents, MCP): a request for one
 //           returns from native/session-eval as {:request [op args...]}, and only the
 //           names granted at open are forwarded; every other name is refused here.

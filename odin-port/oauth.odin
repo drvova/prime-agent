@@ -790,37 +790,27 @@ complete_login :: proc(l: ^OAuth_Login, given: string) -> (string, string) {
 }
 
 // The capability "mcp-login" (a cell's mcp-reload :login, after the host began the login):
-// the user is asked where cells' questions go (question.odin ask_user: a daemon client, as a
-// confirmation, or the terminal under run/chat); with nobody to ask the login is unavailable.
+// the user is asked through the daemon client of the turn (question.odin ask_user: a
+// confirmation; run, chat and tui have one in process); with nobody to ask the login is
+// unavailable.
 oauth_login_perform :: proc(handle: string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {
 	if !login_exists(handle) do return false, "unknown or expired login"
-	Login_Question :: struct {
-		handle, prompt: string,
-		login:          ^OAuth_Login,
-	}
-	// On the terminal the login is taken first, so its redirect can end the question.
-	terminal :: proc(data: rawptr) -> string {
-		q := (^Login_Question)(data)
-		q.login = take_login(q.handle)
-		return ask_login_terminal(q.login, q.prompt) if q.login != nil else ""
-	}
-	q := Login_Question{handle = handle, prompt = login_prompt(handle)}
-	given, asked, refusal := ask_user(asking, clock, {kind = "confirm", shown = q.prompt, digest = handle,
-		changed = "the login changed while the user was asked", terminal = terminal, data = &q})
+	given, asked, refusal := ask_user(asking, clock, {kind = "confirm", shown = login_prompt(handle), digest = handle,
+		changed = "the login changed while the user was asked"})
 	switch asked {
 	case .Refused: return false, refusal
 	case .Waiting: return true, ""
 	case .Nobody: given = "no_user"
 	case .Answered:
 	}
-	if q.login == nil do q.login = take_login(handle)
-	if q.login == nil do return false, "unknown or expired login"
-	status, message := complete_login(q.login, given)
+	login := take_login(handle)
+	if login == nil do return false, "unknown or expired login"
+	status, message := complete_login(login, given)
 	return true, login_reply(status, message)
 }
 
-// The login on the terminal: the prompt stays until the user answers or the browser's
-// redirect arrives. The answer in the host's words.
+// The login on the terminal (prime-odin mcp login): the prompt stays until the user answers
+// or the browser's redirect arrives. The answer in the host's words.
 @(private = "file")
 ask_login_terminal :: proc(l: ^OAuth_Login, prompt: string) -> string {
 	line, status := terminal_line(strings.concatenate({"\n", prompt, "\n> "}, context.temp_allocator), 4096,

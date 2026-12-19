@@ -5,13 +5,13 @@ package main
 // its choices (the user may type their own answer beside them), yes/no, or a deck of cards
 // answered yes, no or skip each, with recommended answers, notes on options, context and a
 // timeout. Everything is parsed and checked here, natively, wherever the question is asked:
-//   on the terminal under run/chat (ask_terminal, questions_to_terminal);
-//   through a daemon client (questions_to_host): the question goes to host Janet in its
-//   normalized form (question_json), the client's answer comes back through
-//   native/session-answer as a settlement {status, answer?, more?, notes?} and settle_ask
-//   checks it against the question the cell asked (kept in the session, never the host's
-//   copy) before the cell reads it;
-//   nowhere: no_user, with the recommended answers.
+//   through a daemon client (questions_to_host: run, chat and tui ask their in-process
+//   daemon's client, serve its socket's): the question goes to host Janet in its normalized
+//   form (question_json), the client's answer comes back through native/session-answer as
+//   a settlement {status, answer?, more?, notes?} and settle_ask checks it against the
+//   question the cell asked (kept in the session, never the host's copy) before the cell
+//   reads it;
+//   nowhere (file mode): no_user, with the recommended answers.
 // The cell reads {status, answer, more, notes}: answer the first question's values, more the
 // others' in order, notes [{item, choice, note}] (a note names one of its question's
 // choices). timed_out and no_user carry the recommended answers.
@@ -34,14 +34,6 @@ MAX_CONTEXT_CHARS :: 20_000
 MAX_NOTE_CHARS :: 2_000
 MAX_NOTES :: MAX_ITEMS * MAX_CHOICES
 MAX_TIMEOUT_SECONDS :: 86_400
-
-// The terminal's bounds on one question's wait (the daemon has its own).
-MIN_ASK_SECONDS :: 5
-MAX_ASK_SECONDS :: 300
-
-// Set at startup for `run` and `chat`, whose human is this process's terminal: a cell's
-// `ask` is asked there (ask_terminal) instead of answering no_user.
-questions_to_terminal: bool
 
 Question_Kind :: enum {
 	Text, Single, Multi, Yes_No, Deck,
@@ -462,7 +454,7 @@ no_user_reply :: proc(q: Question) -> string {
 	return reply_json("no_user", defaults(q))
 }
 
-// One typed line as the answer to item (the terminal's, the line client's and the TUI's
+// One typed line as the answer to item (the line clients' and the TUI's
 // syntax): a choice by its number, value or label, or the user's own words; several choices
 // separated by commas; y/n for yes/no; y, n or s per card for a deck. Text after '#' on a
 // choice question is a note on the (first) choice answered.
@@ -523,84 +515,6 @@ parse_line :: proc(item: Question_Item, line: string) -> (answer: []string, note
 	return out[:], note, ""
 }
 
-// The lines that show item i of q (agent text escaped by the caller).
-@(private = "file")
-item_text :: proc(b: ^strings.Builder, q: Question, i: int) {
-	item := q.items[i]
-	if len(q.items) > 1 do fmt.sbprintf(b, "  (%d/%d)\n", i + 1, len(q.items))
-	for line in strings.split_lines(printable(item.text), context.temp_allocator) do fmt.sbprintf(b, "  | %s\n", line)
-	for c, k in item.choices {
-		fmt.sbprintf(b, "  %d) %s", k + 1, one_line(printable(c.label if c.label != "" else c.value)))
-		if c.description != "" do fmt.sbprintf(b, " - %s", one_line(printable(c.description)))
-		strings.write_byte(b, '\n')
-	}
-	for card, k in item.cards do fmt.sbprintf(b, "  card %d: %s\n", k + 1, one_line(printable(card)))
-	if len(item.default) > 0 {
-		shown := make([]string, len(item.default), context.temp_allocator)
-		for v, k in item.default do shown[k] = one_line(printable(v))
-		fmt.sbprintf(b, "  (recommended: %s)\n", strings.join(shown, ", ", context.temp_allocator))
-	}
-}
-
-@(private = "file")
-item_hint :: proc(item: Question_Item) -> string {
-	empty := "empty takes the recommended answer" if len(item.default) > 0 else "empty declines"
-	switch item.kind {
-	case .Text: return fmt.tprintf("Answer (%s): ", empty)
-	case .Single: return fmt.tprintf("Answer with a number or your own words, '# note' adds a note (%s): ", empty)
-	case .Multi: return fmt.tprintf("Answer with numbers separated by commas, '# note' adds a note (%s): ", empty)
-	case .Yes_No: return fmt.tprintf("Answer yes or no (%s): ", empty)
-	case .Deck: return fmt.tprintf("Answer y, n or s for each card, in order (%s): ", empty)
-	}
-	return ""
-}
-
-// A cell's `ask` on the terminal (questions_to_terminal): each question in turn, under a
-// header and with the agent's text escaped and indented so it cannot pass for the host's
-// own prompts; a line that does not fit is asked again. The whole form shares one wait.
-ask_terminal :: proc(q: Question) -> string {
-	seconds := clamp(q.timeout if q.timeout > 0 else MAX_ASK_SECONDS, MIN_ASK_SECONDS, MAX_ASK_SECONDS)
-	deadline := time.time_add(time.now(), time.Duration(seconds * f64(time.Second)))
-	values := Form_Values{answers = make([][]string, len(q.items), context.temp_allocator)}
-	notes := make([dynamic]Note, context.temp_allocator)
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "\n[question from the agent]\n")
-	if q.background != "" {
-		for line in strings.split_lines(printable(q.background), context.temp_allocator) do fmt.sbprintf(&b, "  | %s\n", line)
-	}
-	for item, i in q.items {
-		item_text(&b, q, i)
-		strings.write_string(&b, item_hint(item))
-		for {
-			left := time.diff(time.now(), deadline)
-			if left <= 0 do return reply_json("timed_out", defaults(q))
-			line, status := terminal_line(strings.to_string(b), 4096, left)
-			strings.builder_reset(&b)
-			switch status {
-			case .No_Terminal: return no_user_reply(q)
-			case .Timed_Out: return reply_json("timed_out", defaults(q))
-			case .Cancelled: return reply_json("cancelled", {})
-			case .Answered:
-			}
-			if line == "" {
-				if len(item.default) == 0 do return reply_json("declined", {})
-				values.answers[i] = item.default
-				break
-			}
-			answer, note, failure := parse_line(item, line)
-			if failure == "" {
-				values.answers[i] = answer
-				if note != "" do append(&notes, Note{i, answer[0], note})
-				break
-			}
-			fmt.sbprintf(&b, "  (%s)\n%s", failure, item_hint(item))
-		}
-	}
-	values.notes = notes[:]
-	if check_values(q, values) != "" do return reply_json("declined", {})
-	return reply_json("answered", values)
-}
-
 // A cell may ask the user this many questions, and the time they take to answer is given
 // back to its wall clock up to this much: asking cannot keep a cell alive indefinitely.
 MAX_CELL_QUESTIONS :: 16
@@ -618,15 +532,15 @@ Asking :: struct {
 	asked_at: time.Time,     // in: when the host relayed the question being answered
 }
 
-// One question a request puts to the user: what the host relays, what it pins, and how it
+// One question a request puts to the user: what the host relays, what it pins, and, for a
+// question also asked without a daemon client (a checkpoint restore in file mode), how it
 // is asked on the terminal (returning the answer in the host's words).
 User_Question :: struct {
 	kind:     string, // "ask" (answered by a settlement, settle_ask) or "confirm"
 	shown:    string,
 	digest:   string, // a host answer applies only while the request still shows this
 	changed:  string, // the refusal when it no longer does
-	anywhere: bool,   // asked on the terminal outside run/chat too (a checkpoint restore)
-	terminal: proc(data: rawptr) -> string,
+	terminal: proc(data: rawptr) -> string, // nil: nobody is asked without a client
 	data:     rawptr,
 }
 
@@ -636,10 +550,10 @@ Asked :: enum {
 
 // The one way a cell's request asks the user (a cell's ask, a checkpoint restore's
 // confirmation, an MCP login): through a daemon client (questions_to_host: the request
-// waits, returns Waiting, and is performed again with the answer), on the terminal (under
-// run/chat, or anywhere for a question that says so), or nobody. Every question the user
-// is put counts against MAX_CELL_QUESTIONS, and the time spent answering is given back to
-// the cell's clock up to MAX_QUESTION_CREDIT, wherever it was asked.
+// waits, returns Waiting, and is performed again with the answer), else on the terminal
+// for a question that has a terminal procedure, else nobody. Every question the user is
+// put counts against MAX_CELL_QUESTIONS, and the time spent answering is given back to the
+// cell's clock up to MAX_QUESTION_CREDIT, wherever it was asked.
 ask_user :: proc(asking: ^Asking, clock: ^time.Time, q: User_Question) -> (answer: string, asked: Asked, refusal: string) {
 	credit :: proc(asking: ^Asking, clock: ^time.Time, since: time.Time) {
 		given := clamp(time.diff(since, time.now()), 0, MAX_QUESTION_CREDIT - asking.credited)
@@ -651,11 +565,10 @@ ask_user :: proc(asking: ^Asking, clock: ^time.Time, q: User_Question) -> (answe
 		if asking.digest != q.digest do return "", .Refused, q.changed
 		return given, .Answered, ""
 	}
-	to_terminal := !questions_to_host && (questions_to_terminal || q.anywhere)
-	if !questions_to_host && !to_terminal do return "", .Nobody, ""
+	if !questions_to_host && q.terminal == nil do return "", .Nobody, ""
 	if asking.asked >= MAX_CELL_QUESTIONS do return "", .Refused, "too many questions to the user in one cell"
 	asking.asked += 1
-	if !to_terminal {
+	if questions_to_host {
 		asking.kind, asking.question, asking.digest = q.kind, q.shown, q.digest
 		return "", .Waiting, ""
 	}
@@ -671,8 +584,7 @@ ask_user :: proc(asking: ^Asking, clock: ^time.Time, q: User_Question) -> (answe
 ask_perform :: proc(text: string, clock: ^time.Time, asking: ^Asking) -> (bool, string) {
 	q, failure := parse_question(text)
 	if failure != "" do return false, failure
-	terminal :: proc(data: rawptr) -> string {return ask_terminal((^Question)(data)^)}
-	answer, asked, refusal := ask_user(asking, clock, {kind = "ask", shown = question_json(q), terminal = terminal, data = &q})
+	answer, asked, refusal := ask_user(asking, clock, {kind = "ask", shown = question_json(q)})
 	switch asked {
 	case .Refused: return false, refusal
 	case .Waiting: return true, ""

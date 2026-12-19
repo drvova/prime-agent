@@ -228,14 +228,15 @@
     # Cells cannot read the store.
     (assert (string/find "not reachable from cells" (turn `RUN:(fs-read ".prime/mcp-oauth.json")`)))
 
-    # Under `run` a login is asked on the terminal (here none: setsid leaves the process
-    # without one, so nobody answers); like a cell's ask it counts against the cell's 16
-    # questions to the user (MAX_CELL_QUESTIONS), whichever way it is asked.
+    # Under `run` a login is asked through its in-process daemon's line client, answered on
+    # stdin (here at its end, so nobody answers); like a cell's ask it counts against the
+    # cell's 16 questions to the user (MAX_CELL_QUESTIONS), whichever way it is asked.
     (defn run-cell [code]
       (def out (string base "/run.out"))
       (with [f (file/open out :w)]
-        (os/execute ["setsid" (os/getenv "PRIME_ODIN") "run" "--provider" "script" "--model" "m" "--session" "terminal" code]
-                    :pe (merge env {:out f :err f})))
+        (with [none (file/open "/dev/null" :r)]
+          (os/execute ["setsid" (os/getenv "PRIME_ODIN") "run" "--provider" "script" "--model" "m" "--session" "terminal" code]
+                      :pe (merge env {:in none :out f :err f}))))
       (slurp out))
     (def unanswered (run-cell `RUN:(mcp-reload "secure" :login true)`))
     (assert (string/find "interactive login is not available" unanswered) unanswered)

@@ -470,10 +470,10 @@ Answer :: enum {
 	No_User, No, Yes,
 }
 
-// Set at startup for `prime-odin serve`: the human is a daemon client, not this process's
-// terminal, so a cell's question returns to host Janet (native/session-eval yields
-// {:question text :kind k}) and only native/session-answer, a host native no worker has,
-// carries the human's answer back. Host Janet takes that answer from the prompting client's
+// Set at startup for the commands whose turns run cells (serve, and run, chat and tui through
+// their in-process daemon): the human is a daemon client, so a cell's question returns to
+// host Janet (native/session-eval yields {:question text :kind k}) and only
+// native/session-answer, a host native no worker has, carries the human's answer back. Host Janet takes that answer from the prompting client's
 // connection. Evaluated code cannot change the mode.
 questions_to_host: bool
 

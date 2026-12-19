@@ -1,6 +1,7 @@
-# The daemon's line client (`prime-odin ask`, `prime-odin sessions`) and what it shares
-# with the rest of the CLI, the daemon and the TUI: the request vocabulary (thinking
-# levels, access levels, session names), the option table and parsing, the turn options,
+# The daemon's line client (`prime-odin ask`, `prime-odin sessions`; `run` and `chat` show
+# their in-process daemon's turns with the same line-display) and what it shares with the
+# rest of the CLI, the daemon and the TUI: the request vocabulary (thinking levels, access
+# levels, session names), the option table and parsing, the turn options, reading stdin,
 # showing protocol messages and sanitizing them for the terminal. It needs only agent/json.janet, so the host
 # starts a client with just these two files (main.odin CLIENT_COMMANDS) instead of the
 # whole agent: a client only relays one request and its replies.
@@ -213,56 +214,120 @@
 (defn ask-answer-request [message answers notes]
   {:type "answer" :id (message :id) :answer (first answers) :more (array/slice answers 1) :notes notes})
 
-# Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
-# stdout, tool activity and the summary on stderr.
-(defn- show [message]
-  (case (message :type)
-    "text" (do (prin (tui-sanitize (message :delta))) (flush))
-    "tool" (eprint "\n[" (tui-sanitize (message :name)) "]")
-    "tool-result" (let [text (or (message :text) "")
-                        short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
-                    (eprint "[" (tui-sanitize (message :name)) (if (message :error) " failed" "") "] "
-                            (tui-sanitize short)))
-    "done" (let [u (message :usage)]
-             (print)
-             (def cost (get-in u [:cost :total]))
-             (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
-                     " cache " (u :cache-read) "/" (u :cache-write)
-                     (if cost (string/format "; cost $%.4f" cost) "") "]")
-             (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
-    "error" (eprint "error: " (tui-sanitize (message :error)))
-    # A daemon question (agent/daemon.janet): answered with one line on stdin; end of
-    # input answers nothing (no_user for a confirmation, declined for an ask).
-    "question" (if (message :items)
-                 (do
-                   (when (message :context) (eprint "\n" (tui-sanitize (message :context))))
-                   (def answers @[])
-                   (def notes @[])
-                   (var declined false)
-                   (eachp [i item] (message :items)
-                     (unless declined
-                       (eprin "\n" (ask-item-text message i) "\nAnswer, " (ask-item-hint item) ": ")
-                       (var done false)
-                       (while (not done)
-                         (def line (file/read stdin :line))
-                         (match (if line (ask-item-line message i (string/trimr line "\r\n")) [:decline])
-                           [:decline] (do (set declined true) (set done true))
-                           [:error why] (eprin "(" why ") Answer: ")
-                           [:answer values note] (do (array/push answers values)
-                                                   (when note (array/push notes {:item i :choice (first values) :note note}))
-                                                   (set done true))))))
-                   ((message :send) (if declined
-                                      {:type "answer" :id (message :id) :answer nil}
-                                      (ask-answer-request message answers notes))))
-                 (do
-                   (eprint "\n" (tui-sanitize (message :text))
-                           (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
-                   (def line (file/read stdin :line))
-                   ((message :send) {:type "answer" :id (message :id)
-                                     :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))})))
-    "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
-    "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
-    nil))
+# --- Lines from stdin ---
+
+# What was read from stdin past the last line taken.
+(def- input @"")
+
+# The next line typed on stdin (without its line end), read natively so the event loop
+# keeps running meanwhile (a daemon in this process: its children, a question's timeout);
+# nil at end of input, :interrupt when Ctrl-C cancelled work in flight (native/terminal-wait),
+# :stopped once (stop?) holds (checked whenever the wait ends: native/terminal :restore
+# ends it).
+(defn read-line [&opt stop?]
+  (var line nil)
+  (while (nil? line)
+    (if-let [at (string/find "\n" input)]
+      (do (set line (string/trimr (string/slice input 0 at) "\r"))
+        (buffer/blit input input 0 (+ at 1))
+        (buffer/popn input (+ at 1)))
+      (let [got (native/terminal-read 0)]
+        (cond
+          (= :timeout got) (let [woke (native/terminal-wait)]
+                             (cond (and stop? (stop?)) (set line :stopped)
+                                   (= :interrupt woke) (set line :interrupt)))
+          (= :resize got) nil
+          (nil? got) (do (set line (if (empty? input) :end (string input))) (buffer/clear input))
+          (buffer/push input got)))))
+  (unless (= :end line) line))
+
+# A question's lines (agent/daemon.janet "question"), answered on stdin, every agent text
+# sanitized and shown quoted under a header so it cannot pass for the client's own prompts:
+# an ask question by question (one line each in the shared syntax, a line that does not fit
+# asked again), a confirmation as one line (only "yes" approves, decided natively). Ends
+# when stop? holds. Without a line: at end of input nobody is there (:no-user, where the
+# connection can say so: in process; else declined); Ctrl-C cancels the turn with cancel
+# (in process), else declines.
+(defn- quoted [text] (string/join (map |(string "  | " $) (string/split "\n" text)) "\n"))
+
+(defn- answer-on-stdin [message stop? cancel]
+  (def id (message :id))
+  (defn send [request] (unless (stop?) ((message :send) request)))
+  (defn decline [] (send {:type "answer" :id id :answer nil}))
+  # A line, or nil after acting on why there is none.
+  (defn line []
+    (def got (read-line stop?))
+    (if (string? got)
+      got
+      (do (case got
+            :interrupt (if cancel (cancel) (decline))
+            :stopped nil
+            (if-let [gone (message :no-user)] (gone) (decline)))
+        nil)))
+  (if (message :items)
+    (do
+      (eprint "\n[question from the agent]")
+      (when (message :context) (eprint (quoted (tui-sanitize (message :context)))))
+      (def answers @[])
+      (def notes @[])
+      (var ended false)
+      (eachp [i item] (message :items)
+        (unless ended
+          (eprin (quoted (ask-item-text message i)) "\nAnswer, " (ask-item-hint item) ": ")
+          (var done false)
+          (while (not done)
+            (def text (line))
+            (if (nil? text)
+              (do (set ended true) (set done true))
+              (match (ask-item-line message i text)
+                [:decline] (do (decline) (do (set ended true) (set done true)))
+                [:error why] (eprin "(" why ") Answer: ")
+                [:answer values note] (do (array/push answers values)
+                                        (when note (array/push notes {:item i :choice (first values) :note note}))
+                                        (set done true)))))))
+      (unless ended (send (ask-answer-request message answers notes))))
+    (do
+      (eprin "\n" (tui-sanitize (message :text))
+             (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
+      (when-let [text (line)] (send {:type "answer" :id id :answer text})))))
+
+# Shows a turn's protocol messages (agent/daemon.janet event-message) on the terminal, for
+# the line clients (ask, run, chat): the answer on stdout, tool activity, questions and the
+# summary on stderr. A question is answered on stdin by a fiber of its own, so the turn's
+# messages (its question-closed on a timeout or cancel) keep arriving meanwhile; keys typed
+# ahead of it are discarded. cancel, given in process (run, chat), is how Ctrl-C during a
+# question cancels the turn (elsewhere Ctrl-C ends the client).
+(defn line-display [&named cancel]
+  (var open nil) # the id of the question being answered
+  (fn show [message]
+    (case (message :type)
+      "text" (do (prin (tui-sanitize (message :delta))) (flush))
+      "tool" (eprint "\n[" (tui-sanitize (message :name)) "]")
+      "tool-result" (let [text (or (message :text) "")
+                          short (if (> (length text) 400) (string (string/slice text 0 400) " …") text)]
+                      (eprint "[" (tui-sanitize (message :name)) (if (message :error) " failed" "") "] "
+                              (tui-sanitize short)))
+      "done" (let [u (message :usage)]
+               (print)
+               (def cost (get-in u [:cost :total]))
+               (eprint "[" (message :status) "; tokens in " (u :input) " out " (u :output)
+                       " cache " (u :cache-read) "/" (u :cache-write)
+                       (if cost (string/format "; cost $%.4f" cost) "") "]")
+               (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
+      "error" (eprint "error: " (tui-sanitize (message :error)))
+      "question" (let [id (message :id)]
+                   (set open id)
+                   # On a terminal, nothing typed before the question answers it.
+                   (when (native/terminal :line) (buffer/clear input))
+                   (ev/go (fn [] (answer-on-stdin message |(not= id open) cancel))))
+      "question-closed" (do
+                          (when (= open (message :id))
+                            (set open nil)
+                            # Ends the reader's wait (it sees the question closed).
+                            (native/terminal :restore))
+                          (unless (= "answered" (message :status)) (eprint "\n[question " (message :status) "]")))
+      "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
+      nil)))
 
 # The fields of a daemon prompt request (agent/daemon.janet prompt-request) from a turn's
 # options. The provider, model and budgets are sent only when given, so the daemon's
@@ -321,11 +386,11 @@
                             (merge (prompt-fields turn)
                                    {:type "prompt" :session (turn :session) :text (string/join words " ")
                                     :untrusted (options :untrusted)})
-                            show))
+                            (line-display)))
   (if (and (= "done" (last :type)) (= "complete" (last :status))) 0 1))
 
 (defn- sessions-command [options _]
-  (def reply (daemon-request (socket-path options) {:type "sessions"} show))
+  (def reply (daemon-request (socket-path options) {:type "sessions"} (line-display)))
   (each s (or (reply :sessions) []) (print (tui-sanitize (string/format "%s  %s  %s" (s :name) (s :model) (s :cwd)))))
   (if (= "sessions" (reply :type)) 0 1))
 

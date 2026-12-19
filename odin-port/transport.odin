@@ -88,6 +88,7 @@ interrupt :: proc "c" (sig: c.int) {
 		libc._Exit(130)
 	}
 	sync.atomic_store(&cancel_requested, true)
+	terminal_interrupted() // a line client waiting for an answer cancels its turn
 }
 
 @(private = "file")
@@ -533,6 +534,7 @@ native_turn_start :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 0)
 	sync.atomic_store(&cancel_requested, false)
+	sync.atomic_store(&interrupt_unseen, false)
 	return janet_wrap_nil()
 }
 

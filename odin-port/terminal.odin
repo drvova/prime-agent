@@ -5,15 +5,19 @@ package main
 // (normal return, SIGINT exit, SIGTERM, SIGHUP, and a native crash: SIGSEGV, SIGBUS,
 // SIGILL, SIGFPE, SIGABRT, SIGTRAP, which an Odin panic or a Janet abort raises), the
 // window size and resize notices.
-//   (native/terminal :raw|:signals|:restore) -> whether stdin and stdout are a terminal.
+//   (native/terminal :raw|:signals|:line|:restore) -> whether stdin and stdout are a terminal.
 //     :raw reads every key, Ctrl-C included, as bytes; :signals (during a turn, when keys
 //     are not read) is raw but Ctrl-C raises SIGINT, which only cancels: the active
-//     transfer or cell stops, and the process never exits on it; :restore leaves both.
+//     transfer or cell stops, and the process never exits on it; :restore leaves both (and
+//     ends a terminal-wait). :line is for answering a question on a line client (run, chat,
+//     ask: agent/client.janet): stdin in line mode with echo, Ctrl-C a signal, and keys
+//     typed ahead of the question discarded; it returns whether stdin is a terminal.
 //   (native/terminal-size) -> [columns rows], or nil when stdout is not a terminal
 //   (native/terminal-read) -> bytes from stdin | nil at end of input | :resize
 //   (native/terminal-wait) -> nil once stdin has input (or end of input), the window was
-//     resized or the terminal restored; the calling fiber waits (on a thread), so an idle
-//     UI neither polls nor keeps its event loop busy.
+//     resized or the terminal restored; :interrupt when SIGINT cancelled work in flight
+//     since the turn started (a line client's question then cancels its turn). The calling
+//     fiber waits (on a thread), so an idle UI neither polls nor keeps its event loop busy.
 import "base:runtime"
 import c "core:c"
 import libc "core:c/libc"
@@ -92,9 +96,20 @@ terminal_wake :: proc "contextless" () {
 	if w := sync.atomic_load(&wake_pipe[1]); w >= 0 do linux.write(w, {'.'})
 }
 
+// A SIGINT that cancelled work instead of exiting (interrupt, transport.odin), not yet
+// reported by native/terminal-wait; a new turn forgets it (native/turn-start).
+interrupt_unseen: bool
+
+// Async-signal-safe.
+terminal_interrupted :: proc "contextless" () {
+	sync.atomic_store(&interrupt_unseen, true)
+	terminal_wake()
+}
+
 native_terminal_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	janet_fixarity(argc, 0)
+	if sync.atomic_exchange(&interrupt_unseen, false) do return jkeyword("interrupt")
 	if wake_pipe[0] < 0 {
 		fds: [2]linux.Fd
 		if linux.pipe2(&fds, {.CLOEXEC, .NONBLOCK}) != .NONE do janet_panic("native/terminal-wait: cannot create pipe")
@@ -113,7 +128,7 @@ native_terminal_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			if err != .NONE || n <= 0 do break
 		}
 	}, proc(data: rawptr, resumed: bool) -> Janet {
-		return janet_wrap_nil()
+		return jkeyword("interrupt") if resumed && sync.atomic_exchange(&interrupt_unseen, false) else janet_wrap_nil()
 	}, nil, busy = false)
 }
 
@@ -129,7 +144,17 @@ native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		libc.signal(libc.SIGINT, interrupt)
 		return janet_wrap_boolean(1)
 	}
-	if !signals && mode != jkeyword("raw") do janet_panic("native/terminal: expected :raw, :signals or :restore")
+	if mode == jkeyword("line") {
+		if !posix.isatty(0) do return janet_wrap_boolean(0)
+		line: posix.termios
+		if sync.atomic_load(&terminal_entered) do line = saved_termios
+		else if posix.tcgetattr(0, &line) != .OK do return janet_wrap_boolean(0)
+		line.c_iflag += {.ICRNL}
+		line.c_oflag += {.OPOST}
+		line.c_lflag += {.ICANON, .ECHO, .ISIG}
+		return janet_wrap_boolean(posix.tcsetattr(0, .TCSAFLUSH, &line) == .OK ? 1 : 0)
+	}
+	if !signals && mode != jkeyword("raw") do janet_panic("native/terminal: expected :raw, :signals, :line or :restore")
 	if !posix.isatty(0) || !posix.isatty(1) do return janet_wrap_boolean(0)
 	if !sync.atomic_load(&terminal_entered) {
 		if posix.tcgetattr(0, &saved_termios) != .OK do return janet_wrap_boolean(0)
