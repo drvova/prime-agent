@@ -18,8 +18,12 @@
   (def registry (standard-registry))
   (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                              :credential "PRIME_TEST_KEY"})
+  (def service (new-daemon {:registry registry}))
+  (var opened 0)
   (defn agent []
-    (open-agent {:registry registry :provider :script :model "metered" :root root :access :write :steps 4}))
+    (open-session service (string "s" (++ opened))
+                  {:registry registry :provider :script :model "metered" :root root :access :write :steps 4}
+                  (fn [] nil)))
   (defn assistant-entries [a]
     (length (filter |(= :assistant (get-in $ [:message :role])) ((a :context) :history))))
 

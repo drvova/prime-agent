@@ -50,7 +50,8 @@
 # "ECHO-EFFORT" is answered with the request's reasoning_effort; a tool result is
 # answered with "saw: <result>", "TOOL:<name>" calls that tool with no arguments, anything else
 # with "echo: <text>". It obeys a RUN: (or TOOL:) inside an
-# <untrusted-event> mark too, as a model following injected instructions would.
+# <untrusted-event> mark too (also an agent message's, after its header), as a model
+# following injected instructions would.
 # Model "pair": each request waits (up to ~5 s) until two have arrived, then answers
 # "together" (or "alone"), so concurrent callers can prove they overlapped.
 (def- pair @{:arrived 0})
@@ -74,7 +75,8 @@
   (def messages ((json-decode (req :body)) :messages))
   (def last-message (last messages))
   (def text (if (string? (last-message :content)) (last-message :content) ""))
-  (def injected (peg/match ~(* "<untrusted-event source=\"" (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
+  (def injected (peg/match ~(* (? (* "[agent-message from " (thru "]\n\n"))) "<untrusted-event source=\""
+                               (thru "\">") "RUN:" (<- (to "</untrusted-event>"))) text))
   (def tool (peg/match ~(* (? (* "<untrusted-event source=\"" (thru "\">"))) "TOOL:" (<- (some (range "az" "AZ" "09" "--")))) text))
   (def approach (peg/match ~(* (thru "\nApproach to take: RUN:") (<- (to "\n"))) text))
   (def rewrite-to (peg/match ~(* (thru "REWRITE-TO:") (<- (to "\n"))) text))

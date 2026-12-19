@@ -24,9 +24,17 @@
   (def registry (standard-registry))
   (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                              :credential "PRIME_TEST_KEY"})
+  # Every session is one of the session service (agent/daemon.janet open-session): its
+  # children are sessions of it too.
+  (def service (new-daemon {:registry registry}))
+  (var sessions-opened 0)
   (defn agent [&opt config]
-    (open-agent (merge {:registry registry :provider :script :model "m" :root root :access :write
-                        :steps 4} (or config {}))))
+    (++ sessions-opened)
+    (open-session service (string "s" sessions-opened)
+                  (merge {:registry registry :provider :script :model "m" :root root :access :write
+                          :steps 4} (or config {}))
+                  # Turns here run directly, not under the service's turn token: no wakes.
+                  (fn [] nil)))
   (defn answer [config prompt]
     (def a (agent config))
     (defer ((a :close))
@@ -114,7 +122,8 @@
   (def a (agent {:access :shell}))
   (defer ((a :close))
     (def handle (cell a (string/format `(rlm-spawn %j :name "w")` (gated "go" "started"))))
-    (assert (and (string/has-prefix? "sub-" (handle :rlm-child-id)) (= "w" (handle :name)) (= "m" (handle :model)))
+    (assert (and (string/has-prefix? "sub-" (handle :rlm-child-id)) (= "w" (handle :name)) (= "m" (handle :model))
+                 (nil? (handle :session-dir)))
             (string/format "%q" handle))
     (await |(os/stat (string root "/started")) "the child's cell")
     (def running (cell a `(job-status "w")`))
@@ -340,9 +349,11 @@
   (def registry (standard-registry))
   (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                              :credential "PRIME_TEST_KEY"})
+  (def service (new-daemon {:registry registry}))
   (defn agent [access session]
-    (open-agent {:registry registry :provider :script :model "m" :root repo :access access :steps 4
-                 :worktrees store :worktree-session session}))
+    (open-session service session {:registry registry :provider :script :model "m" :root repo :access access :steps 4
+                                   :worktrees store :worktree-session session}
+                  (fn [] nil)))
   (defn cell [a code]
     (def reply (eval-cell (a :session) (string "(json-encode " code ")") 60))
     (assert (reply :ok) (string code " => " (reply :error)))

@@ -48,12 +48,17 @@
                   :text (text-of (get-in event [:result :content]))}
     nil))
 
+(var- session-service nil)
+
 (defn new-daemon [config]
   # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?
   # :roots?} shared by every session (:roots false: a cell's rlm-spawn :root is refused, as
-  # under `run`, whose process ends with its turn). :turns holds one token channel per
-  # session name while a turn or close of it runs.
-  @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
+  # under `run`, whose process ends with its turn). :agents holds the open sessions by key: a
+  # client's by its name, a child's by its parent's key, "/" and its id. :turns holds one
+  # token channel per session key while a turn or close of it runs.
+  (def daemon @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
+  (put daemon :service (session-service daemon))
+  daemon)
 
 (defn- session-name [request] (checked-session-name (request :session)))
 
@@ -173,6 +178,21 @@
 # Rust's rlm.create_session (set below, after daemon-handle): a cell's rlm-spawn :root.
 (var- create-root nil)
 
+# One turn of an open session, run while its turn token is held (one-at-a-time): a client's
+# prompt, a wake, a child's task. prompt nil takes the notices and messages waiting (nothing
+# when none is: the result is nil); with settle the session is then driven to rest (its
+# children finish and what they leave is taken in turns of its own). on-done sees each
+# result. [result woken].
+(defn- session-turns [agent prompt &named on-event untrusted settle on-done]
+  (def asker (agent :asker))
+  (put asker :running true)
+  (defer (do (put asker :running false) (put asker :ask nil))
+    (def result ((agent :run) prompt on-event untrusted))
+    (when (and result on-done) (on-done result))
+    (def woken (when settle ((agent :settle) on-event)))
+    (when (and woken on-done) (on-done woken))
+    [result woken]))
+
 # A child's notice reached the session (Rust wakes a root for the rows delivered to it):
 # once no turn of it runs, a turn of its own takes what notices are still waiting (none:
 # nothing runs). Nobody is connected to it, so its questions get no_user; its transcript
@@ -188,10 +208,24 @@
                     (when-let [agent (get-in daemon [:agents name])]
                       (when (and (= agent woken) (= generation ((agent :cancel-generation)))
                                  (not ((agent :last-turn-untrusted))))
-                        (def asker (agent :asker))
-                        (put asker :running true)
-                        (defer (put asker :running false) ((agent :run) nil))))))
+                        (session-turns agent nil)))))
              ([_] nil)))))
+
+# Opens a session of the service under key (agent/assembly.janet open-agent on config) and
+# keeps it: its questions go to whichever client's turn runs (the asker), a notice or
+# message reaching it calls on-notice (default: the daemon's wake), and its children are
+# sessions of this service too (config :service). Every session, a client's or a child's,
+# is opened here.
+(defn open-session [daemon key config &opt on-notice]
+  # The running turn's question hook (set per turn: the asking connection).
+  (def asker @{})
+  (def agent (open-agent (merge config {:session-key key :service (daemon :service)
+                                        :on-notice (or on-notice (fn [] (wake-session daemon key)))
+                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
+  (put agent :asker asker)
+  (put agent :cwd (config :root))
+  (put (daemon :agents) key agent)
+  agent)
 
 # The open session a decoded prompt-request names, else one opened for it.
 (defn- agent-for [daemon request]
@@ -199,28 +233,43 @@
   (or (get-in daemon [:agents name])
       (let [access (keyword (or (request :access) "shell"))
             cwd (request :cwd)
-            config (daemon :config)
-            # The running turn's question hook (set per turn: the asking connection).
-            asker @{}]
+            config (daemon :config)]
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
         (def choice (session-choice cwd (config :registry)
                                     {:provider (request :provider) :model (request :model)
                                      :reasoning (checked-thinking-level (request :reasoning) "reasoning")}))
-        (def agent (open-agent (merge config choice
-                                      {:root cwd :access access :web (not= false (request :web))
-                                       :log (string (config :sessions-dir) "/" name ".jdn")
-                                       :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
-                                       :worktree-session name
-                                       :restore-checkpoints (= true (request :restore-checkpoints))
-                                       :create-root (unless (= false (config :roots)) (fn [spec] (create-root daemon spec)))
-                                       :on-notice (fn [] (wake-session daemon name))
-                                       :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
-        (put agent :cwd cwd)
-        (put agent :asker asker)
+        (def agent (open-session daemon name
+                                 (merge config choice
+                                        {:root cwd :access access :web (not= false (request :web))
+                                         :log (string (config :sessions-dir) "/" name ".jdn")
+                                         :checkpoints (when (config :checkpoints-dir) (string (config :checkpoints-dir) "/" name))
+                                         :worktree-session name
+                                         :restore-checkpoints (= true (request :restore-checkpoints))
+                                         :create-root (unless (= false (config :roots)) (fn [spec] (create-root daemon spec)))})))
         # The session's context budget when a turn names none (false: no eviction).
         (put agent :context-budget (if (nil? (choice :context-budget)) default-context-budget (choice :context-budget)))
-        (put (daemon :agents) name agent)
         agent)))
+
+# What a session's children need of the service (config :service, agent/assembly.janet
+# child-task): :open a child's session under its key (on-notice: its parent's retask),
+# :turn runs its task through the same turn path as a client's prompt with settle (its
+# turn token, its turn, then driven to rest) and :close closes it, returning the usage no
+# turn billed.
+(set session-service
+  (fn [daemon]
+    {:open (fn [key config on-notice] (open-session daemon key config on-notice))
+     :turn (fn [key prompt]
+             (one-at-a-time daemon key
+               (fn []
+                 (def agent (get-in daemon [:agents key]))
+                 (assert agent "the session was closed")
+                 (session-turns agent prompt :settle true))))
+     :close (fn [key]
+              (when-let [agent (get-in daemon [:agents key])]
+                (put (daemon :agents) key nil)
+                (def turns (get-in daemon [:turns key]))
+                (when (and turns (zero? (ev/count turns))) (put (daemon :turns) key nil))
+                ((agent :close))))}))
 
 # The transcript summary of the session the client names (context.janet history-summary):
 # the open session's history, else its durable log read without opening it; nothing of any
@@ -250,17 +299,13 @@
           (def asker (agent :asker))
           (put (agent :agent) :budget (request :steps))
           (put (agent :agent) :context-budget (or (request :context-budget) (agent :context-budget)))
-          (put asker :running true)
           (put asker :asked 0)
           (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
-          (defn on-event [event] (when-let [m (event-message event)] (send conn m)))
-          (defn done [result]
-            (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
-                        :error (get-in result [:failure :message])}))
-          (defer (do (put asker :running false) (put asker :ask nil))
-            (done ((agent :run) (request :text) on-event (request :untrusted)))
-            (when (request :settle)
-              (when-let [woken ((agent :settle) on-event)] (done woken)))))))
+          (session-turns agent (request :text) :untrusted (request :untrusted) :settle (request :settle)
+                         :on-event (fn [event] (when-let [m (event-message event)] (send conn m)))
+                         :on-done (fn [result]
+                                    (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
+                                                :error (get-in result [:failure :message])}))))))
     "answer"
     (let [id (request :id)
           open (when (string? id) (get-in conn [:questions id]))
@@ -285,8 +330,9 @@
     "history"
     (send conn (merge {:type "history"} (session-history daemon (session-name request))))
     "sessions"
+    # Clients' sessions: a child's is its parent's (job-list :kind "agents").
     (send conn {:type "sessions"
-                :sessions (seq [[name agent] :pairs (daemon :agents)]
+                :sessions (seq [[name agent] :pairs (daemon :agents) :when (session-name? name)]
                             {:name name :cwd (agent :cwd) :model (get-in agent [:agent :model])})})
     "close"
     (one-at-a-time daemon (session-name request)
@@ -333,7 +379,12 @@
   (try (daemon-handle daemon request conn)
     ([err] (on-message {:type "error" :error (string err)}))))
 
+# Clients' sessions close first (each closes its children's), then any child's still open.
 (defn daemon-close [daemon]
+  (each name (filter session-name? (keys (daemon :agents)))
+    (when-let [agent (get-in daemon [:agents name])]
+      (put (daemon :agents) name nil)
+      ((agent :close))))
   (each agent (values (daemon :agents)) ((agent :close)))
   (table/clear (daemon :agents)))
 

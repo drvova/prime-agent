@@ -86,8 +86,10 @@
   "Where a background job stands; :tail limits output to its last lines. For a worktree,
   its row, or with :diff true its changes since it was made (the carried changes
   excluded) as a patch. For a child (a spawn handle, its name or id, or a list of them),
-  its row without waiting: {:rlm-child-id :session-name :status \"running\"|\"done\"|
-  \"error\"|\"cancelled\" :settled :answer-preview :answer-text :error :duration-ms}."
+  its row without waiting: {:rlm-child-id :session-name :session-dir :status \"running\"|
+  \"done\"|\"error\"|\"cancelled\" :settled :answer-preview :answer-text :error :duration-ms
+  :tool-use-count :replied-since-task :queued-ms :check-status :waiting-on-you};
+  :waiting-on-you is true while it waits for your message (job-wait :kind \"message\")."
   [handle &named tail kind diff]
   (cond
     (child? handle kind)
@@ -103,12 +105,32 @@
 
 (defn job-wait
   "Waits up to seconds (default 10) for a job to end, then its status. For a child, its
-  row once it settles (rows for a list of children, once all have)."
-  [handle &opt seconds]
-  (def ms (math/round (* 1000 (or seconds 10))))
-  (if (child? handle nil)
-    (children "job-wait" handle ms)
-    (job-state (job-id handle) (request "job-wait" (job-id handle) ms))))
+  row once it settles (rows for a list of children, once all have or one waits on you).
+  (job-wait :kind \"message\" :timeout-ms ms :sender who :sender-role role) waits (up to
+  ms, default 60000, at most 600000) for a message from your parent, a child or a sibling
+  (sender: \"parent\" or a name; sender-role: \"parent\", \"child\" or \"sibling\"):
+  {:outcome \"message\"|\"timeout\"|\"cycle\"|\"no_sender\" :message-id :sender-name
+  :sender-role :preview}; the message itself reaches you after the cell."
+  [& args]
+  (def [handle seconds options]
+    (if (keyword? (first args))
+      [nil nil (table ;args)]
+      (let [[handle & more] args
+            [seconds & pairs] (if (keyword? (first more)) [nil ;more] more)]
+        [handle seconds (table ;pairs)])))
+  (def kind (options :kind))
+  (cond
+    (= kind "message")
+    (do
+      (when (or handle seconds) (error "job-wait: kind \"message\" takes no handle or seconds; bound it with :timeout-ms"))
+      (json-decode (request "agent-wait" (json-encode {:timeout-ms (options :timeout-ms) :sender (options :sender)
+                                                        :sender-role (options :sender-role)}))))
+    (or kind (next options)) (error "job-wait: :timeout-ms, :sender and :sender-role go with :kind \"message\"")
+    (nil? handle) (error "job-wait: pass the job's handle, or :kind \"message\"")
+    (let [ms (math/round (* 1000 (or seconds 10)))]
+      (if (child? handle nil)
+        (children "job-wait" handle ms)
+        (job-state (job-id handle) (request "job-wait" (job-id handle) ms))))))
 
 (defn job-cancel
   "Kills a job's process group; whether it was still running. A worktree is removed
@@ -128,16 +150,36 @@
 
 (defn job-list
   "This session's background jobs; with :kind \"worktree\" its worktrees, with :kind
-  \"child\" its children's rows (as job-status gives them)."
-  [&named kind]
+  \"child\" its children's rows (as job-status gives them), with :kind \"agents\" its family
+  {:current row :agents rows} (its parent, siblings and children: :session-name
+  :relationship :status \"running\"|\"idle\"|\"inactive\" :session-file ...), or with
+  :children true too its children's roster rows."
+  [&named kind children]
+  (when (and children (not= kind "agents")) (error "job-list: :children goes with :kind \"agents\""))
   (case kind
     "worktree" (json-decode (request "worktree-list"))
     "child" (json-decode (request "rlm-collect" "[]" 0))
+    "agents" (json-decode (request "rlm-agents" (json-encode {:children (truthy? children)})))
     nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
           (def [id state] (string/split " " line 0 3))
           {:job (scan-number id) :status state
            :command (string/slice line (+ (length id) (length state) 2))})
-    (errorf "job-list: kind %j is not \"worktree\" or \"child\"" kind)))
+    (errorf "job-list: kind %j is not \"worktree\", \"child\" or \"agents\"" kind)))
+
+(defn agent-send
+  "Sends a message (at most 16384 characters) to :to, \"parent\" or a child's or sibling's
+  name, id, spawn handle or row. It reaches that agent as a message at its next step (an
+  idle one is woken; a settled child takes it as a new task, its history kept): a receipt
+  {:id :delivery-status \"delivered\"|\"queued\"|\"wake_refused\" :receiver-role :target ...}."
+  [message &named to]
+  (def target
+    (cond
+      (= to "parent") "parent"
+      (string? to) to
+      (and (dictionary? to) (= "parent" (to :relationship))) "parent"
+      (and (dictionary? to) (string? (to :rlm-child-id))) (to :rlm-child-id)
+      (error "agent-send: pass :to, \"parent\" or a child's or sibling's name, id, handle or row")))
+  (json-decode (request "agent-send" (json-encode {:message message :to target}))))
 
 (defn worktree-create
   "A new git checkout of :base (a commit, default \"HEAD\") of the session's repository,
@@ -612,11 +654,13 @@
 (defn rlm-spawn
   "Spawns subagents one level deeper, each on its own context with this session's reach.
   A prompt (with :name, unique among this session's children) returns the child's handle
-  at once, {:rlm-child-id :name :model :queued-ms}, while the child works on beyond this
-  cell; (job-wait handle seconds) waits for its row, (job-status handle) reads it,
-  (job-cancel handle) stops it, (job-list :kind \"child\") lists every child's, and when
-  it settles a notice ([child-exited: no-reply child:NAME] with its answer's start, or
-  [child-failed child:NAME] with the error; what the child wrote is marked
+  at once, {:rlm-child-id :name :session-dir :model :queued-ms}, while the child, a session
+  of its own (its history under :session-dir), works on beyond this cell; (job-wait handle
+  seconds) waits for its row, (job-status handle) reads it, (job-cancel handle) stops it,
+  (job-list :kind \"child\") lists every child's, (agent-send text :to handle) tells it
+  more (a settled child takes it as a new task), and when it settles a notice
+  ([child-exited: no-reply child:NAME] with its answer's start, unless it answered with
+  agent-send, or [child-failed child:NAME] with the error; what the child wrote is marked
   <untrusted-event source=\"child:NAME\">) reaches this session's next step.
   :cwd runs that child in a directory inside the session's or in one of its worktrees
   (Rust's cwd:, e.g. (rlm-spawn task :name \"lane-a\" :cwd ((worktree-create \"lane-a\") :path)));
@@ -632,7 +676,7 @@
   session's uncommitted changes; needs :shell), and its row carries :worktree and :diff
   (its changes when the list returned) to bring home with (worktree-merge (row :worktree)).
   A row is {:name :status \"done\"|\"error\"|\"cancelled\"|\"running\"|\"refused\" :answer :error
-  :rlm-child-id}.
+  :rlm-child-id :session-dir}.
   :approaches (2 to 6 distinct strings) fans the prompt out instead, one child per approach
   in its own worktree, and once :check (a shell command run from each checkout's root,
   exit 0 passes, or a function taking the checkout path: an integer is an exit code,

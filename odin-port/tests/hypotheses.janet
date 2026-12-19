@@ -52,9 +52,11 @@
   (def registry (standard-registry))
   (define-provider registry {:id :script :protocol :openai-chat :endpoint (string origin "/script")
                              :credential "PRIME_TEST_KEY"})
+  (def service (new-daemon {:registry registry}))
   (defn agent [access session &opt more]
-    (open-agent (merge {:registry registry :provider :script :model "m" :root repo :access access :steps 4
-                        :worktrees store :worktree-session session} (or more {}))))
+    (open-session service session (merge {:registry registry :provider :script :model "m" :root repo :access access :steps 4
+                                          :worktrees store :worktree-session session} (or more {}))
+                  (fn [] nil)))
   (defn reply [a code &opt timeout]
     (eval-cell (a :session) (string "(json-encode " code ")") (or timeout 60)))
   (defn cell [a code &opt timeout]

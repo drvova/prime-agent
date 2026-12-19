@@ -20,7 +20,7 @@ One registration scope records inverse operations as registrations succeed; unwi
 
 ## One service surface
 
-One gateway owns sessions and exposes a shared command/event contract. TUI, CLI and future clients are projections over the same service, not separate implementations: `agent/daemon.janet` is the service (over its socket for `serve`, in process for `run`, `chat` and `tui`), and its clients only show messages and send requests (`agent/client.janet` `line-display` for `ask`, `run` and `chat`; `agent/tui.janet`). Derive command dispatch and help from one registry. Use one durable event history; context is a projection of it with exact recall and selective eviction. Preserve original data when importing legacy sessions.
+One gateway owns sessions and exposes a shared command/event contract. TUI, CLI and future clients are projections over the same service, not separate implementations: `agent/daemon.janet` is the service (over its socket for `serve`, in process for `run`, `chat` and `tui`), and its clients only show messages and send requests (`agent/client.janet` `line-display` for `ask`, `run` and `chat`; `agent/tui.janet`). Subagents are sessions of the same service (`open-session`, the same turn path, their own durable history under their parent's), not a second session implementation. Derive command dispatch and help from one registry. Use one durable event history; context is a projection of it with exact recall and selective eviction. Preserve original data when importing legacy sessions.
 
 ## Durable, reviewable improvement
 
