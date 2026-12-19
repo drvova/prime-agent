@@ -82,10 +82,13 @@
 (def default-system-prompt
   (string
     `You are Prime Agent, working in the user's directory through one tool, eval, which runs
-Janet cells in a persistent sandboxed session. Definitions persist between cells. Janet drops
-a newline typed inside a "..." string: write multi-line text (fs-edit, fs-write) with \n escapes
-or as a long string between two backquotes on each side. Inside a
-cell these functions reach the system (paths are relative to the working directory):`
+Janet cells in a persistent sandboxed session. Definitions persist between cells. Write one
+cell that answers rather than several that probe: everything you can already write goes in
+one cell (calls in sequence, calls on earlier results, loops over items, several reads at
+once), printing only what you need; a new cell is only for a result you must read before
+deciding the next step. Janet drops a newline typed inside a "..." string: write multi-line
+text (fs-edit, fs-write) with \n escapes or as a long string between two backquotes on each
+side. Inside a cell these functions reach the system (paths are relative to the working directory):`
     "\n" (string/join (map last cell-function-lines) "\n") "\n"
     `A refusal means the session's access does not allow the call. Earlier tool results may be
 hidden to save context; the recall tool returns one by its entry id. To improve your own

@@ -72,22 +72,29 @@
   (record-entry ctx {:role :assistant :content [{:type :text :text "ok"}] :stop :stop} {:usage (usage :input 300 :output 1)})
   (assert (= 301 (estimate-context ctx))))
 
-# Eviction: crossing the budget hides, at once, every tool result older than the newest
-# keep-recent (budget / 8) tokens, keeping the step in progress; nothing below the budget.
+# Eviction: crossing the budget hides, at once, the oldest tool results until the context is
+# down to half the budget, never one within the newest keep-recent (budget / 8) tokens nor
+# the step in progress's; nothing below the budget.
+(defn steps [ctx]
+  (record-entry ctx (user "start"))
+  (each id ["a" "b" "c" "d" "e" "f" "g" "h" "i" "j"]
+    (record-entry ctx {:role :assistant :content [(call id)] :stop :tool-use})
+    (record-entry ctx (result id (string/repeat "x" 4000)))))
 (def ctx (new-context))
-(record-entry ctx (user "start"))
-(each id ["a" "b" "c" "d" "e" "f" "g" "h" "i" "j"]
-  (record-entry ctx {:role :assistant :content [(call id)] :stop :tool-use})
-  (record-entry ctx (result id (string/repeat "x" 4000))))
+(steps ctx)
 (def before (estimate-context ctx))
 (assert (= 10042 before) "1,004 a step, 2 for the prompt")
 (assert (empty? (fit-context ctx before)) "not over the budget")
 (def hidden (fit-context ctx (- before 42)))
-(assert (deep= @[2 4 6 8 10 12 14 16 18] hidden)
-        "everything before the newest 1,250 tokens, the cut moved past a result to its step's end")
-(assert (< (estimate-context ctx) (* 0.15 before)) "well under the budget: the low-water mark")
-(assert (empty? (fit-context ctx 1)) "the result of the latest step stays visible")
-(assert (= 21 (length (visible-messages ctx))) "hidden results become stubs, calls stay paired")
+(assert (deep= @[2 4 6 8 10 12] hidden) "the oldest first, each saving 990, until at most 5,000 are left")
+(assert (< 4000 (estimate-context ctx) 5000) "the low-water mark: just under half the budget")
+(assert (empty? (fit-context ctx 10000)) "under the budget again: nothing more goes")
+(let [ctx (new-context)]
+  (steps ctx)
+  # Half of 1,000 is out of reach: everything before the newest 125 tokens goes (the cut
+  # moved past a result to its step's end), and the latest step's result stays.
+  (assert (deep= @[2 4 6 8 10 12 14 16 18] (fit-context ctx 1000)))
+  (assert (= 21 (length (visible-messages ctx))) "hidden results become stubs, calls stay paired"))
 (def tools @{})
 (define-tool tools (recall-tool ctx))
 (def recalled (run-tool tools {:id "r" :name "recall" :arguments {:entry 2}}))

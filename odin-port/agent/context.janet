@@ -199,13 +199,16 @@
 # its usage measured a projection that no longer exists, so, as Rust's usage from before a
 # compaction, it never triggers another eviction (estimate-context returns nil).
 #
-# Crossing the budget (Rust's compaction threshold) hides, in one change, every visible tool
-# result older than the newest keep-recent tokens of messages (find_cut_point's cut, which
-# never falls on a tool result) but the step in progress's. Rust summarizes everything before
-# that cut; here only tool results go (each a recall stub), and user and assistant messages
-# stay. So an eviction brings the context down to a low-water mark (overhead, the kept
-# messages and the recent tail) well under the budget, and the prompt prefix stays
-# byte-stable, and cached, until the next crossing. keep-recent is Rust's default
+# Crossing the budget (Rust's compaction threshold) hides, in one change, the oldest visible
+# tool results until the context is down to half the budget (the low-water mark), never one
+# within the newest keep-recent tokens of messages (find_cut_point's cut, which never falls
+# on a tool result) nor the step in progress's; when even those are not enough, it hides
+# every result before that cut. Rust summarizes everything before the cut; here only tool
+# results go (each a recall stub), and user and assistant messages stay. The port's own
+# deviation: Rust's cut keeps only the newest keep-recent tokens, and models re-read what
+# such a cut drops (the benchmark's context-pressure task); half the budget keeps the recent
+# reads. Each eviction frees about half the budget, so the prompt prefix stays byte-stable,
+# and cached, until the next crossing. keep-recent is Rust's default
 # keepRecentTokens (20,000), at most an eighth of the budget: about Rust's ratio both at its
 # default threshold for a 200k window (151,616) and in the benchmark's 60,000 / 8,000. A
 # settings compaction.keepRecentTokens (agent/settings.janet) is taken as given.
@@ -216,6 +219,9 @@
 (def- keep-recent-default 20000)
 
 (defn- keep-recent [budget] (min keep-recent-default (div budget 8)))
+
+# What a hidden result's stub counts as.
+(def- stub-tokens 10)
 
 # Rust's calculate_context_tokens: the total when reported, else the sum.
 (defn context-tokens [u]
@@ -289,16 +295,25 @@
     (filter |(and (= :tool-result (get-in $ [:message :role])) (< ($ :id) protected-from))
             (visible-entries ctx))))
 
-# Evicts when the context estimate crosses budget (see the policy above). Results after the
-# latest assistant message (the step in progress) are kept, and nothing else is hidden: the
-# history itself is never shortened. keep (default: keep-recent) is the tail kept whole.
+# What hiding a result saves: its estimate, less its stub's.
+(defn- saving [entry] (max 0 (- (estimate-message (entry :message)) stub-tokens)))
+
+# Evicts when the context estimate crosses budget (see the policy above): the oldest
+# hideable results first, down to half the budget. Results after the latest assistant
+# message (the step in progress) are kept, and nothing else is hidden: the history itself is
+# never shortened. keep (default: keep-recent) is the tail kept whole.
 # Returns the ids hidden.
 (defn fit-context [ctx budget &opt overhead keep]
   (def tokens (estimate-context ctx overhead))
   (def cut (when (and tokens (> tokens budget)) (cut-point ctx (or keep (keep-recent budget)))))
-  (if (nil? cut)
-    @[]
-    (seq [entry :in (hideable ctx cut)] (evict-entry ctx (entry :id)))))
+  (def hidden @[])
+  (when cut
+    (var left tokens)
+    (each entry (hideable ctx cut)
+      (when (<= left (div budget 2)) (break))
+      (-= left (saving entry))
+      (array/push hidden (evict-entry ctx (entry :id)))))
+  hidden)
 
 # --- summarizing compaction (Rust's session_engine/compaction.rs) -------------------------
 #
@@ -364,7 +379,6 @@
 (def- max-carried-user-tokens 20000)
 (def- max-open-todos 30)
 (def- default-reserve-tokens 16384)
-(def- stub-tokens 10)
 
 # Rust's truncate_for_summary: head and tail within max-chars, the elision marked.
 (defn- truncate-for-summary [text]
@@ -511,7 +525,7 @@
 (defn- pressure [ctx budget overhead keep]
   (when-let [tokens (estimate-context ctx overhead)]
     (def cut (cut-point ctx keep))
-    (def saved (if cut (sum (map |(max 0 (- (estimate-message ($ :message)) stub-tokens)) (hideable ctx cut))) 0))
+    (def saved (if cut (sum (map saving (hideable ctx cut))) 0))
     [tokens (- tokens saved)]))
 
 # Returns the estimate (Rust's tokensBefore), or nil.

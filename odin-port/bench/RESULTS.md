@@ -588,6 +588,23 @@ The task was re-run after later commits (containment, memory bounds, compaction 
 
 The commit changed nothing this task exercises. The first request is byte-identical: a run on the old build read the new build's prompt from the provider's cache. The functions that hide, project, estimate and recall are unchanged, line for line. Compaction runs only at turn boundaries, and none of these runs compacted. The split is therefore chance, on a task where the model works close to the 40-step budget. Each crossing of the 60k budget hides every older tool result. After a crossing, some runs recall what they need and some re-read the 1,000-rule spec from the beginning. Across all 9 runs, the task passes 6.
 
+### context-rules: eviction low-water mark and prompt (port only, 7 runs, $14.84)
+
+The failed runs above ran out of their 40 steps. Re-reading what an eviction had hidden was one way steps went: an eviction kept only the newest 7,500 tokens, and the runs re-read 2,700 to 4,900 lines of the two files. Two changes were tried:
+
+- **Low-water mark** (`agent/context.janet` `fit-context`): an eviction now hides the oldest results only until the context is down to half the budget (still never within the newest keep-recent tokens), so the recent reads stay.
+- **Prompt:** Rust's usage-layer rule (`crates/pa-core/src/prompts/layers/usage.md`) was added to the port's system prompt: write one cell that answers rather than several that probe. A second phrase, telling the model it can recall several results in one message, was tried and removed.
+
+| variant | solved | lines re-read (runs that read with `fs-read`) | recall calls a run | cost a run |
+|---|---|---|---|---|
+| before (9 runs above) | 6/9 | 758 – 4,899 | 0 – 30 | about $1.65 |
+| low-water mark | 2/4 | 87 | 0 – 20 | $1.83 |
+| low-water mark, the one-cell rule and "recall several" | 1/3 (the cap stopped the fourth) | 281 | 18 – 36 | $2.51 |
+
+The low-water mark does what it was meant to: re-reading nearly stopped. "Recall several" made things worse. Each recall puts a hidden result back, which crosses the budget again, so runs recalled more and evicted more. That phrase was removed. The one-cell rule is kept because it is Rust's.
+
+The pass rate did not measurably change. Every failure ran out of steps before writing a fix, because the model reads the 8,500 lines 70 to 160 at a time, although a cell may print 64 KiB. That is the model's chunking, not the harness. Telling 60% from 80% would take dozens of runs a variant, so no further runs were spent.
+
 ## Containment cost (reaper per contained command)
 
 Every shell command, job, git call and MCP helper now starts under `prime-odin --reap` (LEDGER: Containment). Same machine, scripted model, 7 reps, each binary against its own agent files:

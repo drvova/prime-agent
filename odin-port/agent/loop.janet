@@ -5,8 +5,9 @@
 #              :system s? :tools {name tool} :budget steps :retries n? :max-tokens n?
 #              :runtime rt? :context-budget tokens? :keep-recent tokens?}.
 # With a :context-budget, old tool results are hidden (fit-context) before each request
-# that would cross it, keeping the newest :keep-recent tokens of messages (settings
-# compaction.keepRecentTokens; agent/context.janet has the policy and the default). Where
+# that would cross it, oldest first down to half the budget, never within the newest
+# :keep-recent tokens of messages (settings compaction.keepRecentTokens; agent/context.janet
+# has the policy and the default). Where
 # hiding cannot keep the context under it, a turn starts by summarizing the older history
 # (compact-context, Rust's threshold compaction at the pre-turn boundary), and a request the
 # provider refuses as too long is retried once after a compaction (Rust's overflow
