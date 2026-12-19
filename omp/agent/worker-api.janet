@@ -156,6 +156,8 @@
                 # The session's spills, kept by the host (agent/session.janet spill-handlers).
                 :spill-save (fn [text] (request "spill-save" text))
                 :spill-read (fn [id] (request "spill-read" id))
+             # skill:// and rule:// texts, resolved by the host (agent/assembly.janet).
+             :internal-read (fn [url] (request "internal-read" url))
                 :ast (fn [& fields] (json-decode (request "ast" ;fields)))})
 
 # The tool declared by spec on args: (tool/read "a.txt:1-5") names the first field; the

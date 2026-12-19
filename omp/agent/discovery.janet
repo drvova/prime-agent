@@ -358,18 +358,6 @@
   (each root (agents-user-dirs ctx "skills") (array/concat found (scan-skills root :user false)))
   (sort-by |(string/ascii-lower ($ :name)) (first-of-each found |($ :name))))
 
-# The text a `skill://<name>` read returns (OMP internal-urls/skill-protocol.ts): the
-# skill's SKILL.md body, or with `skill://<name>/<path>` a file inside its directory.
-# nil when there is no such skill or file.
-(defn skill-body [skills url]
-  (def ref (if (string/has-prefix? "skill://" url) (string/slice url 8) url))
-  (def [name rest] (let [i (string/find "/" ref)] (if i [(string/slice ref 0 i) (string/slice ref (+ 1 i))] [ref nil])))
-  (when-let [skill (find |(= name ($ :name)) skills)]
-    (if (or (nil? rest) (empty? rest))
-      (skill :body)
-      (let [path (normalize-path (skill :dir) rest)]
-        (when (within? (skill :dir) path) (file-text path))))))
-
 # -------------------------------------------------------------------------- rules
 
 (defn- string-list [value]
@@ -445,10 +433,27 @@
   (each dir (agents-user-dirs ctx "rules") (array/concat found (rules-in dir)))
   (first-of-each found |($ :name)))
 
-# The text a `rule://<name>` read returns, or nil.
-(defn rule-body [rules url]
-  (def name (if (string/has-prefix? "rule://" url) (string/slice url 7) url))
-  (when-let [rule (find |(= name ($ :name)) rules)] (rule :content)))
+# The text of a skill:// or rule:// URL over a session's discovered inputs (OMP
+# internal-urls skill-protocol.ts, rule-protocol.ts): rule://<name> is the rule's content;
+# skill://<name> is its SKILL.md, skill://<name>/<path> a file in its directory. The host
+# reads it, so the file must really be inside the skill: its real path (symlinks resolved)
+# is checked, never just the spelled one. An unknown name errors, naming what there is.
+(defn internal-read [inputs url]
+  (def [scheme rest] (or (peg/match ~(* (<- (+ "skill" "rule")) "://" (<- (any 1))) url)
+                         (errorf "not a skill:// or rule:// URL: %s" url)))
+  (def [name path] (let [i (string/find "/" rest)] (if i [(string/slice rest 0 i) (string/slice rest (+ 1 i))] [rest ""])))
+  (when (empty? name) (errorf "%s:// URL requires a %s name: %s://<name>" scheme scheme scheme))
+  (def items (or (inputs (keyword scheme "s")) []))
+  (def item (or (find |(= name ($ :name)) items)
+                (errorf "Unknown %s: %s\nAvailable: %s" scheme name
+                        (if (empty? items) "none" (string/join (map |($ :name) items) ", ")))))
+  (if (= scheme "rule")
+    (item :content)
+    (let [dir (try (os/realpath (item :dir)) ([_] nil))
+          target (if (empty? path) (item :path) (normalize-path (item :dir) path))
+          real (try (os/realpath target) ([_] nil))]
+      (or (and dir real (within? dir real) (file-text real))
+          (errorf "File not found: %s" url)))))
 
 # ------------------------------------------------------- slash commands and templates
 

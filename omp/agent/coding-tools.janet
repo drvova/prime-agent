@@ -20,7 +20,9 @@
 #      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}
 #      :spill-save (fn [text]) -> id  :spill-read (fn [id]) -> text: the session's spills
 #      (agent/session.janet spill-save), read back as local://N.log; absent or refused
-#      without a session file}
+#      without a session file
+#      :internal-read (fn [url]) -> the text of a skill:// or rule:// URL (agent/discovery.janet
+#      internal-read); absent without discovered prompt inputs}
 # read may return {:content [blocks]} instead of text: an image block carries base64 :data,
 # or the number of an :attachment the host holds (agent/worker-tool.janet tool-envelope).
 # Display follows the edit mode, (dyn :omp-edit-mode): :replace (default; plain rows, or
@@ -520,20 +522,36 @@
 
 (defn- local-url? [path] (string/has-prefix? "local://" (string/ascii-lower path)))
 
-(defn- read-spill [args io]
-  (def path (string/trim (args :path)))
-  (def [id] (or (peg/match spill-path (string/ascii-lower path))
-                (errorf "Only saved outputs can be read through local:// here (local://N.log, with an optional selector): %s" path)))
-  (def text (try ((or (io :spill-read) (error "unknown capability request")) id)
-              ([err] (error (if (= err "unknown capability request") "No session - local:// unavailable" err)))))
-  # Saved output is not a file of the working tree: plain rows, no snapshot tags.
+# The read of path (with its selector) over text the host serves through the io's op:
+# absent says why when the session has no such op. Not a file of the working tree:
+# plain rows, no snapshot tags.
+(defn- read-hosted [path op absent arg io]
+  (def text (try ((or (io op) (error "unknown capability request")) arg)
+              ([err] (error (if (= err "unknown capability request") absent err)))))
   (with-dyns [:omp-edit-mode :replace]
     (read-from-file {:path path} (url-lines-io text))))
 
+(defn- read-spill [path io]
+  (def [id] (or (peg/match spill-path (string/ascii-lower path))
+                (errorf "Only saved outputs can be read through local:// here (local://N.log, with an optional selector): %s" path)))
+  (read-hosted path :spill-read "No session - local:// unavailable" id io))
+
+# read of a skill:// or rule:// URL (internal-urls skill-protocol.ts, rule-protocol.ts):
+# the host resolves the session's skill or rule (agent/discovery.janet internal-read).
+(def- internal-scheme (peg/compile ~(* (<- (+ "skill" "rule")) "://")))
+
+(defn- read-internal [path io]
+  (def [given] (split-read-path path))
+  (def [scheme] (peg/match internal-scheme (string/ascii-lower given)))
+  (def url (string scheme (string/slice given (length scheme))))
+  (read-hosted path :internal-read (string "No skills or rules in this session - cannot read " url) url io))
+
 (defn run-read [args io]
+  (def path (string/trim (args :path)))
   (cond
     (web-page-path? (args :path)) (read-from-url args io)
-    (local-url? (string/trim (args :path))) (read-spill args io)
+    (local-url? path) (read-spill path io)
+    (peg/match internal-scheme (string/ascii-lower path)) (read-internal path io)
     (read-from-file args io)))
 
 # ---------------------------------------------------------------------------

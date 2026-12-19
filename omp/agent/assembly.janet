@@ -392,6 +392,13 @@ you may only read files.`)
     (when-let [root (or (config :spill-root) (spill-root (session-path-of ctx)))]
       (put config :spill-root root)
       (merge-into handlers (spill-handlers root (config :access))))
+    # OMP's system prompt (built below) unless the caller gives one (tests, subagent
+    # definitions). Its skill:// and rule:// URLs are read over its discovered skills and
+    # rules (filled in once it is built), where reads are allowed.
+    (def omp-prompt (and (nil? (config :system)) (= :omp (or (config :tools) :omp))))
+    (def prompt-inputs @{})
+    (when (and omp-prompt (index-of (config :access) [:read :write :shell]))
+      (put handlers "internal-read" (fn [[url] _] (internal-read prompt-inputs url))))
     # The agent's background jobs (agent/jobs.janet): its cells' bash jobs and, unless
     # :task-async false, the task tool's subagents (OMP's async task).
     (def jobs (jobs-new :stop cancel-tree))
@@ -457,9 +464,10 @@ you may only read files.`)
         name (if (tool :worker) (worker-tool tool evaluate) tool)))
     # OMP's system prompt (context files, skills, rules) with its stream rules and date
     # reminder, unless the caller gives a prompt (tests, subagent definitions).
-    (def session-prompt (when (and (nil? (config :system)) (= :omp (or (config :tools) :omp)))
+    (def session-prompt (when omp-prompt
                   (open-prompt (config :root) :tools (sort (map string (keys (merge (cell-tools) tools))))
                                :model (config :model) :subagent (> depth 0))))
+    (when session-prompt (merge-into prompt-inputs (session-prompt :inputs)))
     (def system (cond (config :system) (config :system)
                       session-prompt (string/join [((session-prompt :system) 0) eval-guide ;(slice (session-prompt :system) 1)] "\n\n")
                       default-system-prompt))

@@ -489,6 +489,39 @@
   (assert (deep= @["bash" "read"] (sort (keys (agent-tools {:allow-tools ["read" "bash"]})))) "--tools")
   (assert (empty? (agent-tools {:allow-tools []})) "--no-tools")
   (assert (deep= @[[:input :string true]] (map |(slice $ 0 3) (get-in (agent-tools {:edit-mode :hashline}) ["edit" :params]))))
+  # read resolves the skill:// and rule:// URLs the system prompt names (internal-urls
+  # skill-protocol.ts, rule-protocol.ts), with line selectors; unknown names list what there is.
+  (def skill-home (string root "/skill-home"))
+  (each [rel text] [[".omp/skills/demo/SKILL.md" "---\ndescription: Demo skill\n---\nStep one\nStep two\n"]
+                    [".omp/skills/demo/ref.md" "Reference text\n"]
+                    [".omp/rules/db.md" "---\ndescription: Database rules\n---\nUse migrations.\n"]
+                    ["outside.txt" "secret\n"]]
+    (var dir skill-home)
+    (os/mkdir dir)
+    (each part (slice (string/split "/" rel) 0 -2) (set dir (string dir "/" part)) (os/mkdir dir))
+    (spit (string skill-home "/" rel) text))
+  # A link out of the skill is not followed: the host checks the real path.
+  (os/symlink skill-home (string skill-home "/.omp/skills/demo/up"))
+  (defer (remove-tree skill-home)
+    (def internal (open-agent {:registry (standard-registry) :provider :openai :model "m" :root skill-home :access :read}))
+    (defer ((internal :close))
+      (defn text-of [path] (get-in (run-tool (get-in internal [:agent :tools]) {:id "r" :name "read" :arguments {:path path}}) [:content 0 :text]))
+      (assert (string/find "skill://<name>" (get-in internal [:agent :system])) "the prompt names skill://")
+      (assert (= "---\ndescription: Demo skill\n---\nStep one\nStep two" (text-of "skill://demo")) (text-of "skill://demo"))
+      (assert (= "Step two\n" (text-of "skill://demo:raw:5-5")) (text-of "skill://demo:raw:5-5"))
+      (assert (= "Step two\n" (text-of "SKILL://demo:raw:5-5")) "the scheme is case-insensitive")
+      (assert (= "Reference text" (text-of "skill://demo/ref.md")))
+      (assert (= "Use migrations." (text-of "rule://db")))
+      (assert (string/find "Unknown skill: nope\nAvailable: " (text-of "skill://nope")) (text-of "skill://nope"))
+      (assert (string/find "demo" (text-of "skill://nope")))
+      (assert (string/find "File not found: skill://demo/missing.md" (text-of "skill://demo/missing.md")))
+      (assert (string/find "File not found: skill://demo/../../../outside.txt" (text-of "skill://demo/../../../outside.txt")))
+      (assert (string/find "File not found: skill://demo/up/outside.txt" (text-of "skill://demo/up/outside.txt"))
+              (text-of "skill://demo/up/outside.txt"))
+      (assert (string/find "Unknown rule: nope\nAvailable: " (text-of "rule://nope"))))
+    # A session given its own prompt lists no skills, so it hosts no reads of them.
+    (def plain (open-agent {:registry (standard-registry) :provider :openai :model "m" :root skill-home :access :read :system "x"}))
+    (defer ((plain :close)) (assert (nil? (get-in plain [:session :handlers "internal-read"])))))
   # The whole tool schema list of OMP sessions, as the first request sends it, against a
   # snapshot (OMP_BLESS=1 rewrites it): read/write access; shell with the web, questions,
   # worktrees, proposals and hashline; a synchronous task.
