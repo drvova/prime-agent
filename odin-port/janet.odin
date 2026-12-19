@@ -61,6 +61,11 @@ foreign janet {
 	janet_root_fiber :: proc() -> rawptr ---
 	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
 	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
+	janet_unwrap_fiber :: proc(x: Janet) -> rawptr ---
+	janet_continue_signal :: proc(fiber: rawptr, input: Janet, out: ^Janet, signal: c.int) -> c.int ---
+	janet_local_vm :: proc() -> rawptr ---
+	janet_interpreter_interrupt :: proc(vm: rawptr) ---
+	janet_interpreter_interrupt_handled :: proc(vm: rawptr) ---
 	janet_schedule :: proc(fiber: rawptr, value: Janet) ---
 	janet_schedule_signal :: proc(fiber: rawptr, value: Janet, signal: c.int) ---
 	janet_await :: proc() -> ! ---

@@ -14,7 +14,28 @@ package main
 //             native or anything but a Janet function is refused, as is a core name.
 // The lists are taken from the pristine core environment at startup, before any host
 // native or module is defined, so neither host Janet nor a cell can change what they mean.
+//
+// A cell's code also runs on the host's thread, so each call into it is bounded in running
+// time (agent/generations.janet bounded): it runs in its own fiber, resumed only by
+//   (native/cell-resume fiber value raise? seconds &opt charged-since) -> @[signal value spent at]
+// which resumes fiber with value (raised in it as an error when raise?) and, unless a
+// resume is already running further out on this thread (whose bound then covers this one),
+// has the VM interrupted (janet_interpreter_interrupt) once the fiber has run for seconds.
+// at is when it returned (seconds on a monotonic clock); charged-since, such an at, charges
+// the time since then (host work done for the cell between resumes) first: spent includes it.
+// signal is the keyword of what the fiber stopped with: :ok, :error, :user6 (a host call
+// the caller performs, outside the fiber), ... or :interrupt when its time ran out. An
+// interrupt is not masked by try, protect or defer (they catch errors and user signals
+// 0-4), so it reaches this resume, which marks it handled before any other Janet code
+// runs; since host code never runs in the fiber, it only ever stops the cell's own code.
+// Time between resumes counts only when charged. A native call that never returns to the VM
+// cannot be interrupted, so the core here holds none whose time is not about linear in
+// its data (no peg/*: a backtracking grammar takes exponential time on a few bytes); one
+// over huge data (a string/repeat of gigabytes) still runs to its end.
 import "base:runtime"
+import "core:sync"
+import "core:thread"
+import "core:time"
 
 @(private = "file")
 CELL_FUNCTIONS :: [?]cstring {
@@ -42,8 +63,7 @@ CELL_FUNCTIONS :: [?]cstring {
 	"math/pow", "math/random", "math/round", "math/sin", "math/sqrt", "math/tan", "math/trunc",
 	"max", "max-of", "mean", "merge", "merge-into", "min", "min-of", "mod", "nan?", "nat?",
 	"neg?", "next", "nil?", "number?", "odd?", "one?", "pairs", "parse", "parse-all", "partial",
-	"partition", "partition-by", "peg/compile", "peg/find", "peg/find-all", "peg/match",
-	"peg/replace", "peg/replace-all", "pos?", "postwalk", "prewalk", "product", "put", "put-in",
+	"partition", "partition-by", "pos?", "postwalk", "prewalk", "product", "put", "put-in",
 	"range", "reduce", "reduce2", "reverse", "reverse!", "scan-number", "slice", "some", "sort",
 	"sort-by", "sorted", "sorted-by", "string", "string/ascii-lower", "string/ascii-upper",
 	"string/bytes", "string/check-set", "string/find", "string/find-all", "string/format",
@@ -136,4 +156,92 @@ native_cell_env :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 		if janet_type(extras[i].key) == .Symbol do bind(env, extras[i].key, extras[i].value, false)
 	}
 	return janet_wrap_table(env)
+}
+
+// The one watchdog: armed by the outermost native/cell-resume on its thread, it interrupts
+// that thread's VM at the deadline, once; disarming under the mutex means no interrupt
+// arrives after the resume has returned.
+@(private = "file")
+Watchdog :: struct {
+	mutex:    sync.Mutex,
+	cond:     sync.Cond,
+	vm:       rawptr,
+	deadline: time.Time,
+	armed:    bool,
+	fired:    bool,
+	thread:   ^thread.Thread,
+}
+@(private = "file")
+watchdog: Watchdog
+@(private = "file", thread_local)
+resume_depth: int
+
+@(private = "file")
+watch :: proc() {
+	w := &watchdog
+	sync.mutex_lock(&w.mutex)
+	for {
+		if !w.armed || w.fired {
+			sync.cond_wait(&w.cond, &w.mutex)
+			continue
+		}
+		if left := time.diff(time.now(), w.deadline); left > 0 {
+			sync.cond_wait_with_timeout(&w.cond, &w.mutex, left)
+			continue
+		}
+		janet_interpreter_interrupt(w.vm)
+		w.fired = true
+	}
+}
+
+@(private = "file")
+SIGNAL_NAMES :: [?]cstring{"ok", "error", "debug", "yield", "user0", "user1", "user2", "user3", "user4", "user5", "user6", "user7", "interrupt", "await"}
+
+native_cell_resume :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_arity(argc, 4, 5)
+	if !jis(argv[0], .Fiber) || !jis(argv[3], .Number) || argc == 5 && !jis(argv[4], .Number) && !jis(argv[4], .Nil) {
+		janet_panic("native/cell-resume: expected (fiber value raise? seconds &opt charged-since)")
+	}
+	@(static) origin: time.Tick
+	if origin == {} do origin = time.tick_now()
+	charged: f64
+	if argc == 5 && jis(argv[4], .Number) do charged = max(time.duration_seconds(time.tick_since(origin)) - janet_unwrap_number(argv[4]), 0)
+	budget := janet_unwrap_number(argv[3]) - charged
+	fiber := janet_unwrap_fiber(argv[0])
+	if janet_fiber_can_resume(fiber) == 0 do janet_panic("native/cell-resume: the fiber cannot be resumed")
+	outermost := resume_depth == 0
+	w := &watchdog
+	if outermost {
+		sync.mutex_lock(&w.mutex)
+		if w.armed {
+			sync.mutex_unlock(&w.mutex)
+			janet_panic("native/cell-resume: another thread's cell is running")
+		}
+		if w.thread == nil do w.thread = thread.create_and_start(watch)
+		w.vm = janet_local_vm()
+		w.deadline = time.time_add(time.now(), time.Duration(max(budget, 0) * f64(time.Second)))
+		w.armed, w.fired = true, false
+		sync.cond_signal(&w.cond)
+		sync.mutex_unlock(&w.mutex)
+	}
+	started := time.now()
+	out: Janet
+	resume_depth += 1
+	sig := janet_continue_signal(fiber, argv[1], &out, 1 if janet_truthy(argv[2]) != 0 else 0)
+	resume_depth -= 1
+	spent := time.duration_seconds(time.since(started)) + charged
+	if outermost {
+		sync.mutex_lock(&w.mutex)
+		if w.fired do janet_interpreter_interrupt_handled(w.vm)
+		w.armed, w.fired = false, false
+		sync.mutex_unlock(&w.mutex)
+	}
+	names := SIGNAL_NAMES
+	result := janet_array(4)
+	janet_array_push(result, jkeyword(names[sig] if int(sig) < len(names) else "error"))
+	janet_array_push(result, out)
+	janet_array_push(result, janet_wrap_number(spent))
+	janet_array_push(result, janet_wrap_number(time.duration_seconds(time.tick_since(origin))))
+	return janet_wrap_array(result)
 }

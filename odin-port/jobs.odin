@@ -1,9 +1,9 @@
 package main
 
-// Background shell jobs of an eval session (shell access). Each job is a shell in its
-// own process group whose output a reader thread collects (the newest MAX_JOB_OUTPUT
-// bytes are kept). A job runs until its shell exits (its group is then killed), it is
-// cancelled, or its session ends, which kills every job it started.
+// Background shell jobs of an eval session (shell access). Each job is a contained shell
+// (process.odin spawn) whose output a reader thread collects (the newest MAX_JOB_OUTPUT
+// bytes are kept). A job runs until its shell exits (what it started ends with it), it is
+// cancelled, or its session ends, which ends every job it started.
 //   job-start command        -> job id
 //   job-status id tail-lines -> "running" | "exited <status>", newline, output
 //   job-wait id ms           -> as job-status, once the job ends or the wait passes
@@ -39,9 +39,10 @@ Job :: struct {
 @(private = "file")
 JOB_DRAIN :: time.Second
 
-// The job ends when its shell exits, as a foreground shell does: the group is killed and
-// output already written is drained (until quiet, EOF or JOB_DRAIN), so a descendant that
-// left the group and keeps the pipe open cannot keep the job, or its session, alive.
+// The job ends when its shell exits, as a foreground shell does: what it started ends with
+// it (its reaper) and output already written is drained (until quiet, EOF or JOB_DRAIN),
+// so a descendant its reaper could not end that keeps the pipe open cannot keep the job,
+// or its session, alive.
 @(private = "file")
 collect :: proc(job: ^Job) {
 	chunk: [16 * 1024]u8
@@ -65,14 +66,11 @@ collect :: proc(job: ^Job) {
 			continue
 		}
 		if ready < 0 || exited != {} do break
-		if leader_exited(job.pid) {
-			exited = time.now()
-			posix.kill(-job.pid, .SIGKILL) // the leader is a zombie: its group id is still ours
-		}
+		if leader_exited(job.pid) do exited = time.now()
 	}
-	// Reaped under the lock, so a cancel never signals a group id that may be reused.
+	// Reaped under the lock, so a cancel never signals a pid that may be reused.
 	sync.mutex_lock(&job.mutex)
-	posix.kill(-job.pid, .SIGKILL)
+	if exited == {} do end_group(job.pid)
 	status: c.int
 	for posix.waitpid(job.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
 	job.status = status
@@ -172,7 +170,7 @@ job_cancel :: proc(policy: ^Policy, id_text: string) -> (bool, string) {
 	if job == nil do return false, "no such job"
 	sync.mutex_lock(&job.mutex)
 	running := !job.done
-	if running do posix.kill(-job.pid, .SIGKILL) // under the lock: not yet reaped
+	if running do end_group(job.pid) // under the lock: not yet reaped
 	sync.mutex_unlock(&job.mutex)
 	return true, "true" if running else "false"
 }
@@ -198,7 +196,7 @@ end_jobs :: proc(jobs: [dynamic]^Job) {
 	for job in jobs {
 		sync.atomic_store(&job.stopping, true)
 		sync.mutex_lock(&job.mutex)
-		if !job.done do posix.kill(-job.pid, .SIGKILL)
+		if !job.done do end_group(job.pid)
 		sync.mutex_unlock(&job.mutex)
 	}
 	for job in jobs {

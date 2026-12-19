@@ -2,18 +2,21 @@ package main
 
 // Starting and ending processes (spawn, wait_group, below: the one implementation every
 // child of this process goes through but the browser's jail), and long-lived helper
-// processes for host Janet (MCP stdio servers): started in their own process group with the host environment (provider secrets were removed at startup)
+// processes for host Janet (MCP stdio servers): started contained (spawn) with the host environment (provider secrets were removed at startup)
 // plus the given variables, stdin and stdout piped, stderr discarded. Sends and reads
 // wait on their own thread (offload.odin), so the calling fiber is suspended and the
 // event loop runs on; they wait at most their timeout and observe SIGINT. One send or
-// read per process at a time; closing kills the whole group.
+// read per process at a time; closing ends the process and everything it started.
 //   (native/process-open argv env cwd)   -> id        env: {"NAME" "value"}, cwd: string or nil
 //   (native/process-send id bytes)       -> true | :timeout (not reading) | :closed | :cancelled
 //   (native/process-line id seconds)     -> line | :timeout | :closed | :cancelled
 //   (native/process-close id)            -> nil
 import "base:runtime"
 import c "core:c"
+import libc "core:c/libc"
+import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
@@ -102,7 +105,7 @@ start_helper :: proc(argv, envp: [^]cstring, dir: cstring) -> (i32, cstring) {
 	}
 	count := 0
 	for argv[count] != nil do count += 1
-	pid := spawn({path = "/bin/sh", argv = argv[:count + 1], env = envp, stdio = {input[0], output[1], -1}, extra = -1, dir = dir, session = true})
+	pid := spawn({path = "/bin/sh", argv = argv[:count + 1], env = envp, stdio = {input[0], output[1], -1}, extra = -1, dir = dir, contained = true})
 	posix.close(input[0])
 	posix.close(output[1])
 	if pid < 0 {
@@ -243,7 +246,7 @@ native_process_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	janet_fixarity(argc, 1)
 	if h := helper_of(argv[0]); h != nil {
 		delete_key(&helpers, i32(janet_unwrap_number(argv[0])))
-		posix.kill(-h.pid, .SIGKILL)
+		end_group(h.pid)
 		// A busy helper is freed when its thread's result arrives.
 		if h.busy do sync.atomic_store(&h.closed, true)
 		else do free_helper(h)
@@ -253,7 +256,7 @@ native_process_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 @(private = "file")
 free_helper :: proc(h: ^Helper) {
-	posix.kill(-h.pid, .SIGKILL)
+	end_group(h.pid)
 	posix.close(h.to)
 	posix.close(h.from)
 	status: c.int
@@ -274,16 +277,19 @@ cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
 
 // What a child starts with: path run with argv (nil-terminated) and env; stdio as its
 // descriptors 0-2 (-1: /dev/null), extra as 3 when not -1, no other descriptor; dir as its
-// working directory when given; with session, a new session (process group) of its own,
-// so its whole group can be killed with it.
+// working directory when given. A contained child (shell commands, jobs, git, MCP helpers)
+// runs under a reaper (reap_main below), which spawn starts in its place: the pid returned
+// is the reaper's, the leader of a new session, and every process the child leaves behind,
+// detached (setsid, a double fork) or not, ends with it. end_group ends one early. A
+// contained child takes no extra descriptor.
 Spawn :: struct {
-	path:    cstring,
-	argv:    []cstring,
-	env:     [^]cstring,
-	stdio:   [3]posix.FD,
-	extra:   posix.FD,
-	dir:     cstring,
-	session: bool,
+	path:      cstring,
+	argv:      []cstring,
+	env:       [^]cstring,
+	stdio:     [3]posix.FD,
+	extra:     posix.FD,
+	dir:       cstring,
+	contained: bool,
 }
 
 // The one way this process starts another (shell commands, jobs, git, MCP helpers,
@@ -293,6 +299,38 @@ Spawn :: struct {
 // copying its page tables. The child's pid, or -1. (The browser's jail forks on its own,
 // browser.odin: it needs PDEATHSIG and descriptor moves posix_spawn cannot express.)
 spawn :: proc(s: Spawn) -> posix.pid_t {
+	if !s.contained do return launch(s.path, s.argv, s.env, s.stdio, {s.extra}, s.dir, {})
+	if s.extra >= 0 do return -1
+	// The reaper's lifeline: the host holds the write end for its whole life, so the read
+	// end hangs up when the host exits, however it ends.
+	@(static) lifeline: [2]posix.FD
+	@(static) once: sync.Once
+	sync.once_do(&once, proc() {if !cloexec_pipe(&lifeline) do lifeline = {-1, -1}})
+	if lifeline[0] < 0 do return -1
+	argv := make([dynamic]cstring, context.temp_allocator)
+	append(&argv, "prime-odin", "--reap", s.path)
+	append(&argv, ..s.argv)
+	return launch("/proc/self/exe", argv[:], s.env, s.stdio, {lifeline[0]}, s.dir, {.Session})
+}
+
+// The terminal signal of a contained child (spawn): its reaper ends everything it holds,
+// then exits. pid must not have been reaped yet.
+end_group :: proc(pid: posix.pid_t) {
+	posix.kill(pid, .SIGTERM)
+}
+
+@(private = "file")
+Launch_Flag :: enum {
+	Session, // a new session (and process group) led by the child
+	Group,   // a new process group led by the child
+	Inherit, // stdio given as -1 is inherited rather than /dev/null
+}
+
+// posix_spawn of path: stdio onto 0-2, keep onto 3, 4, ... in order, every other descriptor
+// closed; the child starts with no signal blocked and default dispositions for the ones a
+// reaper handles.
+@(private = "file")
+launch :: proc(path: cstring, argv: []cstring, env: [^]cstring, stdio: [3]posix.FD, keep: []posix.FD, dir: cstring, flags: bit_set[Launch_Flag]) -> posix.pid_t {
 	actions: Spawn_Actions
 	attributes: Spawn_Attributes
 	posix_spawn_file_actions_init(&actions)
@@ -301,36 +339,189 @@ spawn :: proc(s: Spawn) -> posix.pid_t {
 		posix_spawn_file_actions_destroy(&actions)
 		posix_spawnattr_destroy(&attributes)
 	}
-	ready := !s.session || posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID) == 0
-	for fd, i in s.stdio {
-		if fd < 0 do ready = ready && posix_spawn_file_actions_addopen(&actions, c.int(i), "/dev/null", c.int(2) /* O_RDWR */, 0) == 0
-		else do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(fd), c.int(i)) == 0
+	mode := POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+	if .Session in flags do mode |= POSIX_SPAWN_SETSID
+	if .Group in flags do mode |= POSIX_SPAWN_SETPGROUP
+	none, defaults: posix.sigset_t
+	posix.sigemptyset(&none)
+	posix.sigemptyset(&defaults)
+	for sig in REAPER_SIGNALS do posix.sigaddset(&defaults, sig)
+	ready := posix_spawnattr_setflags(&attributes, mode) == 0 &&
+		posix_spawnattr_setsigmask(&attributes, &none) == 0 && posix_spawnattr_setsigdefault(&attributes, &defaults) == 0
+	for fd, i in stdio {
+		if fd < 0 && .Inherit not_in flags do ready = ready && posix_spawn_file_actions_addopen(&actions, c.int(i), "/dev/null", c.int(2) /* O_RDWR */, 0) == 0
+		else if fd >= 0 && int(fd) != i do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(fd), c.int(i)) == 0
 	}
-	if s.extra >= 0 do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(s.extra), 3) == 0
-	ready = ready && posix_spawn_file_actions_addclosefrom_np(&actions, 3 if s.extra < 0 else 4) == 0
-	if s.dir != nil do ready = ready && posix_spawn_file_actions_addchdir_np(&actions, s.dir) == 0
+	for fd, i in keep {
+		if fd >= 0 do ready = ready && posix_spawn_file_actions_adddup2(&actions, c.int(fd), c.int(3 + i)) == 0
+	}
+	ready = ready && posix_spawn_file_actions_addclosefrom_np(&actions, c.int(3 + len(keep))) == 0
+	if dir != nil do ready = ready && posix_spawn_file_actions_addchdir_np(&actions, dir) == 0
 	pid: posix.pid_t
-	if !ready || posix.posix_spawn(&pid, s.path, &actions, &attributes, raw_data(s.argv), s.env) != .NONE do return -1
+	argv_nil := make([]cstring, len(argv) + 1, context.temp_allocator)
+	copy(argv_nil, argv)
+	if !ready || posix.posix_spawn(&pid, path, &actions, &attributes, raw_data(argv_nil), env) != .NONE do return -1
 	return pid
+}
+
+// --- the reaper -----------------------------------------------------------------------------
+// `prime-odin --reap path argv...`, started by spawn for a contained child with the lifeline
+// as descriptor 3: it becomes a child subreaper (PR_SET_CHILD_SUBREAPER), so every orphaned
+// descendant of the child is reparented to it rather than escaping, starts path with argv
+// (stdio inherited, no other descriptor, in a process group of its own) and waits. When the
+// child exits, the host sends SIGTERM (end_group, a stop or a close) or the host is gone
+// (the lifeline hangs up; data written to it is ignored), it kills the child's group and
+// then every process still under it, the whole tree at once (stopped, then killed), pass
+// after pass while a pass finds one it had not signalled, and exits as the child did (its
+// status, or its signal re-raised). A descendant only escapes by killing the reaper itself,
+// by asking another service to run it (cron, systemd-run, at) or by gaining another user's
+// identity: :shell has the user's authority (capabilities.odin).
+@(private = "file")
+REAPER_SIGNALS :: [?]posix.Signal{.SIGCHLD, .SIGTERM, .SIGHUP, .SIGINT}
+@(private = "file")
+reap_stop: bool
+@(private = "file")
+REAP_GRACE :: time.Second
+
+reap_main :: proc(args: []string) -> int {
+	if len(args) < 2 do return 127
+	lifeline := posix.FD(3)
+	blocked: posix.sigset_t
+	posix.sigemptyset(&blocked)
+	for sig in REAPER_SIGNALS do posix.sigaddset(&blocked, sig)
+	posix.sigprocmask(.BLOCK, &blocked, nil)
+	// Delivered only inside ppoll, which they interrupt.
+	libc.signal(libc.SIGTERM, proc "c" (_: i32) {sync.atomic_store(&reap_stop, true)})
+	libc.signal(1 /* SIGHUP */, proc "c" (_: i32) {sync.atomic_store(&reap_stop, true)})
+	libc.signal(libc.SIGINT, proc "c" (_: i32) {sync.atomic_store(&reap_stop, true)})
+	libc.signal(17 /* SIGCHLD */, proc "c" (_: i32) {})
+	if linux.prctl(36 /* PR_SET_CHILD_SUBREAPER */, 1, 0, 0, 0) != .NONE do return 127
+	argv := make([]cstring, len(args) - 1)
+	for arg, i in args[1:] do argv[i] = strings.clone_to_cstring(arg)
+	child := launch(strings.clone_to_cstring(args[0]), argv, posix.environ, {0, 1, 2}, {}, nil, {.Group, .Inherit})
+	if child < 0 do return 127
+	// The child's output pipe ends when the child and its descendants have closed it.
+	null := posix.open("/dev/null", {.RDWR})
+	for fd in 0 ..< 3 do posix.dup2(null, posix.FD(fd))
+	posix.close(null)
+	status: c.int
+	exited := false
+	unblocked: linux.Sig_Set
+	for !exited {
+		// Only a hang-up (always reported) wakes it: the host is gone.
+		poll := [1]linux.Poll_Fd{{fd = linux.Fd(lifeline), events = {}}}
+		if n, _ := linux.ppoll(poll[:], nil, &unblocked); n > 0 do break
+		if sync.atomic_load(&reap_stop) do break
+		exited, _ = reap_children(child, &status)
+	}
+	if !exited do posix.kill(-child, .SIGKILL) // not yet reaped: its group id is still its own
+	// After its last kill it waits up to REAP_GRACE for what it killed to die and reach it, so
+	// it reaps them all; what is left then cannot be signalled or is stuck in the kernel.
+	signalled := make(map[posix.pid_t]bool)
+	grace := time.time_add(time.now(), REAP_GRACE)
+	for {
+		found, left := reap_children(child, &status)
+		if found do exited = true
+		if !left do break
+		if kill_descendants(&signalled) do grace = time.time_add(time.now(), REAP_GRACE)
+		else if time.diff(time.now(), grace) <= 0 do break
+		pause := linux.Time_Spec{time_nsec = 10 * 1000 * 1000}
+		linux.ppoll(nil, &pause, &unblocked)
+	}
+	if exited && posix.WIFEXITED(status) do return int(posix.WEXITSTATUS(status))
+	// Ended by a signal (or never reaped: killed): end the same way, so the host sees what
+	// the child saw.
+	sig := posix.WTERMSIG(status) if exited else .SIGKILL
+	no_core := posix.rlimit{}
+	posix.setrlimit(.CORE, &no_core)
+	posix.signal(posix.Signal(sig), auto_cast posix.SIG_DFL)
+	posix.sigprocmask(.UNBLOCK, &blocked, nil)
+	posix.kill(posix.getpid(), posix.Signal(sig))
+	return 128 + int(sig)
+}
+
+// Reaps every child that has exited: whether child was one of them (its status then set),
+// and whether any child is left.
+@(private = "file")
+reap_children :: proc(child: posix.pid_t, status: ^c.int) -> (found, left: bool) {
+	for {
+		st: c.int
+		pid := posix.waitpid(-1, &st, {.NOHANG})
+		if pid <= 0 do return found, pid == 0
+		if pid == child {
+			status^ = st
+			found = true
+		}
+	}
+}
+
+// Stops, then kills, every descendant of this process (orphans included: it is their
+// subreaper), the whole tree in one pass so that no chain of processes outruns it, skipping
+// zombies; whether it signalled one it had not signalled before (signalled records them).
+// A process forked during the pass is under one this pass stopped, so the next pass finds it.
+@(private = "file")
+kill_descendants :: proc(signalled: ^map[posix.pid_t]bool) -> (progress: bool) {
+	defer free_all(context.temp_allocator)
+	self := posix.getpid()
+	parents := make(map[posix.pid_t]posix.pid_t, context.temp_allocator)
+	dir := posix.opendir("/proc")
+	if dir == nil do return false
+	path_buf: [64]u8
+	stat_buf: [512]u8
+	for entry := posix.readdir(dir); entry != nil; entry = posix.readdir(dir) {
+		name := string(cstring(&entry.d_name[0]))
+		pid, is_pid := strconv.parse_int(name, 10)
+		if !is_pid do continue
+		path := fmt.bprintf(path_buf[:], "/proc/%s/stat\x00", name)
+		fd := posix.open(cstring(raw_data(path)), {})
+		if fd < 0 do continue
+		n := posix.read(fd, &stat_buf[0], len(stat_buf))
+		posix.close(fd)
+		if n <= 0 do continue
+		// pid (comm) state ppid ...: comm may hold spaces and parentheses, so after the last ')'.
+		text := string(stat_buf[:n])
+		close := strings.last_index_byte(text, ')')
+		if close < 0 do continue
+		fields := strings.fields(text[close + 1:], context.temp_allocator)
+		if len(fields) < 2 || fields[0] == "Z" do continue
+		if parent, parent_ok := strconv.parse_int(fields[1], 10); parent_ok do parents[posix.pid_t(pid)] = posix.pid_t(parent)
+	}
+	posix.closedir(dir)
+	// A process is a descendant when its chain of parents reaches this process.
+	under := make(map[posix.pid_t]bool, context.temp_allocator)
+	descends :: proc(pid, self: posix.pid_t, parents: map[posix.pid_t]posix.pid_t, under: ^map[posix.pid_t]bool) -> bool {
+		if known, seen := under[pid]; seen do return known
+		under[pid] = false // a cycle (a reused pid mid-scan) ends here
+		parent, has := parents[pid]
+		result := has && (parent == self || descends(parent, self, parents, under))
+		under[pid] = result
+		return result
+	}
+	tree := make([dynamic]posix.pid_t, context.temp_allocator)
+	for pid in parents do if descends(pid, self, parents, &under) do append(&tree, pid)
+	for pid in tree do posix.kill(pid, .SIGSTOP)
+	for pid in tree {
+		if posix.kill(pid, .SIGKILL) != .OK || signalled[pid] do continue
+		signalled[pid] = true
+		progress = true
+	}
+	return
 }
 
 Stopped :: enum {
 	No, Timed_Out, Cancelled,
 }
 
-// Waits for pid, the leader of its own process group, until it exits, the deadline passes
-// or the work is cancelled (interrupted()), reading output meanwhile when given (into sink,
-// at most limit bytes; cut says more came) until it is drained or quiet after the exit. The
-// group is killed in every case (what the leader left behind ends with it) and the leader
-// reaped; output is closed.
+// Waits for pid, a contained child (spawn), until it exits, the deadline passes or the
+// work is cancelled (interrupted()), reading output meanwhile when given (into sink, at
+// most limit bytes; cut says more came) until it is drained or quiet after the exit. What
+// the child left behind ends with it in every case (its reaper) and it is reaped; output is
+// closed.
 wait_group :: proc(pid: posix.pid_t, deadline: time.Time, output: posix.FD = -1, sink: ^strings.Builder = nil, limit := 0) -> (status: c.int, stopped: Stopped, cut: bool) {
 	exited := false
 	chunk: [16 * 1024]u8
 	for {
-		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
-			exited = true
-			posix.kill(-pid, .SIGKILL) // background processes end with their leader
-		}
+		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid do exited = true
 		if exited && output < 0 do break
 		if interrupted() do stopped = .Cancelled
 		else if time.diff(time.now(), deadline) <= 0 do stopped = .Timed_Out
@@ -341,7 +532,7 @@ wait_group :: proc(pid: posix.pid_t, deadline: time.Time, output: posix.FD = -1,
 		}
 		pfd := posix.pollfd{fd = output, events = {.IN}}
 		if posix.poll(&pfd, 1, 50) <= 0 {
-			if exited do break // a writer that left the group keeps the pipe open
+			if exited do break // a writer its reaper could not end keeps the pipe open
 			continue
 		}
 		n := posix.read(output, &chunk[0], len(chunk))
@@ -355,8 +546,8 @@ wait_group :: proc(pid: posix.pid_t, deadline: time.Time, output: posix.FD = -1,
 	}
 	if output >= 0 do posix.close(output)
 	if !exited {
-		posix.kill(-pid, .SIGKILL)
-		posix.waitpid(pid, &status, {})
+		end_group(pid)
+		for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
 	}
 	return
 }
@@ -370,6 +561,12 @@ Spawn_Actions :: struct {
 Spawn_Attributes :: struct {
 	_: [64]u64,
 }
+@(private = "file")
+POSIX_SPAWN_SETPGROUP :: c.short(0x02)
+@(private = "file")
+POSIX_SPAWN_SETSIGDEF :: c.short(0x04)
+@(private = "file")
+POSIX_SPAWN_SETSIGMASK :: c.short(0x08)
 @(private = "file")
 POSIX_SPAWN_SETSID :: c.short(0x80)
 
@@ -386,4 +583,6 @@ foreign spawn_libc {
 	posix_spawnattr_init :: proc(attributes: ^Spawn_Attributes) -> c.int ---
 	posix_spawnattr_destroy :: proc(attributes: ^Spawn_Attributes) -> c.int ---
 	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
+	posix_spawnattr_setsigmask :: proc(attributes: ^Spawn_Attributes, mask: ^posix.sigset_t) -> c.int ---
+	posix_spawnattr_setsigdefault :: proc(attributes: ^Spawn_Attributes, defaults: ^posix.sigset_t) -> c.int ---
 }

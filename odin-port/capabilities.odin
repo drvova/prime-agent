@@ -585,15 +585,14 @@ grep_files :: proc(policy: Policy, pattern, path, glob: string, deadline: time.T
 	return search(policy, &s, path)
 }
 
-// Starts /bin/sh -c command in root as the leader of a new process group (process.odin
-// spawn), stdin from /dev/null, stdout and stderr into the returned pipe, no host
-// descriptors.
+// Starts /bin/sh -c command in root, contained (process.odin spawn), stdin from
+// /dev/null, stdout and stderr into the returned pipe, no host descriptors.
 spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) {
 	fds: [2]posix.FD
 	if !cloexec_pipe(&fds) do return -1, -1
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	pid := spawn({path = "/bin/sh", argv = argv[:], env = posix.environ, stdio = {-1, fds[1], fds[1]}, extra = -1,
-		dir = strings.clone_to_cstring(policy.root, context.temp_allocator), session = true})
+		dir = strings.clone_to_cstring(policy.root, context.temp_allocator), contained = true})
 	posix.close(fds[1])
 	if pid < 0 {
 		posix.close(fds[0])
@@ -602,9 +601,9 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 	return pid, fds[0]
 }
 
-// /bin/sh -c command in root, in its own process group, stdin from /dev/null and
-// stdout+stderr captured (first MAX_CAP_OUTPUT bytes kept). The group is killed when
-// the shell exits, at the timeout, the cell's deadline, or on cancellation.
+// /bin/sh -c command in root, contained, stdin from /dev/null and stdout+stderr
+// captured (first MAX_CAP_OUTPUT bytes kept). The shell and everything it started end
+// when the shell exits, at the timeout, the cell's deadline, or on cancellation.
 // Reply: "<exit status or -signal>\n<output>".
 @(private = "file")
 run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: time.Time) -> (bool, string) {

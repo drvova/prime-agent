@@ -115,7 +115,7 @@ git :: proc(dir: string, args: []string, deadline: time.Time, input := "", index
 	}
 	defer for fd in fds do linux.close(fd)
 	pid := spawn({path = "/bin/sh", argv = argv[:], env = raw_data(env[:]), stdio = {posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2])},
-		extra = -1, dir = strings.clone_to_cstring(dir, context.temp_allocator), session = true})
+		extra = -1, dir = strings.clone_to_cstring(dir, context.temp_allocator), contained = true})
 	if pid < 0 do return run, strings.concatenate({"could not start ", shown}, context.temp_allocator)
 	status, stopped, _ := wait_group(pid, deadline)
 	if stopped != .No do return run, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)

@@ -26,29 +26,110 @@
 # Ids and cell names become path segments: lowercase letters, digits and dashes only.
 (def- id-peg (peg/compile ~(* (some (+ (range "az" "09") "-")) -1)))
 
+# An activated cell's code runs on the host's thread, so each call into it (loading its
+# source, its :start, a contributed tool's :run, a hook, a provider's :shape) runs in a
+# fiber of its own that may run for at most cell-cpu-seconds before the VM interrupts it
+# (native/cell-resume, cell_env.odin); the call then fails.
+#
+# Host code never runs in that fiber, where an interrupt would leave it half done: the
+# host functions a cell can call (its grants; a hook's next and on-event) are given to it
+# as host-call stubs, which signal (user6, which no fiber of a cell masks) a request to
+# the bounded call, which performs it in its caller's fiber and resumes the cell with the
+# result, or with its error raised. A grant's time counts against the call; next and
+# on-event wait for the model or a tool, and do not. Only data crosses back: a cell's
+# results and the arguments it passes the host hold no function (cell-data), but in the
+# slots that carry its code, which are bounded in turn.
+(var cell-cpu-seconds 5)
+
+(defn- host-call [f charged] (fn host-call [& args] (signal 6 [f args charged])))
+
+(defn- stopped [] (error (string "an activated cell ran for more than its " cell-cpu-seconds " seconds and was stopped")))
+
+# x when it holds no function or native function (one the host would call when it
+# indexes x, unbounded), else an error naming what.
+(defn- cell-data [x what]
+  (def seen @{})
+  (defn walk [x]
+    (cond
+      (or (function? x) (cfunction? x)) (error (string what " may hold no function"))
+      (or (table? x) (array? x))
+      (unless (seen x) (put seen x true) (each v (if (table? x) (kvs x) x) (walk v)))
+      (struct? x) (each v (kvs x) (walk v))
+      (tuple? x) (each v x (walk v))))
+  (walk x)
+  x)
+
+# Runs (f ;args) in a fiber with environment env (default: the caller's), performing the
+# host calls it signals; its value.
+(defn- run-bounded [f args env]
+  (def fiber (if env (fiber/new (fn [] (f ;args)) :e env) (fiber/new (fn [] (f ;args)) :i)))
+  (var left cell-cpu-seconds)
+  (var input nil)
+  (var raise false)
+  (var result nil)
+  (var done false)
+  (var charged-since nil)
+  (while (not done)
+    (def [sig value spent at] (native/cell-resume fiber input raise left charged-since))
+    (-= left spent)
+    (set charged-since nil)
+    (case sig
+      :ok (do (set done true) (set result value))
+      :error (propagate value fiber)
+      :interrupt (stopped)
+      :user6 (let [[host host-args charged] value
+                   [ok out] (protect (host ;host-args))]
+               (when charged (set charged-since at))
+               (set input (if ok (cell-data out "what the host returns a cell") out))
+               (set raise (not ok)))
+      (error (string "an activated cell raised " sig))))
+  result)
+
+# f bounded: each call runs as above, its function arguments (the host's next and on-event)
+# given as host calls and its result data. With raw, its arguments are passed as they are.
+(defn- bounded [f &opt raw]
+  (fn bounded-call [& args]
+    (def passed (if raw args (map |(if (function? $) (host-call $ false) (cell-data $ "an argument to a cell")) args)))
+    (cell-data (run-bounded f passed nil) "what a cell returns")))
+
+# A declaration the cell hands the host: data, but key, which may hold the cell's function,
+# bounded (raw: called with the host's own arguments as they are).
+(defn- with-bounded [declaration key &opt raw]
+  (unless (dictionary? declaration) (error "a declaration must be a table or struct"))
+  (eachp [k v] declaration (unless (= k key) (cell-data v (string "a declaration's " k))))
+  (if (function? (get declaration key))
+    (merge declaration {key (bounded (declaration key) raw)})
+    declaration))
+
 # What a generation may declare it needs. Every cell has the core and contribute-tool.
 (def cell-capabilities
   {:json {:doc "encode and decode JSON (json-encode, json-decode)"
-          :grants {'json-encode json-encode 'json-decode json-decode}}
+          :grants {'json-encode (host-call (fn [x & opts] (json-encode (cell-data x "json-encode's value") ;(cell-data opts "json-encode's options"))) true)
+                   'json-decode (host-call (fn [& args] (json-decode ;(cell-data args "json-decode's arguments"))) true)}}
    :hooks {:doc (string "wrap model requests and tool calls (around): sees every request and result "
                         "and can make tool calls with the session's access")
-           :grants {'around around}}
+           :grants {'around (host-call (fn [scope key wrapper]
+                                         (unless (function? wrapper) (error "hook wrapper must be a function"))
+                                         (around scope (cell-data key "a hook point") (bounded wrapper)))
+                                       true)}}
    :providers {:doc "contribute provider endpoints (contribute-provider); credentials still reach only natively bound origins"
-               :grants {'contribute-provider contribute-provider}}})
+               :grants {'contribute-provider (host-call (fn [scope declaration]
+                                                          (contribute-provider scope (with-bounded declaration :shape)))
+                                                        true)}}})
 
 (defn- capabilities? [x]
   (and (indexed? x) (<= (length x) (length cell-capabilities))
        (all |(and (bytes? $) (get cell-capabilities (keyword $))) x)))
 (defn- capability-list [x] (sorted (distinct (map keyword (or x [])))))
 
+(defn- in-env [env f] (run-bounded f [] env))
+
 (defn- capability-env [capabilities macros]
-  (native/cell-env macros (merge {'contribute-tool contribute-tool}
+  (native/cell-env macros (merge {'contribute-tool (host-call (fn [scope declaration]
+                                                                (contribute-tool scope (with-bounded declaration :run)))
+                                                              true)}
                                  ;(map |(get-in cell-capabilities [$ :grants]) capabilities))))
 
-(defn- in-env [env f]
-  (def fiber (fiber/new f :e env))
-  (def value (resume fiber))
-  (if (= :error (fiber/status fiber)) (error value) value))
 
 # A macro's expansion may insert core values the cell must not hold (try inserts fiber/new,
 # resume and fiber/status; seq the loop macro): such a value may only be called where the
@@ -72,6 +153,7 @@
 
 # Evaluates cell source in its capability environment: each form is expanded with the
 # allowed macros, then compiled against an environment without them (check-values above).
+# Expanding and evaluating each form, and the cell's :start, are bounded calls (above).
 # A cell cannot define macros: a binding marked :macro would make the compiler hand it
 # the expanded forms, core values included.
 (defn load-cell-source [source capabilities]
@@ -90,7 +172,10 @@
     (eachp [name binding] env
       (when (and (table? binding) (binding :macro))
         (error (string "generation: cells cannot define macros (" name ")")))))
-  value)
+  # A cell's settings are declared with JSON types (keywords), as a tool's parameters are,
+  # so no check of the cell's own runs, unbounded, when it starts.
+  (when (and (dictionary? value) (get value :settings)) (contract-schema (cell-data (value :settings) "a cell's settings")))
+  (if (dictionary? value) (with-bounded value :start true) value))
 
 # Bounds on what proposals may put in the store; open-generations :quota overrides them.
 #   :pending  generations awaiting validation or review (staged or validated)

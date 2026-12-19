@@ -90,6 +90,16 @@
   (value shell `(bash "sleep 30 & echo started")`)
   (assert (< (- (os/clock) started) 5) "timeouts and background jobs do not hold the cell")
   (assert (string/find "[output truncated]" (value shell `(bash "head -c 400000 /dev/zero | tr '\\0' x")`)))
+  # Containment: what a command leaves behind, detached (setsid) or orphaned (a double
+  # fork), ends with it, whether it exits or is stopped.
+  (defn alive? [file] (truthy? (os/stat (string "/proc/" (string/trim (slurp (string root "/" file)))))))
+  (assert (= "{:exit 0 :output \"ok\\n\"}"
+             (value shell `(bash "setsid sleep 300 & echo $! > d1; (setsid sleep 300 & echo $! > d2); echo ok")`)))
+  (assert (not (alive? "d1")) "a detached process ends with its command")
+  (assert (not (alive? "d2")) "an orphaned detached process ends with its command")
+  (assert (string/find "timed out" (refusal shell `(bash "(setsid sh -c 'sleep 300 & echo $! > d3; wait' &); sleep 30" :timeout 500)`)))
+  (assert (not (alive? "d3")) "a detached grandchild ends with a stopped command")
+  (assert (= "{:exit -15 :output \"\"}" (value shell `(bash "kill -TERM $$")`)) "a signal reaches the reply")
   (assert (= "true" (value shell `(def kept 1) true`)))
   (assert (= "1" (value shell `kept`)) "capability calls keep the session")
   (close-eval-session shell)
@@ -108,12 +118,19 @@
   (value jobs `(bash "sleep 1; touch never" :background true)`)
   # A job ends with its shell even if a detached descendant keeps its output open,
   # and that descendant cannot hold up the session's end.
-  (value jobs `(def detached (bash "setsid sleep 30 & echo started" :background true))`)
+  (value jobs `(def detached (bash "setsid sleep 30 & echo $! > d4; echo started" :background true))`)
   (assert (= "false" (value jobs `((job-wait detached 5) :running)`)))
-  (assert (= "4" (value jobs `(length (job-list))`)))
+  (assert (not (alive? "d4")) "a job's detached process ends with it")
+  (value jobs `(def held (bash "setsid sleep 300 & echo $! > d5; sleep 300" :background true))`)
+  (var held-started 0)
+  (while (not (os/stat (string root "/d5")))
+    (assert (< (++ held-started) 500) "the held job did not start")
+    (os/sleep 0.01))
+  (assert (= "5" (value jobs `(length (job-list))`)))
   (def closing (os/clock))
   (close-eval-session jobs)
   (assert (< (- (os/clock) closing) 3) "closing a session does not wait for detached processes")
+  (assert (not (alive? "d5")) "a running job's detached process ends with its session")
   (os/sleep 1.5)
   (assert (nil? (os/stat (string root "/never"))) "a session's jobs end with it")
   (def reader (session :write))
@@ -201,6 +218,22 @@
   (assert (and (= "3" (fresh :value)) (fresh :notice)) (string/format "%q" fresh))
   (close-eval-session left)
   (close-eval-session right)
+  # A host that dies takes its commands' detached processes with it: their reapers see
+  # the lifeline close.
+  (def doomed-script (string root "/doomed.janet"))
+  (spit doomed-script (string/format `(eval-cell (open-eval-session :timeout 60 :limits {:root %j :access :shell})
+                                                 "(bash \"setsid sleep 300 & echo $! > d6; sleep 300\")")` root))
+  (def doomed (os/spawn [(os/getenv "PRIME_ODIN") ;(string/split "\n" (string/trim (slurp "agent/MODULES"))) doomed-script] :p))
+  (var started-doomed 0)
+  (while (not (os/stat (string root "/d6")))
+    (assert (< (++ started-doomed) 1000) "the doomed host's command did not start")
+    (ev/sleep 0.01))
+  (ev/sleep 0.05)
+  (os/proc-kill doomed true :kill)
+  (var ended 0)
+  (while (alive? "d6")
+    (assert (< (++ ended) 500) "a dead host's detached process ended")
+    (ev/sleep 0.01))
   # Kinds are exact: cancellation is the whole message, the others how it starts.
   (each [text kind] [["cancelled" :cancelled] ["command cancelled:\nout" :cancelled] ["cancelled!" :other]
                      ["the cell's time ran out" :timeout] ["no browser: install one" :browser]

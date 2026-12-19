@@ -576,3 +576,15 @@ After the port's estimate was anchored on reported usage and eviction gained hys
 | turns | — | 22.5 |
 
 Rust's single run cost $3.04 and peaked at 31k context. It split the review across subagents; the port's runs used none.
+
+## Containment cost (reaper per contained command)
+
+Every shell command, job, git call and MCP helper now starts under `prime-odin --reap` (LEDGER: Containment). Same machine, scripted model, 7 reps, each binary against its own agent files:
+
+| Task | Before: wall ms (med / p90) | After | Tool gap ms (med) before → after | CPU s before → after |
+|---|---|---|---|---|
+| bash | 239 / 247 | 255 / 279 | 19.0 → 30.1 | 0.32 → 0.35 |
+| edit | 191 / 200 | 205 / 218 | 16.3 → 30.5 | 0.26 → 0.29 |
+| multi | 299 / 305 | 304 / 322 | 7.2 → 6.5 | 0.36 → 0.38 |
+
+About 11 ms per command (the reaper is the host binary; most of it is the dynamic loader mapping libcurl's dependencies), all runs correct, RSS unchanged.

@@ -363,4 +363,64 @@
   (assert (= :base (rollback-generation jdn-store rebooted-jdn :mylocal)))
   (assert (nil? (active-generation jdn-store :mylocal)))
   (assert (nil? (get-in rebooted-jdn [:failed :mylocal])))
+  # Containment: each call into an activated cell (loading it, :start, a tool, a hook) runs
+  # for a bounded time on the host's thread; time it spends suspended does not count.
+  (set cell-cpu-seconds 0.3)
+  (defn stopped? [f] (def err (try (do (f) nil) ([e] (string e)))) (and err (string/find "was stopped" err)))
+  (def spin-began (os/clock :monotonic))
+  (each code ["(while true nil)" "(var n 0) (forever (try (forever (++ n)) ([e] nil)))"
+              "(defer (while true nil) (while true nil))" "(protect (while true nil))"]
+    (assert (stopped? |(load-cell-source code [])) code))
+  (def spinner (load-cell-source (string "{:id :spin :start (fn [scope settings] (when (settings :spin) (while true nil)) "
+                                         "(contribute-tool scope {:name \"spin\" :description \"x\" :params [] :run (fn [_] (while true nil))}) "
+                                         "(around scope :tool (fn [next call] (def r (next call)) (if (= r \"spin\") (while true nil) r))))}")
+                                 [:hooks]))
+  (assert (stopped? |((spinner :start) nil {:spin true})) ":start is bounded")
+  (def spin-runtime (standard-runtime))
+  (assert (nil? ((replace-cell spin-runtime spinner) :error)))
+  (assert (string/find "was stopped" (run (spin-runtime :tools) "spin" {})) "a tool's run is bounded")
+  (assert (stopped? |(run-hook spin-runtime :tool identity "spin")) "a hook is bounded")
+  (assert (< (- (os/clock :monotonic) spin-began) 5) "each runaway call ends at its bound")
+  (assert (= 7 (load-cell-source "(+ 3 4)" [])) "the host runs on after an interrupt")
+  # A hook whose next waits (the model request, a tool) is not charged for the wait, and an
+  # error raised into the waiting caller (a cancelled turn) unwinds through the cell.
+  (def waits @[])
+  (defn slow-next [call] (defer (array/push waits :unwound) (ev/sleep 0.5) (array/push waits :done) call))
+  (def hook-done (ev/chan 1))
+  (ev/go (fn [] (ev/give hook-done (run-hook spin-runtime :tool slow-next "x"))))
+  (assert (= "x" (ev/take hook-done)) "waiting is not running")
+  (def cancelled-task (ev/go (fn [] (try (run-hook spin-runtime :tool slow-next "y") ([e] (array/push waits e))))))
+  (ev/sleep 0.1)
+  (ev/cancel cancelled-task "turn cancelled")
+  (ev/sleep 0.1)
+  (assert (deep= @[:done :unwound :unwound "turn cancelled"] waits) (string/format "%j" waits))
+  # Tenth review: host code never runs in a cell's fiber, so a stop cannot leave it half done
+  # (a registration without its undo) or charge the host's own time (a retry's backoff).
+  (def greedy (load-cell-source (string "{:id :greedy :start (fn [scope _] (var n 0) (forever (++ n) "
+                                        "(contribute-tool scope {:name (string \"t\" n) :description \"x\" :params [] :run (fn [_] n)}) "
+                                        "(around scope :tool (fn [next call] (next call)))))}")
+                                [:hooks]))
+  (def greedy-runtime (standard-runtime))
+  (def tools-before (sorted (keys (greedy-runtime :tools))))
+  (repeat 3
+    (assert (string/find "was stopped" ((replace-cell greedy-runtime greedy) :error)))
+    (assert (deep= tools-before (sorted (keys (greedy-runtime :tools)))) "a stopped start leaves no tool")
+    (assert (empty? (get-in greedy-runtime [:hooks :tool])) "a stopped start leaves no hook"))
+  (assert (= "x" (run-hook spin-runtime :tool (fn [call] (os/sleep 0.5) call) "x")) "the host's own time is not the cell's")
+  # Only data crosses: no closure the host would call unbounded when it indexes a result,
+  # an argument or a cell's settings.
+  (def leaky (load-cell-source (string "{:id :leaky :start (fn [scope _] "
+                                       "(contribute-tool scope {:name \"closure\" :description \"x\" :params [] :run (fn [_] {:usage (fn [k] k)})}) "
+                                       "(around scope :model-request (fn [next r e] (if (r :sneak) (next (merge r {:messages (fn [k] k)}) e) (fn [k] (while true nil))))))}")
+                               [:hooks]))
+  (def leaky-runtime (standard-runtime))
+  (assert (nil? ((replace-cell leaky-runtime leaky) :error)))
+  (assert (string/find "may hold no function" (run (leaky-runtime :tools) "closure" {})))
+  (assert (string/find "may hold no function" (try (run-hook leaky-runtime :model-request (fn [r e] r) {} nil) ([e] e))))
+  (assert (string/find "may hold no function" (try (run-hook leaky-runtime :model-request (fn [r e] r) {:sneak true} nil) ([e] e))))
+  (each settings ["[[:x (fn [v] (while true nil)) false nil 1]]" "[[:x :integer false nil (fn [] 1)]]"]
+    (assert (fails? |(load-cell-source (string "{:id :configured :settings " settings " :start (fn [s _] nil)}") []))
+            settings))
+  (assert (fails? |(load-cell-source "(peg/match '(some 1) \"a\")" [])) "no backtracking grammar runs on the host")
+  (set cell-cpu-seconds 5)
   (print "Generation lifecycle fixtures passed"))
