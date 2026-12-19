@@ -153,6 +153,9 @@
                 :bash run-command :tags shown-tags :registers registers
                 :syntax (fn [path text query] (request "syntax" path text query))
                 :image (fn [path] (request "image" path))
+                # The session's spills, kept by the host (agent/session.janet spill-handlers).
+                :spill-save (fn [text] (request "spill-save" text))
+                :spill-read (fn [id] (request "spill-read" id))
                 :ast (fn [& fields] (json-decode (request "ast" ;fields)))})
 
 # The tool declared by spec on args: (tool/read "a.txt:1-5") names the first field; the

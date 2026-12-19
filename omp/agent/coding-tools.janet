@@ -17,7 +17,10 @@
 #      :syntax (fn [path text lines]) -> the "syntax" capability's reply (treesitter.odin): the
 #      parse tree near lines, for hashline `N*` locators and edit previews (syntax-blocks)
 #      :image (fn [path]) -> "none" | "large <mime> <size>" | "<mime> <size> <attachment>"
-#      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}}
+#      :fetch (fn [url max-bytes]) -> {:status :content-type :final-url :whole :body}
+#      :spill-save (fn [text]) -> id  :spill-read (fn [id]) -> text: the session's spills
+#      (agent/session.janet spill-save), read back as local://N.log; absent or refused
+#      without a session file}
 # read may return {:content [blocks]} instead of text: an image block carries base64 :data,
 # or the number of an :attachment the host holds (agent/worker-tool.janet tool-envelope).
 # Display follows the edit mode, (dyn :omp-edit-mode): :replace (default; plain rows, or
@@ -507,9 +510,30 @@
         (let [r (first ranges)] (read-window io path path (r :start) (when (r :end) (+ 1 (- (r :end) (r :start)))) raw))
         (read-ranges io path path ranges raw)))))
 
+# ---------------------------------------------------------------------------
+# read of a spill (spill-url.ts: spill N is local://N.log, then an optional selector)
+
+(defn spill-url "The local:// URL of spill id." [id] (string "local://" id ".log"))
+
+# An id as OMP spells it (no leading zeros), at most 9 digits.
+(def- spill-path (peg/compile ~(* "local://" (<- (+ "0" (* (range "19") (between 0 8 :d)))) ".log" (+ -1 ":"))))
+
+(defn- local-url? [path] (string/has-prefix? "local://" (string/ascii-lower path)))
+
+(defn- read-spill [args io]
+  (def path (string/trim (args :path)))
+  (def [id] (or (peg/match spill-path (string/ascii-lower path))
+                (errorf "Only saved outputs can be read through local:// here (local://N.log, with an optional selector): %s" path)))
+  (def text (try ((or (io :spill-read) (error "unknown capability request")) id)
+              ([err] (error (if (= err "unknown capability request") "No session - local:// unavailable" err)))))
+  # Saved output is not a file of the working tree: plain rows, no snapshot tags.
+  (with-dyns [:omp-edit-mode :replace]
+    (read-from-file {:path path} (url-lines-io text))))
+
 (defn run-read [args io]
-  (if (web-page-path? (args :path))
-    (read-from-url args io)
+  (cond
+    (web-page-path? (args :path)) (read-from-url args io)
+    (local-url? (string/trim (args :path))) (read-spill args io)
     (read-from-file args io)))
 
 # ---------------------------------------------------------------------------
@@ -2094,7 +2118,25 @@
       [(string head "\n" tail) bytes (- lines 1)]
       [raw nil nil]))
   (def [shown truncation] (truncate-middle text elided-bytes elided-lines))
-  (def notice (if truncation (string "\n\n[" truncation "]") ""))
+  # What was cut is saved as a spill the notice names (output-meta-format.ts
+  # formatFullOutputReference); a capture the host already cut is saved as captured.
+  # A session without spills (no session file) has no save; a failed save is said, in
+  # OMP's words (formatArtifactErrorNotice).
+  (def [spill failed]
+    (if-let [save (and truncation (io :spill-save))]
+      (try [(save raw) nil]
+        ([err] [nil (unless (= err "unknown capability request")
+                      (if (string/find "artifact open failed" (string err)) "open" "write"))]))
+      [nil nil]))
+  (def notice (if truncation
+                (string "\n\n[" truncation
+                        (cond failed (string ". Full output was not saved completely (artifact " failed " failed)")
+                              (nil? spill) ""
+                              elided-bytes (string ". Read " (spill-url spill) " for a head/tail sample of the output; "
+                                                   (format-bytes elided-bytes) " from its middle was not saved")
+                              (string ". Read " (spill-url spill) " for full output"))
+                        "]")
+                ""))
   (cond
     (result :cancelled) (error (string (if (empty? shown) "" (string shown "\n\n")) "[aborted]" notice))
     (result :timed-out) (error (string (if (empty? shown) "" (string shown "\n\n")) "[timed out after " timeout "s]" notice))
@@ -2127,7 +2169,8 @@ Path suffixes:
 - :raw verbatim (skips the display-width limit); combine :2-4:raw or :raw:2-4 for exactly those lines.
 A plain read shows the first 300 lines. Directory: listing two levels deep, child listings cap at 12 (… N more); read the child to see it.
 Images (PNG, JPEG, GIF, WebP, up to 20MB) are returned as images.
-A URL (https://…, www.…) is fetched and shown as reader-mode markdown under a URL/Content-Type/Method header; :raw gives the page as sent, and line selectors apply to the text (https://example.com/doc:50-120).`
+A URL (https://…, www.…) is fetched and shown as reader-mode markdown under a URL/Content-Type/Method header; :raw gives the page as sent, and line selectors apply to the text (https://example.com/doc:50-120).
+local://N.log, when a truncated result names one, is that saved output; line selectors apply (local://3.log:raw:1-30).`
     :hashline-description
     "\nSelected file: `[foo.ts#1A2B]` snapshot header, then `LINE:TEXT` rows. Copy `[FILENAME#TAG]` for anchored edits; NEVER invent a tag."}
    "write"
@@ -2202,7 +2245,7 @@ Rows: *N|line for matches, grouped under # dir/ and ## file headers.`}
              [:timeout :integer false "Seconds before the command is killed (1-3600, default 300; cells are capped at 300 natively)"]]
     :description
     `Runs a shell command (/bin/sh -c) in the working directory; each call starts fresh in that directory, stdin from /dev/null.
-Run finite commands directly (default deadline 300s). Long output keeps its head and tail with the middle elided. A failing exit status is reported as [exit code N]; runs of a second or more report [took Xs].
+Run finite commands directly (default deadline 300s). Don't trunc output by habit: long output keeps its head and tail, and in a saved session the output is also kept as an artifact the result names (local://N.log, read with selectors). A failing exit status is reported as [exit code N]; runs of a second or more report [took Xs].
 For background work use the eval tool's (bash cmd :background true) and job-status/job-wait.`}})
 
 (defn coding-tool-spec

@@ -536,8 +536,8 @@
 
 (defn- runtime-of [cmd] (get-in cmd [:daemon :config :runtime]))
 
-# /delete (and /session delete): the session file goes and a new session starts (OMP's
-# drop): the agent is closed first, so nothing appends to the file again.
+# /delete (and /session delete): the session file and its directory go and a new session
+# starts (OMP's drop): the agent is closed first, so nothing appends to the file again.
 (defn- cmd-delete [cmd]
   (need-saved-session cmd)
   (def w (writer-of cmd))
@@ -548,6 +548,8 @@
   (put (daemon :agents) (cmd :name) nil)
   (put (daemon :overrides) (cmd :name) nil)
   (os/rm path)
+  # Its directory (spills) goes with it, as OMP's deleteSessionWithArtifacts does.
+  (try (remove-session-dir path) ([err] (out cmd "Could not remove the session's files: " err "\n")))
   (out cmd "Session deleted: " path)
   (action cmd {:action "switch" :session (fresh-name) :fresh true}))
 

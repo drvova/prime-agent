@@ -8,7 +8,7 @@
 #          :steps n :context-budget n :depth n :max-depth n :deadline t? :mcp client?
 #          :checkpoints dir? :restore-checkpoints bool :ask fn? :worktrees dir? :worktree-session name?
 #          :tools :omp|:eval :edit-mode :replace|:hashline :agents defs :task-depth n
-#          :task-async bool :task-seconds n :lsp lsp? :dap dap?}
+#          :task-async bool :task-seconds n :lsp lsp? :dap dap? :spill-root dir?}
 # :tools :omp (the default) offers OMP's read/write/edit/grep/glob/bash, todo, ask and task beside eval; they
 # run as cells of the same session (agent/coding-tools.janet), :eval offers eval alone.
 # :edit-mode picks the edit tool's input (and read's display) as OMP's edit.mode does.
@@ -17,6 +17,8 @@
 # tool, on :lsp (a new-lsp shared with its subagents) or on one it owns and closes; and the
 # debug tool on :dap (agent/dap.janet, a new-dap), the same way.
 # :checkpoints is the session's checkpoint store (checkpoints.odin); subagents get none.
+# :spill-root is where long tool output is saved (agent/session.janet spills): by default
+# beside the context's session file; subagents share their parent's.
 # :worktrees is the git worktree store (agent/worktree.janet), this session's part named by
 # :worktree-session; subagents get none.
 # :ask is how the session's questions reach the human (open-eval-session); subagents have
@@ -384,6 +386,12 @@ you may only read files.`)
     # The session's current model, for hosted web search (set-model below keeps it).
     (def current @{:provider (config :provider) :model (config :model)})
     (when (config :web) (put handlers "web-hosted" (web-hosted-handler (merge config {:context ctx}) current)))
+    # Spills (agent/session.janet): the session file's local:// root, shared with
+    # subagents (they inherit :spill-root); an in-memory session has none. Saved only
+    # where bash runs, read where reads are allowed.
+    (when-let [root (or (config :spill-root) (spill-root (session-path-of ctx)))]
+      (put config :spill-root root)
+      (merge-into handlers (spill-handlers root (config :access))))
     # The agent's background jobs (agent/jobs.janet): its cells' bash jobs and, unless
     # :task-async false, the task tool's subagents (OMP's async task).
     (def jobs (jobs-new :stop cancel-tree))
