@@ -15,7 +15,8 @@
   (assert (= "configured" (mcp-call-tool mcp "fixture" "env" {})) "configured env reaches the server")
   (assert (string/find "it broke" (try (mcp-call-tool mcp "fixture" "fail" {}) ([e] e))))
   (assert (string/find "has no tool 'nope'" (try (mcp-call-tool mcp "fixture" "nope" {}) ([e] e))))
-  (assert (string/find "closed its connection" (try (mcp-tools mcp "missing" 5) ([e] e))))
+  (def missing-reason (try (mcp-tools mcp "missing" 5) ([e] e)))
+  (assert (string/find "closed its connection" missing-reason) (string/format "%q" missing-reason))
   (assert (string/find "unknown MCP server" (try (mcp-tools mcp "other") ([e] e))))
 
   # A call waits off the event loop: the server holds its answer until this fiber, still
