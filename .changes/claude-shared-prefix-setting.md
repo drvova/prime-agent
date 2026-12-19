@@ -1,1 +1,0 @@
-- `/settings` has a "Reflect on the cached prompt" row on the Agents tab for `autoRefine.sharedPrefix`.

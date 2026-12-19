@@ -1,1 +1,0 @@
-- Fixed a program a stopped built-in shell command killed sometimes staying in the orphan journal, so the next daemon start tried to reap it again.

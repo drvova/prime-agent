@@ -1,1 +1,0 @@
-- Fixed a stopped daemon occasionally keeping the next daemon from starting ("a runtime daemon is already running"), and trace uploads skipping a round, when a program was being started at the moment a file lock was let go.

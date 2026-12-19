@@ -14,6 +14,22 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 54 — the Rust Prime Agent removed from the tree. `crates/`, `vendor/`, the Cargo,
+  toolchain, lint and deny files, `Makefile`, the installers, `packaging/`, `docs/`,
+  `skills/`, `.changes/`, `CHANGELOG.md`, `FORK.md`, the Rust workflows and actions, and
+  every script and doc but the daily-stats report and its doc (about 3,300 files). Kept:
+  the contribution gate, discussion notifications and daily stats (repository
+  operations), and both ports' workflows.
+  - Nothing in either port built or tested from the Rust tree. Two tools named it:
+    `tests/fixtures/parity/ids.rs` (its regeneration now names a checkout that still has
+    it) and #565's real-model benchmark, which copies two `crates/` directories as a task
+    workspace.
+  - Installed Rust copies update from their release channels (official builds from Prime
+    Intellect's download servers, fork builds from GitHub releases), never from `main`.
+  - AGENTS.md, `.cursor/BUGBOT.md`, the PR template and the README now describe the two
+    native ports and their gates.
+  - Checked from a clean export of the tree: `omp` suite green (all 56 test files),
+    `prime-odin` built and its suite green.
 - Slice 53 — #565's Prime port and this OMP port side by side. This branch forked from
   `odin-janet-rsi` (#565) at `3cf5910f` and renamed `odin-port/` to `omp/`; #565 went on
   in `odin-port/` (23 commits to `80ef57f1`). Left apart, whichever landed second would
@@ -25,7 +41,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   - Workflows: #565 keeps `odin-janet.yml` as it has it; this port's is `omp.yml`
     (push to main and this branch, pull requests). `.gitattributes` and `.gitignore` hold
     both ports' lines; the README points at both.
-  - Checked from the merged tree: `omp` suite 54/54; `prime-odin` built as its CI builds
+  - Checked from the merged tree: `omp` suite green (all 56 test files); `prime-odin` built as its CI builds
     it (`-vet -strict-style`) and its suite (`odin-port/run-tests.sh`) green.
 - Slice 52 — first live provider checks, and what an HTTP refusal tells the user. Live runs
   go through the sandbox's gateway (both provider keys are its token); ~8 requests.

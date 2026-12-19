@@ -1,1 +1,0 @@
-- A turn cut off by a session crash now reports its end after the crash itself, so a client that saw the turn end has already seen the crash and never addresses a session that was given up meanwhile.

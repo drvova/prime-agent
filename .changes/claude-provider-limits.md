@@ -1,1 +1,0 @@
-- Requests to one provider can be capped process-wide with the `providerLimits` setting, and several API keys for a provider (`OPENAI_API_KEYS=key1,key2`) are used in turn: a throttled key rests until its reset and the request moves to another key, and a rejected key is skipped.

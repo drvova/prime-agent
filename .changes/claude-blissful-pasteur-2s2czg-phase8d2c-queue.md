@@ -1,1 +1,0 @@
-- The runtime daemon now answers the interactive TUI's queued-message edits (reorder, edit, delete) and its compaction and retry aborts as the old daemon does, and keeps a forked or imported session's scheduled jobs on its new transcript.

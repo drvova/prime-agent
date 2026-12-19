@@ -1,1 +1,0 @@
-- The runtime daemon now answers the agents view's session controls as the old daemon does: pausing, resuming and clearing a session's agent messages (a paused session refuses them), the subagent depth limit's status and its change (with the global default), and deleting a finished subagent.
