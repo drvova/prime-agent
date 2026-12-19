@@ -3,6 +3,8 @@ on:
   push:
     branches: [odin-janet-rsi, 'tembo/omp-native']
     paths: ['omp/**', '.github/workflows/odin-janet.yml']
+  pull_request:
+    paths: ['omp/**', '.github/workflows/odin-janet.yml']
   workflow_dispatch:
 permissions:
   contents: read
