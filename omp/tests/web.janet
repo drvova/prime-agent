@@ -39,6 +39,9 @@
     (assert (string/find "not on the public internet" (reply :error)) (string url ": " (reply :error)))
     (assert (< (- (os/clock) started) 3) (string url " is refused before connecting")))
   (assert (string/find "only http and https" ((cell `(web-read "file:///etc/passwd")`) :error)))
+  # A redirect leaves http(s) on no libcurl version (CURLOPT_PROTOCOLS_STR needs 7.85).
+  (def to-ftp ((cell (string `(web-read "` origin `/to-ftp")`)) :error))
+  (assert (string/find `Protocol "ftp"` to-ftp) to-ftp)
   # Fetches share no connection with provider transfers (whose connections are reused,
   # tests/transport.janet): each fetch connects, so the address check sees every connection.
   (defn keep-conn [] (def body @"")

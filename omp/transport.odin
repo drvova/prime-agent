@@ -17,6 +17,10 @@ package main
 //        on a thread (offload.odin), so an idle transfer costs no polling on the loop. The
 //        thread only poll(2)s the descriptors curl named on the main thread; every curl
 //        call stays on the main thread.
+// A transfer is driven through curl's event interface (libcurl >= 7.81, any descriptor
+// number): curl names each socket and the events it waits for through its socket
+// callback (track_socket), and a read hands every named socket to curl, which tests it
+// itself, then runs curl's due timers.
 // Connections, TLS sessions and DNS answers are reused across transfers through one curl
 // share per credential name (none being one more): a connection carries requests that
 // all send the same credential, to the origin curl opened it for (curl reuses a
@@ -60,7 +64,7 @@ curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8, headers: ^cur
 	e := curl.easy_init()
 	if e == nil do return nil
 	curl.easy_setopt(e, .URL, strings.clone_to_cstring(url, context.temp_allocator))
-	curl.easy_setopt(e, .PROTOCOLS_STR, cstring("https,http"))
+	curl.easy_setopt(e, CURLOPT_PROTOCOLS, c.long(curl.PROTO_HTTPS | curl.PROTO_HTTP)) // redirects too
 	curl.easy_setopt(e, .PROXY, cstring(""))
 	curl.easy_setopt(e, .NOPROXY, cstring("*"))
 	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(0))
@@ -77,6 +81,11 @@ curl_easy :: proc(url: string, error_buffer: ^[curl.ERROR_SIZE]u8, headers: ^cur
 	}
 	return e
 }
+
+// CURLOPT_PROTOCOLS (libcurl 7.19.4), which Odin's binding leaves out as deprecated: its
+// replacement, CURLOPT_PROTOCOLS_STR, needs libcurl 7.85, and an older one would ignore it.
+@(private = "file")
+CURLOPT_PROTOCOLS :: curl.option(curl.OPTTYPE_LONG + 181)
 
 // A blocking transfer's response body (OAuth grants, web reads): kept up to limit bytes;
 // more stops the transfer (too_large).
@@ -147,8 +156,11 @@ Transfer :: struct {
 	kept:         [len(RESPONSE_HEADERS)]string, // values of RESPONSE_HEADERS, heap-owned
 	waiting:      bool, // a thread polls its sockets; only that thread's finish frees it
 	closed:       bool, // released while waiting
-	// What the waiting thread polls: curl's descriptors (struct pollfd layout) and wake,
-	// which a close signals; filled on the main thread before the wait.
+	// The sockets curl named and the events it waits for (track_socket), main thread only.
+	sockets:      [MAX_POLLED]linux.Poll_Fd,
+	socket_count: int,
+	// What the waiting thread polls: a copy of sockets and wake, which a close signals;
+	// filled on the main thread before the wait.
 	polled:       [MAX_POLLED + 1]linux.Poll_Fd,
 	polled_count: int,
 	poll_ms:      i32,
@@ -220,6 +232,33 @@ receive_header :: proc "c" (data: [^]u8, size, count: c.size_t, user: rawptr) ->
 		}
 	}
 	return c.size_t(n)
+}
+
+// curl's socket callback, called from within curl's calls on the main thread: what is
+// CURL_POLL_IN, _OUT, both, or _REMOVE. A socket past MAX_POLLED is not tracked; its
+// activity is noticed when the wait slice ends.
+@(private = "file")
+track_socket :: proc "c" (easy: ^curl.CURL, s: curl.socket_t, what: c.int, user: rawptr, socketp: rawptr) -> c.int {
+	t := (^Transfer)(user)
+	fd := linux.Fd(s)
+	i := 0
+	for i < t.socket_count && t.sockets[i].fd != fd do i += 1
+	if what == curl.POLL_REMOVE {
+		if i < t.socket_count {
+			t.socket_count -= 1
+			t.sockets[i] = t.sockets[t.socket_count]
+		}
+		return 0
+	}
+	if i == t.socket_count {
+		if i == MAX_POLLED do return 0
+		t.socket_count += 1
+	}
+	events: linux.Fd_Poll_Events
+	if what & curl.POLL_IN != 0 do events += {.IN}
+	if what & curl.POLL_OUT != 0 do events += {.OUT}
+	t.sockets[i] = {fd = fd, events = events}
+	return 0
 }
 
 @(private = "file")
@@ -410,6 +449,8 @@ native_http_open :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 			t.headers = headers
 			t.easy = curl_easy(url, &t.error_buffer, headers, method, body, has_body)
 			t.multi = curl.multi_init()
+			curl.multi_setopt(t.multi, .SOCKETFUNCTION, track_socket)
+			curl.multi_setopt(t.multi, .SOCKETDATA, t)
 			e := t.easy
 			curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(CONNECT_TIMEOUT_SECONDS))
 			curl.easy_setopt(e, .LOW_SPEED_LIMIT, c.long(1))
@@ -439,8 +480,12 @@ native_http_read :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	t, found := transfers[id]
 	if !found do janet_panic("native/http-read: unknown transfer")
 	if t.waiting do janet_panic("native/http-read: the transfer is being waited for")
+	// Advances without blocking: curl tests each socket it named (no events given), then
+	// runs its due timers, which is also how a new transfer starts.
 	running: c.int
-	curl.multi_perform(t.multi, &running)
+	named := t.sockets
+	for s in named[:t.socket_count] do curl.multi_socket_action(t.multi, curl.socket_t(s.fd), 0, &running)
+	curl.multi_socket_action(t.multi, curl.SOCKET_TIMEOUT, 0, &running)
 	done := false
 	code := curl.code.E_OK
 	left: c.int
@@ -499,16 +544,8 @@ native_http_wait :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if curl.multi_wait(t.multi, nil, 0, 0, &ready) != .OK || ready > 0 do return janet_wrap_nil()
 	if curl.multi_timeout(t.multi, &timeout) != .OK || timeout == 0 do return janet_wrap_nil()
 	t.poll_ms = i32(WAIT_SLICE_MS if timeout < 0 else min(timeout, WAIT_SLICE_MS))
-	fds: [MAX_POLLED]curl.waitfd
-	count: c.uint
-	t.polled_count = 0
-	if curl.multi_waitfds(t.multi, &fds[0], len(fds), &count) == .OK {
-		// struct curl_waitfd is struct pollfd, and CURL_WAIT_POLL* are POLL*.
-		for f in fds[:count] {
-			t.polled[t.polled_count] = {fd = linux.Fd(f.fd), events = transmute(linux.Fd_Poll_Events)u16(f.events)}
-			t.polled_count += 1
-		}
-	}
+	copy(t.polled[:], t.sockets[:t.socket_count])
+	t.polled_count = t.socket_count
 	if t.wake <= 0 {
 		// Without one (no descriptor left), a close is seen when the slice ends.
 		wake, err := linux.eventfd(0, {.CLOEXEC})

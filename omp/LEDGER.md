@@ -14,6 +14,30 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 50 — libcurl >= 7.81 (Ubuntu 22.04's) at build and run time. CI (ubuntu-24.04,
+  libcurl 8.5.0) never linked: `native/http-wait` called `curl_multi_waitfds` (8.8.0).
+  - Transfers are driven through curl's event interface (7.15.4): a per-transfer
+    `CURLMOPT_SOCKETFUNCTION` (`track_socket`) keeps the sockets curl names and the events
+    it wants; `native/http-read` hands each to `curl_multi_socket_action` with no events
+    (curl tests it), then `CURL_SOCKET_TIMEOUT` for due timers (a new transfer's start);
+    the wait polls a copy of that table. Rejected: the socket callback alongside
+    `curl_multi_perform` (7.81 `perform` does not report socket changes, so the table goes
+    stale), `curl_multi_socket_all` (deprecated), `curl_multi_fdset` (skips descriptors
+    >= FD_SETSIZE, which a long-running host can reach: every wait would then cost a full
+    WAIT_SLICE_MS), a dlsym switch.
+  - `CURLOPT_PROTOCOLS_STR`/`REDIR_PROTOCOLS_STR` (7.85) were ignored by older libcurl, so a
+    web read followed a redirect to `ftp://`: `curl_easy` sets `CURLOPT_PROTOCOLS` (7.19.4,
+    which curl also checks on every redirect; Odin's binding omits it, declared by number);
+    web.odin's own redirect line went. Every other libcurl use is <= 7.62 (`curl_url_*`,
+    `CURLU_DEFAULT_PORT`; share `CONNECT` 7.57, `multi_wait` 7.28, `XFERINFOFUNCTION`
+    7.32); the binary links 26 curl symbols (`nm -D`); vendor:curl's newer declarations
+    (`easy_header`, `ws_*`, `multi_waitfds`) are not linked when unused. README and
+    package.sh state the minimum.
+  - Test: web.janet, a redirect to `ftp://` fails as curl's disabled protocol (hung to the
+    cell's deadline on 7.81 with the `_STR` options). Full suite green linked against libcurl
+    7.81.0 (nixos-22.05 curl, src overridden) and 8.23.0 (`ldd`); bench hello/edit/multi
+    turns unchanged against the previous build.
+
 - Slice 49 — QA fixes for 45–48 (independent review; each reproduced first, each test fails
   with its fix reverted).
   - MCP servers start only where shell access is: `with-daemon` starts none unless its

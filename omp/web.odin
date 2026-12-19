@@ -129,7 +129,6 @@ web_request :: proc(method, url, headers, body, credential, prefix, max_text: st
 	if e == nil do return false, "cannot start a request"
 	defer curl.easy_cleanup(e)
 	follow := credential == "" && !f.trusted
-	curl.easy_setopt(e, .REDIR_PROTOCOLS_STR, cstring("https,http"))
 	curl.easy_setopt(e, .FOLLOWLOCATION, c.long(1 if follow else 0))
 	curl.easy_setopt(e, .MAXREDIRS, c.long(5))
 	curl.easy_setopt(e, .CONNECTTIMEOUT, c.long(20))

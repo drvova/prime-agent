@@ -10,9 +10,10 @@
 # omp/package.sh --smoke TARBALL repeats only the test.
 #
 # Runtime dependencies (dynamically linked; Janet and the Odin runtime are static):
-# glibc, libcurl 4 (with its TLS library), libsqlite3, zlib. Debian/Ubuntu:
-# libcurl4t64 libsqlite3-0 zlib1g. Build releases on the oldest distribution to support:
-# a binary built under Nix points at /nix/store libraries and loader.
+# glibc, libcurl >= 7.81 (libcurl.so.4, with its TLS library), libsqlite3, zlib. Debian/Ubuntu:
+# libcurl4t64 (libcurl4 before Ubuntu 24.04) libsqlite3-0 zlib1g. Build releases on the
+# oldest distribution to support: a binary built under Nix points at /nix/store libraries
+# and loader.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -100,8 +101,8 @@ cat > "$stage/README" <<EOF
 omp $version — native coding agent (Odin + Janet), a port of oh-my-pi (OMP).
 
 Install: put bin/omp on PATH. It is self-contained: the agent is embedded, nothing is read
-from the install directory. Runtime libraries: glibc, libcurl 4, libsqlite3, zlib
-(Debian/Ubuntu: apt install libcurl4t64 libsqlite3-0 zlib1g).
+from the install directory. Runtime libraries: glibc, libcurl >= 7.81, libsqlite3, zlib
+(Debian/Ubuntu: apt install libcurl4t64 libsqlite3-0 zlib1g; libcurl4 before Ubuntu 24.04).
 
   omp                       interactive session in the current directory
   omp -p "prompt"           print mode: answer and exit

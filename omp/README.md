@@ -10,7 +10,7 @@ design rules are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 ## Build
 
 You need Odin (`dev-2026-12`), a static Janet `v1.43.1` library copied to `omp/libjanet.a`,
-and the development libraries for libcurl, zlib, SQLite 3 and tree-sitter (>= 0.25).
+and the development libraries for libcurl (>= 7.81), zlib, SQLite 3 and tree-sitter (>= 0.25).
 
     omp/build.sh [out]                  # default ./omp-bin; OMP_LDFLAGS adds linker flags;
                                         # OMP_TEST=1 adds the tests' switches
@@ -22,8 +22,8 @@ and the development libraries for libcurl, zlib, SQLite 3 and tree-sitter (>= 0.
 The build has two stages. The first compiles `agent/` into a marshaled image. The second
 embeds that image, so `omp` starts in about 15 ms from any directory without the sources.
 `OMP_ROOT=omp` loads `agent/` from source instead, which is what the tests use.
-`OMP_BUILD_STAGES=1` skips the image. At run time the binary needs glibc, libcurl 4,
-libsqlite3 and zlib.
+`OMP_BUILD_STAGES=1` skips the image. At run time the binary needs glibc,
+libcurl >= 7.81 (`libcurl.so.4`; Ubuntu 22.04, Debian 12), libsqlite3 and zlib.
 
 ## Run
 

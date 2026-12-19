@@ -189,6 +189,7 @@
                      `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
                      `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
     "/to-private" (respond conn "302 Found\r\nLocation: http://10.255.255.1/" "text/plain" "")
+    "/to-ftp" (respond conn (string "302 Found\r\nLocation: ftp://127.0.0.1:" port "/") "text/plain" "")
     "/binary" (respond conn "200 OK" "application/octet-stream" "\x00\x01\x02")
     # The read tool's URL fixtures (tests/coding-tools.janet).
     "/long.txt" (respond conn "200 OK" "text/plain" (string/join (map |(string "row " $) (range 1 401)) "\n"))
