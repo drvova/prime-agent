@@ -810,27 +810,34 @@ def port_metrics(log_path, stdout_path=None, stderr_path=None):
     return m
 
 
-SUMMARY_RE = re.compile(r"^\[(\w+); tokens in (\d+) out (\d+) cache (\d+)/(\d+)(?:; cost \$[\d.]+)?\]$", re.M)
+SUMMARY_RE = re.compile(r"^\[(\w+); tokens in (\d+) out (\d+) cache (\d+)/(\d+)(?:; cost \$([\d.]+))?\]$", re.M)
 
 
 def port_children(m, stderr_path):
-    """The port's subagents keep no session files; their usage is billed to the parent's turn
-    results (agent/assembly.janet, open-agent's run), which `run` prints as one summary line
-    per turn and one for the settle. Their sum beyond the root's own log is the children's."""
+    """The port's subagents' usage is not in the root's log (each child keeps its own session
+    under sessions/<name>.children/); it is billed to the parent's turn results
+    (agent/assembly.janet `bill`, open-agent's run), which `run` prints as one summary line
+    per turn and one for the settle. Their sum beyond the root's own log is the children's,
+    and their cost is the port's own figure (the root log's costs alone omit the children)."""
     try:
         text = open(stderr_path, errors="replace").read()
     except OSError:
         return
     tot = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     found = False
-    for st, i, o, r, w in [x[:5] for x in SUMMARY_RE.findall(text)]:
+    cost = None
+    for st, i, o, r, w, c in SUMMARY_RE.findall(text):
         found = True
+        if c:
+            cost = (cost or 0) + float(c)
         tot["input"] += int(i)
         tot["output"] += int(o)
         tot["cache_read"] += int(r)
         tot["cache_write"] += int(w)
     if not found:
         return
+    if cost is not None:
+        m["reported_cost"] = cost
     extra = {k: max(0, tot[k] - m[k]) for k in tot}
     if any(extra.values()):
         for k in tot:

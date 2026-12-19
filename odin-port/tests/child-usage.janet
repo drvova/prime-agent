@@ -45,6 +45,29 @@
       # Billed once: the next turn has no child usage left.
       (assert (= 10 (get-in ((a :run) "hello") [:usage :input])))))
 
+  # The real-model `subagents` task's flow (bench/real.py): one cell spawns three children as
+  # a task list with a timeout, each child runs a cell and answers, the cell prints the
+  # answers, then the parent answers. The turn's cost (what `run` prints) is every call's,
+  # the children's included; the parent's own log entries price only its own calls (the
+  # children's are in their child sessions), so the harness must not take their sum as the
+  # agent's figure.
+  (define-models registry :script {"metered" {:cost [1 2 0 0]}})
+  (let [a (agent)
+        call (+ (* 10 1e-6) (* 1 2e-6))]
+    (defer ((a :close))
+      (def r ((a :run) (string "RUN:(def rows (rlm-spawn [{:name \"roman\" :prompt \"RUN:(+ 1 2)\"}"
+                               " {:name \"luhn\" :prompt \"RUN:(+ 3 4)\"} {:name \"wrap\" :prompt \"RUN:(+ 5 6)\"}]"
+                               " :timeout-ms 600000))"
+                               " (each r rows (print (r :name) \" \" (r :status) \" \" (r :answer-text)))")))
+      (assert (= :complete (r :status)))
+      (assert (= 80 (get-in r [:usage :input])) (string/format "%q" (r :usage)))
+      (assert (< (math/abs (- (* 8 call) (get-in r [:usage :cost :total]))) 1e-12) (string/format "%q" (r :usage)))
+      (def own (sum (keep |(get-in $ [:meta :usage :cost :total]) ((a :context) :history))))
+      (assert (< (math/abs (- (* 2 call) own)) 1e-12) (string/format "own log cost %q" own))
+      # Billed once: the next turn is its own call only.
+      (def next ((a :run) "hello"))
+      (assert (< (math/abs (- call (get-in next [:usage :cost :total]))) 1e-12) (string/format "%q" (next :usage)))))
+
   # One child waited for in the cell: billed to that turn, and its notice keeps its usage.
   (let [a (agent)]
     (defer ((a :close))
