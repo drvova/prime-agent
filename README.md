@@ -37,6 +37,9 @@ Prime Agent: A Self-Improving RLM Harness
 > port of [oh-my-pi](https://github.com/can1357/oh-my-pi) (an Odin host with an embedded Janet
 > agent) that runs on OMP's own `~/.omp` data. To build it, run it or migrate to it from OMP,
 > see [`omp/README.md`](omp/README.md); its progress is tracked in [`omp/LEDGER.md`](omp/LEDGER.md).
+>
+> **Native Prime Agent port.** [`odin-port/`](odin-port/README.md) holds `prime-odin`, the same
+> Odin + Janet architecture applied to Prime Agent itself (its progress: [`odin-port/LEDGER.md`](odin-port/LEDGER.md)).
 > The rest of this README is about the Rust Prime Agent in `crates/`.
 
 ## Install (drvova build)

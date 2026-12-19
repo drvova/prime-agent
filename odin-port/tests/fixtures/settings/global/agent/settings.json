@@ -1,0 +1,18 @@
+{
+  "onboardingShown": true,
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
+  "defaultThinkingLevel": "high",
+  "recentModels": ["anthropic/claude-opus-5-5", "openai/gpt-5"],
+  "theme": "dark",
+  "compaction": { "enabled": true, "reserveTokens": 16384, "keepRecentTokens": 20000 },
+  "telemetry": { "enabled": false, "noticeShown": true },
+  "agentTraces": { "enabled": false },
+  "mcpServers": {
+    "docs": { "type": "http", "url": "https://example.com/mcp", "bearerTokenEnvVar": "DOCS_MCP_TOKEN" },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+  },
+  "web": { "crawl": { "respectRobotsTxt": true, "userAgent": "ExampleBot/1.0" } },
+  "webSearchProvider": "auto",
+  "allowedModels": ["anthropic/*", "openai/gpt-5*"]
+}

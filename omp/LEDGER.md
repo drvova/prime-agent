@@ -14,6 +14,19 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 53 — #565's Prime port and this OMP port side by side. This branch forked from
+  `odin-janet-rsi` (#565) at `3cf5910f` and renamed `odin-port/` to `omp/`; #565 went on
+  in `odin-port/` (23 commits to `80ef57f1`). Left apart, whichever landed second would
+  have had git carry the other's `odin-port/` changes into `omp/` along that rename (the
+  trial merge did: 160 conflicts inside `omp/`).
+  - Merged `origin/odin-janet-rsi` taking each directory whole from its own side: `omp/`
+    byte-identical to this branch, `odin-port/` to #565's tip. #565's further commits
+    touch only `odin-port/`, so they merge cleanly from here.
+  - Workflows: #565 keeps `odin-janet.yml` as it has it; this port's is `omp.yml`
+    (push to main and this branch, pull requests). `.gitattributes` and `.gitignore` hold
+    both ports' lines; the README points at both.
+  - Checked from the merged tree: `omp` suite 54/54; `prime-odin` built as its CI builds
+    it (`-vet -strict-style`) and its suite (`odin-port/run-tests.sh`) green.
 - Slice 52 — first live provider checks, and what an HTTP refusal tells the user. Live runs
   go through the sandbox's gateway (both provider keys are its token); ~8 requests.
   - Reached the API once: `--thinking off` on claude-sonnet-5-5 sends `thinking:

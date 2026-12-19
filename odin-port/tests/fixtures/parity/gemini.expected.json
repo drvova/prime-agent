@@ -1,0 +1,38 @@
+{
+ "path": "/v1beta/models/m:streamGenerateContent",
+ "auth": {
+  "header": "x-goog-api-key",
+  "prefix": ""
+ },
+ "headers": {
+  "accept": "*/*"
+ },
+ "message": {
+  "content": [
+   {
+    "type": "text",
+    "text": "ok"
+   }
+  ],
+  "stopReason": "stop",
+  "stopReasonRaw": null,
+  "errorMessage": null,
+  "responseId": null,
+  "responseModel": null,
+  "usage": {
+   "input": 10,
+   "output": 1,
+   "cacheRead": 8990,
+   "cacheWrite": 0,
+   "totalTokens": 0,
+   "cost": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 0
+   }
+  },
+  "reasoningTokens": "not tracked: pa_types::ai::Usage has no reasoning field (reasoning is folded into output)"
+ }
+}

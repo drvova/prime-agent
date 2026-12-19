@@ -10,6 +10,8 @@ fmt-*.log
 tests-*.log
 test-compile-*.log
 
+/odin-port/libjanet.a
+/prime-odin
 /omp/libjanet.a
 /omp-bin
 /dist
