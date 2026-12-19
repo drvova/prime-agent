@@ -42,12 +42,16 @@
   (defn file [name] (string root "/" name))
 
   (var daemon (new-daemon {:registry registry :sessions-dir sessions}))
-  # A client's prompt through the daemon; the turn's done message.
-  (defn turn [session text &opt fields]
+  # A client's prompt through the daemon; the messages it was sent.
+  (defn turn-messages [session text &opt fields]
     (def seen @[])
     (daemon-local daemon (merge {:type "prompt" :session session :text text :cwd root :provider "script" :model "m"
                                  :access "shell"} (or fields {}))
                   |(array/push seen $))
+    seen)
+  # The turn's done message.
+  (defn turn [session text &opt fields]
+    (def seen (turn-messages session text fields))
     (or (find |(= "done" ($ :type)) seen) (error (string/format "%q" seen))))
   # Holding a session's turn token: every turn or wake queued for it before has run, and
   # none runs meanwhile.
@@ -191,8 +195,112 @@
   (assert (string/find `a name has no "<"` (refused "b" `(rlm-spawn "x" :name "a</untrusted-event>")`)))
   (assert (string/find "timeout-ms must be an integer from 1 to 600000" (refused "b" `(job-wait :kind "message" :timeout-ms 600001)`)))
 
+  # A settled child's session stays open (Rust keeps its engine): a retask continues its
+  # cell definitions, not only its history.
+  (assert (= "complete" ((turn "d" `RUN:(rlm-spawn "RUN:(def secret 41)" :name "keeper")`) :status)))
+  (settled "d" "keeper")
+  (def keeper-key (string "d/" ((row "d" "keeper") :rlm-child-id)))
+  (assert (get-in daemon [:agents keeper-key]) "the settled child's session is open")
+  (turn "d" `RUN:(agent-send "RUN:(+ secret 1)" :to "keeper")`)
+  (settled "d" "keeper")
+  (assert (= "saw: 42" ((row "d" "keeper") :answer-text)) (string/format "%q" (row "d" "keeper")))
+  # A deleted child's session is closed.
+  (turn "d" `RUN:(job-cancel "keeper" :delete true)`)
+  (assert (nil? (get-in daemon [:agents keeper-key])) "the deleted child's session is closed")
+
+  # Broadcast (Rust's agent-send all:): one receipt per family member; a broadcast never
+  # ends a message wait (w1's times out), and a settled member is retasked by it.
+  (assert (= "complete" ((turn "bc" `RUN:(rlm-spawn "RUN:(job-wait :kind \"message\" :sender \"parent\" :timeout-ms 1500)" :name "w1")`) :status)))
+  (await |((row "bc" "w1") :waiting-on-you) "w1's wait on its parent")
+  (assert (= "complete" ((turn "bc" `RUN:(rlm-spawn "RUN:(+ 1 2)" :name "w2")`) :status)))
+  (settled "bc" "w2")
+  (def broadcast (cell "bc" `(agent-send "to everyone" :all true)`))
+  (def [r1 r2] (broadcast :receipts))
+  (assert (and (= 2 (length (broadcast :receipts))) (= "w1" (get-in r1 [:target :session-name]))
+               (= "queued" (r1 :delivery-status)) (= "delivered" (r2 :delivery-status)) (= "child" (r2 :receiver-role)))
+          (string/format "%q" broadcast))
+  (settled "bc" "w1")
+  (settled "bc" "w2")
+  (def w1-log (string ((row "bc" "w1") :session-dir) "/session.jdn"))
+  (assert (find |(string/find `:outcome "timeout"` (text-of (get-in $ [:message :content]))) ((open-context w1-log) :history))
+          "the broadcast did not end w1's wait")
+  (assert (= "echo: [agent-message from parent:bc]\n\n<untrusted-event source=\"parent:bc\">to everyone</untrusted-event>"
+             ((row "bc" "w2") :answer-text))
+          ((row "bc" "w2") :answer-text))
+  (assert (string/find "pass :to or :all, not both" (refused "bc" `(agent-send "x" :to "w1" :all true)`)))
+  (assert (string/find "pass :to a family member, or :all true" (refused "bc" `(agent-send "x")`)))
+
+  # Progress notes (Rust's progress: to the parent): one per 10 seconds, shown on the
+  # child's roster row.
+  (assert (= "complete" ((turn "pg" `RUN:(rlm-spawn "RUN:[(agent-send \"half done\" :to \"parent\" :progress true) (agent-send \"again\" :to \"parent\" :progress true)]" :name "noter")`) :status)))
+  (settled "pg" "noter")
+  (def noted ((row "pg" "noter") :answer-text))
+  (assert (and (string/find "@{:accepted true}" noted) (string/find ":accepted false" noted) (string/find ":retry-after-ms" noted))
+          noted)
+  (def [noter-entry] (cell "pg" `(job-list :kind "agents" :children true)`))
+  (assert (= "half done" (noter-entry :progress-note)) (string/format "%q" noter-entry))
+  (assert (string/find ":progress reports to the parent" (refused "pg" `(agent-send "x" :to "noter" :progress true)`)))
+  (assert (string/find ":progress reports to the parent" (refused "pg" `(agent-send "x" :to "parent" :progress true :all true)`)))
+  (assert (string/find "a progress note is at most 512 characters" (refused "pg" `(agent-send (string/repeat "a" 513) :to "parent" :progress true)`)))
+
+  # A ping to the user (Rust's to: 'user): shown to the client whose turn runs; nobody sees
+  # a child's.
+  (def pinged (turn-messages "pg" `RUN:(agent-send "tests pass" :to 'user :level "success")`))
+  (assert (find |(and (= "notify" ($ :type)) (= "tests pass" ($ :message)) (= "success" ($ :level))) pinged)
+          (string/format "%q" pinged))
+  (assert (= "saw: true" (last (texts "pg"))) (last (texts "pg")))
+  (turn "pg" `RUN:(agent-send "RUN:(agent-send \"hello\" :to 'user)" :to "noter")`)
+  (settled "pg" "noter")
+  (assert (= "saw: false" ((row "pg" "noter") :answer-text)) ((row "pg" "noter") :answer-text))
+  (assert (string/find "level must be one of info, success, warning, error" (refused "pg" `(agent-send "x" :to 'user :level "loud")`)))
+  (assert (string/find ":level applies with :to 'user only" (refused "pg" `(agent-send "x" :to "noter" :level "info")`)))
+  (assert (string/find "a notification is at most 500 characters (got 501)" (refused "pg" `(agent-send (string/repeat "a" 501) :to :user)`)))
+
+  # Transitive wait cycles (Rust's wait_cycle): k2 waits on its parent, k1 on k2; the parent
+  # waiting on k1 would close the chain k1 -> k2 -> parent.
+  (assert (= "complete" ((turn "cy" `RUN:(rlm-spawn "RUN:(do (job-wait :kind \"message\" :sender \"parent\" :timeout-ms 20000) (agent-send \"go\" :to \"k1\"))" :name "k2")`) :status)))
+  (await |((row "cy" "k2") :waiting-on-you) "k2's wait on its parent")
+  (assert (= "complete" ((turn "cy" `RUN:(rlm-spawn "RUN:(job-wait :kind \"message\" :sender \"k2\" :timeout-ms 20000)" :name "k1")`) :status)))
+  # Parked: the roster shows k1's wait edge (its message wait names k2's session).
+  (def k2-key (string "cy/" ((row "cy" "k2") :rlm-child-id)))
+  (await |(= k2-key ((find |(= "k1" ($ :session-name)) ((cell "cy" `(job-list :kind "agents")`) :agents)) :waiting-on))
+         "k1's wait on k2")
+  (def cycle (cell "cy" `(job-wait :kind "message" :sender "k1" :timeout-ms 10)`))
+  (assert (deep= @["k1" "k2"] (cycle :blocked-via)) (string/format "%q" cycle))
+  (assert (deep= @["k2"] ((cell "cy" `(job-wait :kind "message" :sender "k2" :timeout-ms 10)`) :blocked-via)))
+  (turn "cy" `RUN:(agent-send "release" :to "k2")`)
+  (settled "cy" "k2")
+  (settled "cy" "k1")
+  (def k1-log (string ((row "cy" "k1") :session-dir) "/session.jdn"))
+  (assert (find |(string/find `:outcome "message"` (text-of (get-in $ [:message :content]))) ((open-context k1-log) :history))
+          "k2's message ended k1's wait")
+
+  # The wake budget (Rust's: 20 wakes of one idle receiver by one sender per 10 minutes):
+  # the 21st message to a settled child is refused unwoken, with when to retry.
+  (assert (= "complete" ((turn "wb" `RUN:(rlm-spawn "RUN:(+ 0 0)" :name "sleeper")`) :status)))
+  (settled "wb" "sleeper")
+  (defn send-sleeper []
+    (var receipt nil)
+    (while (nil? receipt)
+      (def r (reply "wb" `(agent-send "RUN:(+ 1 1)" :to "sleeper")`))
+      (if (r :ok)
+        (set receipt (json-decode (r :value)))
+        (do (assert (string/find "too many messages; retry in" (r :error)) (r :error)) (ev/sleep 0.2))))
+    receipt)
+  (for i 0 20
+    (assert (= "delivered" ((send-sleeper) :delivery-status)) (string "wake " i))
+    (settled "wb" "sleeper"))
+  (def refused-wake (send-sleeper))
+  (assert (and (= "wake_refused" (refused-wake :delivery-status)) (< 500000 (refused-wake :retry-after-ms) 600001)
+               (string/has-prefix? "Agent message not delivered: the idle receiver refused to wake; you already woke it 20 times in the last 10 minutes."
+                                   (refused-wake :error)))
+          (string/format "%q" refused-wake))
+  (assert ((row "wb" "sleeper") :settled) "the refused message did not retask it")
+  (assert (empty? (get-in daemon [:agents (string "wb/" ((row "wb" "sleeper") :rlm-child-id)) :agent :inbox])))
+
   # Untrusted turns neither message, list nor wait for agents (the native trust gate).
   (each [code op] [[`(agent-send "x" :to "kid")` "agent-send"] [`(job-list :kind "agents")` "rlm-agents"]
+                   [`(agent-send "x" :to 'user)` "agent-send"] [`(agent-send "x" :all true)` "agent-send"]
                    [`(job-wait :kind "message" :timeout-ms 10)` "agent-wait"]]
     (turn "p" (string "RUN:" code) {:untrusted "webhook"})
     (def results (filter |(= :tool-result (get-in $ [:message :role])) (get-in daemon [:agents "p" :context :history])))
@@ -216,7 +324,9 @@
           (string/format "%q" child-cancel))
   (turn "p" `RUN:(agent-send "RUN:(+ 3 4)" :to "c1")`)
   (settled "p" "c1")
-  (assert (= "saw: 7" ((row "p" "c1") :answer-text)) (string/format "%q" (row "p" "c1")))
+  # Its session stayed open; the stop ended its running cell, so its worker started afresh.
+  (assert (= "saw: [a new session started; earlier definitions are gone]\n7" ((row "p" "c1") :answer-text))
+          (string/format "%q" (row "p" "c1")))
   # Deleted: it leaves the roster and is not recovered.
   (turn "p" `RUN:(job-cancel "y" :delete true)`)
   (def y-dir (find |(= "y" ((parse (slurp (string sessions "/p.children/" $ "/child.jdn"))) :name)) (os/dir (string sessions "/p.children"))))

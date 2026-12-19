@@ -236,6 +236,59 @@
     (respond conn "200 OK" "text/html" `<title>One</title><p id="count">0</p><button id="inc" onclick="document.getElementById('count').textContent = '1'">+</button>`)
     (respond conn "404 Not Found" "text/plain" "missing")))
 
+# The model catalog (tests/catalog-refresh.janet): /catalog/v1.json and /catalog/v2.json are
+# Rust-shaped catalogs with an ETag, answered 304 when If-None-Match names it; /catalog/slow.json
+# is v2 after a pause; invalid, redirect and oversized variants; /catalog/stats reports the
+# fetches and the last If-None-Match.
+(def- catalog-stats @{:count 0})
+(defn- catalog-entry [id fields]
+  (merge {:id id :name id :api "openai-responses" :provider "openai" :baseUrl "https://api.openai.com/v1"
+          :reasoning false :input ["text"] :cost {:input 1 :output 2 :cacheRead 0 :cacheWrite 0}
+          :contextWindow 50000 :maxTokens 5000}
+         fields))
+(defn- catalog-payload [version]
+  (json-encode
+    {:schemaVersion 1
+     :models [(catalog-entry "gpt-5" {:reasoning true :input ["text" "image"] :contextWindow 300000 :maxTokens 64000
+                                      :cost {:input 2 :output 20 :cacheRead 0.2 :cacheWrite 0}})
+              (catalog-entry "gpt-fixture-new" {:contextWindow (if (= version 1) 50000 60000)})
+              # Not pinned to the built-in transport: dropped.
+              (catalog-entry "moved" {:baseUrl "https://elsewhere.example/v1"})
+              (catalog-entry "fixture-chat" {:api "openai-completions"})
+              # Fails the strict schema: skipped.
+              (catalog-entry "bad" {:surprise true})
+              (catalog-entry "gemini-fixture" {:provider "google" :api "google-generative-ai"
+                                               :baseUrl "https://generativelanguage.googleapis.com/v1beta"})]}))
+(defn- catalog-route [conn req]
+  (put catalog-stats :count (+ 1 (catalog-stats :count)))
+  (put catalog-stats :if-none-match (get-in req [:headers "if-none-match"]))
+  (defn versioned [version]
+    (def etag (string `"cat-` version `"`))
+    (if (= etag (get-in req [:headers "if-none-match"]))
+      (respond conn (string "304 Not Modified\r\nETag: " etag) "application/json")
+      (respond conn (string "200 OK\r\nETag: " etag) "application/json" (catalog-payload version))))
+  (case (req :path)
+    "/catalog/v1.json" (versioned 1)
+    "/catalog/v2.json" (versioned 2)
+    "/catalog/slow.json" (do (ev/sleep 0.3) (versioned 2))
+    "/catalog/invalid.json" (respond conn "200 OK" "application/json" `{"schemaVersion":2,"models":[]}`)
+    "/catalog/broken.json" (respond conn "500 Internal Server Error" "application/json" `{}`)
+    "/catalog/redirect.json" (respond conn (string "302 Found\r\nLocation: http://127.0.0.1:" port "/catalog/v2.json") "text/plain" "")
+    "/catalog/big.json" (respond conn "200 OK" "application/json" ;(seq [_ :range [0 9]] (string/repeat " " (* 1024 1024))))
+    (respond conn "404 Not Found" "text/plain" "missing")))
+
+# A model turn whose answer is the request headers a models.json provider sends
+# (tests/models-json.janet).
+(defn- headers-turn [conn req]
+  (def h (req :headers))
+  (def body (json-decode (req :body)))
+  (respond conn "200 OK" "text/event-stream"
+           (string "data: " (json-encode {:id "h" :model "m"
+                                          :choices [{:index 0 :finish_reason "stop"
+                                                     :delta {:content (json-encode {:authorization (h "authorization") :x-team (h "x-team")
+                                                                                    :max-tokens (or (body :max_tokens) (body :max_completion_tokens))})}}]})
+                   "\n\ndata: [DONE]\n\n")))
+
 (defn- serve [conn req]
   (def authorized (= "Bearer test-secret" (get-in req [:headers "authorization"])))
   (case (req :path)
@@ -271,6 +324,8 @@
                                  (paired-turn conn)
                                  (scripted-turn conn req))
     "/echo" (respond conn "200 OK" "application/json" (json-encode (req :headers)))
+    "/catalog/stats" (respond conn "200 OK" "application/json" (json-encode catalog-stats))
+    "/headers/chat/completions" (headers-turn conn req)
     "/page" (respond conn "200 OK" "text/html; charset=utf-8"
                      `<html><head><title>Fixture &amp; page</title></head><body><h1>Title</h1>`
                      `<p>Body text.</p><a href="/next">Next page</a></body></html>`)
@@ -296,7 +351,9 @@
     (do (respond conn "200 OK" "text/event-stream")
       (forever (:write conn "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n")
                (ev/sleep 0.01)))
-    (if (string/has-prefix? "/browser/" (req :path))
+    (cond
+      (string/has-prefix? "/catalog/" (req :path)) (catalog-route conn req)
+      (string/has-prefix? "/browser/" (req :path))
       (browser-route conn (req :path))
       (respond conn "404 Not Found" "text/plain" "missing"))))
 

@@ -13,7 +13,7 @@
     (os/rmdir p))
   (when (os/stat p) (os/rm p)))
 # The test-only unattended "yes" is set on purpose: in `serve` it must never answer.
-(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret"
+(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret" "PI_OFFLINE" "1"
                 "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
                 "PRIME_APPROVE_WITHOUT_TTY" "yes" "HOME" data "COLUMNS" "100" "LINES" "30"
                 "PATH" (os/getenv "PATH")})

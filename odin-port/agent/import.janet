@@ -12,10 +12,10 @@
 # report, never dropped silently: Chez kernel state, Scheme cell sources (kept as history,
 # not re-run), settings rows, other branches, bookkeeping rows and malformed entries.
 
-(def- compaction-prefix "[compaction-summary]\n\nThe conversation history before this point was compacted into the following summary.\nThe retained messages below are authoritative; this summary may lag behind them.\nBackground work may have progressed during compaction; treat resource statuses as last-observed and refresh them before relying on them.\n\n<summary>\n")
+# Rust's summary wrappers: the compaction's are agent/context.janet's, the one projection's.
 (def- branch-prefix "[branch-summary]\n\nThe following is a summary of a branch that this conversation came back from:\n\n<summary>\n")
 (def- digest-prefix "[harness-digest]\n\nThe persistent memories produced across this session so far:\n\n<harness_state>\n")
-(def- summary-suffix "\n</summary>")
+(def- summary-suffix compaction-summary-suffix)
 (def- digest-suffix "\n</harness_state>")
 
 # Custom messages Rust never shows the model (convert_to_llm), and those it shows only in
@@ -238,7 +238,7 @@
       (do
         (when (m :native) (gap report "provider-native compaction payloads (the text summary is used)"))
         (def digest (if (m :harnessDigest) (string digest-prefix (m :harnessDigest) digest-suffix "\n\n") ""))
-        (user [(text-block (string digest compaction-prefix (m :summary) summary-suffix))]))
+        (user [(text-block (string digest compaction-summary-prefix (m :summary) summary-suffix))]))
       (gap report (string "messages with role " (string/format "%j" (m :role))))))
   out)
 

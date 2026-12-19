@@ -173,9 +173,9 @@
       (assert (= "claude-opus-5-5" (s :default-model)))
       (assert (= :high (s :default-thinking)))
       # Rust's thresholds for its default percentage and these reserves.
-      (assert (same? (map |{:context-budget $ :keep-recent 20000} default-thresholds) (r :limits))
+      (assert (same? (map |{:context-budget $ :keep-recent 20000 :reserve 16384} default-thresholds) (r :limits))
               (string/format "%j" (r :limits)))
-      (assert (same? {:keep-recent 20000} (r :unknown-window)) "an unknown window keeps the port's budget")
+      (assert (same? {:keep-recent 20000 :reserve 16384} (r :unknown-window)) "an unknown window keeps the port's budget")
       (def none (get-in r [:choices :none]))
       (assert (same? ["anthropic" "claude-opus-5-5" :high] [(none :provider) (none :model) (none :reasoning)])
               (string/format "%j" none))
@@ -219,8 +219,8 @@
       (def none (get-in r [:choices :none]))
       (assert (same? ["anthropic" "claude-sonnet-5" :low] [(none :provider) (none :model) (none :reasoning)])
               (string/format "%j" none))
-      (assert (same? @[{:context-budget 100000} {:context-budget 200000} {:context-budget 525000}
-                       {:context-budget 16384}] (r :limits)) (string/format "%j" (r :limits)))
+      (assert (same? @[{:context-budget 100000 :reserve 8192} {:context-budget 200000 :reserve 8192}
+                       {:context-budget 525000 :reserve 8192} {:context-budget 16384 :reserve 8192}] (r :limits)) (string/format "%j" (r :limits)))
       (assert (same? @{"anthropic/claude-opus-5-5" true "anthropic/claude-sonnet-5" true "openai/gpt-5" false
                        "openai/gpt-4.1" false "openrouter/anthropic/claude-opus-4.6" true}
                      (r :allowed)) "the project's [\"*\"] widens nothing")
@@ -239,8 +239,8 @@
     # thresholdPercent out of range is unset without dropping its object; a project's null
     # leaves the global value.
     (let [[r err] (run-child "threshold")]
-      (assert (same? @[{:context-budget 80000 :keep-recent 8000} {:context-budget 160000 :keep-recent 8000}
-                       {:context-budget 420000 :keep-recent 8000} {:context-budget 20480 :keep-recent 8000}]
+      (assert (same? (map |(merge $ {:keep-recent 8000 :reserve 4000})
+                          @[{:context-budget 80000} {:context-budget 160000} {:context-budget 420000} {:context-budget 20480}])
                      (r :limits)) (string/format "%j" (r :limits)))
       (assert (string/find "compaction.thresholdPercent" err) err))
 

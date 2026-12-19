@@ -217,7 +217,7 @@
     (each name (os/dir p) (remove-tree (string p "/" name)))
     (os/rmdir p))
   (when (os/stat p) (os/rm p)))
-(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret"
+(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret" "PI_OFFLINE" "1"
                 "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
                 "HOME" data "COLUMNS" "100" "LINES" "30" "PATH" (os/getenv "PATH")})
 

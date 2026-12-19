@@ -329,6 +329,14 @@
 # messages (its question-closed on a timeout or cancel) keep arriving meanwhile; keys typed
 # ahead of it are discarded. cancel, given in process (run, chat), is how Ctrl-C during a
 # question cancels the turn (elsewhere Ctrl-C ends the client).
+# What a client shows of a compaction message (agent/daemon.janet event-message).
+(defn compaction-line [message]
+  (case (message :status)
+    "start" (string "[compacting the context" (if (message :tokens-before) (string ", " (message :tokens-before) " tokens") "") "]")
+    "done" "[context compacted]"
+    "failed" (string "[compaction failed: " (tui-sanitize (string (message :error))) "]")
+    nil))
+
 (defn line-display [&named cancel]
   (var open nil) # the id of the question being answered
   (fn show [message]
@@ -347,6 +355,8 @@
                        (if cost (string/format "; cost $%.4f" cost) "") "]")
                (when (message :error) (eprint "error: " (tui-sanitize (message :error)))))
       "error" (eprint "error: " (tui-sanitize (message :error)))
+      "compaction" (when-let [line (compaction-line message)] (eprint "\n" line))
+      "notify" (eprint "\n[" (tui-sanitize (string (message :level))) "] " (tui-sanitize (string (message :message))))
       "question" (let [id (message :id)]
                    (set open id)
                    # On a terminal, nothing typed before the question answers it.

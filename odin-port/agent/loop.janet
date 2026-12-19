@@ -6,7 +6,11 @@
 #              :runtime rt? :context-budget tokens? :keep-recent tokens?}.
 # With a :context-budget, old tool results are hidden (fit-context) before each request
 # that would cross it, keeping the newest :keep-recent tokens of messages (settings
-# compaction.keepRecentTokens; agent/context.janet has the policy and the default).
+# compaction.keepRecentTokens; agent/context.janet has the policy and the default). Where
+# hiding cannot keep the context under it, a turn starts by summarizing the older history
+# (compact-context, Rust's threshold compaction at the pre-turn boundary), and a request the
+# provider refuses as too long is retried once after a compaction (Rust's overflow
+# compact-and-retry). :reserve (settings compaction.reserveTokens) sizes the summary calls.
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
 # With a :runtime, model calls and tool runs pass through its :model-request and
 # :tool hooks, and its tools are used when :tools is absent.
@@ -36,20 +40,6 @@
                :content [{:type :text :text value}]})
   (if ok result (merge result {:error true})))
 
-# Costs (present for catalog models with prices) sum like the token counts. Either side may
-# be nil (no usage yet).
-(defn add-usage [total u]
-  (if (and total u)
-    (let [sum (usage :input (+ (total :input) (u :input)) :output (+ (total :output) (u :output))
-                     :cache-read (+ (total :cache-read) (u :cache-read))
-                     :cache-write (+ (total :cache-write) (u :cache-write))
-                     :reasoning (+ (total :reasoning) (u :reasoning)))
-          [a b] [(total :cost) (u :cost)]]
-      (when (or a b)
-        (put sum :cost (if (and a b) (tabseq [[k v] :pairs a] k (+ v (b k))) (or a b))))
-      sum)
-    (or u total)))
-
 # Retryable failures that produced no content are retried with exponential backoff.
 (defn- call-model [agent request on-event]
   (var message nil)
@@ -67,8 +57,10 @@
 (defn- extended [agent key base & args]
   (if-let [runtime (agent :runtime)] (run-hook runtime key base ;args) (base ;args)))
 
+(defn- specs-of [agent] (unless (empty? (or (tools-of agent) {})) (tool-specs (tools-of agent))))
+
 (defn- request-for [agent]
-  (def tools (unless (empty? (tools-of agent)) (tool-specs (tools-of agent))))
+  (def tools (specs-of agent))
   (when-let [limit (agent :context-budget)]
     (fit-context (agent :context) limit (request-overhead (agent :system) tools) (agent :keep-recent)))
   (def request @{:model (agent :model) :messages (visible-messages (agent :context))})
@@ -87,8 +79,29 @@
       (array/remove inbox 0)
       (record-entry ctx {:role :user :content [{:type :text :text text}]} meta))))
 
-# on-event receives the model's stream events and {:type :tool-result :name :result}
-# after each tool runs.
+# Summarizes the older history (agent/context.janet compact-context); the summary calls
+# go through the :model-request hook like every model call, without streaming. on-event
+# sees {:type :compaction :status :start|:done|:skipped|:failed :reason :threshold|:overflow
+# :tokens-before n? :first-kept id? :error s?}. Returns compact-context's result, nil when
+# nothing was summarized or the compaction failed (nothing recorded).
+(defn- compact [agent reason on-event tokens-before]
+  (defn emit [event]
+    (when on-event (on-event (merge {:type :compaction :reason reason} event))))
+  (emit {:status :start :tokens-before tokens-before})
+  (def complete
+    (fn [request]
+      (extended agent :model-request (partial call-model agent) (merge request {:model (agent :model)}) nil)))
+  (try
+    (let [r (compact-context (agent :context) complete :keep (agent :keep-recent) :budget (agent :context-budget)
+                             :reserve (agent :reserve) :tokens-before tokens-before)]
+      (emit (if r {:status :done :tokens-before (r :tokens-before) :first-kept (r :first-kept)} {:status :skipped}))
+      r)
+    ([err] (emit {:status :failed :error (string err)}) nil)))
+
+(def- overflow-recovery-failed-message "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.")
+
+# on-event receives the model's stream events, {:type :tool-result :name :result} after each
+# tool runs and the compaction events (compact).
 # Runs one user turn to completion, a failure, the step budget or the agent's :deadline
 # (an (os/clock :monotonic) time, checked before each model request). A nil prompt runs a
 # turn on the waiting notices alone.
@@ -99,11 +112,15 @@
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
   # A subagent's turn is part of its parent's: it must not forget the parent's interrupt.
   (unless (agent :nested) (native/turn-start))
-  (take-notices agent ctx)
-  (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}))
   (var result nil)
   (var total nil)
   (var step 0)
+  (var overflow-compacted false)
+  (when-let [limit (agent :context-budget)
+             tokens (compaction-due ctx limit (request-overhead (agent :system) (specs-of agent)) (agent :keep-recent))]
+    (when-let [r (compact agent :threshold on-event tokens)] (set total (add-usage total (r :usage)))))
+  (take-notices agent ctx)
+  (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}))
   (while (and (nil? result) (< step budget))
     (when (get-in agent [:cancel :cancelled])
       (set result {:status :aborted})
@@ -122,14 +139,26 @@
       (record-entry ctx {:role :assistant :content (message :content) :provider (message :provider)
                          :api (message :api) :model (message :model) :stop (message :stop)}
                     {:usage (message :usage) :response-model (message :response-model)}))
-    (case (message :stop)
-      :tool-use (each block (message :content)
-                  (when (= :tool-call (block :type))
-                    (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
-                    (record-entry ctx result)
-                    (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
-      :stop (set result {:status :complete :message message})
-      :length (set result {:status :length :message message})
-      (set result {:status (message :stop) :message message :failure (message :failure)})))
+    (def overflow (and (= :context-overflow (get-in message [:failure :kind])) (empty? (message :content))
+                       (agent :context-budget)))
+    (cond
+      (and overflow (not overflow-compacted))
+      (do
+        (set overflow-compacted true)
+        (if-let [r (compact agent :overflow on-event nil)]
+          (set total (add-usage total (r :usage)))
+          (set result {:status :error :message message :failure (message :failure)})))
+      overflow
+      (set result {:status :error :message message
+                   :failure (merge (message :failure) {:message overflow-recovery-failed-message})})
+      (case (message :stop)
+        :tool-use (each block (message :content)
+                    (when (= :tool-call (block :type))
+                      (def result (extended agent :tool (partial run-tool (tools-of agent)) block))
+                      (record-entry ctx result)
+                      (when on-event (on-event {:type :tool-result :name (block :name) :result result}))))
+        :stop (set result {:status :complete :message message})
+        :length (set result {:status :length :message message})
+        (set result {:status (message :stop) :message message :failure (message :failure)}))))
   (sync-context ctx)
   (merge (or result {:status :budget}) {:usage (or total (usage)) :steps step}))

@@ -203,6 +203,20 @@
            :cache-write (or cache-write 0) :reasoning (or reasoning 0)})
   (put u :total (+ (u :input) (u :output) (u :cache-read) (u :cache-write))))
 
+# Costs (present for catalog models with prices) sum like the token counts. Either side may
+# be nil (no usage yet).
+(defn add-usage [total u]
+  (if (and total u)
+    (let [sum (usage :input (+ (total :input) (u :input)) :output (+ (total :output) (u :output))
+                     :cache-read (+ (total :cache-read) (u :cache-read))
+                     :cache-write (+ (total :cache-write) (u :cache-write))
+                     :reasoning (+ (total :reasoning) (u :reasoning)))
+          [a b] [(total :cost) (u :cost)]]
+      (when (or a b)
+        (put sum :cost (if (and a b) (tabseq [[k v] :pairs a] k (+ v (b k))) (or a b))))
+      sum)
+    (or u total)))
+
 # Normalized stream events emitted by protocol decoders:
 #   {:type :meta :id s :model s}
 #   {:type :text :delta s :block k?}

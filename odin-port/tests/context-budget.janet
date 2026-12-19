@@ -85,6 +85,8 @@
   (for k 1 (length evictions)
     (assert (>= (- (evictions k) (evictions (- k 1))) 8)
             (string/format "evictions at requests %q come too close" evictions)))
+  # Hiding sufficed: nothing was summarized (agent/context.janet compaction-due).
+  (assert (nil? (ctx :compaction)))
   # The request after an eviction is well under the budget (the low-water mark).
   (each i evictions
     (assert (< (real i) (* 0.6 budget)) (string/format "after eviction at %d: %d" i (real i))))

@@ -170,16 +170,32 @@
   "Sends a message (at most 16384 characters) to :to, \"parent\" or a child's or sibling's
   name, id, spawn handle or row. It reaches that agent as a message at its next step (an
   idle one is woken; a settled child takes it as a new task, its history kept): a receipt
-  {:id :delivery-status \"delivered\"|\"queued\"|\"wake_refused\" :receiver-role :target ...}."
-  [message &named to]
-  (def target
-    (cond
-      (= to "parent") "parent"
-      (string? to) to
-      (and (dictionary? to) (= "parent" (to :relationship))) "parent"
-      (and (dictionary? to) (string? (to :rlm-child-id))) (to :rlm-child-id)
-      (error "agent-send: pass :to, \"parent\" or a child's or sibling's name, id, handle or row")))
-  (json-decode (request "agent-send" (json-encode {:message message :to target}))))
+  {:id :delivery-status \"delivered\"|\"queued\"|\"wake_refused\" :receiver-role :target ...}.
+  :all true sends it to every family member instead: {:receipts [receipt ...]} (a member
+  that could not take it has {:target :error :retry-after-ms?}); a broadcast never ends a
+  (job-wait :kind \"message\"). :progress true with :to \"parent\" reports brief progress
+  instead (at most 512 characters, one note per 10 seconds), shown on your row in your
+  parent's roster without a reply: {:accepted true}, or {:accepted false :retry-after-ms}.
+  :to 'user pings the user (at most 500 characters; :level \"info\" (default), \"success\",
+  \"warning\" or \"error\"): whether a user was attached to see it."
+  [message &named to all progress level]
+  (def user (or (= to 'user) (= to :user)))
+  (defn send [fields] (json-decode (request "agent-send" (json-encode (merge {:message message} fields)))))
+  (cond
+    (and progress (or all (not= to "parent")))
+    (error "agent-send: :progress reports to the parent; pass :to \"parent\" and no :all")
+    progress (send {:progress true})
+    (and to all) (error "agent-send: pass :to or :all, not both")
+    (and level (not user)) (error "agent-send: :level applies with :to 'user only")
+    user ((send {:user true :level (or level "info")}) :delivered)
+    all (send {:all true})
+    (nil? to) (error "agent-send: pass :to a family member, or :all true")
+    (send {:to (cond
+                 (= to "parent") "parent"
+                 (string? to) to
+                 (and (dictionary? to) (= "parent" (to :relationship))) "parent"
+                 (and (dictionary? to) (string? (to :rlm-child-id))) (to :rlm-child-id)
+                 (error "agent-send: pass :to, \"parent\" or a child's or sibling's name, id, handle or row"))})))
 
 (defn worktree-create
   "A new git checkout of :base (a commit, default \"HEAD\") of the session's repository,

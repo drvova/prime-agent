@@ -119,7 +119,7 @@
     (spit (string data "/providers.jdn")
           (string/format "%j" [{:id :script :protocol :openai-chat :endpoint (string model-origin "/script")
                                 :credential "PRIME_TEST_KEY"}]))
-    (def env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "HOME" base "PATH" (os/getenv "PATH")
+    (def env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "HOME" base "PATH" (os/getenv "PATH") "PI_OFFLINE" "1"
               "PRIME_TEST_KEY" "test-secret" "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" model-origin)
               "MCP_CLIENT_SECRET" "client-secret-value"})
     (def socket (string base "/d.sock"))

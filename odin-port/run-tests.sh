@@ -12,6 +12,8 @@ export PRIME_WEB_ALLOW_LOOPBACK=yes  # the web fixtures are served on loopback
 export PRIME_APPROVE_WITHOUT_TTY=yes PRIME_APPROVAL_KEY_FILE="$KEYS/approval.key"
 # No settings.json of the user's (~/.prime/agent) reaches the tests; tests/settings.janet sets its own.
 export PRIME_AGENT_CODING_AGENT_DIR="$KEYS/agent"
+# No test fetches the live model catalog; tests/catalog-refresh.janet serves its own on loopback.
+export PI_OFFLINE=1
 mapfile -t MODULES < agent/MODULES  # the single declaration of load order
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(tests/*.janet)

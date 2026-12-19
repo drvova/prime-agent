@@ -191,7 +191,7 @@
 
 (def test-fields [[:name string? true] [:source string? true] [:expect (fn [_] true) true]])
 
-# providers: the extra provider declarations of the live runtime (providers.jdn, see
+# providers: the extra provider declarations of the live runtime (providers.jdn and models.json, see
 # standard-runtime), so validation starts a candidate over the same base cells and the
 # reviewer is told which provider cell it replaces.
 (defn open-generations [root &named regressions quota providers]
@@ -256,12 +256,14 @@
   (when (> (+ bytes (length (p :source)) (length (string/format "%j" tests))) (quota :bytes))
     (errorf "proposal refused: the store would exceed %d bytes" (quota :bytes))))
 
-# The base provider cell (built-in or providers.jdn) a generation of cell would replace, as
+# The base provider cell (built-in, providers.jdn or models.json) a generation of cell would replace, as
 # the store knows the base: a description, or nil.
 (defn- store-base-cell [store cell]
+  (def extra (find |(= cell (get $ :id)) (or (store :providers) [])))
   (cond
+    (= :models.json (get extra :origin)) (string "the models.json provider cell " cell)
     (get builtin-cells cell) (string "the built-in provider cell " cell)
-    (find |(= cell (get $ :id)) (or (store :providers) [])) (string "the providers.jdn provider cell " cell)))
+    extra (string "the providers.jdn provider cell " cell)))
 
 # A generation that replaces a provider cell is that provider: it must say so. Checked at
 # staging against the store's base, and against the live runtime when loaded (activation,
@@ -405,7 +407,7 @@
   cell)
 
 # Replaces the running cell (a base cell or an earlier generation) with generation id, or
-# with the base cell (built-in or providers.jdn, agent/cells/providers.janet) when id is nil;
+# with the base cell (built-in, providers.jdn or models.json, agent/cells/providers.janet) when id is nil;
 # on failure the replaced cell is restarted.
 (defn- switch-to [store runtime cell-id id]
   (def cell (if id (load-cell store id runtime) (get-in runtime [:base cell-id :cell])))
@@ -435,7 +437,7 @@
   id)
 
 # Returns the generation now active, or :base when the first generation of a base provider
-# cell (built-in or providers.jdn) rolls back to that cell.
+# cell (built-in, providers.jdn or models.json) rolls back to that cell.
 (defn rollback-generation [store runtime cell-id]
   (def history (active-history store))
   (def stack (get history cell-id []))

@@ -14,6 +14,13 @@ package main
 // bound. Janet reads the same merged servers, but only learns the credential's name. An entry with
 // "oauth": true and neither binds "mcp:<server>" the same way to a token a login stores
 // (oauth.odin).
+// The providers of Rust's models.json (settings.odin) add bindings from the same startup read:
+// a provider's "apiKey" binds the credential "models:<provider>" to the origins of the base
+// URLs that file names for that provider (its "baseUrl" and its models'), and to nothing else
+// (load_models_credentials). The key is the value of the environment variable it names (then
+// removed from the environment), else the text itself, as Rust resolves it. A key naming a
+// variable another binding owns (a built-in provider's key, an MCP server's token) is refused:
+// a models.json entry never sends an existing credential to a new origin.
 // At startup each bound secret is copied from the environment variable of the same
 // name into native memory and removed from the process environment, so Janet code
 // (os/getenv, os/environ) and child processes never see it.
@@ -52,6 +59,9 @@ secrets: map[string]string
 // The one header a credential may be injected into, when bound with one (MCP servers).
 @(private = "file")
 credential_headers: map[string]string
+// Environment variables an MCP binding took (models.json keys may not name them).
+@(private = "file")
+claimed_variables: map[string]bool
 
 @(private = "file")
 bind :: proc(name, url: string) -> bool {
@@ -81,6 +91,7 @@ load_credential_bindings :: proc() -> bool {
 	}
 	scrub_env("PRIME_CREDENTIAL_BINDINGS")
 	load_mcp_credentials()
+	load_models_credentials()
 	// Children run as the same user: without this they could read the secrets from the
 	// host's memory (/proc/<host>/mem) where ptrace is permitted. Reset by execve.
 	linux.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
@@ -211,6 +222,7 @@ load_mcp_credentials :: proc() {
 		}
 		if !bindable_header(c.header) || c.variable in bindings do continue
 		append(&scrub, c.variable)
+		claimed_variables[strings.clone(c.variable)] = true
 		if !bind(c.credential, url) do continue
 		credential_headers[strings.clone(c.credential)] = strings.clone(c.header)
 		// Bound even when unset, so a request is refused as "not set" rather than "not bound".
@@ -219,6 +231,74 @@ load_mcp_credentials :: proc() {
 		}
 	}
 	for variable in scrub do scrub_env(variable)
+}
+
+// What became of each models.json provider's "apiKey": its credential, or why it is not bound.
+Models_Credential :: struct {
+	credential, refusal: string,
+}
+@(private = "file")
+models_credentials: map[string]Models_Credential
+
+// A provider name that can name a credential.
+@(private = "file")
+provider_name_ok :: proc(name: string) -> bool {
+	if name == "" || len(name) > 64 do return false
+	for ch in transmute([]u8)name {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_' || ch == '.') do return false
+	}
+	return true
+}
+
+// Bindings for the models.json providers (see the top of this file).
+@(private = "file")
+load_models_credentials :: proc() {
+	for provider, k in models_keys {
+		credential := strings.concatenate({"models:", provider})
+		refusal := ""
+		origins := make([dynamic]string, context.temp_allocator)
+		for url in k.origins {
+			origin, ok := url_origin(url)
+			if !ok || !origin_allowed(origin) {
+				refusal = strings.concatenate({"its baseUrl ", url, " is not an https URL (plain HTTP only to this machine)"})
+				break
+			}
+			append(&origins, url)
+		}
+		switch {
+		case !provider_name_ok(provider):
+			refusal = "its name is not a provider id (letters, digits, '-', '_', '.')"
+		case strings.has_prefix(k.key, "!"):
+			refusal = `its "apiKey" runs a command ("!..."), which prime-odin does not do: name an environment variable or give the key`
+		case k.key in bindings || k.key in claimed_variables:
+			refusal = strings.concatenate({`its "apiKey" names `, k.key, ", a credential bound to other origins; give this provider a key of its own"})
+		case len(origins) == 0 && refusal == "":
+			refusal = `its "apiKey" has no "baseUrl" to be sent to (a built-in provider's own key is its environment variable)`
+		}
+		if refusal == "" {
+			for url in origins do bind(credential, url)
+			// Set but empty is a missing key, never the variable's name (Rust).
+			if value, found := os.lookup_env(k.key, context.allocator); found {
+				if len(value) > 0 do secrets[strings.clone(credential)] = value
+				scrub_env(k.key)
+			} else {
+				secrets[strings.clone(credential)] = k.key
+			}
+		}
+		models_credentials[strings.clone(provider)] = {credential = credential, refusal = strings.clone(refusal)}
+	}
+}
+
+// native/models-config's :credentials: {provider {:credential c} | {:credential c :error why}}.
+models_credentials_janet :: proc() -> Janet {
+	out := janet_table(i32(len(models_credentials)))
+	for provider, c in models_credentials {
+		entry := janet_table(2)
+		janet_table_put(entry, jkeyword("credential"), jstring(c.credential))
+		if c.refusal != "" do janet_table_put(entry, jkeyword("error"), jstring(c.refusal))
+		janet_table_put(out, jstring(provider), janet_wrap_table(entry))
+	}
+	return janet_wrap_table(out)
 }
 
 // native/mcp-servers' :credentials: {server {:credential :header :prefix :oauth} | {:error}}.

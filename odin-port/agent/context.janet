@@ -1,10 +1,11 @@
 # Append-only history of normalized messages with exact recall by entry id.
 # Visibility is separate: the model sees a projection that keeps every visible
-# tool call paired with a result, replacing hidden results with a recall stub.
+# tool call paired with a result, replacing hidden results with a recall stub and the
+# entries a compaction summarized with its summary.
 #
 # A context opened with a log path is durable: every change is one JDN record per
-# line ([:entry id message meta], [:hide id], [:show id], [:todos list]) appended
-# natively before it takes effect, and open-context rebuilds the context by
+# line ([:entry id message meta], [:hide id], [:show id], [:todos list], [:compact c])
+# appended natively before it takes effect, and open-context rebuilds the context by
 # replaying the log. A torn final line (crash mid-append) is ignored; any other
 # malformed record refuses the log. The append's fsync overlaps the work that follows
 # it: it completes before the next record is appended and at sync-context (the end of
@@ -15,6 +16,28 @@
 
 (defn- persist [ctx record]
   (when (ctx :log) (native/append (ctx :log) (string/format "%j\n" record))))
+
+# A summarizing compaction (Rust's session_engine/compaction.rs, below) replaces the entries
+# before its :first-kept with its :summary in the projection: [:compact {:summary s
+# :first-kept id :tokens-before n :carried [user texts]}]. The history keeps every entry,
+# so recall stays exact; ctx :compaction is the latest.
+(defn- compaction-record? [c]
+  (and (dictionary? c) (string? (c :summary)) (int? (c :first-kept)) (int? (c :tokens-before))
+       (indexed? (c :carried)) (all string? (c :carried))))
+
+(defn- set-compaction [ctx c]
+  (assert (compaction-record? c) "malformed history record")
+  (assert (<= (get-in ctx [:compaction :first-kept] 0) (c :first-kept) (length (ctx :history)))
+          "malformed history record")
+  (put ctx :compaction c)
+  # Like a hide: the last reply's usage measured the projection before it.
+  (put ctx :changed-at (length (ctx :history)))
+  c)
+
+(defn record-compaction [ctx c]
+  (assert (compaction-record? c) "malformed compaction")
+  (persist ctx [:compact c])
+  (set-compaction ctx c))
 
 # Returns once every record so far is fsynced.
 (defn sync-context [ctx]
@@ -70,6 +93,7 @@
     [:hide id] (do (recall-entry ctx id) (set-hidden ctx id true))
     [:show id] (do (recall-entry ctx id) (set-hidden ctx id nil))
     [:todos list] (do (assert (indexed? (get list :items)) "malformed history record") (put ctx :todos list))
+    [:compact c] (set-compaction ctx c)
     _ (error "malformed history record")))
 
 (defn open-context [log]
@@ -83,8 +107,25 @@
       (replay ctx (values 0))))
   (put ctx :log log))
 
+# The entries the projection shows: not hidden, and none a compaction summarized.
 (defn visible-entries [ctx]
-  (filter |(not (get (ctx :hidden) ($ :id))) (ctx :history)))
+  (def from (get-in ctx [:compaction :first-kept] 0))
+  (filter |(not (get (ctx :hidden) ($ :id))) (slice (ctx :history) from)))
+
+# What stands for the entries a compaction summarized: Rust's compaction summary message
+# (COMPACTION_SUMMARY_PREFIX, the summary, COMPACTION_SUMMARY_SUFFIX), and, the port's own,
+# where the summarized entries are (recall returns any of them exactly).
+(def compaction-summary-prefix "[compaction-summary]\n\nThe conversation history before this point was compacted into the following summary.\nThe retained messages below are authoritative; this summary may lag behind them.\nBackground work may have progressed during compaction; treat resource statuses as last-observed and refresh them before relying on them.\n\n<summary>\n")
+(def compaction-summary-suffix "\n</summary>")
+
+(defn- compaction-message [c]
+  {:role :user
+   :content [{:type :text
+              :text (string compaction-summary-prefix (c :summary) compaction-summary-suffix
+                            (if (pos? (c :first-kept))
+                              (string "\n\n[history entries 0-" (- (c :first-kept) 1)
+                                      " were summarized; recall returns any of them exactly]")
+                              ""))}]})
 
 (defn- call-ids [entry]
   (seq [b :in (get-in entry [:message :content]) :when (= :tool-call (b :type))] (b :id)))
@@ -115,8 +156,17 @@
   (each entry (ctx :history)
     (when (= :tool-result (get-in entry [:message :role]))
       (put result-entries (get-in entry [:message :id]) entry)))
-  (def first-hidden (min-of (keys (ctx :hidden))))
-  (def out @[])
+  # After a compaction every kept assistant message follows the summary, a conversation its
+  # signatures were not made for.
+  (def first-hidden (if (ctx :compaction) -1 (min-of (keys (ctx :hidden)))))
+  (def out (if-let [c (ctx :compaction)]
+              (do
+                # One message per compaction, so the size estimate's cache still hits.
+                (unless (= c (ctx :summary-of))
+                  (put ctx :summary-of c)
+                  (put ctx :summary-message (compaction-message c)))
+                @[(ctx :summary-message)])
+              @[]))
   (each entry (visible-entries ctx)
     (def message (entry :message))
     (if (= :tool-result (message :role))
@@ -152,6 +202,10 @@
 # keepRecentTokens (20,000), at most an eighth of the budget: about Rust's ratio both at its
 # default threshold for a 200k window (151,616) and in the benchmark's 60,000 / 8,000. A
 # settings compaction.keepRecentTokens (agent/settings.janet) is taken as given.
+#
+# Hiding is the first resort; where it cannot bring the context keep-recent tokens under the
+# budget (user and assistant messages, which are never hidden, fill it), a turn starts with
+# Rust's summarizing compaction instead (compaction-due, compact-context below).
 (def- keep-recent-default 20000)
 
 (defn- keep-recent [budget] (min keep-recent-default (div budget 8)))
@@ -219,6 +273,15 @@
     (def later (find |(not= :tool-result (get-in $ [:message :role])) (slice entries at)))
     (if later (later :id) (length (ctx :history)))))
 
+# The visible tool results an eviction hides: those before the cut, but the step in
+# progress's (the results after the latest assistant message).
+(defn- hideable [ctx cut]
+  (let [history (ctx :history)
+        current (or (find-index |(= :assistant (get-in $ [:message :role])) (reverse history)) 0)
+        protected-from (min cut (- (length history) current 1))]
+    (filter |(and (= :tool-result (get-in $ [:message :role])) (< ($ :id) protected-from))
+            (visible-entries ctx))))
+
 # Evicts when the context estimate crosses budget (see the policy above). Results after the
 # latest assistant message (the step in progress) are kept, and nothing else is hidden: the
 # history itself is never shortened. keep (default: keep-recent) is the tail kept whole.
@@ -228,12 +291,275 @@
   (def cut (when (and tokens (> tokens budget)) (cut-point ctx (or keep (keep-recent budget)))))
   (if (nil? cut)
     @[]
-    (let [history (ctx :history)
-          current (or (find-index |(= :assistant (get-in $ [:message :role])) (reverse history)) 0)
-          protected-from (min cut (- (length history) current 1))]
-      (seq [entry :in (visible-entries ctx)
-            :when (and (= :tool-result (get-in entry [:message :role])) (< (entry :id) protected-from))]
-        (evict-entry ctx (entry :id))))))
+    (seq [entry :in (hideable ctx cut)] (evict-entry ctx (entry :id)))))
+
+# --- summarizing compaction (Rust's session_engine/compaction.rs) -------------------------
+#
+# When hiding results cannot keep the context under the budget (compaction-due), the
+# entries since the previous compaction's first kept entry, up to a cut that keeps the
+# newest keep-recent tokens, are summarized by the model (Rust's find_cut_point,
+# prepare_compaction, build_summarization_request, compact_session's summary calls) and the
+# summary stands for them in the projection: one [:compact ...] record, the history itself
+# untouched. A cut inside a turn (on an assistant message) summarizes the turn's prefix
+# separately (Rust's split turn). The summary carries, as Rust's harness blocks, the user's
+# own messages from the summarized span and the open todos.
+
+(def- summarization-prompt "The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.\n\nUse this EXACT format:\n\n## Goal\n[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]\n\n## Constraints & Preferences\n- [Any constraints, preferences, or requirements mentioned by user]\n- [Or \"(none)\" if none were mentioned]\n\n## Progress\n### Done\n- [x] [Completed tasks/changes]\n\n### In Progress\n- [ ] [Current work]\n\n### Blocked\n- [Issues preventing progress, if any]\n\n## Outstanding Work\n- [Running subagents: name / task / status (recovery pointer: (job-list kind: \"agents\" children: #t))]\n- [Background bash handles: command / status (recovery: the [bash-done] notification; a lost handle cannot be re-awaited)]\n- [Active heartbeats and the goal: schedule / objective (recovery pointers: (event-list kind: \"heartbeat\") and (goal))]\n- [Or \"(none)\" if nothing is in flight]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale]\n\n## Interfaces\n- [File paths, function signatures, commands that worked, and data shapes the work relies on, exact]\n\n## Next Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- [Any data, examples, or references needed to continue]\n- [Or \"(none)\" if not applicable]\n\nKeep each section concise. Preserve exact file paths, function names, and error messages.")
+(def- update-summarization-prompt "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags. They are newer than that summary.\n\nUpdate it into one summary. RULES:\n- The new messages take precedence over the previous summary. Where they change, reverse, or correct something it says (a constraint, a decision, a plan, the state of a file or a test), write only the newer version: replace the old entry, do not list the old and the new side by side, and do not mention the old one\n- Keep everything else in the previous summary that the new messages leave standing\n- Carry forward only the user's requests and questions that are still unanswered or still need work; drop the ones the work has answered or finished\n- ADD new progress, decisions, and context from the new messages\n- UPDATE the Progress section: move items from \"In Progress\" to \"Done\" when completed\n- UPDATE \"Next Steps\" based on what was accomplished\n- Keep exact file paths, function names, and error messages\n- UPDATE the Outstanding Work section from the new messages: in-flight subagents, background bash handles, heartbeats, and the goal\n- Remove what is no longer relevant to continuing the work\n\nUse this EXACT format:\n\n## Goal\n[The goals still open; add new ones if the task expanded, drop the ones finished or withdrawn]\n\n## Constraints & Preferences\n- [The constraints in force now: a newer one replaces the one it overrides]\n\n## Progress\n### Done\n- [x] [Include previously done items AND newly completed items]\n\n### In Progress\n- [ ] [Current work - update based on progress]\n\n### Blocked\n- [Current blockers - remove if resolved]\n\n## Outstanding Work\n- [In-flight subagents, background bash handles, heartbeats, and the goal, with statuses from the new messages]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale] (the decisions in force: a reversed decision is replaced by the newer one)\n\n## Interfaces\n- [The paths, signatures, commands, and data shapes still in use; add new ones]\n\n## Next Steps\n1. [Update based on current state]\n\n## Critical Context\n- [Context still needed to continue; add new if needed]\n\nKeep each section concise. Preserve exact file paths, function names, and error messages.")
+(def- turn-prefix-summarization-prompt "This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.\n\nSummarize the prefix to provide context for the retained suffix:\n\n## Original Request\n[What did the user ask for in this turn?]\n\n## Early Progress\n- [Key decisions and work done in the prefix]\n\n## Outstanding Work\n- [Running subagents, background bash handles, active heartbeats/goal started in the prefix and still in flight; or \"(none)\"]\n\n## Context for Suffix\n- [Information needed to understand the retained recent work]\n\nDo not copy tool output, logs, or code from the prefix; state what they established. Be concise. Focus on what's needed to understand the kept suffix.")
+(def- reusable-structure-rule "Write reusable structure, not a transcript: every line should be something the next model can act on — a decision with its reason, a constraint, an interface, a result, or open work. Do not copy conversation passages, tool output, logs, or code blocks; state the fact they establish in one line, keeping file paths, identifiers, commands, and error messages exact. List constraints briefly: after your summary the harness appends the user's own messages verbatim, newest first, and the goal, open todos, and last failure it recorded.")
+(def- shorter-summary-instruction "Your previous summary was cut off at the output limit. Write a shorter summary that fits: keep every required section and compress the detail.")
+(def- summarization-system-prompt "You are a context summarization assistant. Your task is to read a conversation between a user and an AI coding assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.")
+
+# Rust's KERNEL_PERSIST_SUMMARY_NOTE, for the port's Janet session.
+(def- session-persist-summary-note "Note: the Janet session keeps running after this summary — every function and variable your `eval` cells defined stays available. The cells that defined them won't appear above, so record in the summary any names worth remembering so you reuse them instead of redefining them.")
+(def- summary-truncated-marker "[summary truncated: earlier detail may be missing]")
+(def- no-prior-history "No prior history.")
+(def- recent-state-anchor-max-chars 2000)
+(def- tool-result-max-chars 2000)
+(def- tool-result-tail-chars 500)
+(def- max-carried-user-tokens 20000)
+(def- max-open-todos 30)
+(def- default-reserve-tokens 16384)
+(def- stub-tokens 10)
+
+# Rust's truncate_for_summary: head and tail within max-chars, the elision marked.
+(defn- truncate-for-summary [text]
+  (def n (utf8-length text))
+  (if (<= n tool-result-max-chars)
+    text
+    (let [marker (string "[... " n " characters truncated; first " tool-result-max-chars
+                         " and last " tool-result-tail-chars " kept ...]")
+          head (max 0 (- tool-result-max-chars (+ tool-result-tail-chars (utf8-length marker) 4)))]
+      (string (take-chars text head) "\n\n[... " (- n head tool-result-tail-chars)
+              " characters truncated; first " head " and last " tool-result-tail-chars " kept ...]\n\n"
+              (utf8-tail text tool-result-tail-chars)))))
+
+(defn- json-value [x] (json-encode x))
+
+# Rust's serialize_conversation: the messages as labelled text, so the model summarizes
+# rather than continues; a tool call's #N pairs it with its result.
+(defn serialize-conversation [messages]
+  (def parts @[])
+  (def indices @{})
+  (var index 0)
+  (each m messages
+    (case (m :role)
+      :user (let [text (text-of (m :content))] (unless (empty? text) (array/push parts (string "[User]: " text))))
+      :assistant
+      (let [texts @[] thoughts @[] calls @[]]
+        (each b (m :content)
+          (case (b :type)
+            :text (array/push texts (b :text))
+            :thinking (array/push thoughts (b :text))
+            :tool-call
+            (let [args (b :arguments)]
+              (++ index)
+              (put indices (b :id) index)
+              (array/push calls (string "#" index " " (b :name) "("
+                                        (string/join (seq [k :in (sort (keys args))]
+                                                       (string k "=" (json-value (args k)))) ", ")
+                                        ")")))))
+        (unless (empty? thoughts) (array/push parts (string "[Assistant thinking]: " (string/join thoughts "\n"))))
+        (unless (empty? texts) (array/push parts (string "[Assistant]: " (string/join texts "\n"))))
+        (unless (empty? calls) (array/push parts (string "[Assistant tool calls]: " (string/join calls "; ")))))
+      :tool-result
+      (let [text (text-of (m :content))]
+        (unless (empty? text)
+          (def suffix (if-let [i (indices (m :id))] (string " #" i) ""))
+          (array/push parts (string "[Tool result (" (m :name) (if (m :error) ", error" "") ")" suffix "]: "
+                                    (truncate-for-summary text)))))))
+  (string/join parts "\n\n"))
+
+# Rust's build_summarization_prompt (no custom instructions: the port has no /compact).
+(defn- summarization-prompt-for [previous]
+  (string (if previous update-summarization-prompt summarization-prompt)
+          "\n\n" reusable-structure-rule "\n\n" session-persist-summary-note))
+
+# Rust's build_summarization_request and build_turn_prefix_request: one user message.
+(defn- summary-request-text [messages previous anchor]
+  (string "<conversation>\n" (serialize-conversation messages) "\n</conversation>\n\n"
+          (if previous (string "<previous-summary>\n" previous "\n</previous-summary>\n\n") "")
+          (if anchor (string "<recent-state-anchor>\nNewest assistant message that stays retained below the summary. The conversation to summarize is older than this anchor; the retained messages below are authoritative, so treat this anchor, not the conversation above, as the current state.\n\n" anchor "\n</recent-state-anchor>\n\n") "")
+          (summarization-prompt-for previous)))
+
+(defn- turn-prefix-request-text [messages]
+  (string "<conversation>\n" (serialize-conversation messages) "\n</conversation>\n\n"
+          turn-prefix-summarization-prompt))
+
+# The harness blocks a summary carries (Rust's CARRIED_BLOCK_TAGS), and Rust's
+# strip_harness_blocks: a previous summary is updated without them.
+(def- carried-tags ["user-messages" "user-constraints" "open-work"])
+
+(defn- strip-harness-blocks [summary]
+  (var rest summary)
+  (def out @"")
+  (forever
+    (def next (min-of (seq [tag :in carried-tags :let [at (string/find (string "<" tag ">") rest)] :when at] at)))
+    (when (nil? next) (buffer/push out rest) (break))
+    (def tag (find |(= next (string/find (string "<" $ ">") rest)) carried-tags))
+    (def after-open (+ next (length tag) 2))
+    (def close (string "</" tag ">"))
+    (def close-at (string/find close rest after-open))
+    (if (nil? close-at)
+      (do (buffer/push out (string/slice rest 0 after-open)) (set rest (string/slice rest after-open)))
+      (do
+        (var before (string/slice rest 0 next))
+        (while (string/has-suffix? "\n" before) (set before (string/slice before 0 -2)))
+        (buffer/push out before)
+        (set rest (string/slice rest (+ close-at (length close)))))))
+  (string/trimr (string out) "\n\t "))
+
+# The newest assistant text the cut keeps (Rust's extract_recent_state_anchor).
+(defn- recent-state-anchor [ctx from]
+  (label found
+    (loop [e :in (reverse (slice (ctx :history) from)) :when (= :assistant (get-in e [:message :role]))]
+      (def text (string/trim (string/join (seq [b :in (get-in e [:message :content]) :when (= :text (b :type))] (b :text)) "\n")))
+      (unless (empty? text) (return found (utf8-tail text recent-state-anchor-max-chars))))
+    nil))
+
+# A hidden entry counts as its stub, as the projection sends it.
+(defn- projected-size [ctx entry]
+  (if (get (ctx :hidden) (entry :id)) stub-tokens (estimate-message (entry :message))))
+
+# Rust's find_cut_point from the previous compaction's first kept entry: the first cut
+# point (a user or assistant message, never a tool result) at or after the entry where the
+# newest messages add up to keep tokens; a cut on an assistant message splits its turn,
+# which starts at the user message before it.
+(defn- summary-cut [ctx keep]
+  (def history (ctx :history))
+  (def boundary (get-in ctx [:compaction :first-kept] 0))
+  (def entries (slice history boundary))
+  (def points (seq [e :in entries :when (not= :tool-result (get-in e [:message :role]))] (e :id)))
+  (var cut (if (empty? points) boundary (first points)))
+  (var kept 0)
+  (unless (empty? points)
+    (loop [e :in (reverse entries)]
+      (when (>= (+= kept (projected-size ctx e)) keep)
+        (set cut (or (find |(>= $ (e :id)) points) (last points)))
+        (break))))
+  (def turn-start
+    (when (and (< cut (length history)) (not= :user (get-in history [cut :message :role])))
+      (when-let [e (last (filter |(= :user (get-in $ [:message :role])) (slice history boundary cut)))]
+        (e :id))))
+  {:boundary boundary :first-kept cut :turn-start turn-start})
+
+# Rust's auto-compaction trigger, at a turn boundary, against the port's eviction: the
+# context estimate is over budget and hiding the evictable results would not bring it
+# keep-recent tokens under (the next request would evict again, or still not fit).
+# Returns the estimate (Rust's tokensBefore), or nil.
+(defn compaction-due [ctx budget &opt overhead keep]
+  (def tokens (estimate-context ctx overhead))
+  (when (and tokens (> tokens budget))
+    (def keep (or keep (keep-recent budget)))
+    (def cut (cut-point ctx keep))
+    (def saved (if cut (sum (map |(max 0 (- (estimate-message ($ :message)) stub-tokens)) (hideable ctx cut))) 0))
+    (when (> (- tokens saved) (- budget keep)) tokens)))
+
+# Rust's CarriedState::carry, for the user's own messages (not a notice, not a summary):
+# newest first, the summarized span's then the previous compaction's, deduplicated, whole,
+# within min(20,000, budget / 10) tokens.
+(defn- dedupe-key [text] (string/join (filter |(not (empty? $)) (string/split " " (string/replace-all "\n" " " (string/replace-all "\t" " " text)))) " "))
+
+(defn- carried-messages [ctx from to budget]
+  (def limit (* 4 (min max-carried-user-tokens (div budget 10))))
+  (def span (seq [e :in (reverse (slice (ctx :history) from to))
+                  :let [m (e :message) meta (or (e :meta) {})]
+                  :when (and (= :user (m :role)) (nil? (get meta :child)) (nil? (get meta :agent-message)))
+                  :let [text (string/trim (text-of (m :content)))]
+                  :when (and (not (empty? text)) (not (string/has-prefix? "[compaction-summary]" text)))]
+              text))
+  (def out @[])
+  (def seen @{})
+  (var remaining limit)
+  (loop [text :in [;span ;(get-in ctx [:compaction :carried] [])]
+         :let [k (dedupe-key text)] :unless (seen k)]
+    (put seen k true)
+    (def n (utf8-length text))
+    (unless (> n limit)
+      (when (> n remaining) (break))
+      (-= remaining n)
+      (array/push out text)))
+  out)
+
+# Rust's CarriedState::render: the user's messages, then the open todos.
+(defn- harness-blocks [carried todos]
+  (def out @"")
+  (unless (empty? carried)
+    (buffer/push out "\n\n<user-messages>\nThe user's own messages from the compacted conversation, verbatim, newest first: [1] is the newest. Each still applies unless the user withdrew it later; where two disagree, the newer one (the lower number) wins.\n")
+    (eachp [i text] carried (buffer/push out "\n[" (string (+ i 1)) "]\n" text "\n"))
+    (buffer/push out "</user-messages>"))
+  (def open (take max-open-todos (filter |(index-of ($ :status) ["pending" "in_progress"]) (get todos :items []))))
+  (unless (empty? open)
+    (buffer/push out "\n\n<open-work>\nAs the harness recorded it at the compaction; the retained messages below are newer.\n")
+    (each item open
+      (buffer/push out "todo " (string (item :id)) " [" (item :status) (if (item :phase) (string ", " (item :phase)) "") "]: " (item :text)
+                   (if (item :note) (string " (" (item :note) ")") "") "\n"))
+    (buffer/push out "</open-work>"))
+  (string out))
+
+(defn- summary-request [texts max-tokens]
+  {:system summarization-system-prompt :max-tokens max-tokens
+   :messages [{:role :user :content (map |{:type :text :text $} texts)}]})
+
+# One summary call with Rust's length-capped retry (summary_call_with_retry, then
+# complete_summary_call's checks). complete takes {:system :max-tokens :messages} and
+# returns the assistant message. Returns [summary usage].
+(defn- summary-call [complete text max-tokens failure]
+  (def usages @[])
+  (defn once [request]
+    (def reply (complete request))
+    (array/push usages (reply :usage))
+    (def stop (reply :stop))
+    (cond
+      (= :error stop) (errorf "%s: %s" failure (or (get-in reply [:failure :message]) "Unknown error"))
+      (not (index-of stop [:stop :length]))
+      (errorf "%s: the summary stopped with reason %s" failure (string stop)))
+    (def summary (string/join (seq [b :in (reply :content) :when (= :text (b :type))] (b :text)) "\n"))
+    (when (empty? (string/trim summary)) (errorf "%s: the summary was empty" failure))
+    [summary (= :length stop)])
+  (def [first-summary truncated] (once (summary-request [text] max-tokens)))
+  # The retry: the same request with the shorter-summary instruction as one more block.
+  (def summary
+    (if (not truncated)
+      first-summary
+      (let [[again still] (once (summary-request [text shorter-summary-instruction] max-tokens))]
+        (if still (string summary-truncated-marker "\n\n" again) again))))
+  [summary (reduce add-usage nil usages)])
+
+# Compacts ctx: summarizes what the cut leaves out (see above) through complete and records
+# the compaction. budget sizes the carried user messages, reserve the summary calls (Rust's
+# reserveTokens: 4/5 of it for the history summary, half for a turn prefix). Returns
+# {:first-kept :tokens-before :usage}, or nil when there is nothing to summarize; raises
+# "Summarization failed: ..." (nothing recorded) when a summary call fails.
+(defn compact-context [ctx complete &named keep budget reserve tokens-before]
+  (def reserve (or reserve default-reserve-tokens))
+  (def budget (or budget 100000))
+  (def {:boundary boundary :first-kept cut :turn-start turn-start}
+    (summary-cut ctx (or keep (keep-recent budget))))
+  (def history-end (or turn-start cut))
+  (def messages (map |($ :message) (slice (ctx :history) boundary history-end)))
+  (def prefix (map |($ :message) (slice (ctx :history) history-end cut)))
+  (when (and (empty? messages) (empty? prefix)) (break nil))
+  (def previous (when-let [c (ctx :compaction)]
+                  (let [s (strip-harness-blocks (c :summary))] (unless (empty? s) s))))
+  (def [history-summary history-usage]
+    (if (and turn-start (empty? messages))
+      [no-prior-history nil]
+      (summary-call complete (summary-request-text messages previous (recent-state-anchor ctx cut))
+                    (div (* 4 reserve) 5) "Summarization failed")))
+  (def [prefix-summary prefix-usage]
+    (if turn-start
+      (summary-call complete (turn-prefix-request-text prefix) (div reserve 2) "Turn prefix summarization failed")
+      [nil nil]))
+  (def carried (carried-messages ctx boundary cut budget))
+  (def summary (string (if prefix-summary
+                         (string history-summary "\n\n---\n\n**Turn Context (split turn):**\n\n" prefix-summary)
+                         history-summary)
+                       (harness-blocks carried (ctx :todos))))
+  (def tokens-before (or tokens-before (estimate-context ctx) 0))
+  (record-compaction ctx {:summary summary :first-kept cut :tokens-before tokens-before :carried carried})
+  {:first-kept cut :tokens-before tokens-before :usage (add-usage history-usage prefix-usage)})
 
 # The model-facing way back to hidden content: the exact recorded message.
 (defn recall-tool [ctx]

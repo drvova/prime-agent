@@ -183,6 +183,10 @@
           (when (message :error) (tui-add state :error (message :error)))
           (unless (= "complete" (message :status)) (tui-add state :info (string "[" (message :status) "]"))))))
     "error" (tui-add state :error (string (message :error)))
+    "compaction" (when-let [line (compaction-line message)] (tui-add state :info line))
+    # A cell's ping to the user (agent-send :to 'user).
+    "notify" (tui-add state (if (= "error" (message :level)) :error :info)
+                      (string "[" (message :level) "] " (message :message)))
     # A question the human answers in the input line (agent/daemon.janet); its text is
     # untrusted and shown escaped like everything else.
     # The input line is cleared when a question opens or closes, so an answer is only what

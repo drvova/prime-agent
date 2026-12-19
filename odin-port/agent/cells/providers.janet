@@ -21,11 +21,15 @@
     (put body :max_tokens n))
   http)
 
-# Endpoints that reject the store flag and the developer role (Rust: non-standard compat).
-(defn- non-standard [http _]
+# Endpoints that reject the store flag (Rust compat supportsStore: false).
+(defn- without-store [http _]
+  (put (http :body) :store nil)
+  http)
+
+# Endpoints that reject the developer role (Rust compat supportsDeveloperRole: false).
+(defn- system-role [http _]
   (def body (http :body))
-  (put body :store nil)
-  (def system (first (body :messages)))
+  (def system (first (or (body :messages) [])))
   (when (= "developer" (get system :role))
     (put (body :messages) 0 (merge system {:role "system"})))
   http)
@@ -38,6 +42,22 @@
   http)
 
 (defn- shapes [& fs] (fn [http request] (reduce |($1 $0 request) http fs)))
+
+# Endpoints that reject the store flag and the developer role (Rust: non-standard compat).
+(def- non-standard (shapes without-store system-role))
+
+# The request shape a provider's Rust compat object (models.json "compat") asks for: the
+# provider-wide keys a Chat endpoint needs (maxTokensField, supportsStore,
+# supportsDeveloperRole, supportsStrictMode); the per-model keys are model metadata
+# (agent/catalog.janet compat-info). nil when it asks for none.
+(defn compat-shape [compat]
+  (def fs (seq [[key value f] :in [[:maxTokensField "max_tokens" max-tokens-field]
+                                    [:supportsStore false without-store]
+                                    [:supportsDeveloperRole false system-role]
+                                    [:supportsStrictMode false without-strict]]
+                :when (= value (get compat key))]
+            f))
+  (unless (empty? fs) (shapes ;fs)))
 
 (def provider-declarations
   [{:id :openai :protocol :openai-responses :endpoint "https://api.openai.com/v1"
@@ -70,28 +90,61 @@
     :credential "ZAI_API_KEY"}
    {:id :ollama :protocol :openai-chat :endpoint "http://localhost:11434/v1"}])
 
-# A lifecycle cell whose start contributes one provider.
+# A lifecycle cell whose start contributes one provider. A declaration may name its Rust
+# compat object (:compat, models.json), which becomes its request shape after its own.
 (defn provider-cell [declaration]
-  {:id (declaration :id) :start (fn [scope _] (contribute-provider scope declaration))})
+  (def shape (compat-shape (declaration :compat)))
+  (def d (merge declaration))
+  (put d :origin nil)
+  (put d :compat nil)
+  (when shape (put d :shape (if (d :shape) (shapes (d :shape) shape) shape)))
+  (def d (table/to-struct d))
+  {:id (d :id) :start (fn [scope _] (contribute-provider scope d))})
+
+(defn- builtin-declaration [d] (merge {:models (get model-catalog (d :id) {})} d))
 
 (def builtin-cells
   (table/to-struct
     (tabseq [d :in provider-declarations]
-      (d :id) (provider-cell (merge {:models (get model-catalog (d :id) {})} d)))))
+      (d :id) (provider-cell (builtin-declaration d)))))
+
+# The built-in providers as the model catalog pins rows to them (agent/catalog.janet):
+# id -> {:protocol :endpoint :credential}.
+(def builtin-templates
+  (table/to-struct
+    (tabseq [d :in provider-declarations]
+      (d :id) {:protocol (d :protocol) :endpoint (d :endpoint) :credential (d :credential)})))
+
+# A models.json declaration of a built-in provider laid over the built-in one: its endpoint,
+# credential, auth and compat replace the built-in's, its headers and models add to them.
+(defn- overridden [d]
+  (def base (builtin-declaration (find |(= (d :id) ($ :id)) provider-declarations)))
+  (merge base d {:headers (merge (or (base :headers) {}) (or (d :headers) {}))
+                 :models (merge (base :models) (or (d :models) {}))}))
 
 # A runtime whose registry holds the shared protocols and the providers its cells contribute:
-# every built-in cell, then one cell per extra declaration (providers.jdn, a new provider id).
-# (runtime :base) keeps each of these base cells by id, with where it came from, so a
-# generation that replaces one is known to replace a provider and rollback returns to it;
-# (runtime :declarations) keeps the extra declarations, so validation builds the same base.
+# every built-in cell, then one cell per extra declaration (providers.jdn, a new provider id;
+# models.json, :origin :models.json, which may also name a built-in provider and is then
+# laid over it). (runtime :base) keeps each of these base cells by id, with where it came
+# from, so a generation that replaces one is known to replace a provider and rollback
+# returns to it; (runtime :declarations) keeps the extra declarations, so validation builds
+# the same base.
 (defn standard-runtime [&opt declarations]
   (def registry (new-provider-registry))
   (eachp [id protocol] protocols (define-protocol registry id protocol))
   (def runtime (new-runtime registry))
   (put runtime :base @{})
   (put runtime :declarations (tuple ;(or declarations [])))
-  (each [cell origin] [;(map |[(builtin-cells ($ :id)) :built-in] provider-declarations)
-                       ;(map |[(provider-cell $) :providers.jdn] (or declarations []))]
+  (defn origin [d] (or (d :origin) :providers.jdn))
+  (def overrides (tabseq [d :in (or declarations [])
+                          :when (and (= :models.json (origin d)) (builtin-cells (d :id)))]
+                   (d :id) d))
+  (each [cell origin] [;(map |(if-let [o (overrides ($ :id))]
+                                [(provider-cell (overridden o)) :models.json]
+                                [(builtin-cells ($ :id)) :built-in])
+                             provider-declarations)
+                       ;(seq [d :in (or declarations []) :unless (overrides (d :id))]
+                          [(provider-cell d) (origin d)])]
     (assert (nil? (get-in runtime [:cells (cell :id)])) (string "duplicate provider " (cell :id)))
     (declare-cell runtime cell)
     (put (runtime :base) (cell :id) {:cell cell :origin origin})
@@ -102,6 +155,7 @@
 # What a base cell is, for a reviewer: nil when id names none.
 (defn base-cell-description [runtime id]
   (when-let [base (get-in runtime [:base id])]
-    (string (if (= :built-in (base :origin)) "the built-in" "the providers.jdn") " provider cell " id)))
+    (string (case (base :origin) :built-in "the built-in" :models.json "the models.json" "the providers.jdn")
+            " provider cell " id)))
 
 (defn standard-registry [] ((standard-runtime) :registry))

@@ -13,43 +13,58 @@
 # credentials are still only sent to origins bound in native policy). A declaration of
 # only {:id :models} adds model metadata (agent/catalog.janet) to an existing provider:
 #   {:id :ollama :models {"qwen3" {:reasoning true :context 32768 :max-output 8192}}}
-# Returns [provider cell declarations, model-only declarations].
+# Rust's models.json (agent/catalog.janet models-json) adds its declarations after them, and
+# its model layer. Returns [provider cell declarations, model-only declarations, models.json
+# model layer].
 (defn- provider-config []
   (def file (string (data-dir) "/providers.jdn"))
   (def declarations (if (os/stat file) (parse (slurp file)) []))
   (assert (indexed? declarations) "providers.jdn must be a list of provider declarations")
   (defn models-only? [d] (and (dictionary? d) (d :models) (nil? (d :protocol))))
-  [(filter |(not (models-only? $)) declarations) (filter models-only? declarations)])
+  (def custom (models-json (tabseq [d :in provider-declarations] (d :id) d)))
+  [[;(filter |(not (models-only? $)) declarations) ;(custom :declarations)]
+   (filter models-only? declarations)
+   (custom :layer)])
 
-# The generation store, knowing providers.jdn's cells (validation starts candidates over
-# them, and the reviewer is told when one is replaced).
+# The generation store, knowing providers.jdn's and models.json's cells (validation starts
+# candidates over them, and the reviewer is told when one is replaced).
 (defn- open-store []
   (open-generations (data-dir "generations") :providers (first (provider-config))))
 
 # The standard runtime (agent/cells/providers.janet) with a cell for each provider
-# providers.jdn declares, then the model metadata it adds to existing providers.
+# providers.jdn or models.json declares, then the model metadata providers.jdn adds to
+# existing providers, then the model catalog (runtime :catalog): the cached live catalog's
+# rows and models.json's model layer (agent/catalog.janet).
 (defn- load-runtime []
-  (def [cells models] (provider-config))
+  (def [cells models layer] (provider-config))
   (def runtime (standard-runtime cells))
   (each d models
     (define-models (runtime :registry) (d :id) (d :models)))
+  (put runtime :catalog (open-model-catalog (runtime :registry) :templates builtin-templates :custom layer
+                                            :dir ((native/settings) :dir)))
   runtime)
 
-# The shared configuration of every agent this process opens.
+# The shared configuration of every agent this process opens. The catalog's layers are laid
+# again over the providers active generations replaced.
 (defn- base-config []
   (def runtime (load-runtime))
   (def store (open-store))
   (restore-active store runtime)
+  (apply-catalog (runtime :catalog))
   {:registry (runtime :registry) :store store :runtime runtime :mcp (load-mcp)
+   :catalog (runtime :catalog)
    :sessions-dir (data-dir "sessions") :checkpoints-dir (data-dir "checkpoints")
    :worktrees (data-dir "worktrees")})
 
 # The session service in this process (agent/daemon.janet): run, chat and tui are its
 # clients, as ask and `tui --socket` are serve's. Turns open their session over the settings
-# of the working directory (agent/settings.janet session-choice, in the daemon).
+# of the working directory (agent/settings.janet session-choice, in the daemon). The
+# long-lived ones (chat, tui; serve too) refresh the model catalog (:refresh-catalog); a run
+# reads the cached one.
 (defn- with-local-daemon [config f]
   (def base (base-config))
   (def daemon (new-daemon (merge base config)))
+  (unless (= false (config :refresh-catalog)) (start-catalog-refresh (base :catalog)))
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
     (f daemon base)))
 
@@ -71,7 +86,7 @@
 (defn- run-command [options words]
   (assert (not (empty? words)) "prompt required")
   (def turn (turn-config options))
-  (with-local-daemon {:roots false}
+  (with-local-daemon {:roots false :refresh-catalog false}
     (fn [daemon _]
       (def last (local-prompt daemon turn {:text (string/join words " ") :untrusted (options :untrusted)
                                            :settle true}))
@@ -109,6 +124,7 @@
 (defn- serve-command [options _]
   (def base (base-config))
   (def daemon (new-daemon (merge base {:question-timeout (options :question-timeout)})))
+  (start-catalog-refresh (base :catalog))
   (def path (socket-path options))
   (eprint "serving on " path)
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))

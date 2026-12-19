@@ -128,7 +128,7 @@
 # Warnings already given by this process: each is said once.
 (def- warned @{})
 
-(defn- warn-once [text]
+(defn warn-once [text]
   (unless (warned text)
     (put warned text true)
     (eprint "warning: " text)))
@@ -345,8 +345,8 @@
 # catalog, or nil): {} when they set nothing (the port's defaults hold), {:context-budget
 # false} when compaction is off (or Rust's threshold is 0: no eviction), else the budget
 # Rust's threshold gives (only for a model whose window the catalog knows: Rust never
-# compacts an unknown window, the port keeps its default budget there), and
-# keepRecentTokens as :keep-recent.
+# compacts an unknown window, the port keeps its default budget there), keepRecentTokens
+# as :keep-recent and reserveTokens as :reserve (the summary calls' output, agent/loop.janet).
 (defn context-limits [settings info]
   (def c (settings :compaction))
   (def window (get info :context))
@@ -355,14 +355,15 @@
     (not (some c [:thresholdPercent :reserveTokens :keepRecentTokens])) {}
     (let [budget (when window (compaction-threshold window (or (get info :max-output) 0) c))]
       (merge (if budget {:context-budget (if (pos? budget) budget false)} {})
-             (if (c :keepRecentTokens) {:keep-recent (c :keepRecentTokens)} {})))))
+             (if (c :keepRecentTokens) {:keep-recent (c :keepRecentTokens)} {})
+             (if (c :reserveTokens) {:reserve (c :reserveTokens)} {})))))
 
 # --- one session's choice ---------------------------------------------------------------
 
 # What a new session in cwd runs with, the request's fields (the command line's, or a daemon
 # prompt's) over the settings: request {:provider? :model? :reasoning? (a thinking level,
 # :off included)}. Returns {:provider :model :reasoning (nil for none) :context-budget
-# (tokens, false for no eviction, nil for the caller's default) :keep-recent?}. Raises
+# (tokens, false for no eviction, nil for the caller's default) :keep-recent? :reserve?}. Raises
 # when no model is chosen; the allowlist is checked where sessions open (agent/assembly.janet).
 (defn session-choice [cwd registry request]
   (def settings (load-settings cwd))

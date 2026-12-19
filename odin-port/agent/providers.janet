@@ -28,6 +28,8 @@
   [[:reasoning boolean? false]          # the model thinks
    [:context |(and (int? $) (pos? $)) false]      # context window, tokens
    [:max-output |(and (int? $) (pos? $)) false]   # largest output, tokens
+   # the user configured :max-output (models.json maxTokens): requested whole, not capped
+   [:max-tokens-explicit boolean? false]
    # $ per million tokens: [input output cache-read cache-write]
    [:cost |(and (indexed? $) (= 4 (length $)) (all |(and (number? $) (>= $ 0)) $)) false]
    [:adaptive-thinking boolean? false]  # Anthropic: thinks by effort, not by budget
@@ -112,7 +114,8 @@
                    (find |(has-value? supported $) (reverse (array/slice thinking-ladder 0 at)))))
     (unless (= :off found) found)))
 
-# Rust's request default (REQUEST_MAX_TOKENS_CAP): the catalog max output, capped.
+# Rust's request default (REQUEST_MAX_TOKENS_CAP): the catalog max output, capped; a
+# configured one (:max-tokens-explicit) is sent whole.
 (def- default-output-cap 32000)
 
 # Cost in $ of an assistant message's usage (Rust calculate_cost) from its model's
@@ -207,7 +210,7 @@
   (put request :messages (replay-messages request (protocol :normalize-id)))
   (put request :reasoning (clamp-thinking info (request :reasoning)))
   (when (and (nil? (request :max-tokens)) (info :max-output))
-    (put request :max-tokens (min (info :max-output) default-output-cap)))
+    (put request :max-tokens (if (info :max-tokens-explicit) (info :max-output) (min (info :max-output) default-output-cap))))
   (def wire ((protocol :request) request))
   (def http (http-request cell protocol "POST" (wire :path) (wire :body)))
   (merge-into (http :headers) (or (wire :headers) {}))

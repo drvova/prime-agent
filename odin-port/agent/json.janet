@@ -1,6 +1,7 @@
 # JSON codec shared by every wire protocol.
-# Decoding: objects -> tables with keyword keys, arrays -> arrays, null -> nil.
-# Encoding sorts object keys so identical requests produce identical bytes.
+# Decoding: objects -> tables with keyword keys, arrays -> arrays, null -> nil (or :null).
+# Encoding sorts object keys so identical requests produce identical bytes; :null encodes as
+# null, so a document decoded with keep-null round-trips.
 
 # The UTF-8 bytes of a code point (U+FFFD past U+10FFFF); also html.janet's entities.
 (defn utf8-encode [cp]
@@ -27,7 +28,7 @@
     (put out (keyword (kvs i)) (kvs (+ i 1))))
   out)
 
-(def- json-peg
+(defn- json-grammar [null]
   (peg/compile
     ~{:ws (any (set " \t\r\n"))
       :escape (+ (* "\\u" (/ (* (<- (* (set "dD") (set "89abAB") (2 :h))) "\\u"
@@ -52,11 +53,16 @@
       :object (/ (* "{" :ws (? (* :pair (any (* :ws "," :ws :pair)))) :ws "}") ,json-object)
       :value (+ :object :array :string :number
                 (* "true" (constant true)) (* "false" (constant false))
-                (* "null" (constant nil)))
+                (* "null" (constant ,null)))
       :main (* :ws :value :ws -1)}))
 
-(defn json-decode [text]
-  (def captures (peg/match json-peg text))
+(def- json-peg (json-grammar nil))
+(def- json-null-peg (json-grammar :null))
+
+# keep-null: null decodes as :null instead of nil (which a table cannot hold as a value), for
+# documents whose nulls mean something (Rust's thinkingLevelMap: a level the model lacks).
+(defn json-decode [text &opt keep-null]
+  (def captures (peg/match (if keep-null json-null-peg json-peg) text))
   (assert captures "invalid JSON")
   (first captures))
 
@@ -144,7 +150,7 @@
                                 (string value))))
     :string (encode-string out value)
     :buffer (encode-string out value)
-    :keyword (encode-string out value)
+    :keyword (if (= :null value) (buffer/push-string out "null") (encode-string out value))
     :symbol (encode-string out value)
     :array (do (buffer/push-string out "[")
              (eachp [i v] value (when (> i 0) (buffer/push-string out ",")) (encode-value out v))

@@ -13,6 +13,8 @@
 #      (an ask: its questions; text and choices repeat the first one's)
 #      {"type":"question-closed","id":q,"status":"answered"|"timed_out"|"no_user"|"cancelled"}
 #      {"type":"done","status":s,"usage":{...},"error":s?}
+#      {"type":"notify","message":s,"level":"info"|"success"|"warning"|"error"} (a cell's
+#      agent-send :to 'user, shown to the client whose turn runs)
 #   -> {"type":"answer","id":q,"answer":s}  (on the prompt's connection; null declines an ask)
 #      an ask's answer is the first question's value(s) (a string or a list), "more" the
 #      others' in order and "notes" [{"item","choice","note"}]; checked natively, a reply
@@ -46,6 +48,9 @@
     :tool-call (when (event :name) {:type "tool" :name (event :name)})
     :tool-result {:type "tool-result" :name (event :name) :error (truthy? (get-in event [:result :error]))
                   :text (text-of (get-in event [:result :content]))}
+    # A summarizing compaction (agent/loop.janet compact).
+    :compaction {:type "compaction" :status (string (event :status)) :reason (string (event :reason))
+                 :tokens-before (event :tokens-before) :error (event :error)}
     nil))
 
 (var- session-service nil)
@@ -186,7 +191,7 @@
 (defn- session-turns [agent prompt &named on-event untrusted settle on-done]
   (def asker (agent :asker))
   (put asker :running true)
-  (defer (do (put asker :running false) (put asker :ask nil))
+  (defer (do (put asker :running false) (put asker :ask nil) (put asker :notify nil))
     (def result ((agent :run) prompt on-event untrusted))
     (when (and result on-done) (on-done result))
     (def woken (when settle ((agent :settle) on-event)))
@@ -221,7 +226,8 @@
   (def asker @{})
   (def agent (open-agent (merge config {:session-key key :service (daemon :service)
                                         :on-notice (or on-notice (fn [] (wake-session daemon key)))
-                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))})))
+                                        :ask (fn [kind text] (when-let [f (asker :ask)] (f kind text)))
+                                        :notify (fn [message level] (when-let [f (asker :notify)] (f message level)))})))
   (put agent :asker asker)
   (put agent :cwd (config :root))
   (put (daemon :agents) key agent)
@@ -301,6 +307,12 @@
           (put (agent :agent) :context-budget (or (request :context-budget) (agent :context-budget)))
           (put asker :asked 0)
           (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
+          # A cell's ping to the user (agent-send :to 'user): shown to the client whose turn
+          # runs, while a human is there to see it.
+          (put asker :notify (fn [message level]
+                               (when (and (conn :open) (conn :user))
+                                 (send conn {:type "notify" :message message :level level})
+                                 true)))
           (session-turns agent (request :text) :untrusted (request :untrusted) :settle (request :settle)
                          :on-event (fn [event] (when-let [m (event-message event)] (send conn m)))
                          :on-done (fn [result]
@@ -383,6 +395,8 @@
 
 # Clients' sessions close first (each closes its children's), then any child's still open.
 (defn daemon-close [daemon]
+  # The catalog refresh its process started (agent/cli.janet) ends with the service.
+  (when-let [catalog (get-in daemon [:config :catalog])] (stop-catalog-refresh catalog))
   (each name (filter session-name? (keys (daemon :agents)))
     (when-let [agent (get-in daemon [:agents name])]
       (put (daemon :agents) name nil)

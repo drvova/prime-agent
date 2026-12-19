@@ -65,9 +65,10 @@ MAX_TRANSFERS :: 32
 // Framing and routing belong to the transport; Janet may not set them.
 RESERVED_HEADERS :: [?]string{"host", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
 METHODS :: [?]string{"GET", "POST", "PUT", "PATCH", "DELETE"}
-// The response headers Janet may read (MCP's content type and session id, and the OAuth
-// resource-metadata pointer an MCP server's 401 carries); nothing else.
-RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id", "www-authenticate"}
+// The response headers Janet may read (MCP's content type and session id, the OAuth
+// resource-metadata pointer an MCP server's 401 carries, and the model catalog's ETag,
+// agent/catalog.janet); nothing else.
+RESPONSE_HEADERS :: [?]string{"content-type", "mcp-session-id", "www-authenticate", "etag"}
 MAX_RESPONSE_HEADER :: 1024
 CONNECT_TIMEOUT_SECONDS :: 30
 STALL_SECONDS :: 300 // abort when less than one byte arrives in this window

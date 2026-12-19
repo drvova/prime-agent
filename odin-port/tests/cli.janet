@@ -11,7 +11,7 @@
   (when (os/stat p) (os/rm p)))
 
 # The host removed these from its own environment at startup; the child gets them explicitly.
-(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret"
+(def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret" "PI_OFFLINE" "1"
                 "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
                 "PRIME_APPROVE_WITHOUT_TTY" "no" "HOME" data})
 (defn prime-in [dir & args]
