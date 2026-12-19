@@ -363,7 +363,9 @@
                  [:switch arg]
                  (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes)") nil))
     "/clear" (do (array/clear (state :entries)) nil)
-    (do (tui-add state :info "commands: /session NAME, /sessions (Ctrl-O), /clear, /exit") nil)))
+    # Rust's /compact [instructions]: the rest of the line focuses the summary.
+    "/compact" [:compact (string/trim (string/slice (string/trim text) 8))]
+    (do (tui-add state :info "commands: /session NAME, /sessions (Ctrl-O), /compact [instructions], /clear, /exit") nil)))
 
 (defn- picker-key [state key]
   (def picker (state :picker))
@@ -624,15 +626,20 @@
     (file/write stdout (tui-frame (tui-render state)))
     (file/flush stdout)
     (set drawn (os/clock :monotonic)))
-  (defn turn [text]
-    (tui-add state :user text)
+  # A turn, or a /compact: a request whose messages arrive until its done.
+  (defn start [request]
     (put state :mode :running)
     (when (and terminal (options :signals)) (native/terminal :signals))
-    (def request (merge (options :prompt) {:type "prompt" :session (state :session) :text text}))
     (ev/go (fn []
              (try ((options :request) request |(ev/give events [:message $]))
                ([err] (ev/give events [:message {:type "error" :error (string err)}])))
              (ev/give events [:turn-end]))))
+  (defn turn [text]
+    (tui-add state :user text)
+    (start (merge (options :prompt) {:type "prompt" :session (state :session) :text text})))
+  (defn compact [instructions]
+    (tui-add state :info (string "/compact" (if (empty? instructions) "" (string " " instructions))))
+    (start {:type "compact" :session (state :session) :instructions (unless (empty? instructions) instructions)}))
   (defn cancel []
     (tui-add state :info "[cancelling]")
     (def session (state :session))
@@ -681,6 +688,7 @@
         [:submit text] (if (state :question) (answer text) (turn text))
         [:decline] (when (state :question) (decline))
         [:sessions] (sessions)
+        [:compact instructions] (compact instructions)
         [:switch name] (switch name)
         _ nil)))
   # Keys typed during a turn, once it ends (until one starts the next turn).

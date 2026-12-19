@@ -116,6 +116,25 @@
   (assert (= 0 (os/proc-wait chat-proc)))
   (assert (string/find "saw: 42" chat-out) chat-out)
 
+  # /compact [instructions] (Rust's session command) summarizes the open session now, its
+  # instructions in the summary request (the fixture echoes the request back as the summary).
+  (def big-prompt (string/repeat "word " 12000))
+  (def compact-proc (os/spawn [(os/getenv "PRIME_ODIN") "chat" "--provider" "script" "--model" "m" "--session" "compacting"]
+                              :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+  (:write (compact-proc :in) (string "/compact\nfirst " big-prompt "\nsecond " big-prompt "\n/compact focus on x\n/exit\n"))
+  (:close (compact-proc :in))
+  (:read (compact-proc :out) :all)
+  (def compact-err (string (:read (compact-proc :err) :all)))
+  (assert (= 0 (os/proc-wait compact-proc)) compact-err)
+  (assert (string/find "no open session compacting: send it a prompt first" compact-err) compact-err)
+  (assert (string/find "[compacting the context]" compact-err) compact-err)
+  (assert (string/find "[context compacted]" compact-err) compact-err)
+  (assert (string/find "[compacted; tokens in " compact-err) compact-err)
+  (def compact-log (string (slurp (string data "/sessions/compacting.jdn"))))
+  (assert (string/find "(:compact " compact-log))
+  (assert (string/find "<user-instructions>\\nThe user provided these instructions for this summary." compact-log))
+  (assert (string/find "focus on x\\n</user-instructions>" compact-log))
+
   # chat is a client of a daemon in its own process and reads prompts without blocking it:
   # a child spawned in one turn runs on while chat waits for the next prompt (its second
   # model call needs the event loop), and its notice wakes the session (the durable log

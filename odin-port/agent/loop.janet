@@ -12,6 +12,11 @@
 # provider refuses as too long is retried once after a compaction (Rust's overflow
 # compact-and-retry). :reserve (settings compaction.reserveTokens) sizes the summary calls.
 # :call is usually (partial provider-call registry id); tests inject scripted calls.
+# A turn that ends on its own compacts too when due (Rust's settled-turn boundary), or, with
+# a :background-percent (settings compaction.backgroundPercent), starts the summary in the
+# background past that share of the budget; :compaction-strategy :stub (compaction.strategy)
+# compacts without a model call, :summary-model (auxiliaryModel) picks the summary calls'
+# model. compact-agent is a user's /compact (with optional instructions).
 # With a :runtime, model calls and tool runs pass through its :model-request and
 # :tool hooks, and its tools are used when :tools is absent.
 
@@ -79,24 +84,92 @@
       (array/remove inbox 0)
       (record-entry ctx {:role :user :content [{:type :text :text text}]} meta))))
 
-# Summarizes the older history (agent/context.janet compact-context); the summary calls
-# go through the :model-request hook like every model call, without streaming. on-event
-# sees {:type :compaction :status :start|:done|:skipped|:failed :reason :threshold|:overflow
-# :tokens-before n? :first-kept id? :error s?}. Returns compact-context's result, nil when
-# nothing was summarized or the compaction failed (nothing recorded).
-(defn- compact [agent reason on-event tokens-before]
+# Summarizes the older history (agent/context.janet prepare-compaction, summarize-compaction,
+# commit-compaction); the summary calls go through the :model-request hook like every model
+# call, without streaming, on the agent's :summary-model when it has one (Rust's
+# auxiliaryModel: (fn [request] model id or nil), agent/assembly.janet) and its
+# :compaction-strategy (:summary or :stub). on-event sees {:type :compaction :status
+# :start|:done|:skipped|:failed :reason :threshold|:overflow|:manual :tokens-before n?
+# :first-kept id? :error s?}. Returns {:first-kept :tokens-before :usage} (the usage of
+# every summary call it waited for), or {:skipped why} / {:failed why :usage u?} (nothing
+# recorded).
+(defn- summary-completer [agent]
+  (fn [request]
+    (def pick (when-let [f (agent :summary-model)] (f request)))
+    (def caller (if pick (merge agent {:call (pick :call)}) agent))
+    (extended caller :model-request (partial call-model caller)
+              (merge request {:model (if pick (pick :model) (agent :model))}) nil)))
+
+(defn- plan-for [agent &opt instructions]
+  (prepare-compaction (agent :context) :keep (agent :keep-recent) :budget (agent :context-budget)
+                      :reserve (agent :reserve) :instructions instructions
+                      :strategy (agent :compaction-strategy)))
+
+# Background compaction (Rust's compaction_background.rs, compaction.backgroundPercent): past
+# the soft ceiling (agent/context.janet background-due) a settled turn starts the summary in
+# a fiber of its own and returns; the compaction that comes due adopts it when the context
+# was not compacted since and what it would leave is under the soft ceiling, else (or when
+# it failed, or the compaction names instructions) it is discarded and the compaction
+# summarizes as before. Only a session that outlives its turn has :background-percent (the
+# daemon's; not `run`). (agent :background): {:fiber :plan :done chan :result? :error?}.
+(defn- start-background [agent]
+  (def plan (plan-for agent))
+  (unless (plan :skip)
+    (def run @{:plan plan :waiters @[]})
+    (put agent :background run)
+    (put run :fiber
+         (ev/go (fn []
+                  (def outcome (try [:ok (summarize-compaction plan (summary-completer agent))]
+                                 ([err] [:error (string err)])))
+                  (put run :outcome outcome)
+                  (each ch (run :waiters) (ev/give ch true)))))))
+
+(defn stop-background [agent]
+  (when-let [run (agent :background)]
+    (put agent :background nil)
+    (unless (run :outcome) (try (ev/cancel (run :fiber) "discarded") ([_] nil)))))
+
+# The prepared summary, waited for; nil when there is none, or it no longer fits. A
+# discarded summary's usage is billed to the next turn (:unbilled).
+(defn- adopt-background [agent]
+  (when-let [run (agent :background)]
+    (put agent :background nil)
+    (unless (run :outcome)
+      (def ch (ev/chan 1))
+      (array/push (run :waiters) ch)
+      (ev/take ch))
+    (def [kind value] (run :outcome))
+    (def ctx (agent :context))
+    (def fits (and (= kind :ok) (= (get-in run [:plan :base]) (ctx :compaction))
+                   (agent :context-budget) (agent :background-percent)
+                   (< (compacted-size ctx (run :plan) value)
+                      (background-ceiling (agent :context-budget) (agent :background-percent) (agent :keep-recent)))))
+    (if fits
+      [(run :plan) value]
+      (do (when (= kind :ok) (put agent :unbilled (add-usage (agent :unbilled) (value :usage)))) nil))))
+
+(defn- compact [agent reason on-event tokens-before &opt instructions]
   (defn emit [event]
     (when on-event (on-event (merge {:type :compaction :reason reason} event))))
   (emit {:status :start :tokens-before tokens-before})
-  (def complete
-    (fn [request]
-      (extended agent :model-request (partial call-model agent) (merge request {:model (agent :model)}) nil)))
-  (try
-    (let [r (compact-context (agent :context) complete :keep (agent :keep-recent) :budget (agent :context-budget)
-                             :reserve (agent :reserve) :tokens-before tokens-before)]
-      (emit (if r {:status :done :tokens-before (r :tokens-before) :first-kept (r :first-kept)} {:status :skipped}))
-      r)
-    ([err] (emit {:status :failed :error (string err)}) nil)))
+  (def adopted (if instructions (do (stop-background agent) nil) (adopt-background agent)))
+  (def plan (if adopted (adopted 0) (plan-for agent instructions)))
+  (if (plan :skip)
+    (do (emit {:status :skipped :error (plan :skip)}) {:skipped (plan :skip)})
+    (try
+      (let [summarized (if adopted (adopted 1) (summarize-compaction plan (summary-completer agent)))
+            r (commit-compaction (agent :context) plan summarized tokens-before)]
+        (emit {:status :done :tokens-before (r :tokens-before) :first-kept (r :first-kept)})
+        r)
+      ([err] (emit {:status :failed :error (string err)}) {:failed (string err)}))))
+
+# A user's /compact (Rust's session command, instructions optional): the session's history
+# summarized now, whatever the budget, through the same compaction. Returns compact's result.
+(defn compact-agent [agent &named instructions on-event]
+  (def r (compact agent :manual on-event nil (when (and instructions (not (empty? (string/trim instructions))))
+                                               (string/trim instructions))))
+  (sync-context (agent :context))
+  r)
 
 (def- overflow-recovery-failed-message "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.")
 
@@ -118,9 +191,12 @@
   (var total nil)
   (var step 0)
   (var overflow-compacted false)
-  (when-let [limit (agent :context-budget)
-             tokens (compaction-due ctx limit (request-overhead (agent :system) (specs-of agent)) (agent :keep-recent))]
-    (when-let [r (compact agent :threshold on-event tokens)] (set total (add-usage total (r :usage)))))
+  (when-let [unbilled (agent :unbilled)] (put agent :unbilled nil) (set total (add-usage total unbilled)))
+  (defn compact-if-due []
+    (when-let [limit (agent :context-budget)
+               tokens (compaction-due ctx limit (request-overhead (agent :system) (specs-of agent)) (agent :keep-recent))]
+      (set total (add-usage total ((compact agent :threshold on-event tokens) :usage)))))
+  (compact-if-due)
   (take-notices agent ctx)
   (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}
                              (when untrusted {:untrusted untrusted})))
@@ -148,9 +224,9 @@
       (and overflow (not overflow-compacted))
       (do
         (set overflow-compacted true)
-        (if-let [r (compact agent :overflow on-event nil)]
-          (set total (add-usage total (r :usage)))
-          (set result {:status :error :message message :failure (message :failure)})))
+        (def r (compact agent :overflow on-event nil))
+        (set total (add-usage total (r :usage)))
+        (unless (r :first-kept) (set result {:status :error :message message :failure (message :failure)})))
       overflow
       (set result {:status :error :message message
                    :failure (merge (message :failure) {:message overflow-recovery-failed-message})})
@@ -163,5 +239,15 @@
         :stop (set result {:status :complete :message message})
         :length (set result {:status :length :message message})
         (set result {:status (message :stop) :message message :failure (message :failure)}))))
+  # The settled-turn boundary (Rust's run_at_settled_turn threshold arm): a turn that ended
+  # on its own (not cancelled, timed out or failed) compacts when due, or starts the
+  # summary in the background past the soft ceiling.
+  (when (and (agent :context-budget) (index-of (get result :status :budget) [:complete :length :budget])
+             (not (get-in agent [:cancel :cancelled])))
+    (compact-if-due)
+    (when (and (agent :background-percent) (nil? (agent :background))
+               (background-due ctx (agent :context-budget) (agent :background-percent)
+                               (request-overhead (agent :system) (specs-of agent)) (agent :keep-recent)))
+      (start-background agent)))
   (sync-context ctx)
   (merge (or result {:status :budget}) {:usage (or total (usage)) :steps step}))

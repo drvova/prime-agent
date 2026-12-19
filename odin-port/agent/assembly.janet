@@ -1414,6 +1414,55 @@ the rewritten prompt, ready to send as is
     (each s (keys (cancel :sessions)) (cancel-eval-session s on))
     (each sub (keys (cancel :subs)) (cancel-tree sub on))))
 
+# Rust's auxiliary model (session_engine/auxiliary_model.rs resolve_auxiliary_model, settings
+# auxiliaryModel) for the compaction summary calls: per request, {:model :call} or nil (the
+# session's model). Unset: the cheapest model of the session's provider whose price (input
+# + output, $/M) is above 0 and below the session model's, that the allowlist admits and
+# whose known context fits the request (Rust's estimate_summary_request_tokens: system,
+# messages and the output budget); ties to the lower id. "session" (or the session's own
+# provider/id): the session's model. "provider/id": that model, unless the catalog does not
+# have it, the allowlist refuses it, its provider's credential is not bound to its endpoint
+# or its known context is too small, each warned once and the session's model used.
+(defn- summary-model-picker [config cancel]
+  (def registry (config :registry))
+  (def provider (config :provider))
+  (def session-model (config :model))
+  (def selector (config :auxiliary-model))
+  (defn price [info] (when-let [c (get info :cost)] (+ (c 0) (c 1))))
+  (defn required [request]
+    (+ (request-overhead (request :system) nil) (estimate-tokens (request :messages)) (or (request :max-tokens) 0)))
+  (defn fits? [info request] (or (nil? (get info :context)) (>= (info :context) (required request))))
+  (defn allowed? [p m] (nil? (allowlist-refusal (model-allowlist) p m)))
+  (defn call-on [p] (fn [request on-event] (provider-call registry p request :on-event on-event :cancel cancel)))
+  (defn unusable [why]
+    (warn-once (string "Warning: auxiliaryModel \"" selector "\" unusable for compaction summary (" why "); using the session model."))
+    nil)
+  (cond
+    (or (= selector "session") (= selector (string/ascii-lower (string provider "/" session-model)))) nil
+    (nil? selector)
+    (fn [request]
+      (def own (price (provider-model registry provider session-model)))
+      (when own
+        (def candidates
+          (seq [[id info] :pairs (or (get-in registry [:models provider]) {})
+                :let [p (price info)]
+                :when (and (not= id session-model) p (< 0 p own) (fits? info request) (allowed? provider id))]
+            [p id]))
+        (when-let [[_ id] (first (sort candidates))] {:model id :call (call-on provider)})))
+    (let [slash (string/find "/" selector)
+          p (when slash (keyword (string/slice selector 0 slash)))
+          wanted (when slash (string/slice selector (+ 1 slash)))
+          cell (when p (get-in registry [:providers p]))
+          id (when cell (find |(= wanted (string/ascii-lower $)) (keys (or (get-in registry [:models p]) {}))))]
+      (fn [request]
+        (cond
+          (nil? id) (unusable "not in the catalog")
+          (not (allowed? p id)) (unusable "blocked by the model allowlist")
+          (and (cell :credential) (not (native/credential-bound? (cell :credential) (cell :endpoint))))
+          (unusable "its credential is not bound to its endpoint")
+          (not (fits? (provider-model registry p id) request)) (unusable "its context window is too small")
+          {:model id :call (call-on p)})))))
+
 (set open-agent
   (fn open-agent [config]
     (def depth (or (config :depth) 0))
@@ -1472,6 +1521,10 @@ the rewritten prompt, ready to send as is
                  :system (or (config :system) default-system-prompt)
                  :reasoning (config :reasoning) :budget (config :steps) :retries 3 :context-budget (config :context-budget)
                  :keep-recent (config :keep-recent) :reserve (config :reserve)
+                 :compaction-strategy (config :compaction-strategy)
+                 # A background summary needs a session that outlives its turn (not `run`'s).
+                 :background-percent (unless (= false (config :background-compaction)) (config :background-percent))
+                 :summary-model (summary-model-picker config cancel)
                  :deadline (config :deadline) :nested (> depth 0) :cancel cancel :inbox (family :inbox)
                  :call (fn [request on-event] (provider-call (config :registry) (config :provider) request
                                                              :on-event on-event :cancel cancel))})
@@ -1495,8 +1548,13 @@ the rewritten prompt, ready to send as is
       (def unbilled (family :unbilled))
       (put family :unbilled nil)
       (if unbilled (merge result {:usage (add-usage (result :usage) unbilled)}) result))
+    # A user's /compact (agent/loop.janet compact-agent), between turns: like a root turn, it
+    # starts uncancelled.
+    (defn compact-now [instructions &opt on-event]
+      (when (zero? depth) (put cancel :cancelled false) (cancel-tree cancel false))
+      (compact-agent agent :instructions instructions :on-event on-event))
     (def opened
-      @{:agent agent :context ctx :session session :run run :family family
+      @{:agent agent :context ctx :session session :run run :family family :compact compact-now
         :children-running (fn [] (length (family :live)))
         # A wake (a turn of the session's own on its notices) is for the owner's session only:
         # not after an untrusted turn, and not across a cancel (the generation a wake was
@@ -1524,6 +1582,7 @@ the rewritten prompt, ready to send as is
                     (cancel-tree cancel false)))
         # Returns the usage no turn billed: the children it stopped (nil when none).
         :close (fn []
+                 (stop-background agent)
                  (def unbilled (close-family family))
                  (put (cancel :sessions) session nil)
                  (when parent-cancel (put (parent-cancel :subs) cancel nil))

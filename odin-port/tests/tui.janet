@@ -124,6 +124,8 @@
 (assert (deep= [:exit] (tui-key ed :ctrl-c)) "and exits when idle with no input")
 (assert (deep= [:exit] (tui-key ed :ctrl-d)))
 (assert (deep= [:switch "other"] (do (each k ["/session other"] (tui-key ed k)) (tui-key ed :enter))))
+(assert (deep= [:compact "keep x"] (do (each k ["/compact  keep x "] (tui-key ed k)) (tui-key ed :enter))))
+(assert (deep= [:compact ""] (do (each k ["/compact"] (tui-key ed k)) (tui-key ed :enter))))
 (each k ["/session ../x"] (tui-key ed k))
 (assert (nil? (tui-key ed :enter)))
 (assert (string/find "/session NAME" (screen ed)))
@@ -268,6 +270,9 @@
   (def last-frame (last (string/split "\e[?2026h" out)))
   (assert (string/find "│ default │" last-frame) last-frame)
   (assert (string/find "saw: 42" last-frame) "the default session's transcript is kept")
+  # /compact [instructions]: a compact request; this short session has nothing to summarize.
+  (:write (headless :in) "/compact keep x\r")
+  (assert (read-until headless out "Session is too short to compact") out)
   (:write (headless :in) "\x03")
   (:read (headless :out) :all out)
   (def err (string (:read (headless :err) :all)))

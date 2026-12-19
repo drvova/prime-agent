@@ -81,12 +81,13 @@
                   (show m)))
   last)
 
-# A run's process ends with its turn, so it keeps no resident session (:roots false), and
+# A run's process ends with its turn, so it keeps no resident session (:roots false) nor a
+# summary written in the background (:background-compaction false), and
 # it settles the session first (Rust's print mode): its children finish and their notices run.
 (defn- run-command [options words]
   (assert (not (empty? words)) "prompt required")
   (def turn (turn-config options))
-  (with-local-daemon {:roots false :refresh-catalog false}
+  (with-local-daemon {:roots false :refresh-catalog false :background-compaction false}
     (fn [daemon _]
       (def last (local-prompt daemon turn {:text (string/join words " ") :untrusted (options :untrusted)
                                            :settle true}))
@@ -101,7 +102,7 @@
     (fn [daemon base]
       # A model the options and settings cannot choose fails here, before the first prompt.
       (session-choice (os/cwd) (base :registry) turn)
-      (eprint "Prime Agent — session " (turn :session) ". /exit to leave, Ctrl-C stops a turn.")
+      (eprint "Prime Agent — session " (turn :session) ". /compact [instructions] compacts, /exit to leave, Ctrl-C stops a turn.")
       (var status 0)
       (prin "> ")
       (flush)
@@ -113,7 +114,15 @@
           (daemon-local daemon {:type "cancel" :session (turn :session)} (fn [_] nil))
           (let [prompt (string/trim line)]
             (when (= prompt "/exit") (break))
-            (unless (empty? prompt)
+            (cond
+              # Rust's /compact [instructions]: the session's history summarized now.
+              (or (= prompt "/compact") (string/has-prefix? "/compact " prompt))
+              (let [instructions (string/trim (string/slice prompt 8))
+                    show (line-display)]
+                (daemon-local daemon {:type "compact" :session (turn :session)
+                                      :instructions (unless (empty? instructions) instructions)}
+                              show))
+              (not (empty? prompt))
               (when (= "error" ((local-prompt daemon turn {:text prompt}) :type))
                 (set status 1)
                 (break)))

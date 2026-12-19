@@ -17,7 +17,8 @@
 #   defaultProvider, defaultModel, defaultThinkingLevel (both scopes, as in Rust): the
 #     session's model and thinking level (session-choice).
 #   compaction.enabled/thresholdPercent/reserveTokens/keepRecentTokens (both scopes): the
-#     context budget (context-limits).
+#     context budget (context-limits); compaction.strategy and backgroundPercent, and
+#     auxiliaryModel (both scopes): how the session compacts (compaction-choice).
 #   allowedModels (global only, as Rust: a project cannot widen it): the model allowlist,
 #     checked for every model a session or rlm-query uses (agent/assembly.janet); a global
 #     document that failed to load, or an allowedModels that is not a list of strings,
@@ -40,7 +41,7 @@
 (def- compaction-fields
   {:enabled [boolean? true] :thresholdPercent [:percent true] :reserveTokens [u64? true]
    :keepRecentTokens [u64? true] :agentCallable [boolean? false]
-   :strategy [|(index-of $ ["summary" "stub"]) false] :backgroundPercent [:percent false]
+   :strategy [|(index-of $ ["summary" "stub"]) true] :backgroundPercent [:percent true]
    :native [boolean? false]})
 
 (defn- compaction-value [v]
@@ -61,6 +62,7 @@
    :defaultModel [|(when (string? $) $) false]
    :defaultThinkingLevel [|(when (and (string? $) (index-of (keyword $) thinking-ladder)) $) false]
    :compaction [compaction-value false]
+   :auxiliaryModel [|(when (string? $) $) false]
    :allowedModels [|(when (and (indexed? $) (all string? $)) $) true]
    :mcpServers [|(when (dictionary? $) $) true]
    :webSearchProvider [|(when (string? $) $) true]})
@@ -192,7 +194,9 @@
   {:default-provider (merged :defaultProvider)
    :default-model (merged :defaultModel)
    :default-thinking (when-let [level (merged :defaultThinkingLevel)] (keyword level))
-   :compaction (or (merged :compaction) {})})
+   :compaction (or (merged :compaction) {})
+   :auxiliary-model (when-let [m (merged :auxiliaryModel)]
+                      (let [m (string/ascii-lower (string/trim m))] (unless (empty? m) m)))})
 
 # --- the model ------------------------------------------------------------------------
 
@@ -358,12 +362,28 @@
              (if (c :keepRecentTokens) {:keep-recent (c :keepRecentTokens)} {})
              (if (c :reserveTokens) {:reserve (c :reserveTokens)} {})))))
 
+# How a session compacts (Rust's compaction settings beside the threshold): strategy
+# (:summary, or :stub: no model call), background-percent (Rust's
+# get_compaction_background_percent: unset 85, 0 off; none for the stub strategy or with
+# compaction off) and auxiliary-model (auxiliaryModel, lowercased; agent/assembly.janet
+# resolves it).
+(def- default-background-percent 85)
+
+(defn compaction-choice [settings]
+  (def c (settings :compaction))
+  (def strategy (if (= "stub" (c :strategy)) :stub :summary))
+  (def background (let [p (c :backgroundPercent)] (cond (nil? p) default-background-percent (percent? p) p)))
+  {:compaction-strategy strategy
+   :background-percent (unless (or (= strategy :stub) (= false (c :enabled))) background)
+   :auxiliary-model (settings :auxiliary-model)})
+
 # --- one session's choice ---------------------------------------------------------------
 
 # What a new session in cwd runs with, the request's fields (the command line's, or a daemon
 # prompt's) over the settings: request {:provider? :model? :reasoning? (a thinking level,
 # :off included)}. Returns {:provider :model :reasoning (nil for none) :context-budget
-# (tokens, false for no eviction, nil for the caller's default) :keep-recent? :reserve?}. Raises
+# (tokens, false for no eviction, nil for the caller's default) :keep-recent? :reserve?
+# :compaction-strategy :background-percent? :auxiliary-model?}. Raises
 # when no model is chosen; the allowlist is checked where sessions open (agent/assembly.janet).
 (defn session-choice [cwd registry request]
   (def settings (load-settings cwd))
@@ -375,4 +395,5 @@
   (def provider (keyword provider))
   (def level (thinking-choice settings (request :reasoning)))
   (merge {:provider provider :model model :reasoning (unless (= :off level) level)}
-         (context-limits settings (provider-model registry provider model))))
+         (context-limits settings (provider-model registry provider model))
+         (compaction-choice settings)))

@@ -24,6 +24,9 @@ package main
 // At startup each bound secret is copied from the environment variable of the same
 // name into native memory and removed from the process environment, so Janet code
 // (os/getenv, os/environ) and child processes never see it.
+import "base:runtime"
+import "core:crypto/hmac"
+import "core:encoding/hex"
 import "core:encoding/json"
 import "core:mem"
 import "core:os"
@@ -336,6 +339,25 @@ scrub_env :: proc(name: string) {
 credential_secret :: proc(name: string) -> (string, bool) {
 	if oauth_uses(name) do return oauth_access(name)
 	return secrets[name]
+}
+
+// Rust's Prime Inference scope key (pa-models prime_inference.rs scope_key): HMAC-SHA256
+// over the team id, keyed by the credential, with Rust's domain separation. Janet learns the
+// fingerprint a cache is stored under (Rust writes it to the cache file too), never the key.
+// (native/credential-scope name team) -> lowercase hex, or nil when the credential is unset.
+native_credential_scope :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	janet_fixarity(argc, 2)
+	name, name_ok := jbytes(argv[0])
+	team, team_ok := jbytes(argv[1])
+	if !name_ok || !team_ok do janet_panic("native/credential-scope: expected (name team)")
+	secret, found := credential_secret(name)
+	if !found || len(secret) == 0 do return janet_wrap_nil()
+	message := strings.concatenate({"prime-agent:private-prime-authorization:v1\x00", team}, context.temp_allocator)
+	tag: [32]u8
+	hmac.sum(.SHA256, tag[:], transmute([]u8)message, transmute([]u8)secret)
+	return jstring(string(hex.encode(tag[:], context.temp_allocator)))
 }
 
 credential_bound :: proc(name, origin: string) -> bool {

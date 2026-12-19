@@ -70,6 +70,8 @@
     :credential "OPENROUTER_API_KEY" :headers {"x-title" "Prime"}}
    {:id :prime-inference :protocol :openai-chat :endpoint "https://api.pinference.ai/api/v1"
     :credential "PRIME_API_KEY"
+    # Rust sends the team (PRIME_TEAM_ID, agent/catalog.janet prime-team-id) with every request.
+    :headers (when-let [team (prime-team-id)] {"x-prime-team-id" team})
     :shape (shapes max-tokens-field non-standard without-strict)}
    {:id :deepseek :protocol :openai-chat :endpoint "https://api.deepseek.com"
     :credential "DEEPSEEK_API_KEY" :shape non-standard}

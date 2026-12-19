@@ -165,6 +165,7 @@ NATIVES :: [?]Native {
 	{"native/settings", native_settings, "(native/settings)\n\nRust's global settings.json as read at startup: {:dir agent-dir :text json? :error s?} (settings.odin)."},
 	{"native/mcp-servers", native_mcp_servers, "(native/mcp-servers)\n\nThe MCP servers bound at startup: {:servers json :credentials {server binding} :error s?}, settings.json's merged with mcp.json's."},
 	{"native/models-config", native_models_config, "(native/models-config)\n\nRust's models.json as read at startup, without its secrets: {:path p :text json? :error s? :dropped [header] :credentials {provider {:credential c :error why?}}} (settings.odin)."},
+	{"native/credential-scope", native_credential_scope, "(native/credential-scope name team)\n\nRust's Prime Inference cache scope for a credential and team (HMAC-SHA256, keyed by the secret), or nil when it is unset."},
 	{"native/credential-bound?", native_credential_bound, "(native/credential-bound? name url)\n\nWhether native policy sends credential name to url."},
 	{"native/oauth-redirect-uris", native_oauth_redirect_uris, "(native/oauth-redirect-uris &opt port)\n\nThe redirect URIs an MCP OAuth client registration offers."},
 	{"native/oauth-begin", native_oauth_begin, "(native/oauth-begin request)\n\nStarts an MCP OAuth login (PKCE, state, loopback listener); returns its handle."},

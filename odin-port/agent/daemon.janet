@@ -20,6 +20,9 @@
 #      others' in order and "notes" [{"item","choice","note"}]; checked natively, a reply
 #      that does not fit the question is refused and the question stays open
 #                                   <- {"type":"answered","id":q} | {"type":"answer-refused",...}
+#   -> compact-request below (Rust's /compact, session.compact): once no turn of that open
+#      session runs, its history is summarized now <- {"type":"compaction",...} messages,
+#      then {"type":"done","status":"compacted"|"skipped"|"failed","usage":{...},"error":s?}
 #   -> {"type":"cancel","session":s} <- {"type":"cancel","session":s,"cancelled":bool}
 #   -> {"type":"history","session":s} <- {"type":"history","session":s,"total":n,
 #      "entries":[{"kind":"user"|"text"|"tool","text":s,"name":s?,"error":bool?}]}: a bounded,
@@ -113,6 +116,13 @@
     (string "after the turn, drive the session to rest (Rust's print mode, `run`): until no child of it "
             "runs, each notice they leave is taken in a turn streamed here, and a second done (their "
             "usage) follows when one ran")]])
+
+# A user's /compact of an open session: instructions (optional) focus the summary, as Rust's.
+(def compact-request
+  [[:type |(= "compact" $) true]
+   [:session |(checked-session-name $) true]
+   [:instructions (must |(and (string? $) (<= (utf8-length $) 16384)) "instructions must be a string of at most 16,384 characters")
+    false "what the summary should focus on (Rust's /compact instructions)"]])
 
 # One client connection: write sends a message to it; questions are the ids it may answer;
 # :user is whether a human is still there to answer them (user-gone).
@@ -396,6 +406,21 @@
                          :on-done (fn [result]
                                     (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
                                                 :error (get-in result [:failure :message])}))))))
+    "compact"
+    (let [request (contract-decode compact-request request)
+          name (request :session)]
+      (one-at-a-time daemon name
+        (fn []
+          (if-let [agent (get-in daemon [:agents name])
+                   asker (agent :asker)]
+            (let [r (defer (put asker :running false)
+                      (put asker :running true)
+                      ((agent :compact) (request :instructions)
+                        (fn [event] (when-let [m (event-message event)] (send conn m)))))]
+              (send conn {:type "done" :status (cond (r :first-kept) "compacted" (r :skipped) "skipped" "failed")
+                          :usage (or (r :usage) (usage)) :error (or (r :skipped) (r :failed))}))
+            (send conn {:type "done" :status "skipped" :usage (usage)
+                        :error (string "no open session " name ": send it a prompt first")})))))
     "answer"
     (let [id (request :id)
           open (when (string? id) (get-in conn [:questions id]))

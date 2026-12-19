@@ -259,6 +259,46 @@
               (catalog-entry "bad" {:surprise true})
               (catalog-entry "gemini-fixture" {:provider "google" :api "google-generative-ai"
                                                :baseUrl "https://generativelanguage.googleapis.com/v1beta"})]}))
+# Prime Inference's /models (Rust's prime_inference.rs wire shape): /catalog/prime/models
+# (ETag "pi-1", 304), /catalog/prime-thin/models (too few known models: the coverage gate
+# refuses it), /catalog/prime-denied/models (401). The stats record the credential and team
+# headers the native transport sent.
+(defn- pi-entry [id input output &opt fields]
+  (merge {:id id :pricing {:input_usd_per_mtok input :output_usd_per_mtok output}} (or fields {})))
+(def- pi-specs {:context_window 500000 :max_output_tokens 64000 :supports_reasoning true
+                :modalities {:input ["text" "image"] :output ["text"]}})
+(def- prime-payload
+  (json-encode
+    {:data [(pi-entry "anthropic/claude-opus-4.6" 4 20
+                      {:specs pi-specs :supported_parameters ["tools" "reasoning_effort" "max_tokens" 7]
+                       :reasoning {:supported_efforts ["low" "high"]}})
+            (pi-entry "openai/gpt-5.5" 5 30)
+            (pi-entry "google/gemini-3.1-pro-preview" 2 12)
+            (pi-entry "deepseek/deepseek-v4-pro" 1.5 3 {:supported_parameters ["tools" "reasoning"]})
+            (pi-entry "z-ai/glm-5.3" 1 4 {:supported_parameters ["tools" "enable_thinking"]})
+            (pi-entry "internal/secret-model:beta" 1 2
+                      {:specs (merge pi-specs {:context_window 100000 :max_output_tokens 8000 :supports_reasoning false
+                                               :modalities {:input ["text"] :output ["text"]}})})
+            (pi-entry "anthropic/claude-new" 10 50 {:specs pi-specs})
+            # Skipped: no tool support declared, no template and no specs, no prices, null specs.
+            (pi-entry "no-tools/model" 1 1 {:supported_parameters ["max_tokens"] :specs pi-specs})
+            (pi-entry "partial/new" 1 1)
+            {:id "unpriced/model" :specs pi-specs}
+            (pi-entry "null/specs" 1 1 {:specs :null})]}))
+(defn- prime-route [conn req]
+  (put catalog-stats :prime-count (+ 1 (get catalog-stats :prime-count 0)))
+  (put catalog-stats :authorization (get-in req [:headers "authorization"]))
+  (put catalog-stats :team (get-in req [:headers "x-prime-team-id"]))
+  (case (req :path)
+    "/catalog/prime/models"
+    (if (= `"pi-1"` (get-in req [:headers "if-none-match"]))
+      (respond conn "304 Not Modified\r\nETag: \"pi-1\"" "application/json")
+      (respond conn "200 OK\r\nETag: \"pi-1\"" "application/json" prime-payload))
+    "/catalog/prime-thin/models"
+    (respond conn "200 OK" "application/json" (json-encode {:data [(pi-entry "openai/gpt-5.5" 9 9)]}))
+    "/catalog/prime-denied/models" (respond conn "401 Unauthorized" "application/json" `{}`)
+    (respond conn "404 Not Found" "text/plain" "missing")))
+
 (defn- catalog-route [conn req]
   (put catalog-stats :count (+ 1 (catalog-stats :count)))
   (put catalog-stats :if-none-match (get-in req [:headers "if-none-match"]))
@@ -275,7 +315,7 @@
     "/catalog/broken.json" (respond conn "500 Internal Server Error" "application/json" `{}`)
     "/catalog/redirect.json" (respond conn (string "302 Found\r\nLocation: http://127.0.0.1:" port "/catalog/v2.json") "text/plain" "")
     "/catalog/big.json" (respond conn "200 OK" "application/json" ;(seq [_ :range [0 9]] (string/repeat " " (* 1024 1024))))
-    (respond conn "404 Not Found" "text/plain" "missing")))
+    (prime-route conn req)))
 
 # A model turn whose answer is the request headers a models.json provider sends
 # (tests/models-json.janet).

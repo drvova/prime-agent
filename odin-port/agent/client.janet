@@ -334,6 +334,7 @@
   (case (message :status)
     "start" (string "[compacting the context" (if (message :tokens-before) (string ", " (message :tokens-before) " tokens") "") "]")
     "done" "[context compacted]"
+    "skipped" (when (message :error) (string "[compaction skipped: " (tui-sanitize (string (message :error))) "]"))
     "failed" (string "[compaction failed: " (tui-sanitize (string (message :error))) "]")
     nil))
 
@@ -405,7 +406,7 @@
 (defn daemon-request [path request on-message]
   (def conn (net/connect :unix path))
   (defn send-request [r] (:write conn (string (json-encode r) "\n")))
-  (def final (when (= "prompt" (request :type)) ["done" "error"]))
+  (def final (when (index-of (request :type) ["prompt" "compact"]) ["done" "error"]))
   (defer (:close conn)
     (send-request request)
     (def pending @"")
