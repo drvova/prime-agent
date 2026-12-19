@@ -338,7 +338,92 @@
   (assert (string/find " of 400000; " long) "lines the native capture elided are counted")
   (assert (< (length long) 60000))
   (assert (= "{:exit 3 :output \"\"}" (value shell `(bash "exit 3")`)) "the eval cell's bash keeps its shape")
+  (assert (nil? (string/find "local://" long)) "without a session file nothing is saved or named")
+  (assert (= "No session - local:// unavailable" (failure shell `(tool/read "local://0.log")`)))
   (close-eval-session shell)
+
+  # Long bash output is saved as a spill (local://N.log) in the session's local:// root,
+  # outside the worker's root, through the host's "spill" operation; read reads it back.
+  (def spills (string root ".session/local"))
+  (defer (remove-tree (string root ".session"))
+    (def spiller (open-eval-session :timeout 20 :limits {:root root :access :shell}
+                                    :handlers (spill-handlers spills :shell)))
+    (def seq-text (string (string/join (map string (range 1 20001)) "\n") "\n"))
+    (def first-run (value spiller `(tool/bash "seq 1 20000")`))
+    (assert (string/has-suffix? "\n\n[Showing lines 1-1500 and 18501-20000 of 20000; 17000 middle lines (91.3KB) elided. Read local://0.log for full output]"
+                                first-run) first-run)
+    (assert (= seq-text (string (slurp (string spills "/0.log")))) "the spill holds the whole output")
+    (assert (string/has-suffix? "Read local://1.log for full output]" (value spiller `(tool/bash "seq 1 20000")`)))
+    (spit (string spills "/7.log") "planted\n")
+    (assert (string/has-suffix? "Read local://8.log for full output]" (value spiller `(tool/bash "seq 1 20000")`))
+            "a new id follows the highest one in the root")
+    (assert (= "hi\n" (value spiller `(tool/bash "echo hi")`)) "short output is not saved")
+    (assert (deep= @["0.log" "1.log" "7.log" "8.log"] (sort (os/dir spills))))
+    # What the native capture already cut is saved as captured, and said to be a sample.
+    (def cut-run (value spiller `(tool/bash "seq 1 400000")`))
+    (assert (peg/match ~(* (thru "elided. Read local://9.log for a head/tail sample of the output; ") (thru "B from its middle was not saved]") -1)
+                       cut-run) cut-run)
+    (assert (string/find "\n[output truncated: " (slurp (string spills "/9.log"))))
+    # read: local://N.log with the usual selectors, read-only, nothing else under local://.
+    (assert (= "1\n2\n3\n" (value spiller `(tool/read "local://0.log:raw:1-3")`)))
+    (assert (= "1\n2\n3\n4\n5\n6\n\n[19994 more lines in file. Use local://0.log:7- to continue]"
+               (value spiller `(tool/read "local://0.log:1-3")`)))
+    (assert (= "19998\n19999\n20000" (value spiller `(tool/read "local://1.log:-2")`)))
+    (assert (= "planted" (value spiller `(with-dyns [:omp-edit-mode :hashline] (tool/read "local://7.log"))`)))
+    (assert (= "Local file not found: local://5.log" (failure spiller `(tool/read "local://5.log")`)))
+    (each path ["local://../x" "local://foo" "local://0.log/../../x" "local://0.logx" "LOCAL://../0.log"
+                  "local://007.log" "local://1234567890.log"]
+      (assert (string/has-prefix? "Only saved outputs can be read through local:// here"
+                                  (failure spiller (string/format "(tool/read %j)" path))) path))
+    (assert (= "not a spill id: ../0" (failure spiller `(cap/call "spill-read" "../0")`)) "the host checks the id too")
+    (assert (= "not a spill id: 07" (failure spiller `(cap/call "spill-read" "07")`)) "one spelling per id")
+    # A save holds at most what bash captures, and claims no file for a bad request.
+    (def saved (sort (os/dir spills)))
+    (assert (= (string "spill-save: over " spill-max-bytes " bytes")
+               (failure spiller (string/format "(cap/call \"spill-save\" (string/repeat \"x\" %d))" (+ 1 spill-max-bytes)))))
+    (assert (= "spill-save: no text" (failure spiller `(cap/call "spill-save")`)))
+    (assert (deep= saved (sort (os/dir spills))) "nothing was claimed")
+    # Ids stop at 9 digits; past the last one a save fails, and bash says so (OMP's words).
+    (spit (string spills "/999999999.log") "last\n")
+    (assert (string/has-suffix? "elided. Full output was not saved completely (artifact open failed)]"
+                                (value spiller `(tool/bash "seq 1 20000")`)))
+    (assert (= "last" (value spiller `(tool/read "local://999999999.log")`)))
+    (os/rm (string spills "/999999999.log"))
+    (close-eval-session spiller)
+    # Saving is for sessions that run bash; reading for those that may read.
+    (def read-spills (open-eval-session :timeout 20 :limits {:root root :access :read}
+                                        :handlers (spill-handlers spills :read)))
+    (assert (= "unknown capability request" (failure read-spills `(cap/call "spill-save" "x")`)))
+    (assert (= "1\n2\n" (value read-spills `(tool/read "local://0.log:raw:1-2")`)))
+    (close-eval-session read-spills)
+    (assert (deep= @[] (keys (spill-handlers spills :none))))
+    # A local:// root (or session directory) that is a symlink is neither written nor read.
+    (def elsewhere (string root ".session/elsewhere"))
+    (os/mkdir elsewhere)
+    (spit (string elsewhere "/0.log") "outside\n")
+    (os/mkdir (string root ".session/linked"))
+    (os/symlink elsewhere (string root ".session/linked/local"))
+    (def linked (spill-handlers (string root ".session/linked/local") :shell))
+    (assert (string/has-prefix? "artifact open failed: spill directory" (try ((linked "spill-save") ["x"] 1) ([err] err))))
+    (assert (string/has-prefix? "spill directory" (try ((linked "spill-read") ["0"] 1) ([err] err))))
+    (assert (deep= @["0.log"] (os/dir elsewhere)) "nothing written through the link")
+    # An agent saves beside its session file (<session>/local); an in-memory one saves nothing.
+    (defn agent-bash [config]
+      (def a (open-agent (merge {:registry (standard-registry) :provider :openai :model "m" :root root :access :shell} config)))
+      (defer ((a :close))
+        (get-in (run-tool (get-in a [:agent :tools]) {:id "b" :name "bash" :arguments {:command "seq 1 20000"}}) [:content 0 :text])))
+    (def ctx (open-session-context nil :dirs (merge (data-dirs :env {"HOME" root} :cwd root)
+                                                   {:session-dir-override (string root ".session/sessions")})))
+    (def session-path (session-path-of ctx))
+    (assert (string/has-suffix? "Read local://0.log for full output]" (agent-bash {:context ctx})))
+    (assert (= seq-text (string (slurp (string (string/slice session-path 0 -7) "/local/0.log")))))
+    (assert (nil? (string/find "local://" (agent-bash {}))) "a session without a file saves nothing")
+    # A read-only agent (a read-only task's subagent inherits :spill-root) may read spills, not save them.
+    (defn spill-ops [config]
+      (def a (open-agent (merge {:registry (standard-registry) :provider :openai :model "m" :root root} config)))
+      (defer ((a :close)) (sort (filter |(string/has-prefix? "spill" $) (keys (get-in a [:session :handlers]))))))
+    (assert (deep= @["spill-read"] (spill-ops {:access :read :spill-root spills})))
+    (assert (deep= @["spill-read" "spill-save"] (spill-ops {:access :shell :spill-root spills}))))
 
   # The model tools: one declaration per tool gives schema and validation; each call is a
   # cell of the same session.

@@ -14,6 +14,68 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 55 — long bash output is saved, not lost (OMP's spill files). A bash result cut to
+  its head and tail now names the whole output, saved as spill N: `[Showing lines 1-1500
+  and 18501-20000 of 20000; 17000 middle lines (91.3KB) elided. Read local://0.log for full
+  output]` (OMP's truncation notice with `formatFullOutputReference`). The model reads it
+  back with `read local://N.log` and the usual selectors (`local://0.log:raw:1-30`).
+  - Where: spill N is `<session>/local/N.log`, beside the session file `<session>.jsonl`
+    (OMP's `ArtifactManager` and `local://` root), made on the first save; a new id follows
+    the highest `N.log` there, each id's file claimed exclusively (`:wce`) before the text
+    is written atomically. Ids are spelled as OMP spells them (no leading zeros) and stop
+    at 9 digits, the same rule for allocation, the directory scan, the URL and the host's
+    read (`local://007.log` is refused, not an alias of 7). Subagents share their parent's
+    root (`:spill-root`), as OMP's adopt the parent's manager. An in-memory session
+    (`--no-session`, a config without a session context) has none: output is elided as
+    before, with no reference, and `read local://…` says "No session - local://
+    unavailable".
+  - Ownership: the worker stays confined to its root. `agent/session.janet` owns the spills
+    (`spill-root`, `spill-save`, `spill-read`, `spill-handlers`, `copy-spills`,
+    `remove-session-dir`); open-agent serves them as two hosted operations, registered by
+    the session's access as lsp, dap, worktrees and MCP are: `spill-save` (text -> id) only
+    for `:shell` (where bash runs; a read-only task's subagent gets none), `spill-read`
+    (id -> text) for `:read` and up. Untrusted turns are refused both by the native gate.
+    A save holds at most bash's capture (`spill-max-bytes`, 256 KB plus its marker) and
+    must carry text, both checked before any file is claimed. The host checks the id and
+    reads only a regular file (`os/lstat`); the session directory and `local` must be plain
+    directories (never symlinks, which a command could plant when the session directory
+    lies inside a working root), checked before every save and read.
+  - A failed save is said in OMP's words (`formatArtifactErrorNotice`), joined into the
+    notice: `… elided. Full output was not saved completely (artifact open failed)]`
+    (`open`: the directory or the id's file could not be claimed, ids exhausted
+    included; `write`: the text could not be written).
+  - Fork and delete, as OMP: `/fork` (`fork-session`) and a migrated session's new file copy
+    the source's spills (`copySessionArtifacts`: never overwriting, a failure does not fail
+    the fork), so the copied history's `local://N.log` still names the same output;
+    `/delete` removes the session's directory with its file (`deleteSessionWithArtifacts`;
+    symlinks removed, never followed).
+  - One implementation: `run-bash` (the model's bash and a cell's `tool/bash`) saves the
+    captured text through the tool io's `:spill-save`; read's `local://` branch accepts
+    only `local://N.log[:selector]` (`local://../x`, `local://foo`, `local://0.logx` are
+    refused) and serves the text through the same windows as a URL read. A cell's
+    `(bash ...)` returns raw `{:exit :output}`, never shaped, so it saves nothing.
+  - The native capture keeps 256 KB (128 KB head and tail, `MAX_CAP_OUTPUT`) and is not
+    raised: the text crosses the worker twice (reply, then the save request) and a cell's
+    `(bash ...)` value is bounded by the 1 MB cell reply. Output it cut is saved as
+    captured (its `[output truncated: …]` line inside) and the notice says so in OMP's
+    words: `Read local://N.log for a head/tail sample of the output; X from its middle was
+    not saved`.
+  - Tool descriptions: bash says OMP's "Don't trunc output by habit", and that a saved
+    session also keeps long output as an artifact the result names; read lists
+    `local://N.log` as the output a truncated result names. Schema snapshot re-blessed
+    (bash and read descriptions only).
+  - Tests: coding-tools.janet: the whole notice, the spill's whole text, ids 0, 1, then 8
+    after a planted 7.log, short output unsaved, the sample notice for a natively cut run,
+    `local://0.log:raw:1-3` and `:1-3` whole, `:-2`, a missing id, seven refused paths
+    (leading zeros and 10 digits among them), the host's own id checks, a save over the
+    cap and one without text refused with nothing claimed, ids exhausted (the open-failed
+    notice), a `:read` session refused saves but reading, no spill operations for `:none`,
+    a symlinked `local` neither written nor read, open-agent's operations by access
+    (read-only: `spill-read` alone), an agent on a session file saving beside it, and no
+    reference and no `local://` read without a session file. commands.janet: `/fork`
+    copies the source's `local/0.log`, `/delete` removes the session's directory. Each
+    fix reverted alone turns its test red.
+
 - Slice 54 — the Rust Prime Agent removed from the tree. `crates/`, `vendor/`, the Cargo,
   toolchain, lint and deny files, `Makefile`, the installers, `packaging/`, `docs/`,
   `skills/`, `.changes/`, `CHANGELOG.md`, `FORK.md`, the Rust workflows and actions, and
@@ -1239,8 +1301,12 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 - Everything in "Remaining". Sealed (AES-GCM, OS-keychain key) credential rows cannot be
   opened natively without OMP's keychain entry.
-- OMP tools (slice 1): bash's timeout is capped by the session cell's 300 s wall limit; no
-  artifact spill files (long output is elided, not saved); no background/PTY bash. Hashline:
+- OMP tools (slice 1): bash's timeout is capped by the session cell's 300 s wall limit; spills
+  (slice 55) hold at most the native capture's 256 KB (a head/tail sample beyond), only bash
+  saves them (no minimizer, column-cut or job-result spills), `local://` holds only `N.log`
+  (no listing, no model writes), an untrusted turn cannot read them and spill reads keep
+  the 768-column cut (OMP skips it for spills); no background/PTY
+  bash. Hashline:
   no `REM`/`MV`, stale-tag relocation/recovery or seen-line guard; OMP's apply heuristics are
   not ported (echo/boundary repair, `>N*` landing rejection, parse-regression checks, bare-row
   auto-piping, duplicate-hunk coalescing, no-change loop diagnostics); invalid-range errors

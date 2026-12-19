@@ -163,6 +163,11 @@
   (assert (deep= @["hello" "echo: hello" "branched" "echo: branched"] (texts path)) "and back")
 
   # /fork: a new session file with the root-to-leaf path, naming its parent as OMP does.
+  # The history's spills (local://N.log) come along, so its references still hold.
+  (def source-spills (string (string/slice path 0 -7) "/local"))
+  (os/mkdir (string/slice path 0 -7))
+  (os/mkdir source-spills)
+  (spit (string source-spills "/0.log") "the source's output\n")
   (def forked (actions (ok (send id "/fork"))))
   (def fork-id ((first forked) :session))
   (assert (= "switch" ((first forked) :action)))
@@ -173,6 +178,8 @@
   (assert (deep= (map |($ :id) (session-branch branched)) (map |($ :id) (fork :entries))) "exactly the branch's entries")
   (assert (fork :title-slot) "with its title slot")
   (assert (deep= @["hello" "echo: hello" "branched" "echo: branched"] (texts fork-path)))
+  (assert (deep= @["0.log"] (os/dir (string (string/slice fork-path 0 -7) "/local"))))
+  (assert (= "the source's output\n" (string (slurp (string (string/slice fork-path 0 -7) "/local/0.log")))))
   (assert (= "echo: in the fork" (said (ok (send fork-id "in the fork")))))
   (assert (= 6 (length (texts fork-path))))
   (assert (= 4 (length (texts path))) "the source is unchanged")
@@ -275,6 +282,7 @@
   (assert (= (string "Session deleted: " fork-file) (said deleted)))
   (assert (and (= "switch" ((first (actions deleted)) :action)) ((first (actions deleted)) :fresh)))
   (assert (nil? (os/stat fork-file)))
+  (assert (nil? (os/lstat (string/slice fork-file 0 -7))) "its spills go with it")
   (assert (nil? (get-in daemon [:agents fork-id])) "its agent is closed")
   (assert (= "error" ((find |(= "done" ($ :type)) (send "never-written" "/delete")) :status)))
   (assert (= "error" ((find |(= "done" ($ :type)) (send id "/session nope")) :status)))

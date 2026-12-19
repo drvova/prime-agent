@@ -115,6 +115,100 @@
     (unless (empty? parent) (mkdirs parent))
     (os/mkdir dir)))
 
+# --- spills (OMP's ArtifactManager, session/artifacts.ts) ------------------------------
+# Tool output saved past what the model was shown. Spill N is the file N.log in the
+# session's local:// root, <session>/local beside <session>.jsonl, made on the first save;
+# a new id follows the highest one there. The model reads it back as local://N.log
+# (agent/coding-tools.janet); the worker reaches it only through the hosted operations
+# spill-save and spill-read (spill-handlers), which touch nothing but that directory.
+# A fork copies the spills its history names (fork-session); a delete removes them.
+
+(defn spill-root "The local:// root of the session file at path; nil without one." [path]
+  (when (and path (string/has-suffix? ".jsonl" path)) (string (string/slice path 0 -7) "/local")))
+
+# The most a save holds: bash's native capture (capabilities.odin MAX_CAP_OUTPUT, 256 KB)
+# with its cut marker.
+(def spill-max-bytes (+ (* 256 1024) 1024))
+# Ids as OMP spells them, without leading zeros; at most 9 digits.
+(def- id-peg ~(/ (<- (+ "0" (* (range "19") (between 0 8 :d)))) ,scan-number))
+(def- spill-id (peg/compile ~(* ,id-peg -1)))
+(def- spill-name (peg/compile ~(* ,id-peg ".log" -1)))
+(def- max-spill-id 999999999)
+
+# Whether root and the session directory above it are plain directories (never symlinks:
+# a command could swap one for a link out of the directory); with create, makes them.
+(defn- spill-dirs? [root create]
+  (def session-dir (string/slice root 0 (last (string/find-all "/" root))))
+  (var ready true)
+  (each dir [session-dir root]
+    (case (os/lstat dir :mode)
+      :directory nil
+      nil (if create
+            (do (mkdirs (string/slice dir 0 (last (string/find-all "/" dir)))) (os/mkdir dir))
+            (set ready false))
+      (errorf "spill directory %s is not a plain directory" dir)))
+  ready)
+
+(defn- spill-ids [root] (mapcat |(or (peg/match spill-name $) []) (os/dir root)))
+
+# A new file at path holding text; false when something is there already. Failures name
+# their stage as OMP's artifact errors do: open (claiming the file) or write.
+(defn- write-new [path text]
+  (when (try (do (:close (os/open path :wce)) true)
+          ([err] (if (os/lstat path) false (errorf "artifact open failed: %s" err))))
+    (try (native/write-atomic path text) ([err] (errorf "artifact write failed: %s" err)))
+    true))
+
+(defn spill-save
+  "Saves text as the next spill under root; returns its id. Each id's file is claimed
+  exclusively first, so a spill is never overwritten."
+  [root text]
+  (unless (bytes? text) (error "spill-save: no text"))
+  (when (> (length text) spill-max-bytes) (errorf "spill-save: over %d bytes" spill-max-bytes))
+  (try (spill-dirs? root true) ([err] (errorf "artifact open failed: %s" err)))
+  (var id (+ 1 (max -1 ;(spill-ids root))))
+  (while (not (do (when (> id max-spill-id) (error "artifact open failed: no spill ids left"))
+                (write-new (string root "/" id ".log") text)))
+    (++ id))
+  (string id))
+
+(defn spill-read "The text of spill id under root." [root id]
+  (def [n] (or (peg/match spill-id (or id "")) (errorf "not a spill id: %s" (or id ""))))
+  (def path (string root "/" n ".log"))
+  (unless (and (spill-dirs? root false) (= :file (os/lstat path :mode)))
+    (errorf "Local file not found: local://%d.log" n))
+  (slurp path))
+
+(defn spill-handlers
+  "The hosted spill operations over root: spill-save (text -> id), where the session may
+  run bash, and spill-read (id -> text), where it may read."
+  [root access]
+  (def handlers @{})
+  (when (= :shell access) (put handlers "spill-save" (fn [[text] _] (spill-save root text))))
+  (when (index-of access [:read :write :shell]) (put handlers "spill-read" (fn [[id] _] (spill-read root id))))
+  handlers)
+
+# Copies the spills of the session file from into the session file to's root (OMP's
+# copySessionArtifacts), never overwriting one there.
+(defn copy-spills [from to]
+  (def source (spill-root from))
+  (def dest (spill-root to))
+  (when (and source dest (not= source dest) (try (spill-dirs? source false) ([_] false)))
+    (spill-dirs? dest true)
+    (each id (spill-ids source)
+      (def path (string source "/" id ".log"))
+      (when (= :file (os/lstat path :mode)) (write-new (string dest "/" id ".log") (slurp path))))))
+
+# Removes the session file's own directory <session> (its spills), as OMP's delete does;
+# a symlink is removed, never followed.
+(defn remove-session-dir [path]
+  (defn remove [p]
+    (when (= :directory (os/lstat p :mode))
+      (each name (os/dir p) (remove (string p "/" name)))
+      (os/rmdir p))
+    (when (os/lstat p) (os/rm p)))
+  (when (string/has-suffix? ".jsonl" path) (remove (string/slice path 0 -7))))
+
 # --- reading -------------------------------------------------------------------------
 
 (defn- title-slot? [v]
@@ -654,7 +748,11 @@
   (def h (session :header))
   (def writer (new-session-writer dir cwd :parent (session :path) :copy-entries kept
                               :leaf (get (last kept) :id) :title (h :title) :title-source (h :titleSource)))
-  (writer-flush writer))
+  (writer-flush writer)
+  # The copied history names the source's spills (local://N.log); a failed copy does not
+  # fail the fork (OMP logs it).
+  (try (copy-spills (session :path) (writer :path)) ([_] nil))
+  writer)
 
 # The user messages of the whole tree in file order (OMP's /tree and /branch selectors):
 # [{:id :parent :text :on-branch}].
@@ -879,6 +977,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:.5rem;
                                       (or (get-in session [:header :cwd]) (dirs :cwd))
                                       :parent (get-in session [:header :id])
                                       :copy-entries (session :entries) :leaf (session-leaf-id session)))
+          (try (copy-spills path (writer :path)) ([_] nil))
           (put info :migrated-from path))
         (set writer (session-writer session))))
     (set writer (if path
