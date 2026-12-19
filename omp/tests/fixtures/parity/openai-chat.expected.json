@@ -1,0 +1,49 @@
+{
+ "path": "/v1/chat/completions",
+ "auth": {
+  "header": "authorization",
+  "prefix": "Bearer "
+ },
+ "headers": {
+  "accept": "*/*"
+ },
+ "message": {
+  "content": [
+   {
+    "type": "thinking",
+    "thinking": "The user wants a short sentence answering both: capital of France is Paris, and 7 × 8 = 56.",
+    "thinkingSignature": "reasoning"
+   },
+   {
+    "type": "thinking",
+    "thinking": "",
+    "thinkingSignature": "{\"type\":\"openai-completions.reasoning_details.v1\",\"details\":[{\"type\":\"reasoning.text\",\"text\":\"The user wants a short sentence answering both: capital of France is Paris, and 7 × 8 = 56.\",\"format\":\"unknown\",\"index\":0}]}",
+    "redacted": true
+   },
+   {
+    "type": "text",
+    "text": "The capital of France is Paris, and 7 times 8 equals 56."
+   }
+  ],
+  "stopReason": "stop",
+  "stopReasonRaw": null,
+  "errorMessage": null,
+  "responseId": "a3bcc3f51fab8d7e-HEL",
+  "responseModel": "z-ai/glm-5.3-flash",
+  "usage": {
+   "input": 43,
+   "output": 44,
+   "cacheRead": 0,
+   "cacheWrite": 0,
+   "totalTokens": 87,
+   "cost": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 0
+   }
+  },
+  "reasoningTokens": "not tracked: pa_types::ai::Usage has no reasoning field (reasoning is folded into output)"
+ }
+}

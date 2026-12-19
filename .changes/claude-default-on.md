@@ -1,1 +1,0 @@
-- Context thinning, the agent factory, the kernel's thinking-level switch (`replCanChangeEffort`) and checkpoint restore (`replCanRestoreCheckpoints`, still confirmed by you) are now on by default; set `contextThinning.enabled`, `factory.enabled` (or `/factory off`), `replCanChangeEffort` or `replCanRestoreCheckpoints` to `false` in the global settings to turn one off.

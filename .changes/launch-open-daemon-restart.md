@@ -1,1 +1,0 @@
-- The TUI no longer quits when the daemon restarts while it is starting: the launch opens its session again once the daemon is back, without making a second one.

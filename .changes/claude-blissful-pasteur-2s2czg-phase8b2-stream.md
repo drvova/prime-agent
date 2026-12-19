@@ -1,1 +1,0 @@
-- The runtime daemon now streams each session's events in the shapes the interactive TUI renders today, numbered in order, with crashes and recoveries shown on the session's stream as the old daemon shows them.

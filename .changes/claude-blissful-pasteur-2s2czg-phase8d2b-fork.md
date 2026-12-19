@@ -1,1 +1,0 @@
-- The runtime daemon now answers the interactive TUI's `/fork` onto a message, `/clone` and `/import` with the same replies and refusals as the old daemon: the session goes on from the forked or imported transcript under the same id, with a fresh kernel.

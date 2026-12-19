@@ -1,1 +1,0 @@
-- Resuming a session whose saved model's provider is not signed in opens sooner: it falls back to the startup model at once instead of first waiting on a model-catalog download that could not make that model usable.

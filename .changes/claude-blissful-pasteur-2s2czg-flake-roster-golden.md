@@ -1,1 +1,0 @@
-- Fixed a finished subagent briefly showing as running after its parent had already collected its answer.

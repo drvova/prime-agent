@@ -1,1 +1,0 @@
-- New experimental `compaction.strategy: "stub"`: compaction replaces the removed turns with a stub built from their own prompts, cell comments and replies instead of a model-written summary, so it makes no model call; the default stays `"summary"`.
