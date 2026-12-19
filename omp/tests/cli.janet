@@ -112,15 +112,31 @@
   # --no-tools and --tools LIST launch (the tool list itself is checked in coding-tools).
   (assert (= 0 ((prime-in project "-p" "--no-session" "--no-tools" "--model" "script/m" "hi") :exit)))
   (assert (= 0 ((prime-in project "-p" "--no-session" "--tools" "read,bash" "--model" "script/m" "hi") :exit)))
-  # A project's .mcp.json runs a command: only a launch with shell access starts it.
+  # A project's .mcp.json runs a command: only an entry point with shell access starts it
+  # (the launch and the in-process tui with shell access; generations never).
   (def marker (string project "/mcp-started"))
   (spit (string project "/.mcp.json")
         (json-encode {:mcpServers {:probe {:command "/bin/sh" :args ["-c" (string ": > " marker "; exit 1")]}}}))
+  (defn started? [] (when (os/stat marker) (os/rm marker) true))
+  # The in-process tui, headless: it starts, reads Ctrl-C and exits.
+  (defn tui-in [dir & args]
+    (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` dir (os/getenv "OMP_BIN") "tui" "--provider" "script" "--model" "m" ;args]
+                        :pe (merge child-env {:in :pipe :out :pipe :err :pipe})))
+    (:write (proc :in) "\x03")
+    (:close (proc :in))
+    (:read (proc :out) :all)
+    (def err (string (:read (proc :err) :all)))
+    (assert (= 0 (os/proc-wait proc)) err))
   (assert (= 0 ((prime-in project "-p" "--no-session" "--access" "read" "--model" "script/m" "hi") :exit)))
-  (assert (nil? (os/stat marker)) "a read-only launch started a project MCP server")
+  (assert (not (started?)) "a read-only launch started a project MCP server")
+  (tui-in project "--access" "read")
+  (assert (not (started?)) "a read-only tui started a project MCP server")
+  (prime-in project "generations" "activate" "nope")
+  (assert (not (started?)) "generations started a project MCP server")
   (prime-in project "-p" "--no-session" "--model" "script/m" "hi")
-  (assert (os/stat marker) "a shell launch starts the project's MCP servers")
-  (os/rm marker)
+  (assert (started?) "a shell launch starts the project's MCP servers")
+  (tui-in project)
+  (assert (started?) "a shell tui starts the project's MCP servers")
   (os/rm (string project "/.mcp.json"))
   # JSON mode: one protocol message per line.
   (def json-run (prime-in project "-p" "--no-session" "--mode" "json" "--model" "script/m" "hi"))
@@ -217,6 +233,33 @@
     (repeat 2 (ev/take finished))
     (each name ["pa" "pb"]
       (assert (deep= ["complete" @["met\n"]] (results name)) (string/format "%q" results))))
+
+  # A daemon ended by a signal ends its sessions' background jobs with it: a job's process
+  # (here a sleep in the job's group) does not outlive `serve`.
+  (defn alive? [pid]
+    (def stat (try (string (slurp (string "/proc/" pid "/stat"))) ([_] nil)))
+    (and stat (not (string/find ") Z " stat))))
+  (each sig [:term :hup :int]
+    (def sock (string data "/sig-" sig ".sock"))
+    (def pidfile (string work "/job-" sig ".pid"))
+    (def d (os/spawn [(os/getenv "OMP_BIN") "serve" "--socket" sock] :pe (merge child-env {:err :pipe})))
+    (var pid nil)
+    (defer (do (unless (d :return-code) (os/proc-kill d true))
+             (when (and pid (alive? pid)) (os/execute ["kill" "-9" (string pid)] :p)))
+      (var up false)
+      (for attempt 0 400 (unless up (set up (truthy? (os/stat sock))) (unless up (os/sleep 0.025))))
+      (assert up "daemon did not start")
+      (def job (string "PATH=" (os/getenv "PATH") "; sleep 300 & echo $! > " pidfile "; wait"))
+      (def asked (prime-in work "ask" "--socket" sock "--provider" "script" "--model" "m" "--session" "j"
+                           (string/format "RUN:(bash %j :background true)" job)))
+      (assert (= 0 (asked :exit)) (string (asked :out) (asked :err)))
+      (for attempt 0 400 (unless pid (set pid (scan-number (string/trim (or (try (slurp pidfile) ([_] nil)) "")))) (unless pid (os/sleep 0.025))))
+      (assert (and pid (alive? pid)) "the job runs")
+      (os/proc-kill d true sig)
+      (var gone false)
+      (for attempt 0 200 (unless gone (set gone (not (alive? pid))) (unless gone (os/sleep 0.025))))
+      (assert gone (string "a job outlived serve ended by SIG" (string/ascii-upper sig))))
+    (os/rm pidfile))
 
   # Generations: list and a declined approval (no terminal in tests).
   (def listed (prime "generations" "list"))

@@ -69,6 +69,12 @@ main :: proc() {
 	// libcurl is initialized by the first transfer (curl_init); a daemon client makes none.
 	client := kind == .Client
 	libc.signal(libc.SIGINT, interrupt)
+	// Ended by a signal, the host ends its process groups (terminal.odin terminate); a
+	// signal it was started ignoring (nohup) stays ignored.
+	for sig in ([]i32{libc.SIGTERM, 1 /* SIGHUP */}) {
+		ignore := transmute(proc "c" (i32))libc.SIG_IGN
+		if rawptr(libc.signal(sig, terminate)) == libc.SIG_IGN do libc.signal(sig, ignore)
+	}
 	// A dead worker's pipe must fail the write, not kill the host.
 	libc.signal(13 /* SIGPIPE */, transmute(proc "c" (i32))libc.SIG_IGN)
 	// A native crash leaves the terminal as it found it (terminal.odin).
@@ -87,6 +93,7 @@ main :: proc() {
 	janet_def(env, "omp/root", jstring(root), "Directory holding agent/.")
 
 	status := run_files(env) if file_mode else run_cli(env, root, from_image)
+	end_all_groups() // what the sessions' and helpers' own ends left running
 	settle_all_logs()
 	libc.fflush(libc.stdout) // os.exit does not flush C stdio, which Janet writes through
 	terminal_restore()

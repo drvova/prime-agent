@@ -40,16 +40,65 @@ cloexec_pipe :: proc(fds: ^[2]posix.FD) -> bool {
 	return true
 }
 
+// Every process group spawn_grouped started and end_group has not reaped yet: what the host
+// kills when it exits (end_all_groups), so no command, job or helper outlives it. Slots
+// are claimed and released atomically (commands start on several threads), and the exit
+// path reads them in a signal handler.
+@(private = "file")
+MAX_GROUPS :: 4096
+@(private = "file")
+live_groups: [MAX_GROUPS]posix.pid_t // 0 free, -1 claimed while spawning
+
+// Kills every live group. Async-signal-safe: the host's exits call it, normal (main), by
+// SIGINT, SIGTERM or SIGHUP (transport.odin interrupt, terminal.odin terminate) and by a
+// crash.
+end_all_groups :: proc "contextless" () {
+	for i in 0 ..< MAX_GROUPS {
+		if pid := sync.atomic_load(&live_groups[i]); pid > 0 do posix.kill(-pid, .SIGKILL)
+	}
+}
+
+// Kills pid's group and reaps its leader, the one way a group ends: whatever the leader
+// left in the group ends with it. The group leaves the live set before it is reaped, so
+// end_all_groups never signals a reused id. Its wait status.
+end_group :: proc(pid: posix.pid_t) -> (status: c.int) {
+	posix.kill(-pid, .SIGKILL)
+	for i in 0 ..< MAX_GROUPS {
+		if sync.atomic_load(&live_groups[i]) == pid {
+			sync.atomic_store(&live_groups[i], 0)
+			break
+		}
+	}
+	for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	return
+}
+
+// Whether the leader has exited, without reaping it (its group id stays the host's).
+leader_exited :: proc(pid: posix.pid_t) -> bool {
+	info: linux.Sig_Info
+	err := linux.waitid(.PID, linux.Id(pid), &info, {.WEXITED, .WNOHANG, .WNOWAIT}, nil)
+	return err == .NONE && info.pid != 0
+}
+
 // The one way the host starts a command with the user's authority (a cell's commands and
 // jobs, helper processes, git, models.yml commands): /bin/sh with argv and envp as the
 // leader of a new session (process group) in dir, the given stdin (-1: /dev/null), stdout
 // and stderr (-1: /dev/null), no other descriptor; dir "" keeps the host's working
-// directory. The pid, or -1.
+// directory. The pid, or -1 (also when MAX_GROUPS run). The group is live until
+// end_group reaps it.
 // Spawned with posix_spawn (glibc: clone with CLONE_VM|CLONE_VFORK), not fork: the
 // host's memory is not copied or made copy-on-write, so a large host (the daemon, with
 // many sessions) spawns as cheaply as a small one, and concurrent cells do not
 // serialize on copying its page tables.
 spawn_grouped :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD) -> posix.pid_t {
+	slot := -1
+	for i in 0 ..< MAX_GROUPS {
+		if _, claimed := sync.atomic_compare_exchange_strong(&live_groups[i], 0, -1); claimed {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 do return -1
 	actions: Spawn_Actions
 	attributes: Spawn_Attributes
 	posix_spawn_file_actions_init(&actions)
@@ -65,8 +114,9 @@ spawn_grouped :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr
 		posix_spawn_file_actions_addclosefrom_np(&actions, 3) == 0 &&
 		(dir == "" || posix_spawn_file_actions_addchdir_np(&actions, strings.clone_to_cstring(dir, context.temp_allocator)) == 0)
 	pid: posix.pid_t
-	if !ready || posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, envp) != .NONE do return -1
-	return pid
+	if !ready || posix.posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, envp) != .NONE do pid = 0
+	sync.atomic_store(&live_groups[slot], pid)
+	return pid if pid > 0 else -1
 }
 
 // A cell's background job (jobs.odin): /bin/sh -c command in root, stdin from /dev/null,
@@ -124,13 +174,12 @@ run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: 
 	if outputs[1] >= 0 do posix.close(stderr)
 	defer for fd in outputs do if fd >= 0 do posix.close(fd)
 	if pid < 0 do return 0, .Not_Started
-	status: c.int
 	exited := false
 	chunk: [16 * 1024]u8
 	for {
-		if !exited && posix.waitpid(pid, &status, {.NOHANG}) == pid {
+		if !exited && leader_exited(pid) {
 			exited = true
-			posix.kill(-pid, .SIGKILL)
+			posix.kill(-pid, .SIGKILL) // the leader is a zombie: its group id is still ours
 		}
 		if exited && outputs == {-1, -1} do break
 		if interrupted() do end = .Cancelled
@@ -158,10 +207,7 @@ run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: 
 		}
 		if end != .Exited do break
 	}
-	if !exited {
-		posix.kill(-pid, .SIGKILL)
-		for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
-	}
+	status := end_group(pid)
 	return int(posix.WEXITSTATUS(status)) if posix.WIFEXITED(status) else -int(posix.WTERMSIG(status)), end
 }
 
@@ -228,7 +274,9 @@ foreign spawn_libc {
 // bytes, what lies between replaced by "\n[output truncated: N bytes in L lines elided]\n",
 // while the command runs on. Whole (run, whose output is data such as a patch): all of it,
 // or, once the command writes more, nothing: capture_add is false, and run_command stops
-// the command (Output_Limit). Temporary memory.
+// the command (Output_Limit). Temporary memory, unless made with another allocator (a
+// background job's, jobs.odin: capture_free releases it); capture_text's result is
+// always temporary.
 Capture :: struct {
 	limit:        int,
 	whole:        bool,
@@ -238,8 +286,13 @@ Capture :: struct {
 	elided_lines: int,
 }
 
-capture_make :: proc(limit: int, whole := false) -> Capture {
-	return {limit = limit, whole = whole, head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
+capture_make :: proc(limit: int, whole := false, allocator := context.temp_allocator) -> Capture {
+	return {limit = limit, whole = whole, head = strings.builder_make(allocator), tail = make([dynamic]u8, allocator)}
+}
+
+capture_free :: proc(capture: ^Capture) {
+	strings.builder_destroy(&capture.head)
+	delete(capture.tail)
 }
 
 capture_add :: proc(capture: ^Capture, data: []u8) -> bool {
@@ -573,11 +626,9 @@ native_process_close :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 @(private = "file")
 free_helper :: proc(h: ^Helper) {
-	posix.kill(-h.pid, .SIGKILL)
 	posix.close(h.to)
 	posix.close(h.from)
-	status: c.int
-	for posix.waitpid(h.pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	end_group(h.pid)
 	delete(h.pending)
 	free(h)
 }

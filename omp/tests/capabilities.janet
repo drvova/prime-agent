@@ -129,6 +129,12 @@
   (value jobs `(def detached (bash "setsid sleep 30 & echo started" :background true))`)
   (assert (= "false" (value jobs `((job-wait detached 5) :running)`)))
   (assert (= "5" (value jobs `(length (job-list))`)))
+  # A job's output is kept as a foreground command's (bash's capture): past the reply's
+  # budget, its start and end with the cut marked.
+  (value jobs `(def big (bash "seq 1 100000" :background true))`)
+  (assert (= "true" (value jobs `(truthy? (string/find "\n[output truncated: " ((job-wait big 5) :output)))`))
+          "a job's cut output is marked")
+  (assert (= "true" (value jobs `(let [o ((job-status big) :output)] (and (string/has-prefix? "1\n2\n" o) (string/has-suffix? "\n100000\n" o)))`)))
   (def closing (os/clock))
   (close-eval-session jobs)
   (assert (< (- (os/clock) closing) 3) "closing a session does not wait for detached processes")

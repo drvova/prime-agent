@@ -129,8 +129,10 @@
 # reloading, maps an id to the [declaration source] that ran before: a cell that now
 # refuses runs that again (lifecycle replace-cell). Returns the state kept as
 # (runtime :loaded):
-#   {:options :cells {id source+{:id}} :order [started ids] :refusals [{:path :id? :error :kept?}]
+#   {:options :cells {id source+{:id}} :order [started ids] :refusals [{:path :id? :error :kept? :part?}]
 #    :errors [text]}
+# A started cell's refused contributions (lifecycle refuse-contribution) are refusals with
+# :part: the rest of that cell runs.
 (defn load-cells [runtime options &opt previous]
   (assert (nil? (runtime :loaded)) "cells are already loaded; reload them")
   (def previous (or previous {}))
@@ -149,7 +151,7 @@
   (def candidates @{})
   (def unread @{})
   (def ids @[])
-  (defn refuse [path id err &opt kept] (array/push refusals @{:path path :id id :error (string err) :kept kept}))
+  (defn refuse [path id err &opt kept part] (array/push refusals @{:path path :id id :error (string err) :kept kept :part part}))
   (each source sources
     (try
       (do
@@ -185,7 +187,8 @@
     (if (and (started :error) (not (started :kept)))
       (do (put refused id true) (refuse path id (started :error)))
       (do (array/push (state :order) id)
-        (when (started :error) (refuse path id (started :error) true)))))
+        (when (started :error) (refuse path id (started :error) true))
+        (each part (get-in runtime [:active id :refused] []) (refuse path id part nil true)))))
   state)
 
 # Stops the loaded cells newest first and removes their declarations: the runtime is as it
@@ -253,6 +256,12 @@
   (string id (if (cell :version) (string " " (cell :version)) "")
           (if (cell :description) (string " - " (cell :description)) "")))
 
+# A refusal's message and what still runs.
+(defn refusal-note [r]
+  (string (r :error) (cond (r :kept) " (the previous version keeps running)"
+                           (r :part) " (the rest of the cell runs)"
+                           "")))
+
 (defn cells-report
   "The loaded cells, refusals and recorded errors, one per line."
   [runtime]
@@ -264,8 +273,7 @@
        ;(seq [id :in (state :order)]
           (string "  " (cell-line runtime id) "  [" (get-in state [:cells id :origin]) " " (get-in state [:cells id :path]) "]"))
        ;(seq [r :in (state :refusals)]
-          (string "  refused " (or (r :id) (r :path)) ": " (r :error)
-                  (if (r :kept) " (the previous version keeps running)" "")))
+          (string "  refused " (or (r :id) (r :path)) ": " (refusal-note r)))
        ;(seq [e :in (state :errors)] (string "  error: " e))]
       "\n")))
 

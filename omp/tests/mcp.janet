@@ -136,6 +136,54 @@
   (defer ((w :close))
     (assert (nil? (get (agent-tools (w :agent)) "mcp__fixture_add")))))
 
+# A server's tool a provider would refuse (its schema not an object schema, a malformed
+# required, an oversized description or schema), or whose name another tool took, is
+# refused alone: the rest of its server runs, and /mcp and the cell's refusals say why. Of
+# colliding names (server a's tool b_c and server a_b's tool c are both mcp__a_b_c; dup and
+# Dup) the first server, and the first tool name, keeps it (OMP's stable winner).
+(defn listing [tools] (merge (servers :fixture) {:env {:MCP_FIXTURE_TOOLS (json-encode tools)}}))
+(def object {:type "object"})
+(def checked-config (string cells-dir "-checked.json"))
+(spit checked-config
+      (json-encode {:mcpServers {:a (listing [{:name "b_c" :inputSchema object}])
+                                 :a_b (listing [{:name "c" :inputSchema object} {:name "d" :inputSchema object}])
+                                 :checked (listing [{:name "plain" :description "Plain" :inputSchema {:type "object" :properties {:x {:type "string"}}}}
+                                                    {:name "untyped" :inputSchema {:properties {}}}
+                                                    {:name "bare"}
+                                                    {:name "dup" :description "lower" :inputSchema object}
+                                                    {:name "Dup" :description "upper" :inputSchema object}
+                                                    {:name "scalar" :inputSchema {:type "string"}}
+                                                    {:name "listed" :inputSchema [1 2]}
+                                                    {:name "nulls" :inputSchema {:type "object" :required [nil]}}
+                                                    {:name "props" :inputSchema {:type "object" :properties "x"}}
+                                                    {:name "wordy" :description (string/repeat "w" 20000) :inputSchema object}
+                                                    {:name "huge" :inputSchema {:type "object" :properties {:x {:description (string/repeat "h" 70000)}}}}])}}))
+(def checked (load-mcp-files [checked-config]))
+(def crt (new-runtime (standard-registry)))
+(defer (do (unload-cells crt) (mcp-close checked) (os/rm checked-config))
+  (def loaded (load-cells crt {:mcp checked}))
+  (assert (deep= @[:mcp:a :mcp:a_b :mcp:checked] (loaded :order)) (string/format "%q" loaded))
+  (assert (deep= @["mcp__a_b_c" "mcp__a_b_d" "mcp__checked_bare" "mcp__checked_dup" "mcp__checked_plain" "mcp__checked_untyped"]
+                 (sort (keys (crt :tools)))))
+  (assert (= :mcp:a (get-in crt [:tools "mcp__a_b_c" :cell])) "the first server keeps a colliding name")
+  (assert (= "upper" (get-in crt [:tools "mcp__checked_dup" :description])) "the first tool name keeps a colliding name")
+  (assert (deep= {:type "object" :properties {}} (freeze (get-in crt [:tools "mcp__checked_untyped" :schema]))))
+  (assert (deep= {:type "object" :properties {}} (freeze (get-in crt [:tools "mcp__checked_bare" :schema]))))
+  (def reasons (seq [r :in (loaded :refusals)] (assert (r :part)) [(r :id) (r :error)]))
+  (each [id text] [[:mcp:a_b "tool c: duplicate tool mcp__a_b_c"] [:mcp:checked "tool dup: duplicate tool mcp__checked_dup"]
+                   [:mcp:checked "tool scalar: its inputSchema has type \"string\", not \"object\""]
+                   [:mcp:checked "tool listed: its inputSchema is not an object"]
+                   [:mcp:checked "tool nulls: its inputSchema's required is not a list of strings"]
+                   [:mcp:checked "tool props: its inputSchema's properties is not an object"]
+                   [:mcp:checked "tool wordy: its description is 20000 bytes (at most 16384)"]
+                   [:mcp:checked "tool huge: its inputSchema is "]]
+    (assert (find |(and (= id ($ 0)) (string/has-prefix? text ($ 1))) reasons) (string/format "%s missing from %q" text reasons)))
+  (assert (= 8 (length reasons)) (string/format "%q" reasons))
+  (def report (mcp-report checked crt))
+  (each line ["a_b  stdio  " "  1 tools: mcp__a_b_d\n    refused tool c: duplicate tool mcp__a_b_c"
+              "    refused tool scalar: its inputSchema has type"]
+    (assert (string/find line report) report)))
+
 # OMP's ${NAME} references are expanded natively where the server starts: the config Janet
 # holds keeps the templates, and the server gets the values.
 (os/setenv "OMP_MCP_FIXTURE_TOKEN" "fixture-token-value")

@@ -3,7 +3,9 @@
 # text derive from it.
 #   serve [--socket path] [--question-timeout seconds]: the daemon (agent/daemon.janet),
 #     default $OMP_DATA/daemon.sock; a cell's questions (checkpoint restore, ask) go to
-#     the client whose turn runs, unanswered ones time out (default 300 s)
+#     the client whose turn runs, unanswered ones time out (default 300 s). It runs the
+#     MCP servers configured where it starts (a checkout's .mcp.json too); only sessions
+#     with :shell access are offered their tools
 #   ask [--socket path] --provider id --model m [--session id] [--steps n] [--context-budget tokens]
 #       [--access none|read|write|shell] [--web yes|no] [--restore-checkpoints yes|no]
 #       [--untrusted SOURCE] prompt...: one turn on a daemon session; its questions are
@@ -43,10 +45,13 @@
 # the generations store, one cell runtime, MCP, OMP sessions; extra adds launch's
 # options (:registry :no-session :can-ask :tools ...). Its cells (agent/user-cells.janet load-cells)
 # load after the daemon's core cell: the active generations, the user's extension
-# cells of dirs and the configured MCP servers; cell-options {:extensions :no-extensions} are launch's flags,
-# :no-mcp starts no MCP server (a launch without shell access: a project's .mcp.json runs
-# commands, which only a :shell session may), and false loads none. Each refusal is
-# reported, the rest run.
+# cells of dirs and, only when cell-options has :mcp true, the configured MCP servers;
+# cell-options {:extensions :no-extensions} are launch's flags, and false loads no cell.
+# A server runs a command (a project's .mcp.json's too), which only :shell may: the entry
+# points with shell access opt in (the launch and the in-process tui when their access is
+# shell, and serve: a daemon started in a checkout runs its configured servers, whose tools
+# only :shell sessions are offered); generations never does. Each refusal is reported, the
+# rest run.
 (defn- with-daemon [dirs extra cell-options f]
   (def registry (or (get extra :registry) (provider-registry dirs)))
   (def base (merge {:registry registry :store (open-store) :runtime (new-runtime registry)
@@ -56,17 +61,16 @@
   (def daemon (new-daemon base))
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
     (unless (= false cell-options)
-      (def state (load-cells (base :runtime) (merge {:dirs dirs :store (base :store)
-                                                      :mcp (unless (get cell-options :no-mcp) (base :mcp))}
-                                                     (or cell-options {}))))
+      (def state (load-cells (base :runtime) (merge (or cell-options {})
+                                                     {:dirs dirs :store (base :store)
+                                                      :mcp (when (get cell-options :mcp) (base :mcp))})))
       (each r (state :refusals)
-        (eprint "cell " (or (r :id) (r :path)) " refused: " (r :error)
-                (if (r :kept) " (the previous version keeps running)" ""))))
+        (eprint "cell " (or (r :id) (r :path)) " refused: " (refusal-note r))))
     (f daemon base)))
 
 (defn- serve-command [args]
   (def [options _] (parse-options args [:socket :question-timeout]))
-  (with-daemon (data-dirs) {:question-timeout (integer-option options :question-timeout 300)} nil
+  (with-daemon (data-dirs) {:question-timeout (integer-option options :question-timeout 300)} {:mcp true}
     (fn [daemon _]
       (def path (socket-path options))
       (eprint "serving on " path)
@@ -86,7 +90,7 @@
            :saved-sessions (fn [] (map |($ :id) (list-sessions dirs)))})
   (if (options :socket)
     (tui-run (merge ui {:request (fn [request on-message] (daemon-request (options :socket) request on-message))}))
-    (with-daemon dirs {} nil
+    (with-daemon dirs {} {:mcp (= :shell (turn :access))}
       (fn [daemon _]
         (tui-run (merge ui {:signals true
                             :request (fn [request on-message] (daemon-local daemon request on-message))}))))))
@@ -323,7 +327,7 @@ Logged in to " (login :name) (if who (string " as " who) "")
                             (map string/trim (string/split "," (options :tools))))
          :system (options :system-prompt) :append-system (options :append-system-prompt)}
         {:extensions (options :extension) :no-extensions (options :no-extensions)
-         :no-mcp (not= access :shell)}
+         :mcp (= access :shell)}
         (fn [daemon _]
           (if print-mode
             (do

@@ -42,8 +42,10 @@ terminal_restore :: proc "contextless" () {
 	linux.write(1, transmute([]u8)string(TERMINAL_LEAVE))
 }
 
-@(private = "file")
+// SIGTERM and SIGHUP (main installs it): the host's process groups end (process.odin
+// end_all_groups), the terminal is restored, and the host exits.
 terminate :: proc "c" (sig: c.int) {
+	end_all_groups()
 	terminal_restore()
 	libc._Exit(128 + sig)
 }
@@ -54,6 +56,7 @@ terminate :: proc "c" (sig: c.int) {
 // stack overflow is handled too.
 @(private = "file")
 crashed :: proc "c" (sig: posix.Signal) {
+	end_all_groups()
 	terminal_restore()
 	posix.raise(sig)
 }
@@ -132,8 +135,6 @@ native_terminal :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	if !posix.isatty(0) || !posix.isatty(1) do return janet_wrap_boolean(0)
 	if !sync.atomic_load(&terminal_entered) {
 		if posix.tcgetattr(0, &saved_termios) != .OK do return janet_wrap_boolean(0)
-		libc.signal(libc.SIGTERM, terminate)
-		libc.signal(1 /* SIGHUP */, terminate)
 		libc.signal(28 /* SIGWINCH */, resized)
 		libc.fflush(libc.stdout)
 		sync.atomic_store(&terminal_entered, true)

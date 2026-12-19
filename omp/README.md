@@ -39,7 +39,11 @@ libsqlite3 and zlib.
 session, `/help` lists the slash commands. Every command runs on the same base: OMP's
 sessions, `models.yml` and the user's extension cells apply to `serve` and `tui` as to the
 launch. A daemon session named by an OMP session id continues it; any other name starts a
-new OMP session in the client's directory.
+new OMP session in the client's directory. MCP servers (OMP's MCP config files, a project's
+`.mcp.json` included) run commands, so they start only where shell access is: the launch
+and `tui` with `--access shell` (the default), and `serve`, which runs the servers
+configured where it starts and offers their tools only to `:shell` sessions; never
+`generations`.
 
 ## Daemon protocol
 

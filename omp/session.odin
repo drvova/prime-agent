@@ -324,9 +324,10 @@ native_session_attachment :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 // (native/session-job id verb arg): the session's background shell jobs (jobs.odin), for
 // host Janet's job registry (agent/jobs.janet), which serves the cells' job requests:
 //   :start command -> job number; refused as the cell's own commands are (capabilities.odin)
-//   :state n       -> {:running bool :code status :dropped bool}, or nil (no such job, or
-//                     the session ended and its jobs with it)
-//   :output n      -> its newest output (at most MAX_CAP_OUTPUT bytes)
+//   :state n       -> {:running bool :code status}, or nil (no such job, or the session
+//                     ended and its jobs with it)
+//   :output n      -> its output so far, kept as a foreground command's (Capture: within
+//                     MAX_CAP_OUTPUT bytes, the cut marked)
 //   :cancel n      -> whether it was running; its group is killed
 native_session_job :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
@@ -351,11 +352,10 @@ native_session_job :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	switch verb {
 	case "state":
 		if job == nil do return janet_wrap_nil()
-		running, code, dropped := job_state(job)
-		state := janet_table(3)
+		running, code := job_state(job)
+		state := janet_table(2)
 		janet_table_put(state, jkeyword("running"), janet_wrap_boolean(running ? 1 : 0))
 		janet_table_put(state, jkeyword("code"), janet_wrap_number(f64(code)))
-		janet_table_put(state, jkeyword("dropped"), janet_wrap_boolean(dropped ? 1 : 0))
 		return janet_wrap_table(state)
 	case "output":
 		if job == nil do return janet_wrap_nil()

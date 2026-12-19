@@ -69,8 +69,7 @@
     (cond
       (nil? state) (settle job {:lost true :output ""})
       (not (state :running))
-      (settle job {:code (state :code) :dropped (state :dropped)
-                   :output (or (native/session-job (job :session) :output (job :number)) "")})))
+      (settle job {:code (state :code) :output (or (native/session-job (job :session) :output (job :number)) "")})))
   job)
 
 (defn- current [jobs] (each job (jobs :jobs) (refresh job)) (jobs :jobs))
@@ -134,11 +133,11 @@
 
 # A settled bash job as its result (OMP's bash result: output, then a failed exit's code).
 (defn- bash-result [job]
-  (def {:code code :output output :dropped dropped :lost lost} (job :result))
+  (def {:code code :output output :lost lost} (job :result))
   (cond
     lost "(stopped: its eval session ended)"
     (empty? output) (if (= 0 code) "(no output, exit code 0)" (string "(no output)\n\n[exit code " code "]"))
-    (string (if dropped "[earlier output dropped]\n" "") (string/trimr output) (if (= 0 code) "" (string "\n\n[exit code " code "]")))))
+    (string (string/trimr output) (if (= 0 code) "" (string "\n\n[exit code " code "]")))))
 
 (defn jobs-take
   "Delivers the deliverable jobs: [{:id :kind :status :label :result}], a task's result its
@@ -201,12 +200,9 @@
   (if (= :task (job :kind))
     base
     (let [{:session s :number n} job
-          result (if running
-                   {:output (or (native/session-job s :output n) "") :dropped (get (native/session-job s :state n) :dropped)}
-                   (job :result))
-          output (string (if (and (result :dropped) (<= tail 0)) "[earlier output dropped]\n" "") (result :output))]
+          output (if running (or (native/session-job s :output n) "") (get-in job [:result :output]))]
       (unless running (put job :delivered true))
-      (struct ;(kvs base) :exit-code (unless running (or (result :code) -9)) :output (tail-lines output tail)))))
+      (struct ;(kvs base) :exit-code (unless running (or (get-in job [:result :code]) -9)) :output (tail-lines output tail)))))
 
 (defn job-handlers
   "The hosted job operations of eval session session (its :jobs registry)."

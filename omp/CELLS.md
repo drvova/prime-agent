@@ -85,8 +85,16 @@ model tool `mcp__<server>_<tool>` (OMP's name), with the server's description an
 schema, run as `(tool/mcp server tool args)` in the session's worker: the same hosted
 `mcp-call` that eval's `mcp-call` and `server/tool` functions use, offered only to `:shell`
 sessions and refused natively for an untrusted turn. A server that does not open is a
-refusal of its cell only. `/reload` re-reads the config files and lists every server
-again; `/mcp` shows each configured server with its cell's tools or refusal.
+refusal of its cell only. A tool is refused alone (`lifecycle.janet` `refuse-contribution`;
+a refusal with `:part`, the rest of the cell running) when a provider would refuse it: its
+`inputSchema` not an object schema (no `type` is taken as `"object"`), `properties` not an
+object, `required` not a list of strings, its description over 16 KB or its encoded schema
+over 64 KB; or when its name is taken (servers start in name order and each server's tools
+are taken in name order, so the first keeps a colliding name: OMP's stable winner). A server
+runs a command, so servers start only for entry points with shell access (the launch and
+`tui` with shell access, and `serve`), never for `generations`. `/reload` re-reads the
+config files and lists every server again; `/mcp` shows each configured server with its
+cell's tools and refused tools, or its refusal.
 
 ## What a cell can reach
 

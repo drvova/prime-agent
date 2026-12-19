@@ -127,6 +127,7 @@ transfers_open: i32
 // replies); with none it exits as usual.
 interrupt :: proc "c" (sig: c.int) {
 	if sync.atomic_load(&transfers_open) == 0 && sync.atomic_load(&natives_busy) == 0 {
+		end_all_groups()
 		terminal_restore()
 		libc._Exit(130)
 	}

@@ -14,6 +14,47 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 49 — QA fixes for 45–48 (independent review; each reproduced first, each test fails
+  with its fix reverted).
+  - MCP servers start only where shell access is: `with-daemon` starts none unless its
+    cell-options say `:mcp true` (was: all unless `:no-mcp`, so the in-process `tui --access
+    read` and `generations activate` ran a project's `.mcp.json` command). Opting in: the
+    launch and in-process `tui` when their access is `:shell`, and `serve` (a daemon started
+    in a checkout runs its configured servers; only `:shell` sessions are offered the tools);
+    `generations` never (tests/cli.janet: read launch, read tui, generations, shell launch,
+    shell tui, by a marker file the server's command writes).
+  - An MCP tool a provider would refuse is refused alone (`mcp.janet` `tool-declaration`):
+    `inputSchema` not an object, a `type` other than `"object"` (none is taken as
+    `"object"`, now sent explicitly), `properties` not an object, `required` not a list of
+    strings, a description over 16 KB or an encoded schema over 64 KB (OMP has no caps; its
+    largest built-in description is ~3 KB, schema ~2 KB). Name collisions (server `a` tool
+    `b_c` and server `a_b` tool `c`) refuse only the later tool: servers start in name
+    order and each server's tools are taken in name order, the first keeping the name,
+    which is OMP's stable winner (`deduplicateMCPToolsByName`, smaller `server\0tool`
+    wins). New lifecycle `refuse-contribution`: a starting cell leaves one contribution
+    out; the loader reports it as a refusal with `:part` ("(the rest of the cell runs)" at
+    startup and in `/extensions`), and `/mcp` lists it under its server's tools
+    (tests/mcp.janet; the fixture server lists `$MCP_FIXTURE_TOOLS` when set).
+  - Process groups end with the host: `spawn_grouped` records every group it starts
+    (process.odin, a fixed table of 4096, claimed atomically) until `end_group` (kill the
+    group, forget it, reap the leader) ends it, the one way run_command, jobs and helpers
+    now end a group; `end_all_groups` (async-signal-safe) kills the rest on every exit:
+    normal (main), SIGINT (`interrupt`), SIGTERM and SIGHUP (`terminate`, now installed by
+    main for every host, kept ignored when started ignored, e.g. nohup) and a crash. Before,
+    `omp serve` ended by a signal left its jobs (a background `sleep`) running
+    (tests/cli.janet, for SIGTERM, SIGHUP and SIGINT).
+  - A job's output is kept by bash's capture (`Capture`, now with an allocator and
+    `capture_free`): within 256 KB, its start and end with "[output truncated: N bytes in L
+    lines elided]" between (was: the newest 256 KB of a 1 MB ring, cut mid-line unmarked
+    below 1 MB); `:dropped` and Janet's "[earlier output dropped]" are gone
+    (tests/capabilities.janet).
+  - Not changed: `run` still holds up to 64 MB per stream in host memory until the program
+    exits (its output is data, kept whole or refused); no one-line improvement.
+  - QA: full suite green; revert evidence per fix (cli.janet with-daemon reverted: "a
+    read-only tui started a project MCP server", generations defaulting to MCP: "generations
+    started ..."; mcp.janet reverted: the whole a_b server refused, validation alone
+    reverted: the tool set differs; main/terminal/transport reverted: "a job outlived serve
+    ended by SIGTERM" / SIGHUP / SIGINT; jobs reverted: "a job's cut output is marked").
 - Slice 48 — names by responsibility (audit S12). Pure rename, no behavior change: module
   and public names said where code came from ("omp-", the whole product is OMP), and "cell"
   also meant an eval snippet and a provider declaration. In identifiers "cell" now means only

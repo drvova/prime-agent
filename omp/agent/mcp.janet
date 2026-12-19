@@ -640,32 +640,57 @@
 
 (defn mcp-cell-id [name] (keyword "mcp:" name))
 
+# What one tool of a server adds to every request of a :shell session is capped (OMP has no
+# cap; its largest built-in tool description is about 3 KB, its largest schema 2 KB).
+(def- max-tool-description 16384)
+(def- max-tool-schema 65536)
+
+(defn- strings? [x] (and (indexed? x) (all string? x)))
+
+# A server's tool as the model's tool's description and input schema, or an error saying
+# why it cannot be one: a provider refuses every request of a session offered a tool whose
+# schema is not an object schema. The schema is the server's inputSchema without its
+# top-level $schema (OMP's normalizeSchemaForMCP), typed "object" when it has no type (as
+# OMP treats it; no inputSchema: one without properties); its properties must be an
+# object, its required a list of strings, and the description (else "MCP tool from
+# <server>") and the encoded schema within the caps above.
+(defn- tool-declaration [server tool]
+  (def given (get tool :inputSchema))
+  (unless (or (nil? given) (dictionary? given)) (error "its inputSchema is not an object"))
+  (def schema (merge {:type "object"} (if given (tabseq [[k v] :pairs given :unless (= k :$schema)] k v) {:properties {}})))
+  (unless (= "object" (schema :type)) (errorf "its inputSchema has type %j, not \"object\"" (schema :type)))
+  (unless (or (nil? (schema :properties)) (dictionary? (schema :properties))) (error "its inputSchema's properties is not an object"))
+  (unless (or (nil? (schema :required)) (strings? (schema :required))) (error "its inputSchema's required is not a list of strings"))
+  (def description (if (string? (tool :description)) (tool :description) (string "MCP tool from " server)))
+  (when (> (length description) max-tool-description)
+    (errorf "its description is %d bytes (at most %d)" (length description) max-tool-description))
+  (def size (length (json-encode schema)))
+  (when (> size max-tool-schema) (errorf "its inputSchema is %d bytes encoded (at most %d)" size max-tool-schema))
+  [description schema])
+
 # A configured server as a cell of the one lifecycle (agent/lifecycle.janet). Starting it
 # (when cells load, and on /reload) opens the server and lists its tools; each becomes the
-# model tool mcp-tool-name names, with the server's description and input schema (without
-# its top-level $schema, as OMP's normalizeSchemaForMCP). The tool runs tool/mcp in the
-# calling session's worker (agent/worker-api.janet), the same path as (mcp-call server tool
-# args) in eval: the hosted mcp-call, which a session hosts only with :shell access (the
-# tool is offered only there) and the native gate refuses for an untrusted turn. Stopping
-# the cell removes its tools; a server that does not open or list is the cell's refusal.
+# model tool mcp-tool-name names, with tool-declaration's description and schema. The tool
+# runs tool/mcp in the calling session's worker (agent/worker-api.janet), the same path as
+# (mcp-call server tool args) in eval: the hosted mcp-call, which a session hosts only with
+# :shell access (the tool is offered only there) and the native gate refuses for an
+# untrusted turn. Stopping the cell removes its tools; a server that does not open or list
+# is the cell's refusal. A tool that tool-declaration refuses, or whose model name is taken
+# (two tools' names collide: the one listed first, servers in name order and each server's
+# tools in name order, keeps it; OMP's stable winner), is refused alone
+# (lifecycle refuse-contribution): /mcp and the cell's refusals show why.
 (defn- mcp-cell [mcp name]
   {:id (mcp-cell-id name) :description (string "MCP server " name)
    :start (fn [scope _]
             (def config (config-of mcp name))
-            (def seen @{})
-            (each tool (mcp-tools mcp name (config :startup))
-              (def model-name (when (string? (tool :name)) (mcp-tool-name name (tool :name))))
-              # Of tools whose names collide, the first is kept (OMP's dedupe).
-              (when (and model-name (not (seen model-name)))
-                (put seen model-name true)
-                (def schema (tool :inputSchema))
-                (contribute-tool scope
-                  {:name model-name :hosted "mcp-call" :timeout (+ (config :startup) (config :call))
-                   :description (if (string? (tool :description)) (tool :description) (string "MCP tool from " name))
-                   :schema (if (dictionary? schema)
-                             (tabseq [[k v] :pairs schema :unless (= k :$schema)] k v)
-                             {:type "object" :properties {}})
-                   :worker (string/format "(tool/mcp %j %j args)" name (tool :name))}))))})
+            (each tool (sort-by |($ :name) (filter |(string? ($ :name)) (mcp-tools mcp name (config :startup))))
+              (try
+                (let [[description schema] (tool-declaration name tool)]
+                  (contribute-tool scope
+                    {:name (mcp-tool-name name (tool :name)) :hosted "mcp-call" :timeout (+ (config :startup) (config :call))
+                     :description description :schema schema
+                     :worker (string/format "(tool/mcp %j %j args)" name (tool :name))}))
+                ([err] (refuse-contribution scope (string "tool " (tool :name) ": " err))))))})
 
 # The cells of the enabled servers, as the loader's last origin (agent/user-cells.janet
 # load-cells); a disabled or malformed server is no cell (/mcp shows it).
@@ -673,15 +698,17 @@
   (seq [name :in (mcp-server-names mcp) :when (get-in mcp [:servers name :enabled])]
     {:path (string "mcpServers." name) :name name :origin :mcp :load |(mcp-cell mcp name)}))
 
-# /mcp: each configured server, and what the cell registry holds of it: its cell's tools,
-# or its refusal.
+# /mcp: each configured server, and what the cell registry holds of it: its cell's tools
+# and, below them, the tools it refused, or its refusal.
 (defn mcp-report [mcp runtime]
   (def names (if mcp (mcp-server-names mcp) []))
   (if (empty? names)
     "No MCP servers configured."
     (string/join
       (seq [name :in names :let [c (get-in mcp [:servers name]) id (mcp-cell-id name)]]
-        (def refused (find |(= id ($ :id)) (get-in runtime [:loaded :refusals] [])))
+        (def refusals (filter |(= id ($ :id)) (get-in runtime [:loaded :refusals] [])))
+        (def refused (find |(not ($ :part)) refusals))
+        (def skipped (seq [r :in refusals :when (r :part)] (string "\n    refused " (r :error))))
         (def tools (sort (seq [[n t] :pairs (runtime :tools) :when (= id (t :cell))] n)))
         (string name "  "
                 (if (c :invalid)
@@ -690,6 +717,7 @@
                           (cond (not (c :enabled)) "  (disabled)"
                                 refused (string "  refused: " (refused :error))
                                 (get-in runtime [:active id])
-                                (string "  " (length tools) " tools" (if (empty? tools) "" (string ": " (string/join tools ", "))))
+                                (string "  " (length tools) " tools" (if (empty? tools) "" (string ": " (string/join tools ", ")))
+                                        ;skipped)
                                 "  (not loaded)")))))
       "\n")))

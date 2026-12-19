@@ -113,6 +113,14 @@
   (put (tools name) :cell (scope :id))
   (record scope |(put tools name nil)))
 
+# One contribution a starting cell leaves out, with why (an MCP server's tool that a
+# provider would refuse, or whose name is taken): the rest of the cell runs, and the
+# loader reports it as a refusal of that part (agent/user-cells.janet load-cells).
+(defn refuse-contribution [scope message]
+  (open-runtime scope)
+  (array/push (scope :refused) message)
+  nil)
+
 (defn contribute-provider [scope declaration]
   (def registry ((open-runtime scope) :registry))
   (def id (define-provider registry declaration))
@@ -208,7 +216,7 @@
 (defn- activate [runtime id settings]
   (def cell (get-in runtime [:cells id]))
   (def scope @{:runtime runtime :id id :requires (map requirement-id (or (cell :requires) []))
-               :undo @[] :live true})
+               :undo @[] :refused @[] :live true})
   (try (contribute-declared scope cell settings)
     ([err] (unwind scope) (error (string id " failed to start: " err))))
   (put (runtime :active) id scope))
