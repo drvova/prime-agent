@@ -1,1 +1,0 @@
-- The kernel folds three more functions into existing ones: `(job-status worktree diff: #t)` replaces `worktree-diff`, `(checkpoint restore: id)` replaces `checkpoint-restore` (still gated by `replCanRestoreCheckpoints` and the user's confirmation), and `(session-info "name" new-name session-id:)` replaces `rlm-rename`.

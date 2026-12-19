@@ -1,1 +1,0 @@
-- `bash` and the `fs-*` kernel functions take their options as keywords, `(fs-read path start: 1 end: 40)`, like every other kernel function.

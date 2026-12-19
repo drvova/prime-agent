@@ -1,21 +1,20 @@
 <!--
 Pull requests are accepted from maintainers and vouched contributors only.
-If a maintainer has not invited this work, start with a GitHub Discussion:
-https://github.com/PrimeIntellect-ai/prime-agent/discussions
 -->
-
-## Ownership compliance
-
-<!-- Crate scope/non-goals/public API + dependency direction per AGENTS.md -->
 
 ## What changed
 
+<!-- Which port (omp/, odin-port/) or repository files, and why. -->
+
+## Ownership
+
+<!-- What Odin and what Janet now own, any credential or native-policy path touched (AGENTS.md). -->
+
 ## Gates
 
-- [ ] cargo fmt --all --check
-- [ ] cargo clippy --workspace --all-targets -- -D warnings
-- [ ] cargo test --workspace
-- [ ] `.changes/<branch-slug>.md` fragment added (or the `no-changelog` label for no user-visible change)
-<!-- Windows-touching PRs: make windows-cross (zero warnings) -->
+- [ ] The port's full suite (`omp/run-tests.sh` or `odin-port/run-tests.sh`) passes
+- [ ] Regression test for each bug fix, failing without it
+- [ ] Independent review done; findings fixed or answered
+- [ ] The port's `LEDGER.md` records the slice
 
 ## Test/e2e evidence

@@ -1,1 +1,0 @@
-- The kernel's MCP login, factory dry run and event removal fold into their verbs: `(mcp-reload server login: #t)` replaces `mcp-login`, `(factory-run spec check: "errors"|"canonical"|"compiled"|"order")` replaces `factory-check`, and `(event-define name kind: remove: #t)` replaces `event-remove`.

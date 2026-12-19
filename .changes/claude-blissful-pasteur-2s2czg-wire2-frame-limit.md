@@ -1,1 +1,0 @@
-- Resuming a long session no longer fails with "the daemon connection closed": a wire2 frame may now pass a megabyte, and a connection the daemon does close shows its reason.

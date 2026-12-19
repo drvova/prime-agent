@@ -1,1 +1,0 @@
-- Opening a session in the TUI is faster: it no longer reads the session state a second time before the first frame.

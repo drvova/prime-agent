@@ -1,12 +1,5 @@
-# Text checks out with LF on every platform. Sources compile text in with
-# `include_str!` (the prompt layers, the kernel reference, the Scheme sources,
-# test fixtures), so a CRLF checkout (git's default on Windows) changed what
-# the Windows build ships and what its tests compare.
+# Text checks out with LF on every platform.
 * text=auto eol=lf
-
-# Vendored and third-party files keep their bytes exactly as committed.
-vendor/** -text
-scripts/release/native-compat/** -text
 
 # Wire fixtures keep exact bytes (CRLF framing is under test).
 odin-port/tests/fixtures/** -text

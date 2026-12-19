@@ -1,1 +1,0 @@
-- The runtime daemon now answers the interactive TUI's session-tree moves and the reads beside them: `/tree` navigation (with its branch summary and summary abort), the `/fork` selector's message list, `/copy`'s last reply text, and `/export` to HTML, with the same replies and transcript rows as the old daemon.

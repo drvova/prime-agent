@@ -1,1 +1,0 @@
-- `/settings` now has rows for the compaction strategy (summary or stub) and for reflecting after every turn (`autoRefine.everyTurn`); both apply to new sessions.

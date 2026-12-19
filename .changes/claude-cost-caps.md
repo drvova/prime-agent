@@ -1,1 +1,0 @@
-- Added `costLimits` (`perSession`, `perDay`, in USD) to settings: once spend reaches a limit the next model request is refused with a clear error, subagents included, with a warning at 80%.

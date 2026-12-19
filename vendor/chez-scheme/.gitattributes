@@ -1,3 +1,0 @@
-# Byte-exact checkouts on every platform: MANIFEST.sha256 pins upstream bytes, so no
-# line-ending conversion may touch this tree.
-* -text
