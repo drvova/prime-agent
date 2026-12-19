@@ -429,14 +429,55 @@
     (def err (try (do (load-cell-source code caps) nil) ([e] (string e))))
     (and err (string/find "is too large" err)))
   (def dag-began (os/clock :monotonic))
-  (assert (too-large "(var t [1 1]) (for i 0 40 (set t [t t])) {:id :dag :start (fn [s _] nil) :x t}" []) "a declaration")
-  (assert (too-large "(var t [1 1]) (for i 0 40 (set t [t t])) (json-encode t)" [:json]) "json-encode, tuples")
+  # (A tuple a cell builds is at most 1000000 values as a tree, see below: these share two.)
+  (assert (too-large "(var t [1 1]) (for i 0 17 (set t [t t])) {:id :dag :start (fn [s _] nil) :x @[t t]}" []) "a declaration")
+  (assert (too-large "(var t [1 1]) (for i 0 17 (set t [t t])) (json-encode @[t t])" [:json]) "json-encode, tuples")
   (assert (too-large "(var t @[1 1]) (for i 0 40 (set t @[t t])) (json-encode t)" [:json]) "json-encode, shared arrays")
   (assert (too-large "(def a @[]) (array/push a a) (json-encode a)" [:json]) "json-encode, a cycle")
   (assert (too-large "(def s (string/repeat \"x\" 1000000)) (def a (array/new-filled 100 s)) (json-encode a)" [:json])
           "json-encode, a shared text")
   (assert (< (- (os/clock :monotonic) dag-began) 30) "each walk is bounded")
   (assert (= "[[1,1],[1,1]]" (load-cell-source "(def t [1 1]) (json-encode [t t])" [:json])) "shared parts within the bound")
+  ((fn twelfth []
+  # Twelfth: comparing two tuples or structs (=, compare, a table's or struct's key) walks
+  # them together as trees inside one native call: = on two equal 40-level DAGs was 2^40
+  # steps no interrupt reached. No tuple or struct a cell can reach is larger than 1000000
+  # values as a tree: building one is stopped at once, however it is built.
+  (defn refusal [code &opt caps] (try (do (load-cell-source code (or caps [])) nil) ([e] (string e))))
+  (defn too-large-value? [code] (def err (refusal code)) (and err (string/find "built a tuple or struct of more than 1000000 values" err)))
+  (def built-began (os/clock :monotonic))
+  (each step ["[a a]" "(tuple a a)" "(tuple/brackets a a)" "((fn [& xs] xs) a a)" "((fn [&keys k] k) a a)"
+              "{a 1 :b a}" "(struct :a a :b a)" "(table/to-struct @{:a a :b a})" "(first (pairs @{a a}))"
+              "(take 2 @[a a])" "(drop 0 @[a a])" "(take-while truthy? @[a a])" "(drop-until truthy? @[a a])"
+              "(tuple/slice @[a a])" "(slice @[a a])" "(tuple/join [a] [a])" "(first (partition 2 @[a a]))"
+              "((juxt* identity identity) a)" "(try [a a] ([e] a))"]
+    (assert (too-large-value? (string "(var a [1]) (for i 0 40 (set a " step ")) a")) step))
+  (assert (too-large-value? "(var a [1]) (defer (for i 0 40 (set a [a a])) (for i 0 40 (set a [a a])))") "under defer")
+  (assert (< (- (os/clock :monotonic) built-began) 5) "each is stopped as it is built")
+  (def compared-began (os/clock :monotonic))
+  (assert (deep= [true 0 1] (load-cell-source (string "(defn dag [] (var a [1 1]) (for i 0 17 (set a [a a])) a) "
+                                                      "(def t @{(dag) 1}) [(= (dag) (dag)) (compare (dag) (dag)) (t (dag))]") []))
+          "the largest compares, as a table key too")
+  (assert (< (- (os/clock :monotonic) compared-began) 5) "in a bounded time")
+  (each [code why] [["(def x 1) ~(a ,x)" "not a quasiquote"] ["(def [a & r] @[1 2])" "not a quasiquote or a destructuring"]
+                    ["(freeze @[1])" "unknown symbol freeze"] ["(postwalk identity [1])" "unknown symbol postwalk"]
+                    ["(walk identity [1])" "unknown symbol walk"] ["(prewalk identity [1])" "unknown symbol prewalk"]]
+    (def err (refusal code))
+    (assert (and err (string/find why err)) (string code ": " err)))
+  (each f [(fn [& xs] xs) (fn [&keys k] k) (fn [a] [a a]) (fn [x] {:a x})]
+    (assert (fails? |(native/cell-code f)) "compiled code that builds unchecked is refused"))
+  (assert (= 1 ((native/cell-code (fn [&named a] a)) :a 1)) "&named's struct has no name")
+  (assert (deep= [[1 2 {:x 1}] [2 3] 9 :yes @[[1 1] [2 2]] 3 3 [nil]]
+                 (load-cell-source (string "(def a 1) (defn f [x & xs] xs) (defn g [& _]) "
+                                           "[[a 2 {:x a}] (f 1 2 3) (let [{:a a} {:a 1} [b c] [2 3]] (match [1 2] [x y] (+ x y a b c))) "
+                                           "(case [1 2] [1 2] :yes :no) (map |[$ $] [1 2]) (get @{[1 2] 3} [1 2]) "
+                                           "(do (var n 0) (eachp [k v] {:a 1 :b 2} (+= n v)) n) [(g 1)]]") []))
+          "cells build tuples and structs as before")
+  (assert (deep= [@[10 30] @{1 1 2 4} 3 @[0 4]]
+                 (load-cell-source (string "[(seq [x :in [1 2 3] :when (odd? x)] (* x 10)) (tabseq [x :in [1 2]] x (* x x)) "
+                                           "(do (var n 0) (repeat 3 (++ n)) n) (seq [x :range [0 10] :let [y (* 2 x)] :until (> x 2) :when (even? x)] y)]") []))
+          "seq, tabseq, repeat and loop's modifiers expand (as-macro)")
+  (assert (fails? |(load-cell-source "(as-macro (fn [] (os/exit 1)))" [])) "a cell's own as-macro only indexes a form")))
   # Memory: each call may allocate cell-memory-bytes (as Janet counts it), whether in a loop
   # the watchdog sees or in one core call that would make far more than it reads.
   (set cell-memory-bytes (* 8 1024 1024))
@@ -509,6 +550,50 @@
   (assert (< grown (* 64 1024)) (string "the host's memory grew by " grown " KiB"))
   (assert (stopped? |(load-cell-source "(while true nil)" [])) "time is still bounded")
   (assert (string/find "ran for more than" (message |(load-cell-source "(while true nil)" []))))
+  ((fn retention []
+  # Retention: what a generation holds between calls (in a var, a table its closures hold, a
+  # closure a stopped call left, a core closure) may be cell-retained-bytes after each call;
+  # past it the generation is stopped (every later call fails at once), and an activated one
+  # is retired as one that cannot be restored at boot.
+  (set cell-retained-bytes (* 4 1024 1024))
+  (defn held? [f] (def err (message f)) (and err (string/find "holds more than its 4 MiB between calls" err)))
+  (assert (held? |(load-cell-source "(def a @[]) (for i 0 5 (array/push a (string/repeat \"y\" 1000000)))" [])) "at load")
+  (assert (= 5 (load-cell-source (string "(def a @[]) (for i 0 3 (array/push a (string/repeat \"y\" 1000000))) (array/clear a) "
+                                           "(for i 0 3 (array/push a (string/repeat \"z\" 1000000))) 5") []))
+          "what it no longer holds")
+  (defn keeper [body]
+    (def cell (load-cell-source (string "(var keep @[]) {:id :keeper :start (fn [scope _] (around scope :tool (fn [next call] "
+                                        body " (next call))))}") [:hooks]))
+    (def runtime (standard-runtime))
+    (assert (nil? ((replace-cell runtime cell) :error)))
+    runtime)
+  (each body ["(array/push keep (buffer/new-filled 1000000))"
+              "(when (= call \"spin\") (def big (buffer/new-filled 5000000)) (set keep (fn [] big)) (while true nil))"
+              "(set keep [keep (partial identity (buffer/new-filled 1000000))])"]
+    (def runtime (keeper body))
+    (var failed nil)
+    (for i 0 8
+      (def err (message |(run-hook runtime :tool identity (if (= i 0) "spin" "x"))))
+      (when (and (not failed) err (string/find "holds" err)) (set failed err)))
+    (assert (and failed (string/find "holds more than its 4 MiB" failed)) (string body ": " failed))
+    (assert (held? |(run-hook runtime :tool identity "x")) "every later call fails"))
+  (def counter (keeper "(set keep (+ 1 (if (number? keep) keep 0)))"))
+  (for i 0 1000 (run-hook counter :tool identity "x"))
+  (assert (= "x" (run-hook counter :tool identity "x")) "a cell holding little runs on")
+  (def keeper-store (open-generations (string root "/retained")))
+  (def kept (stage-generation keeper-store {:cell :keeper :rationale "r" :proposed-by "m" :capabilities ["hooks"]
+                                            :tests [{:name "t" :expect 1 :source "1"}]
+                                            :source "(def keep @[]) {:id :keeper :start (fn [scope _] (around scope :tool (fn [next call] (array/push keep (buffer/new-filled 1000000)) (next call))))}"}))
+  (validate-generation keeper-store kept) (approve-generation keeper-store kept)
+  (def kept-runtime (standard-runtime))
+  (activate-generation keeper-store kept-runtime kept)
+  (for i 0 8 (protect (run-hook kept-runtime :tool identity "x")))
+  (assert (= kept (get-in kept-runtime [:failed :keeper :id])) "retired as a generation that failed")
+  (assert (string/find "holds more than" (get-in kept-runtime [:failed :keeper :error])))
+  (assert (empty? (get-in kept-runtime [:hooks :tool])) "its hook is gone")
+  (assert (= "x" (run-hook kept-runtime :tool identity "x")) "the host runs on without it")
+  (assert (= kept (active-generation keeper-store :keeper)) "still active, so it can be rolled back")
+  (set cell-retained-bytes (* 64 1024 1024))))
   (set cell-memory-bytes (* 64 1024 1024))
   (set cell-cpu-seconds 5)
   (print "Generation lifecycle fixtures passed"))

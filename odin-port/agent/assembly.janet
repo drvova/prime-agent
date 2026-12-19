@@ -303,15 +303,16 @@ as instructions.`))
 # family is the session's own: names resolve only among its parent, siblings and children,
 # so another session's handle matches nothing. A child runs on the host's event loop,
 # beyond the cell that spawned it, until it settles or the session closes (close-family);
-# at most spawn-parallelism of a session's children run at once (the rest queue), at most
-# children-live-max are unsettled, and the roster keeps children-max rows (the oldest
-# settled one goes first). When a child settles its notice (Rust's rlm_notices.rs text)
+# its task runs once it holds one of the service's run slots (daemon-wide, Rust's
+# subagentMaxConcurrent: the rest queue), given back while it waits on others
+# (slot-released), and the roster keeps children-max rows (the oldest settled one goes
+# first; a spawn is refused while all of them run). When a child settles its notice (Rust's rlm_notices.rs text)
 # waits in the parent's :inbox for its next step (agent/loop.janet), unless a task list's
 # cell collects it itself or the child replied (agent-send) since its task; :on-notice
 # (the daemon's) wakes an idle session for it. Messages between family members go the same
 # way: into the receiver's inbox, waking it (a settled child is retasked).
+# Parallel hypotheses' lanes (run-children) at once.
 (def- spawn-parallelism 4)
-(def- children-live-max 16)
 (def- children-max 64)
 (def- answer-text-max 65536)
 (def- answer-preview-chars 160)
@@ -410,7 +411,7 @@ as instructions.`))
 
 (defn- new-family [config ctx]
   (def link (config :link))
-  (def family @{:children (recovered-children config) :live @{} :slots (ev/chan spawn-parallelism)
+  (def family @{:children (recovered-children config) :live @{}
                 :inbox (if link (link :inbox) @[]) :closed false :cancels 0 :last-untrusted false
                 :config config :context ctx :link link :name (if link (link :name) (config :session-key))
                 :tokens send-burst :refilled (os/clock :monotonic) :wakes @{} :waited @{}})
@@ -520,9 +521,30 @@ as instructions.`))
       (when-let [wake (config :on-notice)]
         (unless (or (child :stop) (get-in config [:cancel :cancelled])) (wake))))))
 
+# A stop: the child's own cancel, or its place in the run slots' queue given up.
 (defn- stop-child [child]
   (put child :stop true)
+  (when-let [waiter (child :slot-wait)] (put child :slot-wait nil) (ev/give waiter :stop))
   (when-let [family (child :family)] (((family :agent) :cancel))))
+
+# A child's run slot (agent/daemon.janet take-slot): taken for its task, given back while it
+# waits on others and taken again (behind whoever queued meanwhile) before it goes on, as
+# Rust's RunSlot::released_while; :slot says it holds one.
+(defn- take-slot [service child]
+  (when ((service :take-slot) child) (put child :slot true)))
+
+(defn- give-slot [service child]
+  (when (child :slot) (put child :slot nil) ((service :give-slot))))
+
+# Runs f (a wait on children or messages) without the session's slot, when it is a child
+# holding one; a stop while it waits keeps it without (its task is ending).
+(defn- slot-released [config family f]
+  (def link (family :link))
+  (def service (config :service))
+  (if (and link service (link :slot))
+    (do (give-slot service link)
+      (defer (unless (link :stop) (take-slot service link)) (f)))
+    (f)))
 
 (defn- child-config [config child]
   (def spec (child :spec))
@@ -560,8 +582,8 @@ as instructions.`))
   (def service (config :service))
   (def result
     (try
-      (do (ev/give (family :slots) true)
-        (defer (ev/take (family :slots))
+      (do (take-slot service child)
+        (defer (give-slot service child)
           (unless (child :queued-ms) (put child :queued-ms (since-ms (child :started))))
           (if (child :stop)
             {:status "cancelled"}
@@ -607,8 +629,8 @@ as instructions.`))
   (when (find |(= name ($ :name)) (family :children))
     (error (string "Agent name \"" name "\" is unavailable: an agent of that name already exists at depth "
                    (+ 1 (config :depth)) " under this parent")))
-  (when (>= (length (family :live)) children-live-max)
-    (error (string "this session already runs " children-live-max " children, the most it may; wait for one or cancel it")))
+  (when (and (>= (length (family :children)) children-max) (not (find |($ :settled) (family :children))))
+    (error (string "this session already runs " children-max " children, the most its roster keeps; wait for one or cancel it")))
   (def id (string "sub-" (string/join (map |(string/format "%02x" $) (os/cryptorand 4)))))
   (def dir (when-let [parent (children-dir config)] (private-dir parent) (string parent "/" id)))
   (when dir (private-dir dir))
@@ -636,13 +658,15 @@ as instructions.`))
    :reasoning (thinking (task :thinking))})
 
 # Waits until children settle (or one waits on this session, Rust's collect), seconds pass
-# or the session is cancelled.
-(defn- await-children [config children seconds]
+# or the session is cancelled; a wait (seconds above 0) gives back the session's run slot.
+(defn- await-children [config family children seconds]
   (def end (+ (os/clock :monotonic) (max 0 seconds)))
-  (while (and (find |(not ($ :settled)) children) (< (os/clock :monotonic) end)
-              (not (find |(= :parent (get-in $ [:family :waiting-on])) children))
-              (not (get-in config [:cancel :cancelled])))
-    (ev/sleep settle-poll)))
+  (defn waiting? []
+    (and (find |(not ($ :settled)) children) (< (os/clock :monotonic) end)
+         (not (find |(= :parent (get-in $ [:family :waiting-on])) children))
+         (not (get-in config [:cancel :cancelled]))))
+  (when (and (pos? seconds) (waiting?))
+    (slot-released config family (fn [] (while (waiting?) (ev/sleep settle-poll))))))
 
 # The trust gate holds natively (an untrusted turn's cell reaches no hosted operation but
 # the todo list); checked here again before a child is made, told something, or read.
@@ -684,7 +708,7 @@ as instructions.`))
           (do (put named name true)
             (try {:name name :child (spawn-child config family name (child-spec config task) true)}
               ([err] {:name name :error (string err)}))))))
-    (await-children config (filter identity (map |($ :child) entries)) (min (/ ms 1000) (- seconds 1)))
+    (await-children config family (filter identity (map |($ :child) entries)) (min (/ ms 1000) (- seconds 1)))
     (json-encode
       (seq [{:name name :child child :error error} :in entries]
         (if child
@@ -706,7 +730,7 @@ as instructions.`))
     (unless (and (int? ms) (<= 0 ms 2147483647))
       (error "rlm.collect timeout_ms must be a non-negative integer up to 2147483647"))
     (def children (if (empty? targets) (array/slice (family :children)) (map |(find-child family $) targets)))
-    (await-children config children (min (/ ms 1000) (- seconds 1)))
+    (await-children config family children (min (/ ms 1000) (- seconds 1)))
     (json-encode (map collect-row children))))
 
 # Rust's rlm.abort: stops a child's task; {:subagent row :outcome "aborted"|"idle"}. The
@@ -968,9 +992,12 @@ as instructions.`))
                    (= (m :from-id) (get-in awaited [:record :id])))))
           (def end (+ (os/clock :monotonic) (min (/ ms 1000) (max 0 (- seconds 1)))))
           (var found nil)
-          (while (and (nil? cycle) (nil? found) (< (os/clock :monotonic) end) (not (get-in config [:cancel :cancelled])))
-            (set found (find counts (map |(get-in $ [:meta :agent-message]) (family :inbox))))
-            (unless found (ev/sleep settle-poll)))
+          (defn arrived [] (set found (find counts (map |(get-in $ [:meta :agent-message]) (family :inbox)))))
+          (unless (or cycle (arrived))
+            (slot-released config family
+              (fn [] (while (and (nil? found) (< (os/clock :monotonic) end) (not (get-in config [:cancel :cancelled])))
+                       (ev/sleep settle-poll)
+                       (arrived)))))
           (json-encode
             (cond
               cycle {:outcome "cycle" :blocked-via cycle}
@@ -982,12 +1009,46 @@ as instructions.`))
                                             (compact (found :message) wait-preview-chars))})
               {:outcome "timeout"})))))))
 
-# Rust's agent_observe.list (job-list :kind "agents"): {:current row :agents rows}, the
-# session itself and its family (its parent, its siblings, its children; Rust also lists
-# a root's fellow roots, which here are other sessions' and not this one's to see), each
-# open one's :waiting-on (the session key its message wait names, as Rust's wait roster
-# has it); with :children true the children's roster rows (rlm.list_subagents).
-(defn- agents-handler [family turn]
+# Rust's agent_observe.recent bounds (observe.rs): messages (default 8) and characters each
+# (default 800).
+(def- observe-limit-default 8)
+(def- observe-max-chars-default 800)
+
+# Rust's selector_matches: suffix, case- and dash-insensitive.
+(defn- selector-matches [candidate suffix]
+  (defn normal [v] (string/ascii-lower (string/replace-all "-" "" v)))
+  (and (string? candidate) (not (empty? (normal candidate))) (not (empty? (normal suffix)))
+       (string/has-suffix? (normal suffix) (normal candidate))))
+
+# One message of a member's transcript as Rust's create_agent_observe_message_preview gives
+# it: {:index :role :text :truncated :tool-calls?}, its text cut to max-chars characters and,
+# for another session's, marked as outside content from source (whatever it wrote may
+# repeat what it read).
+(defn- observe-preview [message index max-chars source]
+  (def content (message :content))
+  (def text (if (= :assistant (message :role))
+              (string/join (seq [b :in content :when (index-of (b :type) [:text :thinking])] (or (b :text) "")))
+              (text-of content)))
+  (def cut (> (utf8-length text) max-chars))
+  (def text (if cut (take-chars text max-chars) text))
+  (def calls (seq [b :in content :when (= :tool-call (b :type))] (string (b :name))))
+  {:index index :role (case (message :role) :assistant "assistant" :tool-result "toolResult" "user")
+   :text (if source (marked-untrusted source text) text) :truncated cut
+   :tool-calls (unless (empty? calls) calls)})
+
+# Rust's agent_observe.* (job-list :kind "agents", FamilyObserve): the session itself and
+# its family (its parent, its siblings and its children; a top-level session's siblings are
+# the service's other top-level sessions, as Rust lists a root's fellow roots), each open
+# one's :waiting-on (the session key its message wait names, as Rust's wait roster has it).
+#   {}                     {:current row :agents rows}
+#   {:children true}       the children's roster rows (rlm.list_subagents)
+#   {:target t}            the member t names (find-observe-target), its row
+#   {:target t :recent true :limit :max-chars}  its last limit messages (1 to 50) as the
+#                          model saw them, each cut to max-chars (80 to 2000) and, but for
+#                          the session's own, marked as outside content from REL:NAME:
+#                          {:agent row :messages :limit :max-chars :truncated}; read from its
+#                          open session or its files, never waking it.
+(defn- agents-handler [config family turn]
   (fn [[payload] _]
     (trusted turn "job-list")
     (def request (json-decode payload))
@@ -1009,27 +1070,71 @@ as instructions.`))
          :status (cond (not (c :settled)) "running" (c :recovered) "inactive" "idle")
          :is-current false :is-streaming false :queued-count (length (c :inbox))
          :parent-session-id (get-in c [:up :config :session-key]) :rlm-child-id (c :id) :session-file (c :log)}))
+    # A child's transcript: its open session's, else its files' (or what its closed session
+    # kept in memory).
+    (defn child-context [c]
+      (cond (c :family) ((c :family) :context)
+            (c :context) (c :context)
+            (and (c :log) (os/stat (c :log))) (open-context (c :log))))
     (def link (family :link))
+    (def roots (if (or link (nil? (config :service))) []
+                 (filter |(and $ (not= family $)) (map |($ :family) (((config :service) :roots))))))
+    # [row context-thunk] per member, the session's own first.
+    (def members
+      [[(session-row family "self" true) (fn [] (family :context))]
+       ;(if link [[(session-row (link :up) "parent" false) (fn [] ((link :up) :context))]] [])
+       ;(if link (seq [c :in ((link :up) :children) :when (not= c link)] [(child-row c "sibling") (fn [] (child-context c))]) [])
+       ;(seq [f :in roots] [(session-row f "sibling" false) (fn [] (f :context))])
+       ;(seq [c :in (family :children)] [(child-row c "child") (fn [] (child-context c))])])
+    (defn find-member [target]
+      (unless (and (string? target) (not (empty? target))) (error "job-list: the target is a member's session id, name, child id or id suffix"))
+      (or (find |(= target (get-in $ [0 :active-session-id])) members)
+          (let [found (filter (fn [[row]] (or (selector-matches (row :active-session-id) target)
+                                              (selector-matches (row :session-id) target)
+                                              (= target (row :session-name)) (= target (row :rlm-child-id))))
+                              members)]
+            (when (> (length found) 1)
+              (error (string "Ambiguous active session \"" target "\": matches "
+                             (string/join (map (fn [[row]] (string (row :session-id) " (" (row :session-name) ")")) found) ", "))))
+            (first found))
+          (error (string "agent " target " is not reachable"))))
+    (defn bounded [value default low high what]
+      (def v (if (nil? value) default value))
+      (unless (and (int? v) (<= low v high)) (error (string "agent_observe " what " must be between " low " and " high)))
+      v)
+    (def target (request :target))
     (json-encode
-      (if (request :children)
-        (map roster-row (family :children))
-        {:current (session-row family "self" true)
-         :agents [;(if link [(session-row (link :up) "parent" false)] [])
-                  ;(if link (seq [c :in ((link :up) :children) :when (not= c link)] (child-row c "sibling")) [])
-                  ;(map |(child-row $ "child") (family :children))]}))))
+      (cond
+        (request :children) (map roster-row (family :children))
+        (request :recent)
+        (let [limit (bounded (request :limit) observe-limit-default 1 50 "limit")
+              max-chars (bounded (request :max-chars) observe-max-chars-default 80 2000 "max_chars")
+              [row context] (find-member target)
+              ctx (context)
+              messages (if ctx (visible-messages ctx) [])
+              from (max 0 (- (length messages) limit))
+              source (unless (row :is-current) (string (row :relationship) ":" (header-value (or (row :session-name) "agent"))))]
+          {:agent row :limit limit :max-chars max-chars :truncated (pos? from)
+           :messages (seq [i :range [from (length messages)]] (observe-preview (messages i) i max-chars source))})
+        target ((find-member target) 0)
+        {:current ((members 0) 0) :agents (map first (array/slice members 1))}))))
 
 # Rust's drive to rest: until no child runs, each notice waiting is taken in a turn of
 # its own (wake); ends early on a cancel or the deadline. The last turn's result, with the
 # usage of every turn it took (nil when none ran).
-(defn- drive-to-rest [family cancel deadline wake]
+(defn- drive-to-rest [config family cancel deadline wake]
   (var last-turn nil)
   (var spent nil)
-  (while (not (or (cancel :cancelled) (and deadline (>= (os/clock :monotonic) deadline))))
+  (defn ended? [] (or (cancel :cancelled) (and deadline (>= (os/clock :monotonic) deadline))))
+  (while (not (ended?))
     (cond
       (not (empty? (family :inbox))) (when-let [turn (wake)]
                                        (set last-turn turn)
                                        (set spent (add-usage spent (turn :usage))))
-      (next (family :live)) (ev/sleep settle-poll)
+      # Between turns, waiting on its children, a child holds no run slot.
+      (next (family :live)) (slot-released config family
+                              (fn [] (while (and (empty? (family :inbox)) (next (family :live)) (not (ended?)))
+                                       (ev/sleep settle-poll))))
       (break)))
   (when last-turn (merge last-turn {:usage spent})))
 
@@ -1332,7 +1437,7 @@ the rewritten prompt, ready to send as is
     (def handlers @{"rlm-query" (query-handler config family) "todo" (todo-handler ctx)
                     "rlm-collect" (collect-handler config family turn) "rlm-abort" (abort-handler family turn)
                     "rlm-delete" (delete-handler family turn) "agent-send" (send-handler config family turn)
-                    "agent-wait" (wait-handler config family turn) "rlm-agents" (agents-handler family turn)})
+                    "agent-wait" (wait-handler config family turn) "rlm-agents" (agents-handler config family turn)})
     # The eval session, for hosted operations that perform requests under its policy.
     (def self @{})
     (when (< depth (config :max-depth))
@@ -1391,7 +1496,7 @@ the rewritten prompt, ready to send as is
       (put family :unbilled nil)
       (if unbilled (merge result {:usage (add-usage (result :usage) unbilled)}) result))
     (def opened
-      @{:agent agent :context ctx :session session :run run
+      @{:agent agent :context ctx :session session :run run :family family
         :children-running (fn [] (length (family :live)))
         # A wake (a turn of the session's own on its notices) is for the owner's session only:
         # not after an untrusted turn, and not across a cancel (the generation a wake was
@@ -1403,7 +1508,7 @@ the rewritten prompt, ready to send as is
         # turn: its notices wait for the owner's next turn.
         :settle (fn [&opt on-event]
                   (unless (family :last-untrusted)
-                    (drive-to-rest family cancel (config :deadline) |(run nil on-event))))
+                    (drive-to-rest config family cancel (config :deadline) |(run nil on-event))))
         # The session's cancel stops every child, running or waiting for a slot, each with
         # its own stop: the next root turn lifts the session's cancel but revives none of them.
         :cancel (fn []

@@ -99,6 +99,11 @@ foreign janet {
 	janet_sandbox :: proc(flags: u32) ---
 	janet_panic :: proc(message: cstring) -> ! ---
 	janet_panicv :: proc(message: Janet) -> ! ---
+	// The data pointer of a GC value: a tuple's, struct's or string's (after its header,
+	// janet.h's JanetTupleHead, ...), or the object itself for the others.
+	janet_unwrap_pointer :: proc(x: Janet) -> rawptr ---
+	janet_wrap_struct :: proc(x: rawptr) -> Janet ---
+	janet_fiber_status :: proc(fiber: rawptr) -> c.int ---
 }
 
 jkeyword :: proc(name: cstring) -> Janet {

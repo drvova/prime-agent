@@ -174,7 +174,40 @@
                        (refused "q" (string/format `(agent-send "hi" :to %j)` kid))))
   (assert (string/find "No parent matches the current agent" (refused "q" `(agent-send "hi" :to "parent")`)))
   (assert (string/find "No direct RLM child matches" (refused "q" `(job-status "kid")`)))
-  (assert (empty? ((cell "q" `(job-list :kind "agents")`) :agents)))
+  # A top-level session's siblings are the service's other top-level sessions (Rust lists a
+  # root's fellow roots), none of their children.
+  (def q-roster (cell "q" `(job-list :kind "agents")`))
+  (assert (and (deep= @["p"] (map |($ :session-name) (q-roster :agents)))
+               (= "sibling" (get-in q-roster [:agents 0 :relationship])) (= "top-level" (get-in q-roster [:agents 0 :runtime-kind])))
+          (string/format "%q" q-roster))
+  # A target (Rust's agent_observe.get): a member by name, id or id suffix.
+  (assert (= "p" ((cell "q" `(job-list "p" :kind "agents")`) :session-name)))
+  (assert (= "kid" ((cell "p" (string/format `(job-list %j :kind "agents")` (string/slice (kid :rlm-child-id) -5))) :session-name)))
+  (assert (string/find "agent nobody is not reachable" (refused "q" `(job-list "nobody" :kind "agents")`)))
+  # Recent previews (Rust's agent_observe.recent): another session's words reach this model
+  # only marked as outside content from it; the session's own are not marked.
+  (def p-recent (cell "q" `(job-list "p" :kind "agents" :recent true :limit 2 :max-chars 80)`))
+  (assert (and (= 2 (length (p-recent :messages))) (p-recent :truncated) (= 2 (p-recent :limit)) (= 80 (p-recent :max-chars))
+               (= "p" (get-in p-recent [:agent :session-name]))
+               (all |(and (string/has-prefix? "<untrusted-event source=\"sibling:p\">" ($ :text))
+                          (string/has-suffix? "</untrusted-event>" ($ :text)))
+                    (p-recent :messages)))
+          (string/format "%q" p-recent))
+  (def kid-recent (cell "p" `(job-list "kid" :kind "agents" :recent true)`))
+  (assert (and (find |(= "assistant" ($ :role)) (kid-recent :messages)) (find |(deep= @["eval"] ($ :tool-calls)) (kid-recent :messages))
+               (all |(string/has-prefix? "<untrusted-event source=\"child:kid\">" ($ :text)) (kid-recent :messages)))
+          (string/format "%q" kid-recent))
+  (def own (cell "q" `(job-list "q" :kind "agents" :recent true)`))
+  (assert (= "hello" (get-in own [:messages 0 :text])) (string/format "%q" own))
+  (assert (string/find "between 1 and 50" (refused "q" `(job-list "p" :kind "agents" :recent true :limit 51)`)))
+  (assert (string/find "between 80 and 2000" (refused "q" `(job-list "p" :kind "agents" :recent true :max-chars 79)`)))
+  (assert (string/find ":recent needs a target" (refused "q" `(job-list :kind "agents" :recent true)`)))
+  (assert (string/find ":limit and :max-chars bound :recent" (refused "q" `(job-list "p" :kind "agents" :limit 3)`)))
+  (assert (string/find "takes no target" (refused "q" `(job-list "p" :kind "agents" :children true)`)))
+  (assert (string/find `go with :kind "agents"` (refused "q" `(job-list "p")`)))
+  # Without :kind, the background work under its kinds (Rust's {cell, bash, child}).
+  (def work (cell "p" `(job-list)`))
+  (assert (and (indexed? (work :bash)) (find |(= "kid" ($ :session-name)) (work :child))) (string/format "%q" work))
   (assert (= "no_sender" ((cell "q" `(job-wait :kind "message" :timeout-ms 10)`) :outcome)))
 
   # Bounds: a message's size, the receiver's pending messages, the sender's rate, names.
@@ -309,6 +342,7 @@
 
   # Untrusted turns neither message, list nor wait for agents (the native trust gate).
   (each [code op] [[`(agent-send "x" :to "kid")` "agent-send"] [`(job-list :kind "agents")` "rlm-agents"]
+                   [`(job-list "q" :kind "agents" :recent true)` "rlm-agents"]
                    [`(agent-send "x" :to 'user)` "agent-send"] [`(agent-send "x" :all true)` "agent-send"]
                    [`(job-wait :kind "message" :timeout-ms 10)` "agent-wait"]]
     (turn "p" (string "RUN:" code) {:untrusted "webhook"})
@@ -408,5 +442,32 @@
   (settled "ev" "mid")
   (await |(<= (open-children) 2) "the bound across depths")
   (daemon-close daemon)
-  (each f ["z-started" "c1-started" "hang-started"] (os/rm (file f)))
+  # Run slots (Rust's subagentMaxConcurrent, daemon-wide): with one, a second child queues
+  # (running, its session not opened) until the first settles; a child waiting on its own
+  # child, or on a message, gives its slot back meanwhile (else these would never settle).
+  (set daemon (new-daemon {:registry registry :sessions-dir sessions :subagent-max-concurrent 1}))
+  (assert (= "complete" ((turn "sl" (string/format "RUN:(rlm-spawn %j :name \"s1\")" (gated "s1-go" "s1-started"))) :status)))
+  (await |(os/stat (file "s1-started")) "s1's command")
+  (assert (= "complete" ((turn "sl" `RUN:(rlm-spawn "RUN:(+ 1 1)" :name "s2")`) :status)))
+  (def s2 (row "sl" "s2"))
+  (assert (and (= "running" (s2 :status)) (nil? (s2 :queued-ms)) (nil? (get-in daemon [:agents (string "sl/" (s2 :rlm-child-id))])))
+          (string/format "queued behind s1: %q" s2))
+  (spit (file "s1-go") "")
+  (settled "sl" "s2")
+  (assert (and (= "saw: 2" ((row "sl" "s2") :answer-text)) (pos? ((row "sl" "s2") :queued-ms))) (string/format "%q" (row "sl" "s2")))
+  (assert (= "complete" ((turn "sl" `RUN:(rlm-spawn "RUN:((job-wait (rlm-spawn \"RUN:(+ 2 2)\" :name \"g\") 20) :status)" :name "mid")`) :status)))
+  (settled "sl" "mid")
+  (def mid-log (string ((row "sl" "mid") :session-dir) "/session.jdn"))
+  # Its cell's job-wait saw g done: g ran while mid waited for it.
+  (assert (find |(= "done" (text-of (get-in $ [:message :content]))) ((open-context mid-log) :history))
+          "mid's child ran while mid waited for it")
+  (assert (= "complete" ((turn "sl" `RUN:(rlm-spawn "RUN:(job-wait :kind \"message\" :sender \"parent\" :timeout-ms 20000)" :name "w")`) :status)))
+  (await |((row "sl" "w") :waiting-on-you) "w's wait on its parent")
+  (assert (= "complete" ((turn "sl" `RUN:(rlm-spawn "RUN:(+ 3 3)" :name "r")`) :status)))
+  (settled "sl" "r")
+  (assert (not ((row "sl" "w") :settled)) "r ran while w waited")
+  (turn "sl" `RUN:(agent-send "go" :to "w")`)
+  (settled "sl" "w")
+  (daemon-close daemon)
+  (each f ["z-started" "c1-started" "hang-started" "s1-started" "s1-go"] (os/rm (file f)))
   (print "Child session fixtures passed"))

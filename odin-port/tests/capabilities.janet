@@ -126,7 +126,7 @@
   (while (not (os/stat (string root "/d5")))
     (assert (< (++ held-started) 500) "the held job did not start")
     (os/sleep 0.01))
-  (assert (= "5" (value jobs `(length (job-list))`)))
+  (assert (= "5" (value jobs `(length (job-list :kind "bash"))`)))
   (def closing (os/clock))
   (close-eval-session jobs)
   (assert (< (- (os/clock) closing) 3) "closing a session does not wait for detached processes")

@@ -218,7 +218,9 @@
   # idle session: a turn of the session's own takes its notice (Rust's root wake).
   (def sessions (string root "/sessions"))
   (os/mkdir sessions)
-  (def daemon (new-daemon {:registry registry :sessions-dir sessions}))
+  # Four run slots daemon-wide (Rust's subagentMaxConcurrent, default 16), so a fifth child
+  # queues below.
+  (def daemon (new-daemon {:registry registry :sessions-dir sessions :subagent-max-concurrent 4}))
   (defer (daemon-close daemon)
     (def seen @[])
     (daemon-local daemon {:type "prompt" :session "parent" :cwd root :provider "script" :model "m" :access "shell"

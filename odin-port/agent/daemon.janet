@@ -55,15 +55,23 @@
 
 (var- session-service nil)
 
+# Rust's run slots (pa-runtime subagents/slots.rs, subagentMaxConcurrent): at most this many
+# children's tasks run at once daemon-wide, at every depth; the rest queue, first come first
+# served. A client's session never takes one, and a child gives its slot back while it waits
+# on others (agent/assembly.janet slot-released).
+(def- run-slots-max 16)
+
 (defn new-daemon [config]
   # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?
-  # :roots? :resting-children-max?} shared by every session (:roots false: a cell's rlm-spawn
+  # :roots? :resting-children-max? :subagent-max-concurrent?} shared by every session (:roots false: a cell's rlm-spawn
   # :root is refused, as under `run`, whose process ends with its turn). :agents holds the
   # open sessions by key: a client's by its name, a child's by its parent's key, "/" and its
   # id. :turns holds one token channel per session key while a turn or close of it runs.
-  # :resting holds the keys of the children's sessions at rest, least recently settled first
-  # (session-service).
+  # :resting holds the keys of the children's sessions at rest, least recently settled first,
+  # and :slots the children's run slots (session-service; :subagent-max-concurrent, default
+  # 16, 0 for no cap).
   (def daemon @{:config config :agents @{} :turns @{} :resting @[] :evict @{}
+                :slots @{:free (or (config :subagent-max-concurrent) run-slots-max) :queue @[]}
                 :question-timeout (or (config :question-timeout) 300)})
   (put daemon :service (session-service daemon))
   daemon)
@@ -271,15 +279,54 @@
 # history and record stay, and a retask reopens it from its files as after a restart (its
 # cell definitions are gone).
 (def- resting-children-max 16)
+(var- give-slot nil)
 
 (defn- forget-resting [daemon key]
   (def at (index-of key (daemon :resting)))
   (when at (array/remove (daemon :resting) at)))
 
+# A run slot for holder (a child's record), once one is free: true, or false when holder is
+# stopped first (stop-child gives :stop to its :slot-wait), which gives up its place in the
+# queue (a slot granted meanwhile goes on to the next). No cap: true at once.
+(defn- take-slot [daemon holder]
+  (def slots (daemon :slots))
+  (def capped (pos? (or (get-in daemon [:config :subagent-max-concurrent]) run-slots-max)))
+  (cond
+    (not capped) true
+    (holder :stop) false
+    (pos? (slots :free)) (do (put slots :free (- (slots :free) 1)) true)
+    (let [waiter (ev/chan 2)]
+      (array/push (slots :queue) waiter)
+      (put holder :slot-wait waiter)
+      (def got (defer (put holder :slot-wait nil) (ev/take waiter)))
+      (if (= true got)
+        true
+        (do
+          (if-let [at (index-of waiter (slots :queue))]
+            (array/remove (slots :queue) at)
+            # Granted after the stop: the slot goes on.
+            (give-slot daemon))
+          false)))))
+
+# A slot given back: to the first in the queue, else free.
+(set give-slot
+  (fn [daemon]
+    (def slots (daemon :slots))
+    (if (empty? (slots :queue))
+      (put slots :free (+ 1 (slots :free)))
+      (let [next-waiter (first (slots :queue))]
+        (array/remove (slots :queue) 0)
+        (ev/give next-waiter true)))))
+
 (set session-service
   (fn [daemon]
     (def most (or (get-in daemon [:config :resting-children-max]) resting-children-max))
-    {:open (fn [key config on-notice &opt on-evict]
+    {:take-slot (fn [holder] (take-slot daemon holder))
+     :give-slot (fn [] (give-slot daemon))
+     # The clients' open sessions, by name (job-list :kind "agents": a top-level session's
+     # fellow roots, as Rust's roster lists them).
+     :roots (fn [] (seq [key :in (sort (filter session-name? (keys (daemon :agents))))] (get-in daemon [:agents key])))
+     :open (fn [key config on-notice &opt on-evict]
              (put (daemon :evict) key on-evict)
              (open-session daemon key config on-notice))
      :turn (fn [key prompt]

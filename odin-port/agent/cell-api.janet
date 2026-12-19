@@ -149,22 +149,43 @@
     (= "true" (request "job-cancel" (job-id handle)))))
 
 (defn job-list
-  "This session's background jobs; with :kind \"worktree\" its worktrees, with :kind
-  \"child\" its children's rows (as job-status gives them), with :kind \"agents\" its family
-  {:current row :agents rows} (its parent, siblings and children: :session-name
-  :relationship :status \"running\"|\"idle\"|\"inactive\" :session-file ...), or with
-  :children true too its children's roster rows."
-  [&named kind children]
-  (when (and children (not= kind "agents")) (error "job-list: :children goes with :kind \"agents\""))
+  "This session's background work: {:bash jobs :child rows}; with :kind \"bash\" its jobs,
+  with :kind \"worktree\" its worktrees, with :kind \"child\" its children's rows (as
+  job-status gives them), with :kind \"agents\" its family {:current row :agents rows} (its
+  parent, siblings and children, a top-level session's fellow top-level sessions as
+  siblings: :session-name :relationship :status \"running\"|\"idle\"|\"inactive\"
+  :session-file ...), or with :children true too its children's roster rows. A target (a
+  member's session id, name, child id or id suffix) gives that member's row; with :recent
+  true its last :limit messages (1 to 50, default 8), each cut to :max-chars characters
+  (80 to 2000, default 800) and, but for your own, marked as outside content:
+  {:agent :messages [{:index :role :text :truncated :tool-calls}] :limit :max-chars :truncated}."
+  [& args]
+  (def [target options] (if (or (empty? args) (keyword? (first args))) [nil (table ;args)] [(first args) (table ;(slice args 1))]))
+  (each key (keys options)
+    (unless (index-of key [:kind :children :recent :limit :max-chars])
+      (errorf "job-list: unknown option %j" key)))
+  (def kind (options :kind))
+  (def {:children children :recent recent :limit limit :max-chars max-chars} options)
+  (when (and (or target children recent limit max-chars) (not= kind "agents"))
+    (error "job-list: a target, :children, :recent, :limit and :max-chars go with :kind \"agents\""))
+  (defn bash-jobs []
+    (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
+      (def [id state] (string/split " " line 0 3))
+      {:job (scan-number id) :status state
+       :command (string/slice line (+ (length id) (length state) 2))}))
   (case kind
     "worktree" (json-decode (request "worktree-list"))
     "child" (json-decode (request "rlm-collect" "[]" 0))
-    "agents" (json-decode (request "rlm-agents" (json-encode {:children (truthy? children)})))
-    nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
-          (def [id state] (string/split " " line 0 3))
-          {:job (scan-number id) :status state
-           :command (string/slice line (+ (length id) (length state) 2))})
-    (errorf "job-list: kind %j is not \"worktree\", \"child\" or \"agents\"" kind)))
+    "bash" (bash-jobs)
+    "agents"
+    (cond
+      (and (or limit max-chars) (not recent)) (error "job-list: :limit and :max-chars bound :recent previews")
+      (and children (or target recent)) (error "job-list: :children lists every child; it takes no target")
+      (and recent (nil? target)) (error "job-list: :recent needs a target")
+      (json-decode (request "rlm-agents" (json-encode {:children (truthy? children) :target target :recent (truthy? recent)
+                                                       :limit limit :max-chars max-chars}))))
+    nil (let [bash (bash-jobs)] {:bash bash :child (json-decode (request "rlm-collect" "[]" 0))})
+    (errorf "job-list: kind %j is not \"bash\", \"worktree\", \"child\" or \"agents\"" kind)))
 
 (defn agent-send
   "Sends a message (at most 16384 characters) to :to, \"parent\" or a child's or sibling's
