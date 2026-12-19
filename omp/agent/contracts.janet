@@ -1,5 +1,6 @@
 # Trusted executable field declarations: [name check required? description? schema?].
-# check is a predicate function or a JSON type keyword; typed fields also derive
+# check is a predicate function (which may raise its own message instead of answering
+# false) or a JSON type keyword; typed fields also derive
 # JSON schema, so a declaration is the single source of validation and schema.
 # Decoding returns a fresh validated object; unknown fields are refused.
 
@@ -14,16 +15,20 @@
     (or (json-types check) (error (string "unknown field type " check)))
     check))
 
+(defn contract-check "value if it passes field's check, else the field's error." [field value]
+  (def [name check] field)
+  (assert ((check-of check) value) (string "invalid field " name))
+  value)
+
 (defn contract-decode [fields input]
   (assert (dictionary? input) "expected object")
   (def out @{})
-  (each [name check required] fields
+  (each field fields
+    (def [name _ required] field)
     (def value (get input name))
     (if (nil? value)
       (assert (not required) (string "missing field " name))
-      (do
-        (assert ((check-of check) value) (string "invalid field " name))
-        (put out name value))))
+      (put out name (contract-check field value))))
   (each key (keys input)
     (assert (not (nil? (get out key))) (string "unknown or null field " key)))
   out)

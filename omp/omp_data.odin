@@ -306,9 +306,10 @@ run_config_command :: proc(command: string) -> (output: string, ok: bool) {
 	if strings.index_byte(command, 0) >= 0 do return
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
 	buf := make([dynamic]u8, context.temp_allocator)
-	keep :: proc(data: rawptr, bytes: []u8) {
+	keep :: proc(data: rawptr, _: int, bytes: []u8) -> bool {
 		buf := (^[dynamic]u8)(data)
 		append(buf, ..bytes[:min(len(bytes), CONFIG_COMMAND_OUTPUT - len(buf))])
+		return true
 	}
 	code, end := run_command(raw_data(argv[:]), posix.environ, launch_cwd(), -1, -1, -1, .Stdout, time.time_add(time.now(), CONFIG_COMMAND_TIMEOUT), keep, &buf)
 	defer mem.zero_slice(buf[:])

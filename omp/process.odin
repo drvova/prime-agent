@@ -1,8 +1,8 @@
 package main
 
 // Processes the host starts. Commands with the user's authority (spawn_grouped) and the
-// one loop that runs one to its end and captures its output (run_command: a cell's bash,
-// git, models.yml commands); eval workers (spawn_worker); command output kept within a
+// one loop that runs one to its end and captures its output (run_command: a cell's bash
+// and run, models.yml commands); eval workers (spawn_worker); command output kept within a
 // reply's budget (Capture).
 //
 // Long-lived helper processes for host Janet (MCP and LSP stdio servers): started in their own
@@ -84,33 +84,45 @@ spawn_shell :: proc(policy: Policy, command: string) -> (posix.pid_t, posix.FD) 
 	return pid, fds[0]
 }
 
-// Which of a command's streams run_command reads (into its sink) through a pipe.
+// Which of a command's streams run_command reads (into its sink) through a pipe: stdout,
+// stdout and stderr merged (stream 0), or each through its own (streams 0 and 1).
 Piped :: enum {
-	None, Stdout, Both,
+	None, Stdout, Both, Separate,
 }
 
 Run_End :: enum {
-	Exited, Not_Started, Cancelled, Timed_Out,
+	Exited, Not_Started, Cancelled, Timed_Out, Output_Limit,
 }
 
-// The one "start, wait, capture" loop (a cell's bash, git, models.yml "!command"): argv
-// started by spawn_grouped, with what piped names handed to sink as it arrives (the
+// What receives a command's output as it arrives; false stops the command (Output_Limit).
+Sink :: #type proc(data: rawptr, stream: int, bytes: []u8) -> bool
+
+// The one "start, wait, capture" loop (a cell's bash and run, models.yml "!command"):
+// argv started by spawn_grouped, with what piped names handed to sink as it arrives (the
 // other streams as given). It ends once the command has exited and its output is drained
-// (a writer that left the group and keeps the pipe open is not waited for), or on
-// cancellation (SIGINT) or at deadline, when the group is killed. Whatever the command
-// left in its group ends with it. code: the exit status, or -signal.
-run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD, piped: Piped, deadline: time.Time, sink: proc(data: rawptr, bytes: []u8) = nil, data: rawptr = nil) -> (code: int, end: Run_End) {
+// (a writer that left the group and keeps the pipe open is not waited for), on
+// cancellation (SIGINT), at deadline, or when the sink takes no more, when the group is
+// killed. Whatever the command left in its group ends with it. code: the exit status,
+// or -signal.
+run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: posix.FD, piped: Piped, deadline: time.Time, sink: Sink = nil, data: rawptr = nil) -> (code: int, end: Run_End) {
 	stdout, stderr := stdout, stderr
-	output: posix.FD = -1
-	if piped != .None {
+	outputs := [2]posix.FD{-1, -1}
+	for i in 0 ..< (2 if piped == .Separate else 1 if piped != .None else 0) {
 		fds: [2]posix.FD
-		if !cloexec_pipe(&fds) do return 0, .Not_Started
-		output, stdout = fds[0], fds[1]
-		if piped == .Both do stderr = fds[1]
+		if !cloexec_pipe(&fds) {
+			for fd in outputs do if fd >= 0 do posix.close(fd)
+			if i > 0 do posix.close(stdout)
+			return 0, .Not_Started
+		}
+		outputs[i] = fds[0]
+		if i == 0 do stdout = fds[1]
+		else do stderr = fds[1]
 	}
+	if piped == .Both do stderr = stdout
 	pid := spawn_grouped(argv, envp, dir, stdin, stdout, stderr)
-	if piped != .None do posix.close(stdout)
-	defer if output >= 0 do posix.close(output)
+	if outputs[0] >= 0 do posix.close(stdout)
+	if outputs[1] >= 0 do posix.close(stderr)
+	defer for fd in outputs do if fd >= 0 do posix.close(fd)
 	if pid < 0 do return 0, .Not_Started
 	status: c.int
 	exited := false
@@ -120,25 +132,31 @@ run_command :: proc(argv, envp: [^]cstring, dir: string, stdin, stdout, stderr: 
 			exited = true
 			posix.kill(-pid, .SIGKILL)
 		}
-		if exited && output < 0 do break
+		if exited && outputs == {-1, -1} do break
 		if interrupted() do end = .Cancelled
 		else if time.diff(time.now(), deadline) <= 0 do end = .Timed_Out
 		if end != .Exited do break
-		if output < 0 {
+		if outputs == {-1, -1} {
 			time.sleep(2 * time.Millisecond)
 			continue
 		}
-		pfd := posix.pollfd{fd = output, events = {.IN}}
-		if posix.poll(&pfd, 1, 50) <= 0 {
+		pfds: [2]posix.pollfd
+		for fd, i in outputs do pfds[i] = {fd = fd, events = {.IN}} // a negative fd is ignored
+		if posix.poll(&pfds[0], 2, 50) <= 0 {
 			if exited do break
 			continue
 		}
-		n := posix.read(output, &chunk[0], len(chunk))
-		if n > 0 do sink(data, chunk[:n])
-		else if n == 0 || posix.errno() != .EINTR {
-			posix.close(output)
-			output = -1
+		for &fd, i in outputs {
+			if fd < 0 || pfds[i].revents == {} do continue
+			n := posix.read(fd, &chunk[0], len(chunk))
+			if n > 0 {
+				if !sink(data, i, chunk[:n]) do end = .Output_Limit
+			} else if n == 0 || posix.errno() != .EINTR {
+				posix.close(fd)
+				fd = -1
+			}
 		}
+		if end != .Exited do break
 	}
 	if !exited {
 		posix.kill(-pid, .SIGKILL)
@@ -205,30 +223,42 @@ foreign spawn_libc {
 	posix_spawnattr_setflags :: proc(attributes: ^Spawn_Attributes, flags: c.short) -> c.int ---
 }
 
-// Command output as a reply keeps it: the first and the last MAX_CAP_OUTPUT/2 bytes, and what
-// lies between is replaced by "\n[output truncated: N bytes in L lines elided]\n" (bash). Temporary memory.
+// Command output as a reply keeps it, within limit bytes: the one capture policy of
+// commands. Eliding (a cell's bash, whose output is read): the first and the last limit/2
+// bytes, what lies between replaced by "\n[output truncated: N bytes in L lines elided]\n",
+// while the command runs on. Whole (run, whose output is data such as a patch): all of it,
+// or, once the command writes more, nothing: capture_add is false, and run_command stops
+// the command (Output_Limit). Temporary memory.
 Capture :: struct {
+	limit:        int,
+	whole:        bool,
 	head:         strings.Builder,
 	tail:         [dynamic]u8,
 	elided_bytes: int,
 	elided_lines: int,
 }
 
-capture_make :: proc() -> Capture {
-	return {head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
+capture_make :: proc(limit: int, whole := false) -> Capture {
+	return {limit = limit, whole = whole, head = strings.builder_make(context.temp_allocator), tail = make([dynamic]u8, context.temp_allocator)}
 }
 
-capture_add :: proc(capture: ^Capture, data: []u8) {
-	take := min(len(data), MAX_CAP_OUTPUT / 2 - strings.builder_len(capture.head))
+capture_add :: proc(capture: ^Capture, data: []u8) -> bool {
+	if capture.whole {
+		if strings.builder_len(capture.head) + len(data) > capture.limit do return false
+		strings.write_bytes(&capture.head, data)
+		return true
+	}
+	take := min(len(data), capture.limit / 2 - strings.builder_len(capture.head))
 	if take > 0 do strings.write_bytes(&capture.head, data[:take])
 	append(&capture.tail, ..data[max(take, 0):])
-	if len(capture.tail) > MAX_CAP_OUTPUT do capture_trim(capture)
+	if len(capture.tail) > capture.limit do capture_trim(capture)
+	return true
 }
 
 // Keeps at most half the budget of tail, dropping (and counting) the oldest bytes.
 @(private = "file")
 capture_trim :: proc(capture: ^Capture) {
-	keep := MAX_CAP_OUTPUT / 2
+	keep := capture.limit / 2
 	if len(capture.tail) <= keep do return
 	drop := len(capture.tail) - keep
 	capture.elided_bytes += drop

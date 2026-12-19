@@ -1,6 +1,7 @@
 agent/contracts.janet
 agent/json.janet
 agent/question.janet
+agent/protocol.janet
 agent/paths.janet
 agent/yaml.janet
 agent/omp-config.janet
@@ -18,8 +19,8 @@ agent/omp-catalog.janet
 agent/cells/providers.janet
 agent/omp-providers.janet
 agent/transport.janet
-agent/mcp.janet
 agent/lifecycle.janet
+agent/mcp.janet
 agent/worker-tool.janet
 agent/omp-tools.janet
 agent/omp-web-search.janet
@@ -35,6 +36,7 @@ agent/frontmatter.janet
 agent/discovery.janet
 agent/omp-ask.janet
 agent/omp-task.janet
+agent/jobs.janet
 agent/compaction.janet
 agent/ttsr.janet
 agent/system-prompt.janet

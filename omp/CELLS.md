@@ -32,7 +32,10 @@ Starting a cell registers its providers, tools, commands and hooks in that order
 `:start` (which may call `contribute-tool`, `contribute-command`, `around`,
 `contribute-provider` on its scope). Each registration records its inverse; a failure unwinds
 newest first and is a refusal of that cell only; stopping unwinds everything, so unload leaves
-the runtime exactly as it was. A tool's JSON schema and argument checks derive from `:params`;
+the runtime exactly as it was. A tool's JSON schema and argument checks derive from `:params`,
+or it gives `:schema`, a JSON schema whoever answers the call checks (an MCP server's); a
+`:worker` tool may give `:timeout` seconds, and `:hosted OP` to be offered only to sessions
+hosting that operation;
 the cell's settings are checked by `:settings` before anything starts (`cells: {<id>: {...}}`
 in OMP's `config.yml`). `/extensions [id]` (alias `/cells`) shows the loaded cells, refusals and
 one cell's contract.
@@ -64,7 +67,8 @@ One loader (`agent/user-cells.janet` `load-cells`) takes every origin, first id 
 active approved generations, then the extension directories, for every command that runs
 a daemon (the launch, `serve`, `tui`, `generations`). In order, first path wins: `<cwd>/.omp/extensions/`, `~/.omp/agent/extensions/` (each
 `*.janet`, and each directory with a `cell.janet`), the `extensions:` setting (files or
-directories, `~` and cwd-relative), then `-e/--extension PATH` (repeatable).
+directories, `~` and cwd-relative), then `-e/--extension PATH` (repeatable), then each enabled MCP server of OMP's `mcp.json`
+files (below).
 `--no-extensions` keeps only `-e`. `disabledExtensions: [extension-module:<name>]` drops a
 discovered one unless `enabledExtensions` names it. `cells.<id>` settings apply to every
 cell, generations included, and to dependencies started on a cell's behalf. `/reload`
@@ -72,6 +76,17 @@ re-discovers and reloads (the active generations too): the old registrations unw
 ones apply from the next model request in every open session; a cell that ran before and now
 fails keeps its previous version running, and the refusal says so (`lifecycle.janet`
 `replace-cell`, which `/generations activate` and `rollback` use as well).
+
+## MCP servers
+
+Each enabled server in the MCP config files is the cell `:mcp:<server>` (`agent/mcp.janet`
+`mcp-cell`). Starting it opens the server and lists its tools; each is contributed as the
+model tool `mcp__<server>_<tool>` (OMP's name), with the server's description and input
+schema, run as `(tool/mcp server tool args)` in the session's worker: the same hosted
+`mcp-call` that eval's `mcp-call` and `server/tool` functions use, offered only to `:shell`
+sessions and refused natively for an untrusted turn. A server that does not open is a
+refusal of its cell only. `/reload` re-reads the config files and lists every server
+again; `/mcp` shows each configured server with its cell's tools or refusal.
 
 ## What a cell can reach
 

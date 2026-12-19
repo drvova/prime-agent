@@ -6,8 +6,10 @@
 #   OMP's user mcp.json: "disabledServers", "enabledServers" (load-mcp-files)
 #   Not here: the legacy "sse" transport (an error when used); OAuth "auth" blocks are
 #   ignored (no stored MCP login is sent).
-# A connection opens on first use: initialize, notifications/initialized, then its tools
-# are listed (paged). Stdio servers are native helpers (process.odin) that end with the
+# Each enabled server is a cell (mcp-cell, at the end): its tools are model tools, listed
+# when the cells load and again on /reload. A connection opens when that cell starts, or
+# on first use after: initialize, notifications/initialized, then its tools are listed
+# (paged). Stdio servers are native helpers (process.odin) that end with the
 # client; their exchanges take turns. HTTP servers speak Streamable HTTP through the
 # native transport (transport.odin), so its policy holds: HTTPS except loopback, no
 # redirects, limits. Every message is one POST answered with JSON or an SSE stream; the
@@ -152,6 +154,7 @@
     (when-let [config (get-in mcp [:servers name])] (when (table? config) (put config :enabled true))))
   (each name (names :disabledServers)
     (when-let [config (get-in mcp [:servers name])] (when (table? config) (put config :enabled false))))
+  (put mcp :files [paths user])
   mcp)
 
 (defn mcp-server-names [mcp] (sort (keys (mcp :servers))))
@@ -504,6 +507,13 @@
 
 (defn mcp-close [mcp] (mcp-reload mcp))
 
+# /reload (agent/user-cells.janet reload-cells): every connection closes and the files
+# load-mcp-files read are read again, so the servers' cells start on the files as they are.
+(defn mcp-reread [mcp]
+  (mcp-reload mcp)
+  (when-let [[paths user] (mcp :files)]
+    (put mcp :servers ((load-mcp-files paths :user user) :servers))))
+
 # --- hosted operations ------------------------------------------------------------------
 
 (def- max-searched 8)
@@ -610,3 +620,76 @@
        :options (take max-keywords (filter |(peg/match keyword-name $)
                                            (sort (map string (keys (if (dictionary? properties) properties {}))))))
        :doc (string symbol " (MCP tool " (tool :name) " of " name ")\n\n" (or (tool :description) ""))})))
+
+# --- cells ------------------------------------------------------------------------------
+
+# OMP's model-facing name of a server's tool (mcp/tool-bridge.ts createMCPToolName):
+# mcp__<server>_<tool>, each part lowercased with every run of characters outside a-z and
+# 0-9 made one "_" and trimmed of "_" ("server" or "tool" when nothing is left), the
+# server's part dropped from the front of the tool's. A name over 64 characters keeps 55
+# and a hash of the whole (OMP's hash is Bun's, not reproduced here).
+(defn- name-part [text fallback]
+  (def part (string/trim (peg/replace-all '(some (if-not (range "az" "09") 1)) "_" (string/ascii-lower text)) "_"))
+  (if (empty? part) fallback part))
+
+(defn mcp-tool-name [server tool]
+  (def s (name-part server "server"))
+  (def t (name-part tool "tool"))
+  (def name (string "mcp__" s "_" (if (string/has-prefix? (string s "_") t) (string/slice t (+ 1 (length s))) t)))
+  (if (<= (length name) 64) name (string (string/slice name 0 55) "_" (string/slice (native/digest :sha256 name) 0 8))))
+
+(defn mcp-cell-id [name] (keyword "mcp:" name))
+
+# A configured server as a cell of the one lifecycle (agent/lifecycle.janet). Starting it
+# (when cells load, and on /reload) opens the server and lists its tools; each becomes the
+# model tool mcp-tool-name names, with the server's description and input schema (without
+# its top-level $schema, as OMP's normalizeSchemaForMCP). The tool runs tool/mcp in the
+# calling session's worker (agent/cell-api.janet), the same path as (mcp-call server tool
+# args) in eval: the hosted mcp-call, which a session hosts only with :shell access (the
+# tool is offered only there) and the native gate refuses for an untrusted turn. Stopping
+# the cell removes its tools; a server that does not open or list is the cell's refusal.
+(defn- mcp-cell [mcp name]
+  {:id (mcp-cell-id name) :description (string "MCP server " name)
+   :start (fn [scope _]
+            (def config (config-of mcp name))
+            (def seen @{})
+            (each tool (mcp-tools mcp name (config :startup))
+              (def model-name (when (string? (tool :name)) (mcp-tool-name name (tool :name))))
+              # Of tools whose names collide, the first is kept (OMP's dedupe).
+              (when (and model-name (not (seen model-name)))
+                (put seen model-name true)
+                (def schema (tool :inputSchema))
+                (contribute-tool scope
+                  {:name model-name :hosted "mcp-call" :timeout (+ (config :startup) (config :call))
+                   :description (if (string? (tool :description)) (tool :description) (string "MCP tool from " name))
+                   :schema (if (dictionary? schema)
+                             (tabseq [[k v] :pairs schema :unless (= k :$schema)] k v)
+                             {:type "object" :properties {}})
+                   :worker (string/format "(tool/mcp %j %j args)" name (tool :name))}))))})
+
+# The cells of the enabled servers, as the loader's last origin (agent/user-cells.janet
+# load-cells); a disabled or malformed server is no cell (/mcp shows it).
+(defn mcp-cell-sources [mcp]
+  (seq [name :in (mcp-server-names mcp) :when (get-in mcp [:servers name :enabled])]
+    {:path (string "mcpServers." name) :name name :origin :mcp :load |(mcp-cell mcp name)}))
+
+# /mcp: each configured server, and what the cell registry holds of it: its cell's tools,
+# or its refusal.
+(defn mcp-report [mcp runtime]
+  (def names (if mcp (mcp-server-names mcp) []))
+  (if (empty? names)
+    "No MCP servers configured."
+    (string/join
+      (seq [name :in names :let [c (get-in mcp [:servers name]) id (mcp-cell-id name)]]
+        (def refused (find |(= id ($ :id)) (get-in runtime [:loaded :refusals] [])))
+        (def tools (sort (seq [[n t] :pairs (runtime :tools) :when (= id (t :cell))] n)))
+        (string name "  "
+                (if (c :invalid)
+                  (string "invalid: " (c :invalid))
+                  (string (c :kind) "  " (or (c :url) (c :command))
+                          (cond (not (c :enabled)) "  (disabled)"
+                                refused (string "  refused: " (refused :error))
+                                (get-in runtime [:active id])
+                                (string "  " (length tools) " tools" (if (empty? tools) "" (string ": " (string/join tools ", "))))
+                                "  (not loaded)")))))
+      "\n")))

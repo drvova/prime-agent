@@ -93,23 +93,42 @@
   (assert (= "1" (value shell `kept`)) "capability calls keep the session")
   (close-eval-session shell)
 
+  # run: a program's streams kept whole (stdout's length first), input on stdin; one that
+  # writes past the 64 MB cap is stopped as it writes, with the host's memory bounded.
+  (def runner (open-eval-session :timeout 60 :limits {:root root :access :shell}))
+  (assert (= "0 3\nhi\nerr\n" (value runner `(cap/call "run" "sh\x00-c\x00cat; echo err >&2" "" "" "hi\n")`)))
+  (assert (= "3 0\n" (value runner `(cap/call "run" "sh\x00-c\x00exit 3" "" "" "")`)))
+  (defn peak-kb [] (scan-number (last (string/split " " (string/trim ((peg/match '(* (thru "VmHWM:") '(to "kB")) (slurp "/proc/self/status")) 0))))))
+  (def peak (peak-kb))
+  (def began (os/clock :monotonic))
+  (assert (string/find "output too large (over 64 MB); it was stopped" (refusal runner `(cap/call "run" "yes" "" "" "")`)))
+  (assert (< (- (os/clock :monotonic) began) 15) "a flooding program is stopped promptly")
+  (assert (< (- (peak-kb) peak) (* 400 1024)) (string/format "the host's peak memory grew %d kB" (- (peak-kb) peak)))
+  (close-eval-session runner)
+
   # Background jobs: started at once, read while running, waited for, cancelled, and
   # all killed when their session ends.
   (def jobs (session :shell))
-  (assert (= "{:job 1}" (value jobs `(def j (bash "echo one; sleep 0.3; echo two" :background true))`)))
+  (assert (= "{:job \"bash-1\"}" (value jobs `(def j (bash "echo one; sleep 0.3; echo two" :background true))`)))
   (assert (= "true" (value jobs `((job-status j) :running)`)))
-  (assert (= "{:exit-code 0 :job 1 :output \"one\\ntwo\\n\" :running false}" (value jobs `(job-wait j 5)`)))
-  (assert (= "{:exit-code 0 :job 1 :output \"two\\n\" :running false}" (value jobs `(job-status j :tail 1)`)))
+  (assert (= "{:exit-code 0 :job \"bash-1\" :output \"one\\ntwo\\n\" :running false :status \"completed\"}" (value jobs `(job-wait j 5)`)))
+  (assert (= "{:exit-code 0 :job \"bash-1\" :output \"two\\n\" :running false :status \"completed\"}" (value jobs `(job-status j :tail 1)`)))
+  (assert (get-in jobs [:jobs :jobs 0 :delivered]) "a job whose end the cell saw is delivered")
   (value jobs `(def slow (bash "sleep 30" :background true))`)
   (assert (= "true" (value jobs `((job-wait slow 0.1) :running)`)))
   (assert (= "true" (value jobs `(job-cancel slow)`)))
   (assert (= "-9" (value jobs `((job-wait slow 5) :exit-code)`)))
+  (assert (= "cancelled" (value jobs `((job-status slow) :status)`)))
+  (value jobs `(def f (bash "exit 3" :background true))`) (value jobs `(job-wait f 5)`)
+  (assert (= "exit 3" (value jobs `((last (job-list)) :label)`)))
+  (assert (= "failed" (value jobs `((job-status f) :status)`)))
+  (assert (string/find "no such job: nope" (refusal jobs `(job-wait "nope")`)))
   (value jobs `(bash "sleep 1; touch never" :background true)`)
   # A job ends with its shell even if a detached descendant keeps its output open,
   # and that descendant cannot hold up the session's end.
   (value jobs `(def detached (bash "setsid sleep 30 & echo started" :background true))`)
   (assert (= "false" (value jobs `((job-wait detached 5) :running)`)))
-  (assert (= "4" (value jobs `(length (job-list))`)))
+  (assert (= "5" (value jobs `(length (job-list))`)))
   (def closing (os/clock))
   (close-eval-session jobs)
   (assert (< (- (os/clock) closing) 3) "closing a session does not wait for detached processes")

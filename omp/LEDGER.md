@@ -14,6 +14,134 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 47 — one job system: bash and task jobs in one Janet registry; output caps enforced
+  as output is produced.
+  - Jobs: `agent/jobs.janet` (new; the registry, wait and notice moved out of omp-task.janet)
+    is the agent's one registry (OMP's AsyncJobManager: `bash`/`task` job types), its jobs of
+    kind `:task` (a fiber runs the subagent, as before) or `:bash` (a cell's
+    `(bash cmd :background true)`; the process is the host's, polled when the registry is
+    read). One id space (`Name`, `Name-2`, `bash-1`), OMP's statuses (running completed
+    failed cancelled), one delivery: a settled job reaches the model once, as the
+    async-result notice at the next model request or in the `wait` report (`### bash-1
+    [bash] — failed`, output then `[exit code N]`), or, for a bash job, to the cell that saw
+    it end or cancelled it. `wait` sees both kinds as OMP's does (job-control.ts lists every
+    job type; tools/wait.ts waits on any); bash jobs hold no turn (OMP's observe-only shell
+    jobs) and outlive it with their session; task jobs keep the 1.5 s settle window, waves,
+    :hold, reaping and worktree merge-back. Every agent has the registry (subagents' bash
+    jobs notify too); `wait` is still offered only beside the background task tool, and now
+    returns after OMP's top window (4 min) with what still runs instead of blocking forever
+    (a server job would never settle).
+  - Cells reach the registry through hosted operations every eval session serves
+    (isolation.janet, over the agent's registry or its own): `job-start`, `job-wait id ms
+    tail` (0 ms is the old job-status), `job-cancel`, `job-list` (both kinds: `{:job :kind
+    :status :label}`). Permission verdicts unchanged (capability matrix: the four rows
+    `ssssss++`/`uuuuuuuu` as before; `job-status` folded into job-wait); job-start is also
+    refused natively. Odin keeps only the process lifecycle: `native/session-job id
+    :start|:state|:output|:cancel` on the session's policy (main thread only); the five
+    `job-*` capability ops, describe/tail/list formatting and job commands are gone.
+    Differences: ids are strings (`{:job "bash-1"}`, was `{:job 1}`), states carry `:status`,
+    list rows `:label` (was `:command`), unknown ids fail "no such job: X".
+  - `run` captures stdout and stderr through pipes with bash's capture (one `Capture` in
+    process.odin: eliding for bash, whole for run) and stops the program once a stream
+    passes 64 MB (`yes`: refused in 0.6 s, host peak +160 MB; it used to fill memfds until
+    the cell's deadline). run_command reads two streams (`.Separate`) and stops on a full
+    sink (`Output_Limit`). `syntax` stops writing its tree once past 16 MB.
+  - Tests: omp-task (a bash job and a task job in one wait report; a failed and a running
+    bash job; a bash job's notice at the next request, a running one holding no turn and
+    outliving it; a cancelled one delivered); capabilities (`:status`, delivery on
+    observation, `run` whole streams and the flood stopped promptly with bounded memory);
+    ast (a tree under and over the cap); matrix and trust with the hosted names.
+  - QA: full suite green; bench `--only subagents,tasks --reps 5`: 15/15 correct,
+    subagents 3 parent requests each.
+  - Measured: Odin +172 −171 (net +1: jobs.odin −64, session.odin +46, process.odin +30);
+    agent Janet +339 −197 (jobs.janet 279 incl. the moved ~140); tests +71 −12. Capability
+    ops 20 → 15; hosted by every session +4 (job-*); host natives +1 (`native/session-job`).
+- Slice 46 — MCP servers are cells; their tools reach the model through the one tool table.
+  - Each enabled server of the MCP config files is the cell `:mcp:<server>` (`mcp.janet`
+    `mcp-cell`), the loader's last origin (`load-cells` option `:mcp`, passed by
+    `with-daemon`). Its `:start` opens the server and lists its tools, each contributed with
+    `contribute-tool` as OMP's model tool `mcp__<server>_<tool>` (`mcp-tool-name`:
+    lowercase, runs outside a-z0-9 to `_`, server prefix stripped, 64-char cap; over-long
+    names hash with sha256, not Bun's hash), the server's description (else "MCP tool from
+    <server>") and its inputSchema without a top-level `$schema`. Stopping unwinds the
+    tools; a server that does not open is a refusal of its cell only (reported at startup
+    and in `/extensions`). `/reload` (`reload-cells`) re-reads the files (`mcp-reread`,
+    closing every connection) and lists every server again.
+  - One call path: the tool's `:worker` source is `(tool/mcp server tool args)`
+    (cell-api), i.e. eval's `mcp-call`, the hosted `mcp-call`; so the native gate (hosted
+    only with `:shell`, refused for an untrusted turn), the server's call/startup timeouts,
+    cancellation and native template expansion are unchanged. A model call's result is
+    mcp-call's value: its text, else JSON of the structured content or blocks (OMP
+    renders text plus a fenced JSON block, and images inline). Eval's `mcp-list`,
+    `mcp-call`, `mcp-reload` and `server/tool` namespaces stay as documented (system
+    prompt bytes unchanged).
+  - Generic tool fields (lifecycle `tool-fields`): `:schema` (a JSON schema the callee
+    checks, sent as is, arguments passed unchecked) instead of `:params`; `:timeout` for a
+    `:worker` tool; `:hosted OP`, offered only to sessions hosting OP (assembly
+    `cell-tools`); a contributed tool records its `:cell`. `/mcp` (`mcp-report`) lists each
+    configured server with its cell's tools, its refusal, or disabled/invalid.
+  - Behavior changes: servers are opened when cells load (OMP's startup behavior), so a
+    launch waits for each server's handshake (at most its `startupTimeoutMs`) and a
+    project's `.mcp.json` command runs at startup even for a non-`:shell` launch (before,
+    only on a `:shell` session's first MCP call); eval namespaces mount at the first eval
+    after the cells listed. Model tools follow the listing at load and `/reload`, not a
+    server's `tools/list_changed` (eval's listing still does). Credentials of a server
+    added after startup are not bound until restart.
+  - Tests (`tests/mcp.janet`): OMP's names; a server's tool in the first request with the
+    derived schema; a model call reaching the server (`{"sum":5}`); an untrusted turn's
+    call refused; a `:write` session not offered the tools; `/mcp` rows (tools, refused,
+    disabled); server removed + `/reload` → tool gone from the next request ("unknown
+    tool"); restored + `/reload` → back. The `:hosted` filter test fails with it reverted.
+    `tests/fixtures/omp-tool-schemas.json` unchanged (sessions without MCP servers send
+    the same tool bytes).
+  - QA: full suite green (a first run's `subagents.janet` failure under concurrent load
+    did not recur alone or in a second full run).
+  - Measured: agent/ +131 −29 (mcp.janet +83: names, cell, sources, report, reread);
+    tests +76 −1; CELLS.md +15. Concepts: MCP tools join the one tool table and lifecycle
+    (no separate model path); added `:schema`/`:timeout`/`:hosted` tool fields, the MCP
+    origin, `tool/mcp`; the daemon's own /mcp config listing replaced by the registry-derived
+    report.
+
+  Integration fix: a launch without shell access starts no MCP server (`with-daemon`
+  `:no-mcp`), since a project's .mcp.json runs a command and only `:shell` may; before
+  slice 46 servers started on a `:shell` session's first use (tests/cli.janet, which fails
+  with the gate removed). `serve` still starts the configured servers; sessions without
+  `:shell` are not offered their tools.
+- Slice 45 — the daemon protocol declared once (audit S10). `agent/protocol.janet` (in
+  MODULES and the client's files, with contracts.janet) declares every request kind
+  (`daemon-requests`: doc, contract fields, the replies that end it, the events before) and
+  every message the daemon sends (`daemon-messages`). From it: the daemon decodes each
+  request (`protocol-decode`; malformed: `{"type":"error"}` with the contract's message:
+  `missing field X`, `invalid field X`, `unknown or null field X`, `unknown request type X`,
+  `expected object`, or a field's own message, kept as before for session, access, steps,
+  context-budget, untrusted) and dispatches the decoded request through `daemon-handlers`
+  (one handler per kind; the `case` and its ad hoc asserts are gone; only state-dependent
+  checks stay, a new session's cwd and model); `send` checks every outgoing message against
+  its kind; the line client reads until one of the kind's `:replies` or an error (was: done
+  for prompts, else the first message); README.md's "Daemon protocol" section is
+  `(protocol-doc)`, replacing the 44-line prose header of daemon.janet. One session-name
+  check (`session-name?`, was three pegs: daemon, client, TUI), the client's `--access` and
+  `--session` checks are the protocol's fields (`contract-check`, new in contracts.janet:
+  one field's check, which `contract-decode` uses; a check may raise its own message), the
+  turn defaults are `prompt-defaults`, and answers are built by one `answer-request`
+  (client, TUI; was four literals and `ask-answer-request`). Wire format unchanged.
+  Behavior changes, malformed requests only: unknown fields are refused; `cancel` with a
+  bad session name is an error (was `cancelled: false`); an `answer` without a string id,
+  or with non-list `more`/`notes`, is an error (was answer-refused); `--access` errors say
+  `access must be ...` (was `--access must be ...`).
+  - Tests: `tests/protocol.janet` (handlers = declared kinds, replies/events declared; one
+    valid request of each kind ends with a declared reply after only declared events; for
+    every kind an unknown field, each missing required field and each typed field with a
+    wrong value get the declared error; the fields' own messages; README section = doc;
+    `answer-request` forms decode as requests).
+  - QA: full suite green; `omp serve` + `omp ask` (turn, /session, sessions, refusals),
+    raw malformed requests on the socket, `omp tui --socket` under a pty (turn, state,
+    /sessions picker) and `omp -p --mode json` against the fixture model server.
+  - Measured: agent/ existing files +148 −184 (daemon.janet −41), protocol.janet +167
+    (declarations with docs and the renderer), main.odin +3 −1, tests +107, README +109
+    (generated). Concepts removed: the prose protocol header, the dispatch `case`, 5 ad hoc
+    request asserts, 2 duplicate session-name pegs, the client's own access/session checks
+    and turn defaults, 4 hand-built answer literals; added: one protocol declaration module.
 - Slice 44 — QA fixes for slices 40–43 (independent review: no secret or approval reachable).
   `worktree-dir` is granted only to `:shell` sessions (a `:read` session could realpath any
   host path through it; tests/subagents.janet). Origins are ASCII-lowercased and a non-ASCII

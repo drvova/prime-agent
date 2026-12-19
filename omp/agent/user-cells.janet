@@ -121,7 +121,8 @@
 
 # The one cell loader. Sources come from the origins in order, first id wins: approved
 # generations (options :store, agent/generations.janet generation-sources), then the user
-# cells discovered for options :dirs (user-cell-sources). Each source is {:path :name
+# cells discovered for options :dirs (user-cell-sources), then the configured MCP servers
+# of the client options :mcp (agent/mcp.janet mcp-cell-sources). Each source is {:path :name
 # :origin :load?}; :load gives the declaration (default: read the file). Every cell starts
 # with its `cells.<id>` settings (the runtime's :settings-of), dependencies first (lifecycle
 # start-order); one cell's failure is a refusal, never the others'. previous, when
@@ -140,7 +141,8 @@
     (if dirs
       (user-cell-sources dirs settings :extensions (options :extensions) :no-extensions (options :no-extensions))
       [@[] @[]]))
-  (def sources [;(if-let [store (options :store)] (generation-sources store) []) ;user-sources])
+  (def sources [;(if-let [store (options :store)] (generation-sources store) []) ;user-sources
+                ;(if-let [mcp (options :mcp)] (mcp-cell-sources mcp) [])])
   (def state @{:options options :cells @{} :order @[] :refusals refusals :errors @[]})
   (put runtime :loaded state)
   (def previous-by-path (tabseq [[id [_ source]] :pairs previous] (source :path) id))
@@ -201,13 +203,15 @@
     (put runtime :loaded nil))
   problems)
 
-# /reload: unloads and loads again (sources, settings, active generations). A cell that
-# was running and now refuses keeps its previous declaration running, and the refusal says so.
+# /reload: unloads and loads again (sources, settings, active generations, the MCP config
+# files, each server opened and listed anew). A cell that was running and now refuses keeps
+# its previous declaration running, and the refusal says so.
 (defn reload-cells [runtime]
   (def loaded (runtime :loaded))
   (assert loaded "no cells were loaded in this process")
   (def previous (tabseq [id :in (loaded :order)] id [(get-in runtime [:cells id]) (get-in loaded [:cells id])]))
   (def problems (unload-cells runtime))
+  (when-let [mcp (get-in loaded [:options :mcp])] (mcp-reread mcp))
   (def state (load-cells runtime (loaded :options) previous))
   (each p problems (array/push (state :errors) (string "stop " (p :id) ": " (p :error))))
   state)

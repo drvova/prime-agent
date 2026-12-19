@@ -36,15 +36,23 @@
                   [:providers indexed? false] [:start function? false]])
 
 # A tool is {:name s :description s :params contract-fields :run (fn [args] text)};
-# its JSON schema and argument validation both derive from :params. A cell's tool may
-# give :worker, Janet source run in the calling session's sandboxed worker with `args`
-# bound, instead of :run (agent/assembly.janet binds it to the session, agent/worker-tool.janet).
+# its JSON schema and argument validation both derive from :params. Instead of :params a
+# tool may give :schema, a JSON schema owned by whoever answers the call (an MCP server's
+# inputSchema, agent/mcp.janet): it is sent as is and the arguments pass unchecked. A
+# cell's tool may give :worker, Janet source run in the calling session's sandboxed worker
+# with `args` bound, instead of :run (agent/assembly.janet binds it to the session,
+# agent/worker-tool.janet), within :timeout seconds (default the session's); a :worker tool
+# naming the :hosted operation it needs is offered only to sessions that host it.
 (def tool-fields [[:name string? true] [:description string? true]
-                  [:params indexed? true] [:run function? true] [:worker string? false]])
+                  [:params indexed? false] [:schema dictionary? false]
+                  [:run function? true] [:worker string? false]
+                  [:timeout number? false] [:hosted string? false]])
 
 (defn define-tool [tools declaration]
   (def tool (contract-decode tool-fields declaration))
-  (contract-schema (tool :params))
+  (assert (= 1 (length (filter truthy? [(tool :params) (tool :schema)])))
+          (string "tool " (tool :name) ": one of :params or :schema"))
+  (when (tool :params) (contract-schema (tool :params)))
   (put tools (tool :name) tool)
   (tool :name))
 
@@ -101,6 +109,8 @@
                        (merge declaration {:run worker-only}))
                      declaration))
   (define-tool tools declaration)
+  # Like a command, a tool records its cell (/mcp lists a server cell's tools).
+  (put (tools name) :cell (scope :id))
   (record scope |(put tools name nil)))
 
 (defn contribute-provider [scope declaration]

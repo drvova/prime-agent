@@ -42,9 +42,11 @@
 # Runs (f daemon base) on a daemon with the one base every command shares: the registry,
 # the generations store, one cell runtime, MCP, OMP sessions; extra adds launch's
 # options (:registry :no-session :can-ask :tools ...). Its cells (agent/user-cells.janet load-cells)
-# load after the daemon's core cell: the active generations and the user's extension
-# cells of dirs; cell-options {:extensions :no-extensions} are launch's flags, and false
-# loads none. Each refusal is reported, the rest run.
+# load after the daemon's core cell: the active generations, the user's extension
+# cells of dirs and the configured MCP servers; cell-options {:extensions :no-extensions} are launch's flags,
+# :no-mcp starts no MCP server (a launch without shell access: a project's .mcp.json runs
+# commands, which only a :shell session may), and false loads none. Each refusal is
+# reported, the rest run.
 (defn- with-daemon [dirs extra cell-options f]
   (def registry (or (get extra :registry) (omp-registry dirs)))
   (def base (merge {:registry registry :store (open-store) :runtime (new-runtime registry)
@@ -54,7 +56,9 @@
   (def daemon (new-daemon base))
   (defer (do (daemon-close daemon) (mcp-close (base :mcp)))
     (unless (= false cell-options)
-      (def state (load-cells (base :runtime) (merge {:dirs dirs :store (base :store)} (or cell-options {}))))
+      (def state (load-cells (base :runtime) (merge {:dirs dirs :store (base :store)
+                                                      :mcp (unless (get cell-options :no-mcp) (base :mcp))}
+                                                     (or cell-options {}))))
       (each r (state :refusals)
         (eprint "cell " (or (r :id) (r :path)) " refused: " (r :error)
                 (if (r :kept) " (the previous version keeps running)" ""))))
@@ -318,7 +322,8 @@ Logged in to " (login :name) (if who (string " as " who) "")
                             (and (options :tools) (not= "eval" (options :tools)))
                             (map string/trim (string/split "," (options :tools))))
          :system (options :system-prompt) :append-system (options :append-system-prompt)}
-        {:extensions (options :extension) :no-extensions (options :no-extensions)}
+        {:extensions (options :extension) :no-extensions (options :no-extensions)
+         :no-mcp (not= access :shell)}
         (fn [daemon _]
           (if print-mode
             (do

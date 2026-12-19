@@ -7,10 +7,11 @@
 (defn bash
   "Runs a shell command in the session root: {:exit status :output text}. A negative
   status is the signal that ended it. timeout is in milliseconds (default 120000).
-  With :background true it returns {:job id} at once; see job-status."
+  With :background true it returns {:job id} at once, a job of the session's registry
+  (agent/jobs.janet); see job-wait."
   [command &named timeout background]
   (if background
-    {:job (scan-number (request "job-start" command))}
+    {:job (request "job-start" command)}
     (do
       (def reply (request "bash" command timeout))
       (def newline (string/find "\n" reply))
@@ -198,7 +199,7 @@
   (omp-debug (contract-decode dap-params (struct ;pairs))
              (fn [payload] (json-decode (request "dap" (json-encode payload))))))
 
-(defn- job-id [handle] (if (dictionary? handle) (handle :job) handle))
+(defn- job-id [handle] (string (if (dictionary? handle) (handle :job) handle)))
 
 # A worktree handle: the row worktree-create returned (anything with :name and :path),
 # or its name with :kind "worktree" (Rust's job verbs take worktrees the same way).
@@ -208,14 +209,6 @@
   (def name (if (dictionary? handle) (handle :name) handle))
   (unless (string? name) (error "a worktree is the row worktree-create returned, or its name"))
   (string/trim name))
-
-(defn- job-state [id reply]
-  (def newline (string/find "\n" reply))
-  (def state (string/slice reply 0 newline))
-  (def running (= state "running"))
-  {:job id :running running
-   :exit-code (unless running (scan-number (string/slice state (length "exited "))))
-   :output (string/slice reply (+ newline 1))})
 
 (defn job-status
   "Where a background job stands; :tail limits output to its last lines. For a worktree,
@@ -230,27 +223,30 @@
         (or (find |(= name ($ :name)) (git-worktree-list request))
             (errorf "no worktree named '%s' in this session" name))))
     diff (error "job-status: diff: is for a worktree")
-    (job-state (job-id handle) (request "job-status" (job-id handle) (or tail 0)))))
+    (parse (request "job-wait" (job-id handle) 0 (or tail 0)))))
 
-(defn job-wait "Waits up to seconds (default 10) for a job to end, then its status."
+(defn job-wait
+  "Waits up to seconds (default 10) for a job to end, then its status: {:job :status
+  :running}, a bash job's with :exit-code and :output."
   [handle &opt seconds]
-  (job-state (job-id handle) (request "job-wait" (job-id handle) (math/round (* 1000 (or seconds 10))))))
+  (parse (request "job-wait" (job-id handle) (math/round (* 1000 (or seconds 10))) 0)))
 
 (defn job-cancel
-  "Kills a job's process group; whether it was still running. A worktree is removed
+  "Stops a job (a bash job's process group, a task job's subagent); whether it was still
+  running. A worktree is removed
   (true); unmerged changes refuse that unless :force true."
   [handle &named kind force]
   (if (worktree? handle kind)
     (git-worktree-remove request (worktree-name handle) force)
     (= "true" (request "job-cancel" (job-id handle)))))
 
-(defn job-list "This session's background jobs; with :kind \"worktree\" its worktrees." [&named kind]
+(defn job-list
+  "This session's background jobs, bash and task: [{:job :kind :status :label}]; with
+  :kind \"worktree\" its worktrees."
+  [&named kind]
   (case kind
     "worktree" (git-worktree-list request)
-    nil (seq [line :in (string/split "\n" (request "job-list")) :when (not (empty? line))]
-          (def [id state] (string/split " " line 0 3))
-          {:job (scan-number id) :status state
-           :command (string/slice line (+ (length id) (length state) 2))})
+    nil (parse (request "job-list"))
     (errorf "job-list: kind %j is not \"worktree\"" kind)))
 
 (defn worktree-create
@@ -658,6 +654,13 @@
   "The names among syms bound to MCP namespace functions, as one string."
   [syms]
   (string/join (map string (filter |(get (dyn $) :mcp-tool) syms)) " "))
+
+(defn tool/mcp
+  "An MCP server's tool as the model calls it (agent/mcp.janet mcp-cell): mcp-call's
+  result, as text, or as JSON when it is structured content or content blocks."
+  [server tool arguments]
+  (def value (mcp-call server tool arguments))
+  (if (bytes? value) value (json-encode value)))
 
 (defmacro mcp-retire
   "Makes a namespace function whose tool is gone raise that it is gone."

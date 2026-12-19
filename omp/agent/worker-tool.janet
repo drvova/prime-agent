@@ -53,14 +53,14 @@
 
 (defn worker-tool
   "The model tool declared by spec, run in the session's worker through evaluate. spec:
-  {:name :description :params} and either :fn, the worker function called with the
+  {:name :description :params | :schema} and either :fn, the worker function called with the
   arguments as :field value pairs, or :worker, source run with `args` bound (a cell's
   tool); :timeout seconds or (fn [args] seconds) (default the session's); :dyns {key
   value} bound around the call; :blocks true for a result of content blocks, whose images
   come back through attachment."
   [spec evaluate &named attachment]
   (def {:fn f :worker source :timeout timeout :dyns dyns :blocks blocks} spec)
-  {:name (spec :name) :description (spec :description) :params (spec :params)
+  {:name (spec :name) :description (spec :description) :params (spec :params) :schema (spec :schema)
    :run (fn [args]
           (def call (if source (worker-program source "args" args) (worker-call f args dyns)))
           (def text (evaluate (if blocks (string "(tool-envelope " call ")") call)

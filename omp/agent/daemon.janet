@@ -3,47 +3,11 @@
 # Turns of different sessions run concurrently (model streams, cells and their native work
 # all wait on the event loop); one session's turns and close take turns. Each model delta
 # is written to the client as it arrives. A connection keeps being read while its requests
-# run, so a client can answer questions and cancel. Protocol, one JSON object per line:
-#   -> {"type":"prompt","session":s,"text":t,"cwd":dir,"provider":p,"model":m,
-#       "access":"read|write|shell"?,"web":bool?,"restore-checkpoints":bool?,"untrusted":source?,
-#       "steps":n?,"context-budget":tokens?}
-#      "untrusted" names the outside source of the text (e.g. a relayed webhook): the turn runs
-#      untrusted (agent/assembly.janet; Rust's trust gate). A client can only lower trust.
-#      cwd, provider, model, access, web and restore-checkpoints apply when the prompt
-#      creates the session; steps and context-budget apply to this turn (else 24 / 100000).
-#      "thinking" (a level), "pin-model" (true: an explicit model wins over the one a reopened
-#      OMP session recorded) also apply on creation; "interactive": true asks commands for
-#      pickers instead of text lists. A text naming a registered command (/help, /model, ...;
-#      the one registry: the core cell below and the cells' commands) runs it instead of a
-#      model turn: its report is text, then <- {"type":"command","name":s,"actions":[...]}
-#      when it asks the client for something.
-#      Every prompt ends with <- {"type":"state",...} (session-state) before its "done".
-#   <- {"type":"text","delta":s} {"type":"thinking","delta":s} {"type":"tool","name":s}
-#      {"type":"tool-result","name":s,"text":s,"error":bool}
-#      {"type":"question","id":q,"kind":"confirm"|"ask","text":s,"choices":[s]?,
-#       "items":[{"key"?,"text","kind":"text"|"single"|"multi"|"yes_no"|"deck","choices"?:
-#       [{"value","label"?,"description"?}],"cards"?,"default"?}]?,"context":s?}
-#      (an ask: its questions; text and choices repeat the first one's)
-#      {"type":"question-closed","id":q,"status":"answered"|"timed_out"|"no_user"|"cancelled"}
-#      {"type":"done","status":s,"usage":{...},"error":s?}
-#   -> {"type":"answer","id":q,"answer":s}  (on the prompt's connection; null declines an ask)
-#      an ask's answer is the first question's value(s) (a string or a list), "more" the
-#      others' in order and "notes" [{"item","choice","note"}]; checked against the question
-#      (agent/question.janet), a reply that does not fit it is refused and the question
-#      stays open
-#                                   <- {"type":"answered","id":q} | {"type":"answer-refused",...}
-#   -> {"type":"cancel","session":s} <- {"type":"cancel","session":s,"cancelled":bool}
-#   -> {"type":"history","session":s} <- {"type":"history","session":s,"total":n,
-#      "entries":[{"kind":"user"|"text"|"tool","text":s,"name":s?,"error":bool?}]}: a bounded,
-#      sanitized summary of that session's transcript (open, or its OMP session file)
-#   -> {"type":"sessions"}          <- {"type":"sessions","sessions":[{name,cwd,model}]}
-#   -> {"type":"commands","session":s?,"cwd":dir?} <- {"type":"commands","commands":[{name,aliases,
-#      args,description}],"inputs":[{name,description,kind}]}: the command registry and the
-#      file commands, templates and skills a client completes
-#   -> {"type":"state","session":s} <- {"type":"state",...}: the open session's state
-#   -> {"type":"close","session":s} <- {"type":"closed"}
-# Session names, access and the working directory are validated here; the eval
-# session's reach is enforced natively as everywhere else.
+# run, so a client can answer questions and cancel. The protocol (requests, replies, events)
+# is declared in agent/protocol.janet: each request is decoded by its kind's contract and
+# dispatched to its handler (daemon-handlers), and every message sent is checked against
+# its kind. A new session's working directory and model are checked here (agent-for); the
+# eval session's reach is enforced natively as everywhere else.
 #
 # Questions: in `serve` the native side yields a cell's question to host Janet instead of
 # asking a terminal (store.odin questions_to_host). It is sent only to the connection
@@ -53,8 +17,6 @@
 # declines); a closed connection gives no_user and a cancel cancelled. Each session's
 # turn asks its own client; a cancel reaches only the named session's turn (its eval
 # sessions, subagents included, and its model streams; agent/assembly.janet).
-
-(def- session-name-peg '(* (some (+ (range "az" "09") "-")) -1))
 
 # A projection of turn events onto protocol messages (shared with the line client).
 (defn event-message [event]
@@ -66,16 +28,12 @@
                   :text (text-of (get-in event [:result :content]))}
     nil))
 
-(defn- session-name [request]
-  (def name (request :session))
-  (assert (and (string? name) (peg/match session-name-peg name)) "session names use lowercase letters, digits and dashes")
-  name)
-
 # One client connection: write sends a message to it; questions are the ids it may answer.
 (defn daemon-connection [write]
   @{:write write :questions @{} :open true})
 
 (defn- send [conn message]
+  (protocol-decode daemon-messages message)
   (when (conn :open)
     (try ((conn :write) message) ([_] (put conn :open false)))))
 
@@ -164,11 +122,11 @@
 (defn- exact-session-file [dirs name]
   (get (find |(= name ($ :id)) (omp-list-sessions dirs)) :path))
 
-# The session's agent, opened on first use. An OMP session reopened continues with the
+# The session's agent, opened on first use (request is a decoded prompt). An OMP session reopened continues with the
 # model and thinking level its branch recorded (unless the request pins them, as an explicit
 # --model does); /model and /effort choices of this daemon session win over both.
 (defn- agent-for [daemon request]
-  (def name (session-name request))
+  (def name (request :session))
   (or (get-in daemon [:agents name])
       (let [access (keyword (or (request :access) "shell"))
             cwd (request :cwd)
@@ -176,7 +134,6 @@
             registry (config :registry)
             # The running turn's question hook (set per turn: the asking connection).
             asker @{}]
-        (assert (index-of access [:none :read :write :shell]) "access must be none, read, write or shell")
         (assert (and (string? cwd) (= :directory (os/stat cwd :mode))) "cwd must be an existing directory")
         (assert (and (string? (request :provider)) (string? (request :model))) "provider and model are required")
         # The session's durable history is its OMP file under the cwd's session directory
@@ -224,14 +181,6 @@
                          {:session name :cwd cwd :provider (string provider) :model model})
             ([err] (cell-error runtime (string "session-start: " err)))))
         agent)))
-
-(def- default-steps 24)
-(def- default-context-budget 100000)
-
-(defn- turn-limit [request key default]
-  (def value (get request key default))
-  (assert (and (int? value) (pos? value)) (string key " must be a positive integer"))
-  value)
 
 # The transcript summary of the session the client names (context.janet history-summary):
 # the open session's history, else its OMP session file read without opening it; nothing of any
@@ -717,14 +666,7 @@
 (defn- cmd-mcp [cmd]
   (unless (index-of (cmd :arg) ["" "list"])
     (error "only /mcp list is available here; MCP servers are configured in mcp.json"))
-  (def servers (get-in cmd [:daemon :config :mcp :servers] {}))
-  (out cmd (if (empty? servers) "No MCP servers configured."
-             (string/join (seq [name :in (sort (keys servers)) :let [c (servers name)]]
-                            (if (c :invalid)
-                              (string name "  invalid: " (c :invalid))
-                              (string name "  " (c :kind) "  " (or (c :url) (c :command))
-                                      (if (c :enabled) "" "  (disabled)"))))
-                          "\n"))))
+  (out cmd (mcp-report (get-in cmd [:daemon :config :mcp]) (runtime-of cmd))))
 
 # Settings as dotted keys and their values.
 (defn- flat-settings [value &opt prefix out]
@@ -1006,95 +948,105 @@
      ;(seq [s :in (or (inputs :skills) [])] {:name (string "skill:" (s :name)) :description (s :description) :kind "skill"})]
     []))
 
-# Handles one request from conn (daemon-connection); replies go to conn.
+# One handler per request kind of agent/protocol.janet daemon-requests, each called with
+# the decoded request and the client's connection (daemon-connection); replies go to conn.
+(def daemon-handlers
+  {"prompt"
+   (fn [daemon request conn]
+     (def name (request :session))
+     (one-at-a-time daemon name
+       (fn []
+         (def agent (agent-for daemon request))
+         (def text (request :text))
+         (def untrusted (request :untrusted))
+         (def asker (agent :asker))
+         (put (agent :agent) :budget (get request :steps (prompt-defaults :steps)))
+         (put (agent :agent) :context-budget (get request :context-budget (prompt-defaults :context-budget)))
+         (put asker :running true)
+         (put asker :asked 0)
+         (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
+         (def on-event |(when-let [m (event-message $)] (send conn m)))
+         (def runtime (get-in daemon [:config :runtime]))
+         # A command, else a model turn; a command's :prompt continues as a turn.
+         (defn dispatch [text]
+           (def command (when (not untrusted) (find-command text runtime)))
+           (def result (if command
+                         (run-command daemon (command 0) (command 1)
+                                      {:session name :cwd (agent :cwd) :provider (string (agent :provider))
+                                        :model (get-in agent [:agent :model]) :local (conn :local)
+                                        :interactive (= true (request :interactive))}
+                                      |(send conn $))
+                         ((agent :run) (expand-input agent text untrusted) on-event untrusted)))
+           (if-let [prompt (get result :prompt)]
+             ((agent :run) (expand-input agent prompt false) on-event)
+             result))
+         # The owner's input passes the cells' :input hooks (OMP's input event); a hook that
+         # handles the input answers text instead of calling next.
+         (defn handled [r]
+           (cond
+             (bytes? r) (do (send conn {:type "text" :delta (string r)}) {:status :complete :usage (usage)})
+             (and (dictionary? r) (r :status)) r
+             (error "an :input hook answers next's result, or text when it handled the input")))
+         (def result (defer (do (put asker :running false) (put asker :ask nil))
+                       (if (not untrusted)
+                         (handled (run-hook runtime :input dispatch text))
+                         (dispatch text))))
+         (when-let [now (get-in daemon [:agents name])]
+           (try (send conn (session-state daemon name now)) ([_] nil)))
+         (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
+                     :error (get-in result [:failure :message])}))))
+   "answer"
+   (fn [daemon request conn]
+     (let [id (request :id)
+           open (get-in conn [:questions id])
+           refusal (if open (answer-fits open request) "no open question with this id on this connection")]
+       (if refusal
+         (send conn {:type "answer-refused" :id id :error refusal})
+         (do (put (conn :questions) id nil)
+           (ev/give (open :answers) [:answer (if (= :confirm (open :kind))
+                                               (request :answer)
+                                               {:answer (request :answer) :more (request :more) :notes (request :notes)})])
+           (send conn {:type "answered" :id id})))))
+   "cancel"
+   (fn [daemon request conn]
+     (let [agent (get-in daemon [:agents (request :session)])
+           asker (when agent (agent :asker))
+           hit (truthy? (and asker (asker :running)))]
+       (when hit
+         ((agent :cancel))
+         (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
+       (send conn {:type "cancel" :session (request :session) :cancelled hit})))
+   "history"
+   (fn [daemon request conn]
+     (send conn (merge {:type "history"} (session-history daemon (request :session) (request :cwd)))))
+   "commands"
+   (fn [daemon request conn]
+     (send conn {:type "commands" :commands (command-list (get-in daemon [:config :runtime])) :inputs (prompt-inputs daemon request)}))
+   "state"
+   (fn [daemon request conn]
+     (def name (request :session))
+     (send conn (if-let [agent (get-in daemon [:agents name])]
+                  (session-state daemon name agent)
+                  {:type "state" :session name})))
+   "sessions"
+   (fn [daemon request conn]
+     (send conn {:type "sessions"
+                 :sessions (seq [[name agent] :pairs (daemon :agents)]
+                             {:name name :cwd (agent :cwd) :model (get-in agent [:agent :model])})}))
+   "close"
+   (fn [daemon request conn]
+     (def name (request :session))
+     (one-at-a-time daemon name
+       (fn []
+         (when-let [agent (get-in daemon [:agents name])]
+           ((agent :close))
+           (put (daemon :agents) name nil))
+         (send conn {:type "closed"}))))})
+
+# Handles one request from conn: decoded by its kind's contract, then its kind's handler.
 (defn daemon-handle [daemon request conn]
-  (case (request :type)
-    "prompt"
-    (one-at-a-time daemon (session-name request)
-      (fn []
-        (def steps (turn-limit request :steps default-steps))
-        (def context-budget (turn-limit request :context-budget default-context-budget))
-        (def agent (agent-for daemon request))
-        (def text (assert (request :text) "text is required"))
-        (def untrusted (request :untrusted))
-        (assert (or (nil? untrusted) (and (string? untrusted) (<= 1 (length untrusted) 200)))
-                "untrusted names the outside source, 1 to 200 characters")
-        (def asker (agent :asker))
-        (put (agent :agent) :budget steps)
-        (put (agent :agent) :context-budget context-budget)
-        (put asker :running true)
-        (put asker :asked 0)
-        (put asker :ask (fn [kind question] (ask-client daemon asker conn kind question)))
-        (def on-event |(when-let [m (event-message $)] (send conn m)))
-        (def runtime (get-in daemon [:config :runtime]))
-        # A command, else a model turn; a command's :prompt continues as a turn.
-        (defn dispatch [text]
-          (def command (when (not untrusted) (find-command text runtime)))
-          (def result (if command
-                        (run-command daemon (command 0) (command 1)
-                                     {:session (session-name request) :cwd (agent :cwd) :provider (string (agent :provider))
-                                       :model (get-in agent [:agent :model]) :local (conn :local)
-                                       :interactive (= true (request :interactive))}
-                                     |(send conn $))
-                        ((agent :run) (expand-input agent text untrusted) on-event untrusted)))
-          (if-let [prompt (get result :prompt)]
-            ((agent :run) (expand-input agent prompt false) on-event)
-            result))
-        # The owner's input passes the cells' :input hooks (OMP's input event); a hook that
-        # handles the input answers text instead of calling next.
-        (defn handled [r]
-          (cond
-            (bytes? r) (do (send conn {:type "text" :delta (string r)}) {:status :complete :usage (usage)})
-            (and (dictionary? r) (r :status)) r
-            (error "an :input hook answers next's result, or text when it handled the input")))
-        (def result (defer (do (put asker :running false) (put asker :ask nil))
-                      (if (not untrusted)
-                        (handled (run-hook runtime :input dispatch text))
-                        (dispatch text))))
-        (when-let [now (get-in daemon [:agents (session-name request)])]
-          (try (send conn (session-state daemon (session-name request) now)) ([_] nil)))
-        (send conn {:type "done" :status (string (result :status)) :usage (result :usage)
-                    :error (get-in result [:failure :message])})))
-    "answer"
-    (let [id (request :id)
-          open (when (string? id) (get-in conn [:questions id]))
-          refusal (if open (answer-fits open request) "no open question with this id on this connection")]
-      (if refusal
-        (send conn {:type "answer-refused" :id id :error refusal})
-        (do (put (conn :questions) id nil)
-          (ev/give (open :answers) [:answer (if (= :confirm (open :kind))
-                                              (request :answer)
-                                              {:answer (request :answer) :more (request :more) :notes (request :notes)})])
-          (send conn {:type "answered" :id id}))))
-    "cancel"
-    (let [agent (get-in daemon [:agents (request :session)])
-          asker (when agent (agent :asker))
-          hit (truthy? (and asker (asker :running)))]
-      (when hit
-        ((agent :cancel))
-        (when-let [answers (asker :answers)] (ev/give answers [:cancelled])))
-      (send conn {:type "cancel" :session (request :session) :cancelled hit}))
-    "history"
-    (send conn (merge {:type "history"} (session-history daemon (session-name request) (request :cwd))))
-    "commands"
-    (send conn {:type "commands" :commands (command-list (get-in daemon [:config :runtime])) :inputs (prompt-inputs daemon request)})
-    "state"
-    (let [name (session-name request)]
-      (send conn (if-let [agent (get-in daemon [:agents name])]
-                   (session-state daemon name agent)
-                   {:type "state" :session name})))
-    "sessions"
-    (send conn {:type "sessions"
-                :sessions (seq [[name agent] :pairs (daemon :agents)]
-                            {:name name :cwd (agent :cwd) :model (get-in agent [:agent :model])})})
-    "close"
-    (one-at-a-time daemon (session-name request)
-      (fn []
-        (when-let [agent (get-in daemon [:agents (request :session)])]
-          ((agent :close))
-          (put (daemon :agents) (request :session) nil))
-        (send conn {:type "closed"})))
-    (error (string "unknown request type " (request :type)))))
+  (def decoded (protocol-decode daemon-requests request))
+  ((daemon-handlers (decoded :type)) daemon decoded conn))
 
 # One request handled in this process (the in-process TUI): messages go to on-message;
 # a question carries :send, which sends a request (an answer) on the same connection.

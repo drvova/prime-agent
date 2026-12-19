@@ -1,4 +1,4 @@
-# Full-screen terminal projection of the daemon protocol (`omp tui`).
+# Full-screen terminal projection of the daemon protocol (`omp tui`, agent/protocol.janet).
 # Behaviour is pure functions over one state table, so it is testable without a terminal:
 #   (tui-keys pending bytes) -> [keys rest]   terminal input decoded to keys
 #   (tui-key state key) -> action?            editing, history, picker; I/O is left to the loop
@@ -304,7 +304,7 @@
   (if (and (= "ask" (q :kind)) (m :items))
     (match (ask-item-line m (q :at) text)
       [:error why] (do (tui-add state :error why) nil)
-      [:decline] (do (tui-add state :user "answer: (declined)") {:type "answer" :id (q :id) :answer nil})
+      [:decline] (do (tui-add state :user "answer: (declined)") (answer-request m))
       [:answer values note]
       (do
         (tui-add state :user (string "answer: " (string/join values ", ") (if note (string " # " note) "")))
@@ -312,8 +312,8 @@
         (when note (array/push (q :notes) {:item (q :at) :choice (first values) :note note}))
         (if (< (+ 1 (q :at)) (length (m :items)))
           (do (put q :at (+ 1 (q :at))) (show-ask-item state) nil)
-          (ask-answer-request m (q :answers) (q :notes)))))
-    (do (tui-add state :user (string "answer: " text)) {:type "answer" :id (q :id) :answer text})))
+          (answer-request m (q :answers) (q :notes)))))
+    (do (tui-add state :user (string "answer: " text)) (answer-request m text))))
 
 (defn tui-message [state message]
   (case (message :type)
@@ -520,8 +520,6 @@
     (put state :cursor (to-column s (+ 1 (line-end s i)) column))
     (recall state step)))
 
-(def- session-peg '(* (some (+ (range "az" "09") "-")) -1))
-
 # Slash commands: /exit and /quit, /sessions and /session NAME (switching daemon sessions)
 # are this client's; /clear outside an OMP session clears the screen. Every other /name goes
 # to the daemon, whose registry runs it (agent/daemon.janet) or passes it to the model.
@@ -537,7 +535,7 @@
                  # The registry's subcommands of /session (info, delete) are the daemon's.
                  (has-value? (or (get (find |(= "session" ($ :name)) (state :commands)) :subcommands) []) arg)
                  [:submit text]
-                 (peg/match session-peg arg) [:switch arg]
+                 (session-name? arg) [:switch arg]
                  (do (tui-add state :error "usage: /session NAME (lowercase letters, digits, dashes); /session alone shows its info") nil))
     "/clear" (if (state :omp) [:submit text] (do (array/clear (state :entries)) nil))
     [:submit text]))
@@ -953,7 +951,7 @@
     (def question (state :question))
     (put state :question nil)
     (tui-add state :user "answer: (declined)")
-    ((question :send) {:type "answer" :id (question :id) :answer nil}))
+    ((question :send) (answer-request (question :message))))
   # The session's earlier transcript (durable history, or the daemon's open session).
   (defn history [name]
     (try ((options :request) {:type "history" :session name}

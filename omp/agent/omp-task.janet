@@ -20,8 +20,8 @@
 # blocks, one per task, in task order.
 #
 # The model's task tool runs asynchronously, as OMP's does: the call returns `Spawned agent
-# `X` (job `X`).` at once; the children run in the host's background (one job each, at most
-# 4 at once); finished results reach the conversation as OMP's async-result <system-notice>
+# `X` (job `X`).` at once; the children run in the host's background (one task job each of
+# agent/jobs.janet, at most 4 at once); finished results reach the conversation as OMP's async-result <system-notice>
 # at the next model request, or through the `wait` tool. A task's `wake: "all"` holds its
 # result for its siblings of the call (a wave) for a while (OMP's defaultWaveHoldMs). A turn
 # that ends while results are owed is held open until they arrive (OMP holds the run for
@@ -384,7 +384,8 @@
     "\n\n"))
 
 # ---------------------------------------------------------------------------
-# Background spawns (task-spawn-feedback.md, async-result.md, tools/wait.ts)
+# Background spawns (task-spawn-feedback.md); their jobs, the wait tool and the async-result
+# notice are agent/jobs.janet's.
 
 (defn omp-task-spawn
   "Spawns one task call in the background: io {:spawn (fn [rows]) -> a row per task,
@@ -411,144 +412,6 @@
             (if (> waves 1)
               (string "\n" waves " of them share one wave (`wake: \"all\"`): results that land close together deliver as one batch.")
               ""))))
-
-(defn omp-async-notice
-  "OMP's async-result <system-notice> for delivered jobs [{:id :result}]."
-  [entries]
-  (if (one? (length entries))
-    (string "<system-notice>\nBackground job " ((first entries) :id) " has completed.\nResume your work using the result below.\n"
-            ((first entries) :result) "\n</system-notice>")
-    (string "<system-notice>\n" (length entries) " background jobs have completed. Resume your work using the results below.\n\n"
-            (string/join (map |(string "── Job " ($ :id) " ──\n" ($ :result)) entries) "\n\n")
-            "\n</system-notice>")))
-
-(def omp-wait-nothing
-  "Nothing to wait for: no background job or service you started is running, and no agent you messaged this run owes a reply. Other agents' results and messages arrive on their own.")
-
-(defn omp-wait-report
-  "The wait tool's report (job-control.ts buildJobResult): delivered entries [{:id :status
-  :label :result}] and the jobs still running [{:id :label}]."
-  [entries running]
-  (def lines @[])
-  (unless (empty? entries)
-    (array/push lines (string "## Completed (" (length entries) ")\n"))
-    (each e entries
-      (array/push lines (string "### " (e :id) " [task] — " (e :status)) (string "Label: " (e :label)) "```" (e :result) "```" "")))
-  (unless (empty? running)
-    (array/push lines (string "## Still Running (" (length running) ")\n"))
-    (each j running (array/push lines (string "- `" (j :id) "` [task] — " (j :label)))))
-  (if (empty? lines) "No background jobs." (string/trimr (string/join lines "\n"))))
-
-(def omp-wait-description
-  "Wait only when blocked with nothing else to do.
-Blocks on background jobs you started.
-Nothing you started running? Returns at once.
-- MUST wait only on your own jobs.
-- NEVER wait for another agent's progress or for messages nobody owes you.
-- Result in, other jobs still running? SHOULD act on it before waiting again.
-- A wait on your own jobs returns only once one finishes.
-Results auto-deliver.")
-
-# The session's background jobs (host side). A job runs (run job-cancel) -> its child's row
-# in its own fiber, at most :parallelism at once; job-cancel is its own cancel, registered
-# in the parent's (:children) so the parent's cancel reaches it.
-(defn omp-jobs-new [&named parallelism]
-  @{:jobs @[] :slots (ev/chan (or parallelism 4)) :ids @{} :waves 0})
-
-(defn omp-jobs-start
-  "Starts one job for row ({:name :agent :wake :checkout?}) under parent-cancel; its id."
-  [jobs row run parent-cancel &opt wave]
-  (var id (row :name))
-  (var n 1)
-  (while ((jobs :ids) id) (++ n) (set id (string (row :name) "-" n)))
-  (put (jobs :ids) id true)
-  (def job-cancel @{:cancelled false :sessions @{} :children @{}})
-  (unless (parent-cancel :children) (put parent-cancel :children @{}))
-  (put (parent-cancel :children) job-cancel true)
-  (def job @{:id id :row row :wave wave :status :running :started (os/clock :monotonic) :cancel job-cancel})
-  (array/push (jobs :jobs) job)
-  (put job :fiber
-       (ev/go (fn []
-                (ev/give (jobs :slots) true)
-                (def result (try (run job-cancel) ([err] {:name (row :name) :status "error" :error (string err)})))
-                (ev/take (jobs :slots))
-                (put job :result result)
-                (put job :settled (os/clock :monotonic))
-                (put job :status :settled)
-                (put (parent-cancel :children) job-cancel nil))))
-  id)
-
-(defn omp-jobs-new-wave [jobs] (++ (jobs :waves)))
-
-(defn omp-jobs-owed? "Whether a job's result is still to be delivered." [jobs]
-  (some |(not ($ :delivered)) (jobs :jobs)))
-
-(defn omp-jobs-running [jobs] (filter |(= :running ($ :status)) (jobs :jobs)))
-
-# OMP's defaultWaveHoldMs, in seconds: a settled wave member waits this long for its siblings.
-(defn- wave-hold [job] (min 60 (max 5 (/ (- (job :settled) (job :started)) 4))))
-
-(defn omp-jobs-deliverable
-  "Settled, undelivered jobs whose wave (if any) released them: every member settled, or
-  the member's hold elapsed."
-  [jobs]
-  (def now (os/clock :monotonic))
-  (filter (fn [job]
-            (and (= :settled (job :status)) (not (job :delivered))
-                 (or (nil? (job :wave))
-                     (>= now (+ (job :settled) (wave-hold job)))
-                     (all |(= :settled ($ :status)) (filter |(= (job :wave) ($ :wave)) (jobs :jobs))))))
-          (jobs :jobs)))
-
-# OMP's WAIT_SETTLE_WINDOW_MS (tools/wait.ts), in seconds.
-(def omp-wait-settle 1.5)
-
-(defn omp-jobs-await
-  "Waits until a job is deliverable (true), the cancel is set or the deadline passes (false).
-  With settle (seconds: the wait tool's omp-wait-settle), a job deliverable while others still
-  run keeps the wait until they all settle or settle elapses (OMP's wait), so near-simultaneous
-  completions share one report. Only the wait tool settles; the :hold path does not, as in OMP,
-  so a model that answers without waiting can still get late results as a separate notice."
-  [jobs cancel &opt deadline settle]
-  (defn live? [] (and (not (and cancel (cancel :cancelled)))
-                      (or (nil? deadline) (< (os/clock :monotonic) deadline))))
-  (var ready false)
-  (while (and (not ready) (live?) (omp-jobs-owed? jobs))
-    (if (empty? (omp-jobs-deliverable jobs)) (ev/sleep 0.05) (set ready true)))
-  (when (and ready settle)
-    (def until (+ (os/clock :monotonic) settle))
-    (while (and (live?) (< (os/clock :monotonic) until) (not (empty? (omp-jobs-running jobs))))
-      (ev/sleep 0.05)))
-  ready)
-
-(defn omp-jobs-take
-  "Delivers the deliverable jobs: [{:id :status :label :result}], result the <task-result>
-  block; merge-fn (fn [result-row-with-worktree]) -> merge summary, for isolated jobs."
-  [jobs merge-fn]
-  (seq [job :in (omp-jobs-deliverable jobs)]
-    (put job :delivered true)
-    (def row (job :row))
-    (def result (job :result))
-    (def summary (when (row :checkout)
-                   (try (merge-fn (merge-into @{:worktree (row :checkout)} result))
-                     ([err] (string "Isolation: changes retained in worktree `" (get-in row [:checkout :name]) "` at `"
-                                    (get-in row [:checkout :path]) "` (applying them failed: " err ").")))))
-    (def status (omp-task-status result))
-    {:id (job :id) :label (row :name) :status (case status "completed" "completed" "cancelled" "cancelled" "failed")
-     :result (omp-task-block row result summary)}))
-
-(defn omp-jobs-reap
-  "Ends the session's jobs: running ones are cancelled (cancel-tree) and awaited, the
-  registry is emptied. Returns the worktrees of jobs never delivered, for the caller to remove."
-  [jobs cancel-tree]
-  (each job (omp-jobs-running jobs) (cancel-tree (job :cancel) true))
-  (def deadline (+ (os/clock :monotonic) 30))
-  (while (and (not (empty? (omp-jobs-running jobs))) (< (os/clock :monotonic) deadline)) (ev/sleep 0.05))
-  (each job (omp-jobs-running jobs) (try (ev/cancel (job :fiber) "reaped") ([_] nil)))
-  (def leftovers (seq [job :in (jobs :jobs) :when (and (not (job :delivered)) (get-in job [:row :checkout]))]
-                   (get-in job [:row :checkout])))
-  (array/clear (jobs :jobs))
-  leftovers)
 
 (defn omp-task-tool
   "The model's task tool over agents, running tool/task in the session (a worker tool,

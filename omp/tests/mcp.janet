@@ -62,6 +62,80 @@
     (defer ((a :close))
       (assert (= granted (truthy? (get-in a [:session :handlers "mcp-call"]))) (string access)))))
 
+# Each enabled server is a cell (agent/mcp.janet mcp-cell): its tools reach the model in
+# the one tool table, a model's call takes eval's path (the hosted mcp-call), /reload
+# re-reads the config and re-lists, and /mcp reads the registry.
+(assert (= "mcp__fixture_add" (mcp-tool-name "Fixture" "add")))
+(assert (= "mcp__my_server_screenshot" (mcp-tool-name "my--Server" "My_Server.screenshot")) "OMP's spelling and prefix strip")
+(assert (= "mcp__server_tool" (mcp-tool-name "--" "!")))
+(assert (= 64 (length (mcp-tool-name "s" (string/repeat "x" 80)))))
+(def cells-dir (string (or (os/getenv "TMPDIR") "/tmp") "/omp-mcp-cells-" (os/time) "-" (math/floor (* 1e9 (math/random)))))
+(os/mkdir cells-dir)
+(def cells-config (string cells-dir "/mcp.json"))
+(defn configure [servers] (spit cells-config (json-encode {:mcpServers servers})))
+(configure {:fixture (servers :fixture) :off {:command "true" :enabled false} :broken {:command "/nonexistent/server"}})
+(def configured (load-mcp-files [cells-config]))
+(def rt (new-runtime (standard-registry)))
+(def daemon (new-daemon {:registry (rt :registry) :runtime rt :mcp configured}))
+(defn command [text]
+  (def said @[])
+  (daemon-command daemon text |(when (= "text" ($ :type)) (array/push said ($ :delta))))
+  (string/join said))
+(defer (do (daemon-close daemon) (mcp-close configured) (os/rm cells-config) (os/rmdir cells-dir))
+  (def loaded (load-cells rt {:mcp configured}))
+  (assert (deep= @[:mcp:fixture] (loaded :order)))
+  (assert (string/find "closed its connection" (get-in loaded [:refusals 0 :error])) "a server that does not open is its cell's refusal")
+  (def listing (command "/mcp"))
+  (each line ["fixture  stdio  " "  6 tools: mcp__fixture_add, mcp__fixture_cancelled, mcp__fixture_env, "
+              "broken  stdio  /nonexistent/server  refused: " "off  stdio  true  (disabled)"]
+    (assert (string/find line listing) listing))
+  # A scripted model: each turn calls the tool, then answers.
+  (def requests @[])
+  (defn model [request _]
+    (array/push requests request)
+    (if (= :tool-result (get-in (last (request :messages)) [:role]))
+      {:role :assistant :stop :stop :usage (usage) :content [{:type :text :text "done"}]}
+      {:role :assistant :stop :tool-use :usage (usage)
+       :content [{:type :tool-call :id (string "c" (length requests)) :name "mcp__fixture_add" :arguments {:a 2 :b 3}}]}))
+  (defn agent [access]
+    (def a (open-agent {:registry (rt :registry) :provider :openai :model "m" :root "." :access access
+                        :mcp configured :runtime rt :system "s"}))
+    (put (a :agent) :call model)
+    a)
+  (defn last-result [a] (last (seq [e :in (get-in a [:context :history]) :when (= :tool-result (get-in e [:message :role]))] (e :message))))
+  (def a (agent :shell))
+  (defer ((a :close))
+    ((a :run) "add")
+    (def offered (find |(= "mcp__fixture_add" ($ :name)) ((first requests) :tools)))
+    (assert offered "the server's tool is in the first request")
+    (assert (= "Add" (offered :description)))
+    (assert (deep= (freeze (offered :parameters))
+                   {:type "object" :properties {:a {:type "number"} :b {:type "number"}} :required ["a" "b"]})
+            (string/format "the server's schema without $schema: %j" (offered :parameters)))
+    (assert (= "{\"sum\":5}" (get-in (last-result a) [:content 0 :text])) "the call reached the server")
+    (assert (nil? ((last-result a) :error)))
+    ((a :run) "add" nil "webhook")
+    (assert ((last-result a) :error) "an untrusted turn's call is refused")
+    (assert (string/find "refused for an untrusted turn" (get-in (last-result a) [:content 0 :text]))
+            (get-in (last-result a) [:content 0 :text]))
+    # Removed from the config, the server's tools go at /reload, from the next request on.
+    (configure {:off {:command "true" :enabled false}})
+    (assert (string/find "Reloaded." (command "/reload")))
+    (assert (nil? (find |(string/has-prefix? "mcp__" $) (keys (rt :tools)))))
+    (array/clear requests)
+    ((a :run) "add")
+    (assert (nil? (find |(string/has-prefix? "mcp__" ($ :name)) ((first requests) :tools))))
+    (assert (string/find "unknown tool mcp__fixture_add" (get-in (last-result a) [:content 0 :text])))
+    (assert (= "off  stdio  true  (disabled)" (command "/mcp")))
+    # Back in the config, /reload lists it again.
+    (configure {:fixture (servers :fixture)})
+    (command "/reload")
+    (assert (get (rt :tools) "mcp__fixture_add")))
+  # MCP needs :shell access: other sessions are not offered the tools.
+  (def w (agent :write))
+  (defer ((w :close))
+    (assert (nil? (get (agent-tools (w :agent)) "mcp__fixture_add")))))
+
 # OMP's ${NAME} references are expanded natively where the server starts: the config Janet
 # holds keeps the templates, and the server gets the values.
 (os/setenv "OMP_MCP_FIXTURE_TOKEN" "fixture-token-value")

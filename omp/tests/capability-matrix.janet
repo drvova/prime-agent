@@ -15,8 +15,9 @@
   (when (os/lstat p) (os/rm p)))
 
 # op -> [arity owner's-row untrusted-row]; "todo" and "rlm-query" are hosted (the session
-# grants them; only todo is admitted for an untrusted turn), "ask" is hosted by every
-# session (agent/isolation.janet) and not admitted for an untrusted turn, "mcp-list" is a
+# grants them; only todo is admitted for an untrusted turn), "ask" and the job operations
+# are hosted by every session (agent/isolation.janet, agent/jobs.janet; job-start is
+# refused natively too) and not admitted for an untrusted turn, "mcp-list" is a
 # hosted name this session did not grant, and "chmod" no operation at all.
 (def expected
   {"lines" [3 "rr++++++" "rr++++++"]
@@ -30,11 +31,10 @@
    "checkpoint-restore" [1 "wwww++++" "uuuuuuuu"]
    "checkpoint-list" [0 "rr++++++" "uuuuuuuu"]
    "bash" [2 "ssssss++" "uuuuuuuu"]
-   "job-start" [1 "ssssss++" "uuuuuuuu"]
-   "job-status" [2 "ssssss++" "uuuuuuuu"]
-   "job-wait" [2 "ssssss++" "uuuuuuuu"]
-   "job-cancel" [1 "ssssss++" "uuuuuuuu"]
-   "job-list" [0 "ssssss++" "uuuuuuuu"]
+   "job-start" [nil "ssssss++" "uuuuuuuu"]
+   "job-wait" [nil "ssssss++" "uuuuuuuu"]
+   "job-cancel" [nil "ssssss++" "uuuuuuuu"]
+   "job-list" [nil "ssssss++" "uuuuuuuu"]
    "run" [4 "ssssss++" "uuuuuuuu"]
    "fetch" [2 "W+W+W+W+" "uuuuuuuu"]
    "web-api" [7 "W+W+W+W+" "uuuuuuuu"]

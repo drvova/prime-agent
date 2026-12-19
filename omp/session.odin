@@ -321,6 +321,52 @@ native_session_attachment :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return take_attachment(&s.policy, int(janet_unwrap_number(argv[1])))
 }
 
+// (native/session-job id verb arg): the session's background shell jobs (jobs.odin), for
+// host Janet's job registry (agent/jobs.janet), which serves the cells' job requests:
+//   :start command -> job number; refused as the cell's own commands are (capabilities.odin)
+//   :state n       -> {:running bool :code status :dropped bool}, or nil (no such job, or
+//                     the session ended and its jobs with it)
+//   :output n      -> its newest output (at most MAX_CAP_OUTPUT bytes)
+//   :cancel n      -> whether it was running; its group is killed
+native_session_job :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
+	context = runtime.default_context()
+	janet_fixarity(argc, 3)
+	verb, verb_ok := jbytes(argv[1])
+	if !jis(argv[0], .Number) || !jis(argv[1], .Keyword) || !verb_ok do janet_panic("native/session-job: expected (id verb arg)")
+	s, found := sessions[i32(janet_unwrap_number(argv[0]))]
+	if verb == "start" {
+		command, ok := jbytes(argv[2])
+		if !ok || !found do janet_panic("native/session-job: :start takes the command of a running session")
+		id, refusal := job_start(&s.policy, command)
+		if refusal != "" {
+			message := jstring(refusal)
+			free_all(context.temp_allocator)
+			janet_panicv(message)
+		}
+		free_all(context.temp_allocator)
+		return janet_wrap_number(f64(id))
+	}
+	if !jis(argv[2], .Number) do janet_panic("native/session-job: expected a job number")
+	job := find_job(&s.policy, int(janet_unwrap_number(argv[2]))) if found else nil
+	switch verb {
+	case "state":
+		if job == nil do return janet_wrap_nil()
+		running, code, dropped := job_state(job)
+		state := janet_table(3)
+		janet_table_put(state, jkeyword("running"), janet_wrap_boolean(running ? 1 : 0))
+		janet_table_put(state, jkeyword("code"), janet_wrap_number(f64(code)))
+		janet_table_put(state, jkeyword("dropped"), janet_wrap_boolean(dropped ? 1 : 0))
+		return janet_wrap_table(state)
+	case "output":
+		if job == nil do return janet_wrap_nil()
+		defer free_all(context.temp_allocator)
+		return jstring(job_output(job))
+	case "cancel":
+		return janet_wrap_boolean(1 if job != nil && job_cancel(job) else 0)
+	}
+	janet_panic("native/session-job: verb is :start, :state, :output or :cancel")
+}
+
 @(private = "file")
 answer :: proc(s: ^Session, ok: bool, text: string) -> bool {
 	to := posix.FD(os.fd(s.to))

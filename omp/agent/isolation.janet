@@ -43,7 +43,8 @@
 # handlers are the hosted operations, {"name" (fn [args seconds-left] text)}, run here in
 # the host when a cell asks; their names are the only ones the native side forwards.
 # Every session also hosts the cell's `ask` (agent/question.janet), whose time waiting for
-# the human is given back to the cell (:human-hosted).
+# the human is given back to the cell (:human-hosted), and the cell's job operations over
+# jobs, a registry (agent/jobs.janet; by default its own).
 # ask is how a question reaches the human when the host is a daemon (`serve`):
 # (fn [kind text] answer) with kind :confirm (a native confirmation such as a checkpoint
 # restore; only the answer "yes" approves, decided natively) or :ask (the cell's `ask`,
@@ -57,9 +58,10 @@
     (def ask (session :ask))
     (json-encode (question-settle q (or (when ask (try (ask :ask q) ([_] nil))) {:status "no_user"})))))
 
-(defn open-eval-session [&named limits timeout modules handlers ask]
-  (def session @{:id nil :timeout (or timeout 30) :ask ask :modules (session-files modules)})
-  (def handlers (merge (or handlers {}) {"ask" (ask-handler session)}))
+(defn open-eval-session [&named limits timeout modules handlers ask jobs]
+  (def session @{:id nil :timeout (or timeout 30) :ask ask :modules (session-files modules)
+                 :jobs (or jobs (omp-jobs-new))})
+  (def handlers (merge (or handlers {}) {"ask" (ask-handler session)} (omp-job-handlers session)))
   (put session :handlers handlers)
   (put session :limits (merge (or limits {}) {:hosted (sort (keys handlers)) :human-hosted ["ask"]})))
 

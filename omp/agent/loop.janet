@@ -30,14 +30,17 @@
 
 (defn tool-specs [tools]
   (seq [name :in (sort (keys tools)) :let [tool (tools name)]]
-    {:name name :description (tool :description) :parameters (contract-schema (tool :params))}))
+    {:name name :description (tool :description) :parameters (or (tool :schema) (contract-schema (tool :params)))}))
 
 # A tool returns text, or {:content blocks} for a result with images (the read tool's).
 (defn run-tool [tools call]
   (def tool (get tools (call :name)))
   (def [ok value]
     (if tool
-      (try [true (let [v ((tool :run) (contract-decode (tool :params) (call :arguments)))]
+      (try [true (let [args (call :arguments)
+                       v ((tool :run) (if (tool :schema)
+                                        (do (assert (dictionary? args) "expected object") args)
+                                        (contract-decode (tool :params) args)))]
                    (if (and (dictionary? v) (indexed? (v :content))) v (string v)))]
         ([err] [false (string err)]))
       [false (string "unknown tool " (call :name))]))

@@ -114,7 +114,9 @@ VERB_KINDS :: [?]struct {name: string, kind: Verb_Kind} {
 	{"models", .Plain}, {"config", .Plain}, {"sessions-list", .Plain}, {"login", .Plain},
 	{"logout", .Plain}, {"generations", .Plain}, {"migrate", .Plain},
 }
-CLIENT_FILES :: [?]string{"agent/json.janet", "agent/question.janet", "agent/client.janet"}
+CLIENT_FILES :: [?]string{
+	"agent/contracts.janet", "agent/json.janet", "agent/question.janet", "agent/protocol.janet", "agent/client.janet",
+}
 
 verb_kind :: proc(command: string) -> Verb_Kind {
 	for v in VERB_KINDS do if v.name == command do return v.kind
@@ -192,6 +194,7 @@ NATIVES :: [?]Native {
 	{"native/session-answer", native_session_answer, "(native/session-answer id ok text)\n\nAnswers a hosted request of the running cell."},
 	{"native/session-cancel", native_session_cancel, "(native/session-cancel id on)\n\nWhile on, the session's cells stop as on Ctrl-C (one session's cancel)."},
 	{"native/session-close", native_session_close, "(native/session-close id)\n\nEnds a session."},
+	{"native/session-job", native_session_job, "(native/session-job id verb arg)\n\nThe session's background shell jobs (jobs.odin): :start command, :state n, :output n, :cancel n."},
 	{"native/session-attachment", native_session_attachment, "(native/session-attachment id n)\n\nImage n the session's last cell read, {:mime :data base64}, or nil (tools.odin)."},
 	{"native/ast-languages", native_ast_languages, "(native/ast-languages)\n\nThe languages whose tree-sitter grammar is available (treesitter.odin)."},
 	{"native/process-open", native_process_open, "(native/process-open argv env cwd)\n\nStarts a helper process (e.g. an MCP server) with piped stdin and stdout."},

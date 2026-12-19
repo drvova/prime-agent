@@ -41,6 +41,115 @@ sessions, `models.yml` and the user's extension cells apply to `serve` and `tui`
 launch. A daemon session named by an OMP session id continues it; any other name starts a
 new OMP session in the client's directory.
 
+## Daemon protocol
+
+`omp serve` listens on `$OMP_DATA/daemon.sock` (only this user's connections are served);
+`omp ask`, `omp sessions` and `omp tui --socket` are its clients, and `omp tui` and the
+launch run the same daemon in process. Each request and reply is one JSON object per line;
+a connection is read while its requests run, so a client answers questions and cancels on
+it. The kinds below are generated from their declaration in `agent/protocol.janet`, which
+also validates requests (a malformed one is answered with `error` and the contract's
+message), dispatches them and checks every message sent.
+
+<!-- protocol-doc: generated from agent/protocol.janet, checked by tests/protocol.janet -->
+Requests (client to daemon); each ends with one of its replies, or `error`:
+
+- `answer` -> `answered` | `answer-refused`. Answers an open question, only on the connection of the prompt that asked. A confirmation's answer is a string (only "yes" approves). An ask's is the first question's value(s), more the others' in order; it is checked against the question (agent/question.janet) and one that does not fit is refused, the question staying open.
+  - `id` string: the question's id
+  - `answer` (optional): a string or a list of strings; absent or null declines
+  - `more` array (optional): the other questions' values, in order
+  - `notes` array (optional): [{item, choice, note}]
+- `cancel` -> `cancel`. Cancels the session's running turn: its model streams, eval sessions, subagents and open question.
+  - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it
+- `close` -> `closed`. Closes the session after its running turn.
+  - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it
+- `commands` -> `commands`. The command registry and the file commands, templates and skills a client completes.
+  - `session` (optional): the open session whose inputs to list
+  - `cwd` string (optional): where to discover inputs when the session is not open
+- `history` -> `history`. A bounded, sanitized summary of the session's transcript (open, or its OMP session file under cwd).
+  - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it
+  - `cwd` string (optional): where to find the session's file (default the daemon's directory)
+- `prompt` -> `done` (before it: text, thinking, tool, tool-result, question, question-closed, command, state). Runs a turn of the session, opening it on first use (cwd, provider, model, access, web, restore-checkpoints, thinking and pin-model apply then). A text naming a registered command (/help, /model, ...: the core cell's and the cells' commands) runs it instead: its report comes as text, then a command message when it asks the client for something. Questions are asked on this connection, which answers them. A state message precedes done.
+  - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it
+  - `text` string: the prompt or command line
+  - `cwd` string (optional): the session's working directory, an existing directory
+  - `provider` string (optional): required when the prompt opens the session
+  - `model` string (optional): required when the prompt opens the session
+  - `access` (optional): none, read, write or shell (default)
+  - `web` boolean (optional): web tools (default true)
+  - `restore-checkpoints` boolean (optional): allow restoring checkpoints
+  - `thinking` string (optional): a thinking level
+  - `pin-model` boolean (optional): the given model wins over the one a reopened OMP session recorded
+  - `interactive` boolean (optional): commands ask for pickers (command actions) instead of listing text
+  - `untrusted` (optional): the outside source of the text (e.g. a relayed webhook), 1 to 200 characters: the turn runs untrusted; a client can only lower trust
+  - `steps` (optional): a positive integer, this turn's step limit (default 24)
+  - `context-budget` (optional): a positive integer, this turn's context budget in tokens (default 100000)
+- `sessions` -> `sessions`. The open sessions.
+- `state` -> `state`. The open session's state (only the session when it is not open).
+  - `session`: the daemon session: lowercase letters, digits and dashes; an OMP session's id continues it
+
+Messages (daemon to client):
+
+- `answer-refused`. The answer was refused.
+  - `id` string
+  - `error` string
+- `answered`. The answer was taken.
+  - `id` string
+- `cancel`. Whether a turn was running.
+  - `session` string
+  - `cancelled` boolean
+- `closed`. The session is closed.
+- `command`. A command asks the client for something (a picker, the input line, a switch, exit).
+  - `name` string
+  - `actions` array
+- `commands`. Completions.
+  - `commands` array: [{name, aliases, args, description, subcommands?, cell?}]
+  - `inputs` array: [{name, description, kind: command|template|skill}]
+- `done`. The prompt ended.
+  - `status` string
+  - `usage` object
+  - `error` string (optional)
+- `error`. A request failed (a malformed one: the contract's message).
+  - `error` string
+- `history`. The session's transcript summary.
+  - `session` string
+  - `total` integer
+  - `entries` array: [{kind: user|text|tool, text, name?, error?}]
+- `question`. A question to the human. A confirmation (native: checkpoint restore) has its summary as text; an ask has its questions as items (agent/question.janet), text and choices repeating the first one's. Unanswered it settles timed_out within the question timeout.
+  - `id` string: unguessable; only this connection answers it
+  - `kind`: confirm or ask
+  - `text` string
+  - `choices` array (optional): the choices' values, for a one-question ask
+  - `items` array (optional): [{key?, text, kind: text|single|multi|yes_no|deck, choices?: [{value, label?, description?}], cards?, default?}]
+  - `context` string (optional)
+- `question-closed`. A question settled.
+  - `id` string
+  - `status`: answered, timed_out, no_user (the client went) or cancelled
+- `sessions`. The open sessions.
+  - `sessions` array: [{name, cwd, model}]
+- `state`. The session's state for status lines (session-state).
+  - `session` string
+  - `provider` string (optional)
+  - `model` string (optional)
+  - `thinking` string (optional)
+  - `levels` array (optional): the model's thinking levels
+  - `context-tokens` number (optional)
+  - `context-window` number (optional)
+  - `cost` number (optional)
+  - `session-id` string (optional)
+  - `title` string (optional)
+- `text`. Model or command text, as it arrives.
+  - `delta` string
+- `thinking`. Model thinking, as it arrives.
+  - `delta` string
+- `tool`. A tool call starts.
+  - `name` string
+- `tool-result`. A tool call's result.
+  - `name` string (optional)
+  - `text` string
+  - `error` boolean
+<!-- end protocol-doc -->
+
 ## Layout
 
     main.odin, janet.odin            host entry, the Janet embedding, the native ABI table

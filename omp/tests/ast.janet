@@ -201,7 +201,10 @@
     (assert (= "ok\n2 3" (spans "g.py" "x = 1\ndef greet():\n    return 1\n" 2)))
     (assert (= "ok\n3 4" (spans "f.py" "def f(xs):\n    total = 0\n    for x in xs:\n        total += x\n    return total\n" 3)))
     (assert (= "ok\n2 3" (spans "f.py" "def f(x):\n    if x:\n        return 1\n    y = 2\n    return y\n" 2)) "a leading statement leaves its siblings")
-    (assert (= "ok\n4" (bounds "g.py" "def greet(name):\n    a = 1\n    b = 2\n    return a + b\n" "1-1"))))
+    (assert (= "ok\n4" (bounds "g.py" "def greet(name):\n    a = 1\n    b = 2\n    return a + b\n" "1-1")))
+    # The tree is bounded (16 MB) as it is written: a larger one is "none" (no grammar).
+    (assert (= "6852292" (value s `(length (cap/call "syntax" "big.py" (string/repeat "a=1\n" 20000) "1-20000"))`)))
+    (assert (= "none" (value s `(cap/call "syntax" "big.py" (string/repeat "a=1\n" 60000) "1-60000")`))))
   (when (have? "go")
     (assert (= "ok\n4 6\n3 9" (spans "x.go" "package p\n\nfunc f() error {\n\tif err := step(); err != nil {\n\t\treturn err\n\t}\n\tother()\n\treturn nil\n}\n" 4 3))))
   (when (have? "rust")

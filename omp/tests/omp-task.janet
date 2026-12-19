@@ -392,6 +392,43 @@ Option notes:
     (assert (empty? (worktrees)) "an applied worktree is removed")
     (os/rm (string repo "/bg.txt")))
 
+  # One job registry (OMP's job manager): a cell's bash jobs and task jobs share the wait
+  # tool, its report and the async-result notice; a bash job holds no turn and outlives it.
+  (def jobber (agent))
+  (defer ((jobber :close))
+    (def tools (get-in jobber [:agent :tools]))
+    (defn cell [code] (def r (eval-cell (jobber :session) code)) (assert (r :ok) (string/format "%q" r)) (r :value))
+    (assert (= "bash-1" (cell `((bash "sleep 1; echo built" :background true) :job)`)))
+    (assert (= "Spawned agent `Fast` (job `Fast`)." (((tools "task") :run) {:context "" :tasks @[{:name "Fast" :task "RUN:(+ 1 2)" :solutionSpace "x"}]})))
+    (def listed (cell `(string/format "%j" (map |[($ :job) ($ :kind) ($ :label)] (job-list)))`))
+    (assert (= `@[("bash-1" :bash "sleep 1; echo built") ("Fast" :task "Fast")]` listed) listed)
+    (def both (((tools "wait") :run) {}))
+    (assert (string/has-prefix? "## Completed (2)" both) both)
+    (assert (has? both "### Fast [task] — completed\nLabel: Fast\n```\n<task-result id=\"Fast\"") both)
+    (assert (has? both "### bash-1 [bash] — completed\nLabel: sleep 1; echo built\n```\nbuilt\n```") both)
+    (assert (not (has? both "Still Running")) both)
+    # A running bash job is listed as still running beside a delivered task; a failed one
+    # reports its exit code.
+    (cell `(def server (bash "sleep 30" :background true))`)
+    (cell `(bash "echo oops; exit 2" :background true)`)
+    (((tools "task") :run) {:context "" :tasks @[{:name "Quick" :task "RUN:1" :solutionSpace "x"}]})
+    (def some (((tools "wait") :run) {}))
+    (assert (has? some "### bash-3 [bash] — failed\nLabel: echo oops; exit 2\n```\noops\n\n[exit code 2]\n```") some)
+    (assert (has? some "### Quick [task] — completed") some)
+    (assert (has? some "## Still Running (1)\n\n- `bash-2` [bash] — sleep 30") some)
+    # The notice path: a bash job that ended between requests joins the next one; the
+    # running server does not hold the turn, and outlives it.
+    (cell `(bash "echo hi" :background true)`)
+    (assert (omp-jobs-await (jobber :jobs) nil (+ (os/clock :monotonic) 30)))
+    (def began (os/clock :monotonic))
+    (def r ((jobber :run) "hello"))
+    (assert (< (- (os/clock :monotonic) began) 10) "a running bash job holds no turn")
+    (assert (string/has-prefix? "echo: <system-notice>\nBackground job bash-4 has completed.\nResume your work using the result below.\nhi\n</system-notice>"
+                                (text-of (get-in r [:message :content]))) (string/format "%q" r))
+    (assert (= "running" (cell `((job-status server) :status)`)) "the bash job outlived the turn")
+    (assert (= "true" (cell `(job-cancel server)`)))
+    (assert (= omp-wait-nothing (((tools "wait") :run) {})) "a job the cell cancelled is delivered"))
+
   # wait collects completions that land close together (OMP's settle window): a model that
   # spawns two children, waits once and answers makes three requests; the later child's
   # result never re-opens the answered turn (the bench's subagents scenario). Both children

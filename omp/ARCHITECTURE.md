@@ -20,7 +20,7 @@ One registration scope records inverse operations as registrations succeed; unwi
 
 ## One service surface
 
-One gateway owns sessions and exposes a shared command/event contract. TUI, CLI and future clients are projections over the same service, not separate implementations. Derive command dispatch and help from one registry (session commands: the `:core` cell; CLI verbs: `agent/cli.janet` `verbs`, whose host-side kinds main.odin restates under a test). Use one durable event history, OMP's session file, written by one writer; context is a projection of it with exact recall and selective eviction. Legacy formats are converted once by an explicit, non-destructive migration (`omp migrate`, one deletable module) instead of being read in parallel.
+One gateway owns sessions and exposes a shared command/event contract, declared once (`agent/protocol.janet`: request validation, dispatch, the messages sent and the protocol reference derive from it). TUI, CLI and future clients are projections over the same service, not separate implementations. Derive command dispatch and help from one registry (session commands: the `:core` cell; CLI verbs: `agent/cli.janet` `verbs`, whose host-side kinds main.odin restates under a test). Use one durable event history, OMP's session file, written by one writer; context is a projection of it with exact recall and selective eviction. Legacy formats are converted once by an explicit, non-destructive migration (`omp migrate`, one deletable module) instead of being read in parallel.
 
 ## Durable, reviewable improvement
 

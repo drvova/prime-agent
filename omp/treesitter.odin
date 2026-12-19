@@ -905,6 +905,7 @@ Syntax_Export :: struct {
 	out:    strings.Builder,
 	ranges: []Line_Range,
 	count:  int,
+	over:   bool, // out passed MAX_AST_OUTPUT: the export stops
 }
 
 @(private = "file")
@@ -942,6 +943,7 @@ export_row :: proc(e: ^Syntax_Export, cursor: ^TS_Tree_Cursor, parent: int) -> i
 	}
 	strings.write_byte(b, ']')
 	e.count += 1
+	e.over = strings.builder_len(e.out) > MAX_AST_OUTPUT
 	return e.count - 1
 }
 
@@ -949,12 +951,12 @@ export_row :: proc(e: ^Syntax_Export, cursor: ^TS_Tree_Cursor, parent: int) -> i
 @(private = "file")
 export_tree :: proc(e: ^Syntax_Export, cursor: ^TS_Tree_Cursor, parent: int) {
 	index := export_row(e, cursor, parent)
-	if !meets(e.ranges, ts_tree_cursor_current_node(cursor)) || !ts_tree_cursor_goto_first_child(cursor) do return
+	if e.over || !meets(e.ranges, ts_tree_cursor_current_node(cursor)) || !ts_tree_cursor_goto_first_child(cursor) do return
 	for {
 		child := ts_tree_cursor_current_node(cursor)
 		if meets(e.ranges, child) do export_tree(e, cursor, index)
 		else if ts_node_is_named(child) || ts_node_child_count(child) > 0 do export_row(e, cursor, index)
-		if !ts_tree_cursor_goto_next_sibling(cursor) do break
+		if e.over || !ts_tree_cursor_goto_next_sibling(cursor) do break
 	}
 	ts_tree_cursor_goto_parent(cursor)
 }
@@ -981,7 +983,7 @@ ast_syntax :: proc(path, text, lines: string, deadline: time.Time) -> (bool, str
 	defer ts_tree_cursor_delete(&cursor)
 	export_tree(&e, &cursor, -1)
 	strings.write_byte(&e.out, ']')
-	// Past this the edit tool treats the file as having no grammar.
-	if strings.builder_len(e.out) > MAX_AST_OUTPUT do return true, "none"
+	// Past this (checked as it grows) the edit tool treats the file as having no grammar.
+	if e.over do return true, "none"
 	return true, strings.to_string(e.out)
 }

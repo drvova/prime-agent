@@ -1,8 +1,9 @@
 # The daemon's line client (`omp ask`, `omp sessions`) and what it shares
 # with the rest of the CLI: option parsing, the turn options, showing protocol messages
-# and sanitizing them for the terminal. It needs only agent/json.janet, so the host
-# starts a client with just these two files (main.odin CLIENT_FILES) instead of the
-# whole agent: a client only relays one request and its replies.
+# and sanitizing them for the terminal. It needs only the protocol's declaration
+# (agent/protocol.janet over contracts.janet), JSON and the question syntax, so the host
+# starts a client with just those files (main.odin CLIENT_FILES) instead of the whole
+# agent: a client only relays one request and its replies.
 
 (defn- data-dir [& parts]
   (def base (or (os/getenv "OMP_DATA")
@@ -105,9 +106,13 @@
     (let [parsed (question-line {:items (message :items)} i line)]
       (if (parsed :error) [:error (parsed :error)] [:answer (parsed :answer) (parsed :note)]))))
 
-# The answer request for an ask from its per-question values and notes.
-(defn ask-answer-request [message answers notes]
-  {:type "answer" :id (message :id) :answer (first answers) :more (array/slice answers 1) :notes notes})
+# The answer request to question message: nil declines; a string answers a confirmation
+# (or a plain question); an ask's per-question values (a list of lists) answer it, with
+# its notes.
+(defn answer-request [message &opt values notes]
+  (if (indexed? values)
+    {:type "answer" :id (message :id) :answer (first values) :more (array/slice values 1) :notes notes}
+    {:type "answer" :id (message :id) :answer values}))
 
 # Shows a turn's protocol messages (agent/daemon.janet event-message): the answer on
 # stdout, tool activity and the summary on stderr.
@@ -147,15 +152,12 @@
                            [:answer values note] (do (array/push answers values)
                                                    (when note (array/push notes {:item i :choice (first values) :note note}))
                                                    (set done true))))))
-                   ((message :send) (if declined
-                                      {:type "answer" :id (message :id) :answer nil}
-                                      (ask-answer-request message answers notes))))
+                   ((message :send) (if declined (answer-request message) (answer-request message answers notes))))
                  (do
                    (eprint "\n" (tui-sanitize (message :text))
                            (if (= "confirm" (message :kind)) "\nType yes to approve: " "\nAnswer: "))
                    (def line (file/read stdin :line))
-                   ((message :send) {:type "answer" :id (message :id)
-                                     :answer (when (and line (not (empty? line))) (string/trimr line "\r\n"))})))
+                   ((message :send) (answer-request message (when (and line (not (empty? line))) (string/trimr line "\r\n"))))))
     "question-closed" (unless (= "answered" (message :status)) (eprint "[question " (message :status) "]"))
     "answer-refused" (eprint "answer refused: " (tui-sanitize (string (message :error))))
     nil))
@@ -171,28 +173,27 @@
    :context-budget (when (options :context-budget) (turn :context-budget))
    :restore-checkpoints (= "yes" (options :restore-checkpoints))})
 
+# The options of a prompt, checked by the protocol's fields (agent/protocol.janet) before
+# any request is made.
 (defn- turn-config [options]
-  (def access (keyword (or (options :access) "shell")))
-  (assert (index-of access [:none :read :write :shell]) "--access must be none, read, write or shell")
-  (def session-name (or (options :session) "default"))
-  (assert (peg/match '(* (some (+ (range "az" "09") "-")) -1) session-name)
-          "session names use lowercase letters, digits and dashes")
   {:provider (keyword (assert (options :provider) "--provider required"))
    :model (assert (options :model) "--model required")
-   :session session-name :access access :web (not= "no" (options :web))
-   :steps (integer-option options :steps 24)
-   :context-budget (integer-option options :context-budget 100000)})
+   :session (contract-check session-field (or (options :session) "default"))
+   :access (keyword (contract-check access-field (or (options :access) "shell")))
+   :web (not= "no" (options :web))
+   :steps (integer-option options :steps (prompt-defaults :steps))
+   :context-budget (integer-option options :context-budget (prompt-defaults :context-budget))})
 
 (defn- socket-path [options] (or (options :socket) (string (data-dir) "/daemon.sock")))
 
-# Sends one request and calls on-message for each reply until the last one: done or error
-# for a prompt, the first reply otherwise. A question carries :send, which sends a request
-# (an answer) on this connection.
+# Sends one request and calls on-message for each message until the request's reply (one
+# of its kind's :replies in agent/protocol.janet) or an error. A question carries :send,
+# which sends a request (an answer) on this connection.
 # The connection is made natively (daemon_socket.odin: only this user's socket and daemon).
 (defn daemon-request [path request on-message]
   (def conn (native/daemon-connect path))
   (defn send-request [r] (:write conn (string (json-encode r) "\n")))
-  (def final (when (= "prompt" (request :type)) ["done" "error"]))
+  (def final ["error" ;(get-in daemon-requests [(request :type) :replies] [])])
   (defer (:close conn)
     (send-request request)
     (def pending @"")
@@ -204,7 +205,7 @@
           (buffer/popn pending (+ newline 1))
           (when (= "question" (message :type)) (put message :send send-request))
           (on-message message)
-          (when (or (nil? final) (index-of (message :type) final)) (set last message)))
+          (when (index-of (message :type) final) (set last message)))
         (unless (:read conn 65536 pending) (error "the daemon closed the connection"))))
     last))
 

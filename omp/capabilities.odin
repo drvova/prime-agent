@@ -44,7 +44,7 @@ Policy :: struct {
 	root_fd: linux.Fd,
 	access:  Access,
 	hosted:  [dynamic]Hosted,
-	jobs:    [dynamic]^Job, // background commands (jobs.odin)
+	jobs:    [dynamic]^Job, // background commands (jobs.odin; main thread only)
 	web:     bool,          // {:web true}: public web reads (web.odin)
 	checkpoints:         string, // {:checkpoints dir}: the checkpoint store (checkpoints.odin)
 	no_checkpoints:      string, // why checkpoint requests are refused, when there is no store
@@ -97,11 +97,6 @@ OPS := [?]Op {
 	{"bash", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_shell(p^, a[0], a[1], t^)}},
 	// A program with arguments (argv env dir input), as bash runs a command line.
 	{"run", 4, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return run_program(p^, a[0], a[1], a[2], a[3], t^)}},
-	{"job-start", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_start(p, a[0])}},
-	{"job-status", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_status(p, a[0], a[1])}},
-	{"job-wait", 2, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_wait(p, a[0], a[1], t^)}},
-	{"job-cancel", 1, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_cancel(p, a[0])}},
-	{"job-list", 0, .Shell, false, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return job_list(p)}},
 	{"fetch", 2, .None, true, false, proc(p: ^Policy, a: []string, t: ^time.Time, _: ^Asking) -> (bool, string) {return web_fetch(a[0], a[1], t^)}},
 	// Web search providers (web.odin, credentials.odin CELL_KEYS): method url headers body credential
 	// prefix max-bytes; and whether a search key is held.
@@ -347,7 +342,7 @@ encode_fields :: proc(fields: []string) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
+// Why the session may not do what needs level ("" if it may); job_start (jobs.odin) too.
 needs :: proc(policy: Policy, level: Access) -> string {
 	if policy.access >= level do return ""
 	switch level {
@@ -419,8 +414,8 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 	stop := time.time_add(started, time.Duration(timeout_ms) * time.Millisecond)
 	if time.diff(deadline, stop) > 0 do stop = deadline
 	argv := [?]cstring{"sh", "-c", strings.clone_to_cstring(command, context.temp_allocator), nil}
-	capture := capture_make()
-	add :: proc(data: rawptr, bytes: []u8) {capture_add((^Capture)(data), bytes)}
+	capture := capture_make(MAX_CAP_OUTPUT)
+	add :: proc(data: rawptr, _: int, bytes: []u8) -> bool {return capture_add((^Capture)(data), bytes)}
 	code, end := run_command(raw_data(argv[:]), posix.environ, policy.root, -1, -1, -1, .Both, stop, add, &capture)
 	if end == .Not_Started do return false, "cannot start shell"
 	text := capture_text(&capture)
@@ -438,8 +433,8 @@ run_shell :: proc(policy: Policy, command, timeout_ms_text: string, deadline: ti
 // (NUL-separated: "NAME=value" sets, "NAME" unsets) to the host's environment and input
 // on stdin, until it exits, at the cell's deadline or on cancellation (run_command). Like
 // bash it has the user's authority: neither dir nor the program is confined to root.
-// Reply: "<exit status or -signal> <stdout bytes>\n<stdout><stderr>", each stream at most
-// MAX_RUN_OUTPUT.
+// Reply: "<exit status or -signal> <stdout bytes>\n<stdout><stderr>". Each stream is
+// captured whole (Capture) up to MAX_RUN_OUTPUT: a program that writes more is stopped then.
 @(private = "file")
 run_program :: proc(policy: Policy, words, changes, dir, input: string, deadline: time.Time) -> (bool, string) {
 	if words == "" do return false, "run: no program"
@@ -459,37 +454,27 @@ run_program :: proc(policy: Policy, words, changes, dir, input: string, deadline
 	for c in changed do if strings.contains_rune(c, '=') do append(&env, strings.clone_to_cstring(c, context.temp_allocator))
 	append(&env, nil)
 	cwd := policy.root if dir == "" else dir if filepath.is_abs(dir) else strings.concatenate({policy.root, "/", dir}, context.temp_allocator)
-	fds: [3]linux.Fd
-	for i in 0 ..< 3 {
-		fd, err := linux.memfd_create("omp-run", {.CLOEXEC})
-		if err != .NONE || !replace_content(fd, input if i == 0 else "") {
-			if err == .NONE do linux.close(fd)
-			for j in 0 ..< i do linux.close(fds[j])
-			return false, "cannot create the command's buffers"
-		}
-		fds[i] = fd
-	}
-	defer for fd in fds do linux.close(fd)
-	code, end := run_command(raw_data(argv[:]), raw_data(env[:]), cwd, posix.FD(fds[0]), posix.FD(fds[1]), posix.FD(fds[2]), .None, deadline)
+	// The input from a memfd, so a large one cannot block on a pipe the program never reads.
+	stdin, err := linux.memfd_create("omp-run", {.CLOEXEC})
+	if err != .NONE do return false, "cannot create the command's input"
+	defer linux.close(stdin)
+	if !replace_content(stdin, input) do return false, "cannot create the command's input"
+	streams := [2]Capture{capture_make(MAX_RUN_OUTPUT, whole = true), capture_make(MAX_RUN_OUTPUT, whole = true)}
+	add :: proc(data: rawptr, stream: int, bytes: []u8) -> bool {return capture_add(&(^[2]Capture)(data)[stream], bytes)}
+	code, end := run_command(raw_data(argv[:]), raw_data(env[:]), cwd, posix.FD(stdin), -1, -1, .Separate, deadline, add, &streams)
 	switch end {
 	case .Exited:
 	case .Not_Started: return false, strings.concatenate({"could not start ", shown}, context.temp_allocator)
 	case .Cancelled, .Timed_Out: return false, strings.concatenate({shown, " was stopped with its cell"}, context.temp_allocator)
+	case .Output_Limit: return false, strings.concatenate({shown, ": output too large (over 64 MB); it was stopped"}, context.temp_allocator)
 	}
-	streams: [2]string
-	for &text, i in streams {
-		st, ok := file_stat(fds[i + 1])
-		if !ok || int(st.size) > MAX_RUN_OUTPUT do return false, strings.concatenate({shown, ": output too large"}, context.temp_allocator)
-		data := make([]u8, int(st.size), context.temp_allocator)
-		if !pread_all(fds[i + 1], data) do return false, strings.concatenate({"cannot read the output of ", shown}, context.temp_allocator)
-		text = string(data)
-	}
+	out, errors := strings.to_string(streams[0].head), strings.to_string(streams[1].head)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_int(&b, code)
 	strings.write_byte(&b, ' ')
-	strings.write_int(&b, len(streams[0]))
+	strings.write_int(&b, len(out))
 	strings.write_byte(&b, '\n')
-	strings.write_string(&b, streams[0])
-	strings.write_string(&b, streams[1])
+	strings.write_string(&b, out)
+	strings.write_string(&b, errors)
 	return true, strings.to_string(b)
 }

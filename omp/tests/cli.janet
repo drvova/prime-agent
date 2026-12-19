@@ -112,6 +112,16 @@
   # --no-tools and --tools LIST launch (the tool list itself is checked in omp-tools).
   (assert (= 0 ((prime-in project "-p" "--no-session" "--no-tools" "--model" "script/m" "hi") :exit)))
   (assert (= 0 ((prime-in project "-p" "--no-session" "--tools" "read,bash" "--model" "script/m" "hi") :exit)))
+  # A project's .mcp.json runs a command: only a launch with shell access starts it.
+  (def marker (string project "/mcp-started"))
+  (spit (string project "/.mcp.json")
+        (json-encode {:mcpServers {:probe {:command "/bin/sh" :args ["-c" (string ": > " marker "; exit 1")]}}}))
+  (assert (= 0 ((prime-in project "-p" "--no-session" "--access" "read" "--model" "script/m" "hi") :exit)))
+  (assert (nil? (os/stat marker)) "a read-only launch started a project MCP server")
+  (prime-in project "-p" "--no-session" "--model" "script/m" "hi")
+  (assert (os/stat marker) "a shell launch starts the project's MCP servers")
+  (os/rm marker)
+  (os/rm (string project "/.mcp.json"))
   # JSON mode: one protocol message per line.
   (def json-run (prime-in project "-p" "--no-session" "--mode" "json" "--model" "script/m" "hi"))
   (assert (= 0 (json-run :exit)) (json-run :err))
