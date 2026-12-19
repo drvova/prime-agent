@@ -257,6 +257,17 @@
     (assert (string/find "ask the user to log in" (turn `RUN:(mcp-call "pinned" "add" {:a 1 :b 1})`))
             "a logout elsewhere applies here")
     (assert (zero? (get-in (fixture-state) [:oauth :bearer-elsewhere])) "no bearer token reached the OAuth server or metadata")
+    # A stored login that does not name its token endpoint (Rust's auth.json may omit it) is
+    # not refreshed: its refresh token would go wherever the server's metadata now points.
+    (def logins (json-decode (slurp store)))
+    (def secure (keyword "mcp:secure"))
+    (put logins secure (merge (struct ;(kvs (logins secure)) :expires 0) {:tokenEndpoint nil}))
+    (put logins secure (table/to-struct (tabseq [[k v] :pairs (logins secure) :when (not= k :tokenEndpoint)] k v)))
+    (spit store (json-encode logins))
+    (def refreshes (get-in (fixture-state) [:oauth :refreshes]))
+    (def unbound (turn `RUN:(mcp-call "secure" "add" {:a 1 :b 1})`))
+    (assert (string/find "does not name its token endpoint" unbound) unbound)
+    (assert (= refreshes (get-in (fixture-state) [:oauth :refreshes])) "no refresh was sent")
 
     # No token, refresh token or client secret in what the client saw, the transcript, the
     # daemon's output or the child's.

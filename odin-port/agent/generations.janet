@@ -516,12 +516,20 @@
   (native/sha256 (string "prime generation\nsource " (manifest :hash)
                          "\ncapabilities " (string/join (map string capabilities) " "))))
 
-(defn approval-summary [store id]
-  (def manifest (read-generation store id))
+# Model-written text in the summary cannot pass for the summary's own lines: a field shows
+# its newlines escaped, and code is shown with every line prefixed "| ".
+(defn one-line [text] (string/replace-all "\n" "\\n" (string text)))
+(defn- quoted [text]
+  (string/join (map |(string "| " $) (string/split "\n" (string/trimr (string text) "\n"))) "\n"))
+
+# The summary of manifest (default: read now); approve-generation passes the one the
+# approval token is minted over.
+(defn approval-summary [store id &opt manifest]
+  (default manifest (read-generation store id))
   (def results (get-in manifest [:evidence :results] []))
   (def capabilities (capability-list (manifest :capabilities)))
   (string "Activate generation " id " of cell " (manifest :cell) "?\n"
-          "Proposed by: " (manifest :proposed-by) "\nRationale: " (manifest :rationale) "\n"
+          "Proposed by: " (one-line (manifest :proposed-by)) "\nRationale: " (one-line (manifest :rationale)) "\n"
           "Replaces: " (let [base (store-base-cell store (manifest :cell))]
                          (cond
                            (and (manifest :parent) base) (string "generation " (manifest :parent) " (over " base ")")
@@ -534,16 +542,16 @@
           (string/join (map |(string "\n  " $ ": " (get-in cell-capabilities [$ :doc])) capabilities)) "\n"
           "Validation: " (length (filter |($ :ok) results)) "/" (length results) " passed\n"
           (string/join (map |(string "--- test " (string/format "%j" ($ :name)) ", expects "
-                                     (string/format "%j" ($ :expect)) " ---\n" ($ :source) "\n")
+                                     (string/format "%j" ($ :expect)) " ---\n" (quoted ($ :source)) "\n")
                             (manifest :tests)))
-          "--- source ---\n" (verified-source store manifest) "--- end source ---"))
+          "--- source ---\n" (quoted (verified-source store manifest)) "\n--- end source ---"))
 
 # A human reviews the summary on the terminal; the native token pins the reviewed hash
 # and capabilities.
 (defn approve-generation [store id &named by]
   (def manifest (read-generation store id))
   (assert (= :validated (manifest :status)) "only validated generations can be approved")
-  (if-let [token (native/confirm (approval-summary store id) (approved-content manifest))]
+  (if-let [token (native/confirm (approval-summary store id manifest) (approved-content manifest))]
     (update-manifest store id {:status :approved
                                :approval {:hash (manifest :hash) :token token
                                           :capabilities (capability-list (manifest :capabilities))

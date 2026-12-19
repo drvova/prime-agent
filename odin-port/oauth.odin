@@ -1012,7 +1012,10 @@ refresh_check :: proc(job: ^Refresh_Job, t: OAuth_Token) -> string {
 		if legacy && job.audience_mode != "exact" do return "the stored login predates origin-level audiences; log in again"
 		if !legacy && job.audience_mode != t.audience_mode do return "the stored login does not match the server's resource audience; log in again"
 	}
-	if t.token_endpoint != "" && t.token_endpoint != job.token_endpoint do return "the stored token endpoint does not match the authorization server's metadata; log in again"
+	// The refresh token and client secret go only to the endpoint the login used: a login
+	// that did not record it (Rust's auth.json may omit it) is refreshed by logging in again.
+	if t.token_endpoint == "" do return fmt.tprintf("the stored login does not name its token endpoint; log in to %s again", server)
+	if t.token_endpoint != job.token_endpoint do return "the stored token endpoint does not match the authorization server's metadata; log in again"
 	return ""
 }
 

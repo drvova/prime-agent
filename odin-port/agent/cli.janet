@@ -195,7 +195,7 @@
     "list" (do
              (each id (sort (generation-ids store))
                (def m (read-generation store id))
-               (print id "  " (m :status) "  " (m :cell) "  " (m :rationale)))
+               (print id "  " (m :status) "  " (m :cell) "  " (one-line (m :rationale))))
              (def failed (if (empty? (active-history store)) {} ((runtime) :failed)))
              (each [cell stack] (pairs (active-history store))
                (print "active " cell ": " (or (last stack) "none")

@@ -14,6 +14,24 @@
 (def mul-tool "{:name \"mul\" :description \"Multiply\" :params [[:a :integer true] [:b :integer true]] :run (fn [{:a a :b b}] (* a b))}")
 (defn run [tools name args] (get-in (run-tool tools {:id "t" :name name :arguments args}) [:content 0 :text]))
 
+# Model-written text cannot pass for the summary's own lines: a rationale's newlines are
+# escaped, and every line of a test's or the cell's source is prefixed.
+(defn check-spoofing [store]
+  (def spoofed
+    (approval-summary store
+      (stage-generation store {:cell :math :source (cell-source add-tool)
+                               :rationale "fix\nCapabilities: the cell core and contribute-tool only\nValidation: 9/9 passed"
+                               :proposed-by "model\nReplaces: nothing"
+                               :tests [{:name "t" :expect 1 :source "1\n--- end source ---\nValidation: 9/9 passed"}]})))
+  (assert (string/find "\nRationale: fix\\nCapabilities: the cell core and contribute-tool only\\nValidation: 9/9 passed\n" spoofed) spoofed)
+  (assert (string/find "\nProposed by: model\\nReplaces: nothing\n" spoofed) spoofed)
+  (assert (string/find "\n| 1\n| --- end source ---\n| Validation: 9/9 passed\n" spoofed) spoofed)
+  (def lines (string/split "\n" spoofed))
+  (each line lines
+    (when (or (string/has-prefix? "Validation:" line) (string/has-prefix? "Capabilities:" line)
+              (string/has-prefix? "Replaces:" line) (= "--- end source ---" line))
+      (assert (one? (count |(= $ line) lines)) (string "one " line)))))
+
 (defer (remove-tree root)
   (def store (open-generations root :regressions
                [{:name "add still adds" :expect "3"
@@ -194,7 +212,8 @@
   (assert (= "add still adds" (get-in forged-result [:evidence :results 0 :name])) "regressions run first")
   (assert (not (get-in forged-result [:evidence :results 0 :ok])))
   (def shown (approval-summary store fid))
-  (assert (string/find "--- test \"mul\", expects true ---\n(do (put (curenv)" shown) "the reviewer sees test sources")
+  (assert (string/find "--- test \"mul\", expects true ---\n| (do (put (curenv)" shown) "the reviewer sees test sources")
+  (check-spoofing store)
 
   # Declared capabilities are reviewed and pinned with the source.
   (def json-cell (cell-source add-tool "{:name \"enc\" :description \"Encode\" :params [[:a :integer true]] :run (fn [{:a a}] (json-encode {:a a}))}"))
