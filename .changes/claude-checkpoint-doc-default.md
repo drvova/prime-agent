@@ -1,1 +1,0 @@
-- `/factory status` no longer calls a disabled factory "off by default": the factory is on unless you turn it off.

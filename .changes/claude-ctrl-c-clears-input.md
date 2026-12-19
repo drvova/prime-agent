@@ -1,1 +1,0 @@
-- Ctrl+C now clears text in the input box first, even while the agent is working; a press on an empty box interrupts the turn and arms the exit as before.

@@ -1,4 +1,5 @@
-// Regenerate ids.json from this directory: rustc --edition 2021 ids.rs -o /tmp/ids && /tmp/ids > ids.json
+// Regenerate ids.json from this directory, in a checkout that still has the Rust tree
+// (`3e03ad93` or earlier): rustc --edition 2021 ids.rs -o /tmp/ids && /tmp/ids > ids.json
 // Rust reference outputs for the port's id fixtures. Functions copied verbatim from
 // crates/pa-ai (utils_inner/hash.rs, openai_responses_shared.rs, openai_completions/convert.rs,
 // anthropic/convert.rs).

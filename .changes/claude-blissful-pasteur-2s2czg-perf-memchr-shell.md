@@ -1,1 +1,0 @@
-- The built-in shell's `wc` counts about ten times faster, and the utilities that read line by line (`grep`, `head`, `tail`, `cat -n`, `sort`, `uniq`, `cut`, `tac`) split lines faster.

@@ -1,1 +1,0 @@
-- A new or resumed chat is ready sooner: its first frame no longer waits for the session's Scheme kernel to finish starting before the dock's shell-command count is read.

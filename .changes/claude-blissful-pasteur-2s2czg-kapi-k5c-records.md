@@ -1,1 +1,0 @@
-- A subagent reports progress to its parent with `(agent-send message to: "parent" progress: #t)` and a refinement pass is recorded with `(harness-put "refinement" id "" trigger: changes: evidence: outcome:)`, replacing `rlm-progress-note` and `refine-record`.

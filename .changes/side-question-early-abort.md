@@ -1,1 +1,0 @@
-- Fixed a `/btw` question stopped right as it started running on to its full answer instead of stopping.

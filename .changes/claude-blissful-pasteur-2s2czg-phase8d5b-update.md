@@ -1,1 +1,0 @@
-- The runtime daemon now takes part in an update restart as the old daemon does: it prepares by writing its sessions' roster and refusing changes until the update commits, then tells every connected window the daemon is restarting for the update and stops, continuing each running turn in the next daemon.

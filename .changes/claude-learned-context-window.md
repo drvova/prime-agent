@@ -1,1 +1,0 @@
-- When a provider rejects a request as too long, prime-agent now remembers that size for the model and compacts before reaching it in later turns and sessions, for models whose context window is unknown or overstated.
