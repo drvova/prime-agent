@@ -44,8 +44,10 @@
                                             :dir ((native/settings) :dir)))
   runtime)
 
-# The shared configuration of every agent this process opens. The catalog's layers are laid
-# again over the providers active generations replaced.
+# The shared configuration of every agent this process opens (subagents share its runtime).
+# Each active generation runs only once the human approves it on the terminal now
+# (restore-active); without a terminal, the cells it would replace run. The catalog's layers
+# are laid again over the providers active generations replaced.
 (defn- base-config []
   (def runtime (load-runtime))
   (def store (open-store))
@@ -188,8 +190,8 @@
 
 (defn- generations-command [_ [action target]]
   (def store (open-store))
-  # Starting the active generations here warns about none: list marks those that failed, and
-  # rollback works whether or not the generation it leaves could start.
+  # The active generations are not started here (none is approved in this process): list
+  # marks them, and activate and rollback ask the human for the generation they start.
   (defn runtime [] (def rt (load-runtime)) (restore-active store rt :quiet true) rt)
   (case action
     "list" (do
@@ -200,7 +202,9 @@
              (each [cell stack] (pairs (active-history store))
                (print "active " cell ": " (or (last stack) "none")
                       (if-let [f (get failed cell)]
-                        (string " (failed to start: " (f :error) ")")
+                        (if (f :unapproved)
+                          " (runs once a human approves it when prime starts)"
+                          (string " (failed to start: " (f :error) ")"))
                         "")))
              0)
     "show" (do (print (approval-summary store target)) 0)
@@ -209,10 +213,10 @@
                 (do (print "declined") 1))
     "activate" (let [rt (runtime)
                      replaced (replaced-description store rt ((read-generation store target) :cell))]
-                 (activate-generation store rt target)
+                 (activate-generation store rt target :ask true)
                  (print "active " target (if replaced (string " (replaces " replaced ")") ""))
                  0)
-    "rollback" (let [now (rollback-generation store (runtime) (keyword target))]
+    "rollback" (let [now (rollback-generation store (runtime) (keyword target) :ask true)]
                  (print "rolled back " target ": " (if (= :base now) "the base cell runs" (string "generation " now " runs")))
                  0)
     "prune" (do (each id (prune-generations store) (print "removed " id)) 0)

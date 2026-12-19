@@ -18,7 +18,7 @@ package main
 //   - the tokens: in this process's memory and in $PRIME_DATA/mcp-oauth.json (0600, Rust's
 //     auth.json entry shape, `mcp:<server>` -> {"type":"oauth","access","refresh",
 //     "expires","endpoint","tokenEndpoint","clientId","resource","issuer","audienceMode"}).
-//     The file is guarded like the approval key (store.odin protect_file): host Janet's
+//     The file is guarded natively (store.odin protect_file): host Janet's
 //     file functions, cells' file capabilities and checkpoints refuse it by device and
 //     inode. It is rewritten in place under flock(2), so its identity holds; other
 //     processes' logins and refreshes are read back from it.
@@ -236,7 +236,7 @@ store_locked :: proc(exclusive: bool) -> linux.Fd {
 	if oauth_store == "" do return -1
 	fd, err := linux.open(strings.clone_to_cstring(oauth_store, context.temp_allocator), {.RDWR, .NOFOLLOW, .CLOEXEC})
 	if err != .NONE do return -1
-	if !key_file_fd(posix.FD(fd)) {
+	if !protected_fd(posix.FD(fd)) {
 		linux.close(fd)
 		return -1
 	}

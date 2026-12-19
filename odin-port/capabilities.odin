@@ -249,10 +249,10 @@ beneath :: proc(policy: Policy, rel: string, flags: linux.Open_Flags, mode: u64 
 	how := Open_How{flags = u64(transmute(u32)(flags + {.CLOEXEC})), mode = mode, resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS}
 	name := strings.clone_to_cstring(rel, context.temp_allocator)
 	ret := linux.syscall(linux.SYS_openat2, policy.root_fd, rawptr(name), &how, size_of(how))
-	// The approval key file (store.odin) is not reachable through any name or link.
-	if ret >= 0 && key_file_fd(posix.FD(ret)) {
+	// The MCP login store (store.odin protect_file) is not reachable through any name or link.
+	if ret >= 0 && protected_fd(posix.FD(ret)) {
 		linux.close(linux.Fd(ret))
-		return -1, "the approval key file (or the MCP login store) is not reachable from cells"
+		return -1, "the MCP login store is not reachable from cells"
 	}
 	if ret >= 0 do return linux.Fd(ret), ""
 	#partial switch linux.Errno(-ret) {
@@ -531,8 +531,8 @@ walk :: proc(s: ^Search, dir: linux.Fd, prefix: string, depth: int) {
 				if s.grep {
 					file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 					if open_err != .NONE do continue
-					// The approval key is never searched (store.odin).
-					if !key_file_fd(posix.FD(file)) do grep_file(s, file, shown)
+					// The MCP login store is never searched (store.odin protect_file).
+					if !protected_fd(posix.FD(file)) do grep_file(s, file, shown)
 					linux.close(file)
 				} else if glob_matches(s.glob, shown) {
 					if s.count == MAX_LISTED {

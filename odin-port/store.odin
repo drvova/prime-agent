@@ -6,14 +6,13 @@ package main
 //   (native/append path bytes)     -> true; append-only write (created 0600), fsync in the
 //                                    background (see Log_Sync)
 //   (native/sync path)             -> true once everything appended to path is fsynced
-//   (native/confirm summary hash)  -> approval token only if a human types "yes" on the
-//                                    controlling terminal. Stdin and model output cannot
-//                                    answer, and isolated workers do not have this native.
-//   (native/approved? hash token)  -> whether the token was minted for that hash
+//   (native/confirm summary hash)  -> true only if a human types "yes" on the controlling
+//                                    terminal; hash is then approved in this process. Stdin
+//                                    and model output cannot answer, and isolated workers
+//                                    do not have this native.
+//   (native/approved? hash)        -> whether a human approved hash in this process
 import "base:runtime"
-import "core:crypto"
 import "core:crypto/hash"
-import "core:crypto/hmac"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
@@ -198,102 +197,54 @@ native_sync :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	return janet_wrap_boolean(1)
 }
 
-// Approval tokens: HMAC-SHA256 over the approved content hash, keyed by a native
-// secret (PRIME_APPROVAL_KEY_FILE, default ~/.config/prime/approval.key, created 0600).
-// Only native/confirm mints a token, after the human answers. The key is read natively at
-// startup, before any Janet runs, and kept only in this process's memory (the host is
-// non-dumpable); afterwards no Janet path reaches the file: host Janet's file/open,
-// os/open, slurp, spit, dofile and the module loaders refuse it (guard_key_files), and so
-// do cells' file capabilities (key_file_fd, capabilities.odin) and checkpoint capture
-// (checkpoints.odin), each by device and inode, so neither a symlink nor a
-// hard link reaches it. What stays possible is documented in LEDGER.md: a process the user
-// runs (a `:shell` cell's command, host Janet's os/spawn) can read it like any user file.
+// The MCP login store (oauth.odin) is the one native secret file in reach of Janet's file
+// functions: protect_file names it at startup, before any Janet runs, and afterwards host
+// Janet's file/open, os/open, slurp, spit, dofile and the module loaders refuse it
+// (guard_protected_files), and so do cells' file capabilities (protected_fd,
+// capabilities.odin) and checkpoint capture (checkpoints.odin), each by device and inode, so
+// neither a symlink nor a hard link reaches it. A process the user runs (a `:shell` cell's
+// command, host Janet's os/spawn) can still read it like any user file (LEDGER.md).
 @(private = "file")
-approval_key: [32]u8
-@(private = "file")
-approval_key_loaded: bool
-@(private = "file")
-Key_Identity :: struct {
+File_Identity :: struct {
 	dev, ino: u64,
 	known:    bool,
 }
 // Set once at startup, read-only afterwards (cell threads compare against it).
 @(private = "file")
-key_identity: Key_Identity
-// The other file guarded the same way: the MCP login store (oauth.odin), set at startup.
-@(private = "file")
-login_store_identity: Key_Identity
+protected_identity: File_Identity
 
-// Guards one more native secret file like the approval key; startup only, before Janet runs.
 protect_file :: proc(dev, ino: u64) {
-	login_store_identity = {dev, ino, true}
+	protected_identity = {dev, ino, true}
 }
 
 @(private = "file")
 protected :: proc "contextless" (st: posix.stat_t) -> bool {
-	for id in ([2]Key_Identity{key_identity, login_store_identity}) {
-		if id.known && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino do return true
-	}
-	return false
+	id := protected_identity
+	return id.known && u64(st.st_dev) == id.dev && u64(st.st_ino) == id.ino
 }
-// Test-only: PRIME_APPROVE_WITHOUT_TTY=yes|no answers confirmations when there is no
-// terminal. Snapshotted at startup, so evaluated code cannot set it.
+// Test builds only (-define:PRIME_TEST_SWITCHES=true, as CI's): PRIME_APPROVE_WITHOUT_TTY=
+// yes|no answers confirmations when there is no terminal. A release build never reads it,
+// so an exported variable (a shell profile the agent's commands can edit) cannot approve.
+// Snapshotted at startup and removed, so evaluated code cannot set it.
+TEST_SWITCHES :: #config(PRIME_TEST_SWITCHES, false)
 @(private = "file")
 unattended_answer: string
 @(private = "file")
 asking: sync.Mutex
 
 load_approval_settings :: proc() {
-	unattended_answer = os.get_env("PRIME_APPROVE_WITHOUT_TTY", context.allocator)
+	when TEST_SWITCHES do unattended_answer = os.get_env("PRIME_APPROVE_WITHOUT_TTY", context.allocator)
 	posix.unsetenv("PRIME_APPROVE_WITHOUT_TTY")
-	approval_key_loaded = load_approval_key()
 }
 
-@(private = "file")
-load_approval_key :: proc() -> bool {
-	file := os.get_env("PRIME_APPROVAL_KEY_FILE", context.temp_allocator)
-	if file == "" {
-		home := os.get_env("HOME", context.temp_allocator)
-		if home == "" do return false
-		dir := strings.concatenate({home, "/.config/prime"}, context.temp_allocator)
-		os.make_directory_all(dir)
-		file = strings.concatenate({dir, "/approval.key"}, context.temp_allocator)
-	}
-	name := strings.clone_to_cstring(file, context.temp_allocator)
-	fd := posix.open(name, {.CLOEXEC})
-	got := -1
-	if fd >= 0 {
-		got = int(posix.read(fd, &approval_key[0], len(approval_key)))
-		extra: [1]u8
-		if got == len(approval_key) && posix.read(fd, &extra[0], 1) != 0 do got = -1
-	}
-	if got != len(approval_key) {
-		if fd >= 0 {
-			posix.close(fd)
-			return false // an existing key file of the wrong size is not replaced
-		}
-		crypto.rand_bytes(approval_key[:])
-		fd = posix.open(name, {.WRONLY, .CREAT, .EXCL, .CLOEXEC}, {.IRUSR, .IWUSR})
-		if fd < 0 do return false
-		if !write_all(fd, approval_key[:]) || posix.fsync(fd) != .OK {
-			posix.close(fd)
-			return false
-		}
-	}
-	st: posix.stat_t
-	if posix.fstat(fd, &st) == .OK do key_identity = {u64(st.st_dev), u64(st.st_ino), true}
-	posix.close(fd)
-	return key_identity.known
-}
-
-// Whether fd is the approval key file or the MCP login store (any name or link to it).
-key_file_fd :: proc "contextless" (fd: posix.FD) -> bool {
+// Whether fd is the MCP login store (any name or link to it).
+protected_fd :: proc "contextless" (fd: posix.FD) -> bool {
 	st: posix.stat_t
 	return posix.fstat(fd, &st) == .OK && protected(st)
 }
 
 @(private = "file")
-key_file_path :: proc(path: string) -> bool {
+protected_path :: proc(path: string) -> bool {
 	st: posix.stat_t
 	name := strings.clone_to_cstring(path, context.temp_allocator)
 	return posix.stat(name, &st) == .OK && protected(st)
@@ -305,35 +256,35 @@ original: struct {
 }
 
 @(private = "file")
-KEY_REFUSED :: "the approval key file (or the MCP login store) is not readable from Janet"
+PROTECTED_REFUSED :: "the MCP login store is not readable from Janet"
 
-// Whether an opened file or stream value is the key file.
+// Whether an opened file or stream value is the protected file.
 @(private = "file")
-opened_key :: proc(value: Janet) -> bool {
+opened_protected :: proc(value: Janet) -> bool {
 	if !jis(value, .Abstract) do return false
 	if janet_checkfile(value) != 0 {
 		flags: i32
 		f := janet_unwrapfile(value, &flags)
-		return f != nil && key_file_fd(posix.fileno(f))
+		return f != nil && protected_fd(posix.fileno(f))
 	}
 	// A core/stream (os/open) starts with its handle.
-	return key_file_fd(posix.FD((^i32)(janet_unwrap_abstract(value))^))
+	return protected_fd(posix.FD((^i32)(janet_unwrap_abstract(value))^))
 }
 
-// Opens through the original, refusing the key by path first and by descriptor after (a
+// Opens through the original, refusing the protected file by path first and by descriptor after (a
 // path swapped between the two is caught by the second check, and the file closed).
 @(private = "file")
 open_guarded :: proc(open, close: Janet_CFunction, argc: i32, argv: [^]Janet) -> Janet {
 	refused := false
 	{
 		defer free_all(context.temp_allocator)
-		if path, ok := jbytes(argv[0]); argc >= 1 && ok do refused = key_file_path(path)
+		if path, ok := jbytes(argv[0]); argc >= 1 && ok do refused = protected_path(path)
 	}
-	if refused do janet_panic(KEY_REFUSED)
+	if refused do janet_panic(PROTECTED_REFUSED)
 	value := open(argc, argv)
-	if opened_key(value) {
+	if opened_protected(value) {
 		close(1, &value)
-		janet_panic(KEY_REFUSED)
+		janet_panic(PROTECTED_REFUSED)
 	}
 	return value
 }
@@ -381,7 +332,7 @@ guarded_spit :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 
 // Replaces host Janet's ways of opening a file by name with guarded ones; run before any
 // module is loaded, so every module binds the guarded versions.
-guard_key_files :: proc(env: ^Janet_Table) {
+guard_protected_files :: proc(env: ^Janet_Table) {
 	core :: proc(env: ^Janet_Table, name: cstring) -> Janet_CFunction {
 		value := jfield(janet_get(janet_wrap_table(env), jsymbol(name)), "value")
 		assert(jis(value, .CFunction), string(name))
@@ -389,10 +340,10 @@ guard_key_files :: proc(env: ^Janet_Table) {
 	}
 	original = {core(env, "file/open"), core(env, "file/read"), core(env, "file/write"),
 		core(env, "file/close"), core(env, "os/open"), core(env, "ev/close")}
-	janet_def(env, "file/open", janet_wrap_cfunction(guarded_file_open), "(file/open path &opt mode buffer-size)\n\nfile/open, refusing the approval key file.")
-	janet_def(env, "os/open", janet_wrap_cfunction(guarded_os_open), "(os/open path &opt flags mode)\n\nos/open, refusing the approval key file.")
-	janet_def(env, "slurp", janet_wrap_cfunction(guarded_slurp), "(slurp path)\n\nReads a whole file (never the approval key file).")
-	janet_def(env, "spit", janet_wrap_cfunction(guarded_spit), "(spit path contents &opt mode)\n\nWrites a file (never the approval key file).")
+	janet_def(env, "file/open", janet_wrap_cfunction(guarded_file_open), "(file/open path &opt mode buffer-size)\n\nfile/open, refusing the MCP login store.")
+	janet_def(env, "os/open", janet_wrap_cfunction(guarded_os_open), "(os/open path &opt flags mode)\n\nos/open, refusing the MCP login store.")
+	janet_def(env, "slurp", janet_wrap_cfunction(guarded_slurp), "(slurp path)\n\nReads a whole file (never the MCP login store).")
+	janet_def(env, "spit", janet_wrap_cfunction(guarded_spit), "(spit path contents &opt mode)\n\nWrites a file (never the MCP login store).")
 	// The boot image's own file readers hold the original file/open: dofile (and through it
 	// require/import's :source loader), the :image loader's slurp, and bundle/* copying
 	// files by name. Each is replaced by one that opens through the guarded file/open above
@@ -403,7 +354,7 @@ guard_key_files :: proc(env: ^Janet_Table) {
 @(private = "file")
 GUARDED_LOADERS :: `
 (def dofile
-  "(dofile path & args)\n\ndofile, opening path through the guarded file/open (never the approval key file)."
+  "(dofile path & args)\n\ndofile, opening path through the guarded file/open (never the MCP login store)."
   (let [unguarded dofile]
     (fn dofile [path & args]
       (if (bytes? path)
@@ -417,7 +368,7 @@ GUARDED_LOADERS :: `
        (defer (put module/loading path nil) (dofile path ;args))))
 (put module/loaders :image (fn guarded-image-loader [path &] (load-image (slurp path))))
 (each name (filter |(and (symbol? $) (string/has-prefix? "bundle/" $)) (keys (curenv)))
-  (put (curenv) name @{:value (fn [&] (error "bundle/* is unavailable in prime (it could copy the approval key file)"))
+  (put (curenv) name @{:value (fn [&] (error "bundle/* is unavailable in prime (it could copy the MCP login store)"))
                        :doc "Unavailable."}))
 # The root environment and the image dictionaries still name the originals: rebind them
 # to the guarded values, so no table reachable from host Janet hands out an unguarded one.
@@ -431,13 +382,6 @@ GUARDED_LOADERS :: `
   (put load-image-dict name (guarded :value))
   (unless (= root-env (curenv)) (put root-env name guarded)))
 `
-
-@(private = "file")
-approval_token :: proc(content_hash: string) -> string {
-	tag: [32]u8
-	hmac.sum(.SHA256, tag[:], transmute([]u8)content_hash, approval_key[:])
-	return string(hex.encode(tag[:], context.temp_allocator))
-}
 
 // Everything that could act on a terminal is shown escaped so the reviewer sees exactly
 // what is approved: C0/C1 controls (except the summary's own newlines), DEL, bidi
@@ -569,24 +513,34 @@ ask_human :: proc(summary: string) -> Answer {
 	return .Yes if status == .Answered && answer == "yes" else .No
 }
 
-// (native/confirm summary content-hash) -> approval token, or nil when declined.
+// The content hashes a human approved in this process. Only native_confirm adds to it, and
+// only after the human's "yes"; nothing persists it, so every process asks again.
+@(private = "file")
+approved_hashes: map[string]bool
+@(private = "file")
+approved_lock: sync.Mutex
+
+// (native/confirm summary content-hash) -> true when the human approved (content-hash is
+// then approved in this process), false otherwise.
 native_confirm :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	janet_fixarity(argc, 2)
 	summary, summary_ok := jbytes(argv[0])
 	content_hash, hash_ok := jbytes(argv[1])
-	if !summary_ok || !hash_ok || !approval_key_loaded || ask_human(summary) != .Yes do return janet_wrap_nil()
-	return jstring(approval_token(content_hash))
+	if !summary_ok || !hash_ok || ask_human(summary) != .Yes do return janet_wrap_boolean(0)
+	sync.mutex_lock(&approved_lock)
+	defer sync.mutex_unlock(&approved_lock)
+	if content_hash not_in approved_hashes do approved_hashes[strings.clone(content_hash, context.allocator)] = true
+	return janet_wrap_boolean(1)
 }
 
-// (native/approved? content-hash token) -> whether token was minted for content-hash.
+// (native/approved? content-hash) -> whether a human approved content-hash in this process.
 native_approved :: proc "c" (argc: i32, argv: [^]Janet) -> Janet {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	janet_fixarity(argc, 2)
+	janet_fixarity(argc, 1)
 	content_hash, hash_ok := jbytes(argv[0])
-	token, token_ok := jbytes(argv[1])
-	valid := hash_ok && token_ok && approval_key_loaded && approval_token(content_hash) == token
-	return janet_wrap_boolean(valid ? 1 : 0)
+	sync.mutex_lock(&approved_lock)
+	defer sync.mutex_unlock(&approved_lock)
+	return janet_wrap_boolean(1 if hash_ok && content_hash in approved_hashes else 0)
 }

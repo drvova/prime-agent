@@ -14,13 +14,38 @@
 (def child-env {"PRIME_ROOT" (os/cwd) "PRIME_DATA" data "PRIME_TEST_KEY" "test-secret" "PI_OFFLINE" "1"
                 "PRIME_CREDENTIAL_BINDINGS" (string "PRIME_TEST_KEY=" origin)
                 "PRIME_APPROVE_WITHOUT_TTY" "no" "HOME" data})
-(defn prime-in [dir & args]
+(defn prime-with [env dir & args]
   (def proc (os/spawn ["/bin/sh" "-c" `cd "$0" && exec "$@"` dir (os/getenv "PRIME_ODIN") ;args]
-                      :pe (merge child-env {:out :pipe :err :pipe})))
+                      :pe (merge child-env env {:out :pipe :err :pipe})))
   (def out (:read (proc :out) :all))
   (def err (:read (proc :err) :all))
   {:exit (os/proc-wait proc) :out (string (or out "")) :err (string (or err ""))})
+(defn prime-in [dir & args] (prime-with {} dir ;args))
 (defn prime [& args] (prime-in (os/cwd) ;args))
+
+# A command on a terminal (script(1)'s pty) with environment env, or nil without script.
+# (read-until marker) waits for marker after what earlier calls consumed; (screen) is all
+# the terminal showed; (type text) answers. f gets those, and the process to wait for.
+(defn on-terminal [command env f]
+  (when-let [script (find |(os/stat (string $ "/script")) (string/split ":" (or (os/getenv "PATH") "")))]
+    (def pty (os/spawn [(string script "/script") "-q" "-c" command "/dev/null"]
+                       :pe (merge child-env {"PRIME_ODIN" (os/getenv "PRIME_ODIN") :in :pipe :out :pipe} env)))
+    (def screen @"")
+    (var seen 0)
+    (defn read-until [marker]
+      (def done (ev/chan))
+      (ev/go (fn [] (try (ev/with-deadline 20 (while (and (not (string/find marker screen seen)) (:read (pty :out) 4096 screen))))
+                      ([_] nil))
+               (ev/give done true)))
+      (ev/take done)
+      (def at (string/find marker screen seen))
+      (assert at (string/format "%q" screen))
+      (set seen (+ at (length marker))))
+    (var finished false)
+    (defer (unless finished (try (os/proc-kill pty true) ([_] nil)))
+      (f read-until (fn [] screen) |(:write (pty :in) $) pty)
+      (set finished true))
+    true))
 
 (def server (os/spawn [(os/getenv "PRIME_ODIN") "agent/json.janet" "tests/http-server.janet"] :p))
 (defer (do (os/proc-kill server) (os/proc-wait server) (remove-tree data))
@@ -226,36 +251,20 @@
   # Under run, a cell's ask goes to its in-process daemon's line client, on a terminal here:
   # the question shown escaped and quoted under a header, a choice answered by its number,
   # an empty line declining.
-  (if-let [script (find |(os/stat (string $ "/script")) (string/split ":" (or (os/getenv "PATH") "")))]
-    (let [pty (os/spawn [(string script "/script") "-q" "-c" `exec "$PRIME_ODIN" run --provider script --model m --session asked "$ASK_PROMPT"` "/dev/null"]
-                        :pe (merge child-env {"PRIME_ODIN" (os/getenv "PRIME_ODIN") :in :pipe :out :pipe
-                                              "ASK_PROMPT" `RUN:(string ((ask "Name?\e[31m" :choices ["ann" "bob"]) :answer) "/" ((ask "Free?") :status))`}))
-          screen @""]
-      (var seen 0)
-      # Reads until marker appears after what earlier calls consumed.
-      (defn read-until [marker]
-        (def done (ev/chan))
-        (ev/go (fn [] (try (ev/with-deadline 20 (while (and (not (string/find marker screen seen)) (:read (pty :out) 4096 screen))))
-                        ([_] nil))
-                 (ev/give done true)))
-        (ev/take done)
-        (def at (string/find marker screen seen))
-        (assert at (string/format "%q" screen))
-        (set seen (+ at (length marker))))
-      (var finished false)
-      (defer (unless finished (try (os/proc-kill pty true) ([_] nil)))
-        (read-until "(empty declines): ")
-        (assert (string/find "[question from the agent]" screen))
-        (assert (and (string/find `| Name?^[[31m` screen) (not (string/find "\e[31m" screen)))
-                (string/format "the question is shown escaped: %q" screen))
-        (assert (string/find "2) bob" screen))
-        (:write (pty :in) "2\r")
-        (read-until "Free?")
-        (read-until "your answer (empty declines): ")
-        (:write (pty :in) "\r")
-        (read-until "saw: bob/declined")
-        (assert (= 0 (os/proc-wait pty)))
-        (set finished true)))
+  (unless (on-terminal `exec "$PRIME_ODIN" run --provider script --model m --session asked "$ASK_PROMPT"`
+                       {"ASK_PROMPT" `RUN:(string ((ask "Name?\e[31m" :choices ["ann" "bob"]) :answer) "/" ((ask "Free?") :status))`}
+                       (fn [read-until screen type pty]
+                         (read-until "(empty declines): ")
+                         (assert (string/find "[question from the agent]" (screen)))
+                         (assert (and (string/find `| Name?^[[31m` (screen)) (not (string/find "\e[31m" (screen))))
+                                 (string/format "the question is shown escaped: %q" (screen)))
+                         (assert (string/find "2) bob" (screen)))
+                         (type "2\r")
+                         (read-until "Free?")
+                         (read-until "your answer (empty declines): ")
+                         (type "\r")
+                         (read-until "saw: bob/declined")
+                         (assert (= 0 (os/proc-wait pty)))))
     (print "cli: no `script` on PATH, terminal question test skipped"))
 
   # Generations: list and a declined approval (no terminal in tests).
@@ -263,29 +272,73 @@
   (assert (= 0 (listed :exit)) (listed :err))
   (assert (= 1 ((prime "generations" "approve" "math-1-abc") :exit)))
   (assert (= 0 ((prime "generations" "prune") :exit)))
-  # An active generation that cannot start (its approval is not this machine's) is reported,
-  # leaves the built-in cell running and can be rolled back (eighth review).
+  # An active generation runs only once a human approves it in that process. A manifest
+  # written as approved, with an approval record, and active.jdn naming it (what any of the
+  # user's commands can write) start nothing without a terminal: the built-in cell runs,
+  # with a warning, and there is no approval key to forge a record with. Its validation
+  # evidence on disk (9/9) is not what the human is shown: it runs again first.
   (def gen-dir (string data "/generations/ollama-1-abc"))
   (os/mkdir (string data "/generations"))
   (os/mkdir gen-dir)
-  (def gen-source "{:id :ollama :start (fn [scope _] nil)}")
+  (def gen-source (string "{:id :ollama :start (fn [scope _] "
+                          "(contribute-provider scope {:id :ollama :protocol :openai-chat :endpoint \"http://127.0.0.1:3/v1\"}) "
+                          "(contribute-tool scope {:name \"probe\" :description \"p\" :params [] :run (fn [_] \"generation loaded\")}))}"))
   (spit (string gen-dir "/source.janet") gen-source)
-  (spit (string gen-dir "/manifest.jdn")
-        (string/format "%j" {:id "ollama-1-abc" :cell :ollama :hash (native/sha256 gen-source) :status :approved
-                             :capabilities [:providers] :approval {:token (string/repeat "0" 64)}}))
+  (def gen-hash (native/sha256 gen-source))
+  (def gen-manifest {:id "ollama-1-abc" :cell :ollama :hash gen-hash :status :approved :capabilities @[:providers]
+                     :rationale "probe" :proposed-by "model"
+                     :tests [{:name "loads" :expect "ollama" :source "(cell :id)"}]
+                     :evidence {:results (seq [i :range [0 9]] {:name (string "t" i) :ok true})}
+                     :approval {:hash gen-hash :capabilities @[:providers] :by "nobody" :at 0}})
+  (spit (string gen-dir "/manifest.jdn") (string/format "%j" gen-manifest))
   (spit (string data "/generations/active.jdn") (string/format "%j" {:ollama ["ollama-1-abc"]}))
   # list shows the store's generations as generations.janet names them (generation-ids):
-  # not active.jdn, nor a directory without a manifest.
+  # not active.jdn, nor a directory without a manifest; it asks nobody.
   (os/mkdir (string data "/generations/stray-1"))
+  (def pending (prime-with {"PRIME_APPROVE_WITHOUT_TTY" "yes"} (os/cwd) "generations" "list"))
+  (assert (= 0 (pending :exit)) (pending :err))
+  (assert (string/has-prefix? "ollama-1-abc  approved  ollama" (pending :out)) (pending :out))
+  (assert (not (string/find "stray-1" (pending :out))) (pending :out))
+  (assert (string/find "active ollama: ollama-1-abc (runs once a human approves it when prime starts)" (pending :out))
+          (pending :out))
+  (def probe ["run" "--provider" "script" "--model" "m" "--session" "gen-start" "TOOL:probe"])
+  (def unanswered (prime ;probe))
+  (assert (= 0 (unanswered :exit)) (unanswered :err))
+  (assert (string/find (string "warning: generation ollama-1-abc of cell ollama was not started (generation ollama-1-abc "
+                               "was not approved by a human in this process); the built-in provider cell ollama runs instead")
+                       (unanswered :err))
+          (unanswered :err))
+  (assert (not (string/find "generation loaded" (unanswered :out))) (unanswered :out))
+  (assert (not (os/stat (string data "/.config/prime"))) "no approval key exists")
+  # Approved at start (the test-only answer), it runs.
+  (def answered (prime-with {"PRIME_APPROVE_WITHOUT_TTY" "yes"} (os/cwd) ;probe))
+  (assert (= 0 (answered :exit)) (answered :err))
+  (assert (string/find "saw: generation loaded" (answered :out)) (answered :out))
+  (assert (not (string/find "warning" (answered :err))) (answered :err))
+  # On a terminal the human sees the validation run now, under a header saying it is a start.
+  (unless (on-terminal `exec "$PRIME_ODIN" run --provider script --model m --session gen-terminal TOOL:probe` {}
+                       (fn [read-until screen type pty]
+                         (read-until "Type yes to approve: ")
+                         (assert (string/find "Start generation ollama-1-abc of cell ollama?" (screen)) (screen))
+                         (assert (string/find "It is recorded as approved before" (screen)) (screen))
+                         (assert (string/find "Validation: 1/1 passed (run now)" (screen)) (screen))
+                         (assert (not (string/find "9/9" (screen))) (screen))
+                         (type "yes\r")
+                         (read-until "saw: generation loaded")
+                         (assert (= 0 (os/proc-wait pty)))))
+    (print "cli: no `script` on PATH, generation start test skipped"))
+  # A start whose validation fails now asks nobody and runs the built-in cell.
+  (spit (string gen-dir "/manifest.jdn")
+        (string/format "%j" (merge gen-manifest {:tests [{:name "loads" :expect "other" :source "(cell :id)"}]})))
+  (def failing (prime-with {"PRIME_APPROVE_WITHOUT_TTY" "yes"} (os/cwd) ;probe))
+  (assert (string/find "fails validation now (0/1 passed); it was not offered for approval" (failing :err)) (failing :err))
+  (assert (not (string/find "generation loaded" (failing :out))) (failing :out))
+  (spit (string gen-dir "/manifest.jdn") (string/format "%j" gen-manifest))
+  # A tampered source is reported without asking anyone, and can be rolled back.
+  (spit (string gen-dir "/source.janet") (string gen-source " "))
   (def broken (prime "generations" "list"))
-  (assert (= 0 (broken :exit)) (broken :err))
-  (assert (string/has-prefix? "ollama-1-abc  approved  ollama" (broken :out)) (broken :out))
-  (assert (not (string/find "stray-1" (broken :out))) (broken :out))
-  (assert (string/find "active ollama: ollama-1-abc (failed to start: generation ollama-1-abc has no valid approval" (broken :out))
+  (assert (string/find "active ollama: ollama-1-abc (failed to start: generation ollama-1-abc source does not match its hash)" (broken :out))
           (broken :out))
-  (def booted (prime "run" "--provider" "script" "--model" "m" "--session" "broken-gen" "hi"))
-  (assert (= 0 (booted :exit)) (booted :err))
-  (assert (string/find "warning: generation ollama-1-abc of cell ollama was not started" (booted :err)) (booted :err))
   (def back (prime "generations" "rollback" "ollama"))
   (assert (= 0 (back :exit)) (back :err))
   (assert (string/find "the base cell runs" (back :out)) (back :out))

@@ -31,7 +31,7 @@ jobs:
       - name: Build prototype
         run: |
           odin version
-          odin build odin-port -out:prime-odin -debug -vet -strict-style -extra-linker-flags:"-lm -ldl -lpthread"
+          odin build odin-port -out:prime-odin -debug -vet -strict-style -define:PRIME_TEST_SWITCHES=true -extra-linker-flags:"-lm -ldl -lpthread"
       - name: Allow unprivileged user namespaces for the browser jail
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Janet agent tests

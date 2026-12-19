@@ -247,8 +247,7 @@
     (def modules (string/split "\n" (string/trim (slurp "agent/MODULES"))))
     (def child-out (string base "/child.out"))
     (def status (os/execute [(os/getenv "PRIME_ODIN") ;modules "tests/support.janet" "tests/mcp-oauth.janet"] :pe
-                            (merge env {"MCP_OAUTH_CHILD" mcp-origin "PRIME_APPROVAL_KEY_FILE" (string base "/approval.key")
-                                        :out (file/open child-out :w)})))
+                            (merge env {"MCP_OAUTH_CHILD" mcp-origin :out (file/open child-out :w)})))
     (assert (= 0 status) "the child's checks failed")
     # The daemon's token was revoked; the child's refresh is adopted from the store, no new grant.
     (def grants (get-in (fixture-state) [:oauth :refreshes]))
@@ -292,7 +291,6 @@
     (def bare-out (string base "/bare.out"))
     (assert (= 0 (os/execute [(os/getenv "PRIME_ODIN") ;modules "tests/support.janet" "tests/mcp-oauth.janet"] :pe
                              (merge env {"MCP_OAUTH_UNCONFIGURED" "1" "PRIME_DATA" bare
-                                         "PRIME_APPROVAL_KEY_FILE" (string base "/approval.key")
                                          :out (file/open bare-out :w)})))
             (slurp bare-out))
     (assert (string/find "MCP OAuth unconfigured checks passed" (slurp bare-out)))

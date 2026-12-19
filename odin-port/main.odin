@@ -65,7 +65,7 @@ main :: proc() {
 	env := janet_core_env(nil)
 	snapshot_cell_core(env)
 	for n in NATIVES do janet_def(env, n.name, janet_wrap_cfunction(n.function), n.doc)
-	guard_key_files(env)
+	guard_protected_files(env)
 	janet_def(env, "prime/root", jstring(root), "Directory holding agent/.")
 	files := janet_array(0)
 	for f in session_files(root) do janet_array_push(files, jstring(f))
@@ -190,7 +190,7 @@ NATIVES :: [?]Native {
 	{"native/sync", native_sync, "(native/sync path)\n\nWaits until everything appended to path is fsynced."},
 	{"native/ask-parse", native_ask_parse, "(native/ask-parse question index line)\n\nOne typed line as the answer to a question of an ask: {:answer [..] :note s?} or {:error s}."},
 	{"native/ask-check", native_ask_check, "(native/ask-check question reply)\n\nnil when a client's reply fits the ask's question, else why not."},
-	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; returns an approval token or nil."},
+	{"native/confirm", native_confirm, "(native/confirm summary hash)\n\nAsks the human on the terminal; true, and hash approved in this process, only on yes."},
 	{"native/cell-env", native_cell_env, "(native/cell-env macros extras)\n\nA fresh capability environment for an activated cell (cell_env.odin)."},
 	{"native/cell-resume", native_cell_resume, "(native/cell-resume fiber value raise? seconds bytes &opt charged-since)\n\nResumes an activated cell's fiber for at most seconds of running and bytes of allocation (cell_env.odin): @[signal value spent at allocated]."},
 	{"native/cell-inserted", native_cell_inserted, "(native/cell-inserted)\n\nThe core values an allowed macro may insert into an activated cell's code, each with what the cell calls instead (cell_env.odin)."},
@@ -198,7 +198,7 @@ NATIVES :: [?]Native {
 	{"native/cell-code", native_cell_code, "(native/cell-code thunk)\n\nthunk, a cell's compiled form, unless its code could build a tuple or struct unchecked (cell_env.odin)."},
 	{"native/cell-retained", native_cell_retained, "(native/cell-retained roots thunks limit)\n\nThe bytes an activated cell holds between calls, from its roots and its compiled forms, counted until past limit (cell_env.odin)."},
 	{"native/error-kind", native_error_kind, "(native/error-kind err)\n\nThe kind of a native error Janet branches on (errors.odin): :refused, :cancelled, :timeout, :browser, :url-refused, :credential-unbound, :credential-unset, :address-refused or :other."},
-	{"native/approved?", native_approved, "(native/approved? hash token)\n\nWhether token approves hash."},
+	{"native/approved?", native_approved, "(native/approved? hash)\n\nWhether a human approved hash in this process (native/confirm)."},
 	{"native/terminal", native_terminal, "(native/terminal :raw|:signals|:line|:confirm|:restore)\n\nFull-screen raw mode (:signals lets Ctrl-C cancel); whether stdin and stdout are a terminal."},
 	{"native/terminal-size", native_terminal_size, "(native/terminal-size)\n\n[columns rows], or nil without a terminal."},
 	{"native/terminal-wait", native_terminal_wait, "(native/terminal-wait)\n\nWaits (without polling) until stdin has input, the window is resized or the terminal is restored."},

@@ -16,6 +16,37 @@
 
 # Model-written text cannot pass for the summary's own lines: a rationale's newlines are
 # escaped, and every line of a test's or the cell's source is prefixed.
+(defn error-of [validated name]
+  (get (find |(= name ($ :name)) (get-in validated [:evidence :results])) :error))
+
+# A new generation of a cell runs the tests of the generations it replaces: dropping one
+# of its own tests does not drop it.
+# A new generation of a cell runs the tests of the generations it replaces: dropping one
+# of its own tests does not drop it, also for a candidate staged before the generation it
+# now replaces (its recorded :parent is older).
+(defn check-inherited [store runtime]
+  (def drops-mul (stage-generation store {:cell :math :source (cell-source add-tool)
+                                          :rationale "only add" :proposed-by "model"
+                                          :tests [{:name "add adds" :expect "3"
+                                                   :source `(get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])`}]}))
+  (def keeps-mul (stage-generation store {:cell :math :source (cell-source add-tool mul-tool)
+                                          :rationale "keeps mul" :proposed-by "model"
+                                          :tests [{:name "mul multiplies" :expect "6"
+                                                   :source `(get-in (run-tool (runtime :tools) {:id "t" :name "mul" :arguments {:a 2 :b 3}}) [:content 0 :text])`}]}))
+  (assert (= :validated ((validate-generation store keeps-mul) :status)))
+  (approve-generation store keeps-mul :by "reviewer")
+  (activate-generation store runtime keeps-mul)
+  (assert (not= keeps-mul ((read-generation store drops-mul) :parent)) "staged before keeps-mul was active")
+  (assert (string/find (string "Replaces: generation " keeps-mul "\n") (approval-summary store drops-mul))
+          "the summary names the generation it replaces now")
+  (def dropped (validate-generation store drops-mul))
+  (def results (get-in dropped [:evidence :results]))
+  (assert (= :rejected (dropped :status)) (string/format "%j" dropped))
+  (assert (string/find "unknown tool mul" (error-of dropped "mul multiplies")) (string/format "%j" results))
+  (assert ((find |(= "add adds" ($ :name)) results) :ok) "its own test passed")
+  (assert (= "add adds" ((last results) :name)) "inherited tests run before its own")
+  (rollback-generation store runtime :math))
+
 (defn check-spoofing [store]
   (def spoofed
     (approval-summary store
@@ -78,7 +109,7 @@
                                        :source `(do (spit "/tmp/prime-escape" "x") {:id :math :start (fn [s _])})`}))
   (def escaped (validate-generation store escape))
   (assert (= :rejected (escaped :status)))
-  (assert (string/find "unknown symbol spit" (get-in escaped [:evidence :results 0 :error]))
+  (assert (string/find "unknown symbol spit" (error-of escaped "add still adds"))
           "candidates load in their capability environment, in validation as at activation")
   (assert (nil? (os/stat "/tmp/prime-escape")))
   (assert (= :rejected ((validate-generation store (stage-generation store {:cell :math :source "(" :rationale "x" :proposed-by "model"})) :status)))
@@ -94,28 +125,33 @@
                                       :tests [{:name "asks" :expect "1" :source `(do (ask "Approve me?") 1)`}]}))
   (def asked (validate-generation store asker))
   (assert (= :rejected (asked :status)))
-  (assert (string/find "refused for an untrusted turn: ask" (get-in asked [:evidence :results 1 :error]))
+  (assert (string/find "refused for an untrusted turn: ask" (error-of asked "asks"))
           (string/format "%j" (asked :evidence)))
   (def spinner (stage-generation store {:cell :math :source (cell-source add-tool) :rationale "spin" :proposed-by "model"
                                         :tests [{:name "spins" :expect "1" :source `(forever)`}]}))
   (def started (os/clock :monotonic))
   (def spun (validate-generation store spinner :limits {:cpu 1 :wall 20}))
   (assert (= :rejected (spun :status)))
-  (assert (string/find "resource limit" (get-in spun [:evidence :results 1 :error])) (string/format "%j" (spun :evidence)))
+  (assert (string/find "resource limit" (error-of spun "spins")) (string/format "%j" (spun :evidence)))
   (assert (< (- (os/clock :monotonic) started) 15) "the CPU limit, not the wall clock, ended it")
   # Names become paths, so they are checked before any file is touched.
   (assert (fails? |(stage-generation store {:cell (keyword "../escaped") :source "1" :rationale "x" :proposed-by "m"})))
   (assert (fails? |(read-generation store "../../etc")))
 
-  # A forged approval, and tampering after approval, both block activation.
+  # A manifest written as approved, with any approval record, is not an approval: only a
+  # human's "yes" in this process is (native/confirm); tampering after approval blocks too.
   (def v3 (stage-generation store {:cell :math :source (cell-source add-tool mul-tool "{:name \"neg\" :description \"Negate\" :params [[:a :integer true]] :run (fn [{:a a}] (- a))}")
                                    :rationale "negate" :proposed-by "model"}))
   (validate-generation store v3)
   (def manifest-file (string root "/" v3 "/manifest.jdn"))
   (def forged (merge (parse (slurp manifest-file))
-                     {:status :approved :approval {:hash ((read-generation store v3) :hash) :token (string/repeat "0" 64)}}))
+                     {:status :approved :approval {:hash ((read-generation store v3) :hash) :capabilities []
+                                                   :by "someone" :at (os/time) :token (string/repeat "0" 64)}}))
   (spit manifest-file (string/format "%j" forged))
-  (assert (fails? |(activate-generation store runtime v3)) "forged approval refused")
+  (let [refusal (try (do (activate-generation store runtime v3) nil) ([e] (string e)))]
+    (assert (= (string "generation " v3 " was not approved by a human in this process") refusal) refusal))
+  (assert (nil? (get-in runtime [:tools "neg"])))
+  (assert (native/approved? (approved-content (read-generation store v1))) "a yes approves the content in this process")
   (def v4 (stage-generation store {:cell :math :source (cell-source add-tool "{:name \"sub\" :description \"Subtract\" :params [[:a :integer true] [:b :integer true]] :run (fn [{:a a :b b}] (- a b))}")
                                    :rationale "subtract" :proposed-by "model"}))
   (validate-generation store v4)
@@ -153,7 +189,7 @@
 
   # The capability environment: only the allowed core, contribute-tool and what the declared
   # capabilities grant; no host environment behind it.
-  (each forbidden ["(curenv)" "(native/confirm \"s\" \"h\")" "(native/approved? \"h\" \"t\")"
+  (each forbidden ["(curenv)" "(native/confirm \"s\" \"h\")" "(native/approved? \"h\")"
                    "(native/write-atomic \"/tmp/x\" \"x\")" "(os/shell \"true\")" "(file/open \"/etc/passwd\")"
                    "(slurp \"/etc/passwd\")" "(dyn 'native/confirm)" "(setdyn :x 1)" "(eval '(os/exit 1))"
                    "(eval-string \"1\")" "(require \"x\")" "(ffi/native)" "(net/connect \"localhost\" 1)"
@@ -212,8 +248,24 @@
   (assert (= "add still adds" (get-in forged-result [:evidence :results 0 :name])) "regressions run first")
   (assert (not (get-in forged-result [:evidence :results 0 :ok])))
   (def shown (approval-summary store fid))
+  # Validation evidence on disk is not what approval goes by: it is run again in this process
+  # and a generation that fails now is refused without asking, whatever its manifest says.
+  (do
+    (def retested (stage-generation store {:cell :math :source (cell-source add-tool "{:name \"two\" :description \"Two\" :params [] :run (fn [_] 2)}")
+                                           :rationale "r" :proposed-by "model"
+                                           :tests [{:name "adds" :expect "3" :source `(get-in (run-tool (runtime :tools) {:id "t" :name "add" :arguments {:a 1 :b 2}}) [:content 0 :text])`}]}))
+    (def n (length (get-in (validate-generation store retested) [:evidence :results])))
+    (assert (= :validated ((read-generation store retested) :status)))
+    (spit (string root "/" retested "/manifest.jdn")
+          (string/format "%j" (merge (read-generation store retested) {:tests [{:name "adds" :expect "4" :source "3"}]})))
+    (assert (string/find (string "Validation: " n "/" n " passed (as its manifest records)") (approval-summary store retested)))
+    (def refusal (try (do (approve-generation store retested) nil) ([e] (string e))))
+    (assert (= (string "generation " retested " fails validation now (" (- n 1) "/" n " passed); it was not offered for approval") refusal)
+            refusal)
+    (assert (= :validated ((read-generation store retested) :status)) "neither approved nor declined"))
   (assert (string/find "--- test \"mul\", expects true ---\n| (do (put (curenv)" shown) "the reviewer sees test sources")
   (check-spoofing store)
+  (check-inherited store runtime)
 
   # Declared capabilities are reviewed and pinned with the source.
   (def json-cell (cell-source add-tool "{:name \"enc\" :description \"Encode\" :params [[:a :integer true]] :run (fn [{:a a}] (json-encode {:a a}))}"))
@@ -301,13 +353,13 @@
   (assert (= "http://localhost:11434/v1" (get-in runtime [:registry :providers :ollama :endpoint])))
   (assert (nil? (active-generation store :ollama)))
   (assert (fails? |(rollback-generation store runtime :ollama)) "nothing older than the built-in")
-  # A generation that fails to start leaves the built-in running (marked validated by hand:
-  # it could not pass validation).
+  # A generation that fails to start leaves the built-in running (marked approved by hand,
+  # and approved here directly: it could not pass validation).
   (def failing (stage-generation store {:cell :groq :rationale "r" :proposed-by "test" :capabilities ["providers"]
                                         :source "{:id :groq :start (fn [scope _] (error \"boom\"))}"}))
   (spit (string root "/" failing "/manifest.jdn")
-        (string/format "%j" (merge (read-generation store failing) {:status :validated})))
-  (approve-generation store failing)
+        (string/format "%j" (merge (read-generation store failing) {:status :approved})))
+  (assert (native/confirm "test" (approved-content (read-generation store failing))))
   (assert (fails? |(activate-generation store runtime failing)))
   (assert (= "https://api.groq.com/openai/v1" (get-in runtime [:registry :providers :groq :endpoint])))
   (assert (get-in runtime [:active :groq]))

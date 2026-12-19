@@ -8,13 +8,22 @@
 # tests plus the store's fixed regression fixtures. A test is {:name :source :expect}:
 # the worker only reports what each source evaluated to and the host compares it with
 # the expectation, which never enters the worker, so a candidate cannot forge a pass
-# by redefining assertions. Approval is a native token minted by native/confirm after
-# a human approves on the terminal; activation verifies it natively.
+# by redefining assertions.
+#
+# Approval is per process: native/confirm asks the human on the terminal and only a "yes"
+# approves the content (source hash and capabilities) in this process; native/approved? is
+# that, and nothing else can make it true. Every load of a generation's code (activation,
+# rollback, the start of every process that runs generations, restore-active) requires it,
+# so each process asks before it loads one: the manifest's :status :approved and :approval
+# ({:hash :capabilities :by :at}) only record that a human approved it once, since the
+# store is files any of the user's commands can rewrite. For the same reason validation is
+# run again before each question and the summary shows those results, never the manifest's
+# :evidence.
 #
 # An activated cell runs in the host, so it is compiled against a capability environment
 # (native/cell-env, cell_env.odin): a fixed core of data and control functions, no
 # prototype, plus only the host functions its declared :capabilities grant. The
-# capabilities are shown to the reviewer and pinned by the approval with the source hash.
+# capabilities are shown to the reviewer and approved with the source hash.
 # Validation loads the candidate the same way, so what passed is what can be activated.
 #
 # Layout: <root>/<id>/source.janet, <root>/<id>/manifest.jdn, and <root>/active.jdn
@@ -495,21 +504,49 @@
     (= (test :name) (o :name)) o
     {:name (test :name) :error "malformed observation"}))
 
-# Validation needs at least one test; with none the candidate is rejected. The store's
-# regressions run first, then the candidate's own tests, each in a fresh worker.
-(defn validate-generation [store id &named limits]
-  (def manifest (read-generation store id))
-  (assert (= :staged (manifest :status)) "only staged generations are validated")
-  (def tests @[;(store :regressions) ;(manifest :tests)])
+# The generations of manifest's cell on the active stack now (active.jdn), but manifest's
+# own: the last is the one it replaces when it starts or is activated (nil: the base cell).
+(defn- live-generations [store manifest]
+  (filter |(and $ (not= $ (manifest :id))) (get (active-history store) (manifest :cell) [])))
+
+# The tests of the generations a candidate replaces: every generation on its cell's active
+# stack now and the :parent recorded at staging, each with its :parent chain. A new
+# generation passes every test its predecessors passed, so the model can add tests but never
+# drop one, also when it was staged before the generation it now replaces.
+(defn- inherited-tests [store manifest]
+  (def tests @[])
+  (def seen @{(manifest :id) true})
+  (def queue @[;(live-generations store manifest) ;(if (manifest :parent) [(manifest :parent)] [])])
+  (while (not (empty? queue))
+    (def id (array/pop queue))
+    (unless (seen id)
+      (put seen id true)
+      (def ancestor (read-generation store id))
+      (array/concat tests (or (ancestor :tests) []))
+      (when (ancestor :parent) (array/push queue (ancestor :parent)))))
+  tests)
+
+# The results of validating manifest's generation now, the manifest unchanged. The
+# regressions run first (the store's, then those inherited from the generations it
+# replaces), then the candidate's own tests, each in a fresh worker.
+(defn- validation-results [store manifest limits]
+  (def tests @[;(store :regressions) ;(inherited-tests store manifest) ;(manifest :tests)])
   (def source (verified-source store manifest))
   (def capabilities (or (manifest :capabilities) []))
   (def observations (map |(observe source capabilities $ limits (store :providers)) tests))
-  (def results (judge tests observations))
-  (def passed (and (not (empty? results)) (all |($ :ok) results)))
-  (update-manifest store id {:status (if passed :validated :rejected)
+  (judge tests observations))
+
+# Validation needs at least one test; with none the candidate is rejected.
+(defn- passed? [results] (and (not (empty? results)) (all |($ :ok) results)))
+
+(defn validate-generation [store id &named limits]
+  (def manifest (read-generation store id))
+  (assert (= :staged (manifest :status)) "only staged generations are validated")
+  (def results (validation-results store manifest limits))
+  (update-manifest store id {:status (if (passed? results) :validated :rejected)
                              :evidence {:results results :validated-at (os/time)}}))
 
-# What an approval pins: the source hash and the declared capabilities.
+# What a human approves: the source hash and the declared capabilities.
 (defn- approved-content [manifest]
   (def capabilities (capability-list (manifest :capabilities)))
   (assert (capabilities? capabilities) "unknown capability")
@@ -522,38 +559,61 @@
 (defn- quoted [text]
   (string/join (map |(string "| " $) (string/split "\n" (string/trimr (string text) "\n"))) "\n"))
 
-# The summary of manifest (default: read now); approve-generation passes the one the
-# approval token is minted over.
-(defn approval-summary [store id &opt manifest]
+# The summary of manifest (default: read now) headed by verb (when asking; default
+# "Activate"). results are validation's, run in this process (confirm-generation); without
+# them the summary shows the evidence the manifest records, and says so.
+(defn approval-summary [store id &named manifest results verb]
   (default manifest (read-generation store id))
-  (def results (get-in manifest [:evidence :results] []))
+  (def shown (or results (get-in manifest [:evidence :results] [])))
   (def capabilities (capability-list (manifest :capabilities)))
-  (string "Activate generation " id " of cell " (manifest :cell) "?\n"
+  (string (or verb "Activate") " generation " id " of cell " (manifest :cell) "?\n"
+          (if (and verb (= :approved (manifest :status)))
+            "It is recorded as approved before; it runs in this process only if you approve it now.\n"
+            "")
           "Proposed by: " (one-line (manifest :proposed-by)) "\nRationale: " (one-line (manifest :rationale)) "\n"
-          "Replaces: " (let [base (store-base-cell store (manifest :cell))]
+          "Replaces: " (let [base (store-base-cell store (manifest :cell))
+                             replaced (last (live-generations store manifest))]
                          (cond
-                           (and (manifest :parent) base) (string "generation " (manifest :parent) " (over " base ")")
-                           (manifest :parent) (string "generation " (manifest :parent))
+                           (and replaced base) (string "generation " replaced " (over " base ")")
+                           replaced (string "generation " replaced)
                            base base
                            "nothing"))
           "\nSHA-256: " (manifest :hash) "\n"
           "Capabilities: the cell core and contribute-tool"
           (if (empty? capabilities) " only" "")
           (string/join (map |(string "\n  " $ ": " (get-in cell-capabilities [$ :doc])) capabilities)) "\n"
-          "Validation: " (length (filter |($ :ok) results)) "/" (length results) " passed\n"
+          "Validation: " (length (filter |($ :ok) shown)) "/" (length shown) " passed"
+          (if results " (run now)" " (as its manifest records)") "\n"
           (string/join (map |(string "--- test " (string/format "%j" ($ :name)) ", expects "
                                      (string/format "%j" ($ :expect)) " ---\n" (quoted ($ :source)) "\n")
                             (manifest :tests)))
           "--- source ---\n" (quoted (verified-source store manifest)) "\n--- end source ---"))
 
-# A human reviews the summary on the terminal; the native token pins the reviewed hash
-# and capabilities.
+# Whether manifest's content is approved in this process. When it is not and verb is given,
+# validation runs again here and, if it passes, the human is asked on the terminal with the
+# summary headed by verb (once per content and process: a "yes" is remembered natively);
+# a generation that fails validation now is refused without asking.
+(defn- confirm-generation [store manifest verb]
+  (def content (approved-content manifest))
+  (cond
+    (native/approved? content) true
+    (nil? verb) false
+    (let [results (validation-results store manifest nil)]
+      (unless (passed? results)
+        (error (string "generation " (manifest :id) " fails validation now ("
+                       (length (filter |($ :ok) results)) "/" (length results)
+                       " passed); it was not offered for approval")))
+      (native/confirm (approval-summary store (manifest :id) :manifest manifest :results results :verb verb)
+                      content))))
+
+# A human reviews the summary on the terminal; a "yes" approves the hash and capabilities in
+# this process, and the manifest records who approved it and when.
 (defn approve-generation [store id &named by]
   (def manifest (read-generation store id))
   (assert (= :validated (manifest :status)) "only validated generations can be approved")
-  (if-let [token (native/confirm (approval-summary store id manifest) (approved-content manifest))]
+  (if (confirm-generation store manifest "Activate")
     (update-manifest store id {:status :approved
-                               :approval {:hash (manifest :hash) :token token
+                               :approval {:hash (manifest :hash)
                                           :capabilities (capability-list (manifest :capabilities))
                                           :by (or by "terminal") :at (os/time)}})
     (update-manifest store id {:status :declined})))
@@ -570,11 +630,13 @@
       (replace-cell runtime base)
       (stop-cell runtime cell-id))))
 
-(defn- load-cell [store id runtime]
+# The cell of generation id, loaded only when a human approved its content in this process;
+# with verb the human is asked if not yet (confirm-generation).
+(defn- load-cell [store id runtime &opt verb]
   (def manifest (read-generation store id))
   (assert (= :approved (manifest :status)) (string "generation " id " is not approved"))
-  (assert (native/approved? (approved-content manifest) (get-in manifest [:approval :token] ""))
-          (string "generation " id " has no valid approval for its source and capabilities"))
+  (assert (confirm-generation store manifest verb)
+          (string "generation " id " was not approved by a human in this process"))
   (var cell nil)
   (set cell (load-cell-source (verified-source store manifest) (manifest :capabilities)
                               |(retire runtime (manifest :cell) id (get cell :start) $)))
@@ -586,61 +648,80 @@
 
 # Replaces the running cell (a base cell or an earlier generation) with generation id, or
 # with the base cell (built-in, providers.jdn or models.json, agent/cells/providers.janet) when id is nil;
-# on failure the replaced cell is restarted.
-(defn- switch-to [store runtime cell-id id]
-  (def cell (if id (load-cell store id runtime) (get-in runtime [:base cell-id :cell])))
+# on failure the replaced cell is restarted. verb: as load-cell's.
+(defn- switch-to [store runtime cell-id id verb]
+  (def cell (if id (load-cell store id runtime verb) (get-in runtime [:base cell-id :cell])))
   (def replaced (replace-cell runtime cell))
   (when (replaced :error) (error (replaced :error))))
 
 # What activating a generation of cell-id replaces in runtime, for the operator: the active
-# generation, else the base cell, else nil.
+# generation (running, or only not yet approved in this process), else the base cell, else
+# nil.
 (defn replaced-description [store runtime cell-id]
   (def base (base-cell-description runtime cell-id))
-  (def active (and (get-in runtime [:active cell-id]) (active-generation store cell-id)))
+  (def active (active-generation store cell-id))
+  (def failed (get-in runtime [:failed cell-id]))
   (cond
-    (and active (not (get-in runtime [:failed cell-id]))) (string "generation " active (if base (string " (over " base ")") ""))
+    (and active (if failed (failed :unapproved) (get-in runtime [:active cell-id])))
+    (string "generation " active (if base (string " (over " base ")") ""))
     base base))
 
-(defn activate-generation [store runtime id]
+# With ask, a generation not yet approved in this process is offered to the human first
+# (confirm-generation); without it, it is refused.
+(defn activate-generation [store runtime id &named ask]
   (def cell-id ((read-generation store id) :cell))
   # A running cell that contributes a provider (a generation with the providers capability)
   # is replaced only by one that declares it too.
   (unless (empty? (cell-providers runtime cell-id))
     (check-provider-cell (string "the provider cell " cell-id) ((read-generation store id) :capabilities)))
   (def history (active-history store))
-  (switch-to store runtime cell-id id)
+  (switch-to store runtime cell-id id (when ask "Activate"))
   (when-let [failed (runtime :failed)] (put failed cell-id nil))
   (write-jdn (path store "active.jdn")
              (merge history {cell-id [;(get history cell-id []) id]}))
   id)
 
 # Returns the generation now active, or :base when the first generation of a base provider
-# cell (built-in, providers.jdn or models.json) rolls back to that cell.
-(defn rollback-generation [store runtime cell-id]
+# cell (built-in, providers.jdn or models.json) rolls back to that cell. ask: as
+# activate-generation's, for the generation rolled back to.
+(defn rollback-generation [store runtime cell-id &named ask]
   (def history (active-history store))
   (def stack (get history cell-id []))
   (def base (and (= 1 (length stack)) (get-in runtime [:base cell-id])))
   (assert (or base (>= (length stack) 2)) (string "no earlier generation of " cell-id))
   (def previous (if base nil (stack (- (length stack) 2))))
-  (switch-to store runtime cell-id previous)
+  (switch-to store runtime cell-id previous (when ask "Roll back to"))
   (when-let [failed (runtime :failed)] (put failed cell-id nil))
   (write-jdn (path store "active.jdn") (merge history {cell-id (tuple/slice stack 0 -2)}))
   (or previous :base))
 
-# At boot: start the active generation of every cell, verifying approval and hash. A
-# generation that cannot be loaded or started leaves the cell it would replace running (the
-# base cell, if any) and is recorded in (runtime :failed) as {cell-id {:id :error}}, with a
-# warning unless quiet; it stays active in active.jdn, so `generations rollback` still works.
+# At boot: start the active generation of every cell, verifying its hash, once a human
+# approves it in this process: each one not yet approved here is offered on the terminal
+# (confirm-generation, headed "Start"; without a terminal nobody approves it). A generation
+# that is not approved, or cannot be loaded or started, leaves the cell it would replace
+# running (the base cell, if any) and is recorded in (runtime :failed) as
+# {cell-id {:id :error}}, with a warning; it stays active in active.jdn, so `generations
+# rollback` still works. quiet asks nobody and warns of nothing: a generation not yet
+# approved here is not loaded, and is recorded with :unapproved true.
 (defn restore-active [store runtime &named quiet]
   (def failed (or (runtime :failed) @{}))
   (put runtime :failed failed)
   (eachp [cell-id stack] (active-history store)
     (unless (empty? stack)
       (def id (last stack))
-      (def err (try ((replace-cell runtime (load-cell store id runtime)) :error)
+      (var unapproved false)
+      (def err (try
+                 (let [manifest (read-generation store id)]
+                   (if (and quiet (not (confirm-generation store manifest nil)))
+                     (do
+                       (assert (= :approved (manifest :status)) (string "generation " id " is not approved"))
+                       (verified-source store manifest)
+                       (set unapproved true)
+                       "a human approves it when prime starts")
+                     ((replace-cell runtime (load-cell store id runtime (unless quiet "Start"))) :error)))
                  ([e] (string e))))
       (when err
-        (put failed cell-id {:id id :error err})
+        (put failed cell-id (if unapproved {:id id :error err :unapproved true} {:id id :error err}))
         (unless quiet
           (eprint "warning: generation " id " of cell " cell-id " was not started (" err "); "
                   (if-let [base (base-cell-description runtime cell-id)]

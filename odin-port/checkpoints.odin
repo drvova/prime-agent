@@ -142,7 +142,7 @@ store_object :: proc(store, digest: string, data: []u8) -> bool {
 load_ignore :: proc(c: ^Capture, dir: linux.Fd, name: cstring, base: string) -> bool {
 	fd, err := linux.openat(dir, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if err != .NONE do return true
-	if key_file_fd(posix.FD(fd)) {
+	if protected_fd(posix.FD(fd)) {
 		linux.close(fd)
 		return true
 	}
@@ -238,8 +238,8 @@ capture_dir :: proc(c: ^Capture, dir: linux.Fd, prefix: string, depth: int) {
 				}
 				file, open_err := linux.openat(dir, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 				if open_err != .NONE do continue // unreadable files are skipped, as git add --ignore-errors does
-				// The approval key file (store.odin), under any name or link, is never captured.
-				if key_file_fd(posix.FD(file)) {
+				// The MCP login store (store.odin protect_file), under any name or link, is never captured.
+				if protected_fd(posix.FD(file)) {
 					linux.close(file)
 					continue
 				}
