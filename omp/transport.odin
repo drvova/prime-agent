@@ -231,6 +231,19 @@ header_safe :: proc(s: string) -> bool {
 	return true
 }
 
+// A header name is an RFC 9110 token: no space, colon or control byte, so "Cookie " or
+// "X-Api-Key\t" cannot slip past the reserved and credential checks below.
+header_token :: proc(s: string) -> bool {
+	if s == "" do return false
+	for ch in transmute([]u8)s {
+		switch ch {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		case: return false
+		}
+	}
+	return true
+}
+
 @(private = "file")
 policy_message: [512]u8
 
@@ -280,7 +293,7 @@ request_headers :: proc(origin: string, headers: []Header, credential := "", aut
 		mem.zero(rawptr(cline), len(line))
 	}
 	for h in headers {
-		if h.name == "" || !header_safe(h.name) || !header_safe(h.value) || strings.contains(h.name, ":") {
+		if !header_token(h.name) || !header_safe(h.value) {
 			return list, strings.concatenate({"unsafe header: ", h.name}, context.temp_allocator)
 		}
 		lower := strings.to_lower(h.name, context.temp_allocator)

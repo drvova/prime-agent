@@ -402,7 +402,14 @@ url_origin :: proc(url: string, allocator := context.temp_allocator) -> (string,
 	if curl.url_get(handle, .PORT, &port, curl.U_DEFAULT_PORT) != .E_OK do return "", false
 	defer curl.free(rawptr(port))
 	origin := strings.concatenate({string(scheme), "://", string(host), ":", string(port)}, allocator)
-	return strings.to_lower(origin, allocator), true
+	// ASCII only: a Unicode host could case-fold onto a bound one (kagİ.com -> kagi.com)
+	// while curl resolves its own IDN form; such URLs match no binding and are refused.
+	bytes := transmute([]u8)origin
+	for &b in bytes {
+		if b >= 0x80 do return "", false
+		if b >= 'A' && b <= 'Z' do b += 'a' - 'A'
+	}
+	return origin, true
 }
 
 // Plain HTTP is only allowed to the local machine.

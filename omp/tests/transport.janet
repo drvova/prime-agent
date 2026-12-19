@@ -52,6 +52,13 @@
   (assert (get (credential-info "OMP_TEST_KEY" (string origin "/anything")) :bound))
   (assert (not (get (credential-info "OMP_TEST_KEY" "https://example.com") :bound)))
   (assert (not (get (credential-info "OPENAI_API_KEY" origin) :bound)))
+  # A Unicode host never matches a binding: case folding must not map kagİ.com onto a bound
+  # ASCII host that curl would then resolve as a different (IDN) name.
+  (assert (not (get (credential-info "KAGI_API_KEY" "https://kag\xC4\xB0.com/") :bound)))
+  (assert (not (get (credential-info "OMP_TEST_KEY" (string/replace "http://" "http://\xC4\xB0" origin)) :bound)))
+  # Header names are tokens: a trailing space or tab cannot slip past the reserved checks.
+  (each name ["Cookie " "X-Api-Key\t" "Bad Name" "a:b" ""]
+    (assert (fails? |(http-stream (merge probe {:headers {name "x"}}) (fn [_ _] nil))) (string/format "%q" name)))
   (assert (fails? |(provider-call registry :stolen request)))
   (def anonymous (provider-call registry :anonymous request))
   (assert (= :auth (get-in anonymous [:failure :kind])))

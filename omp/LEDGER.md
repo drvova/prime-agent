@@ -14,6 +14,14 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 44 — QA fixes for slices 40–43 (independent review: no secret or approval reachable).
+  `worktree-dir` is granted only to `:shell` sessions (a `:read` session could realpath any
+  host path through it; tests/subagents.janet). Origins are ASCII-lowercased and a non-ASCII
+  host matches no binding (Unicode folding mapped `kagİ.com` onto `kagi.com` while curl would
+  resolve the IDN name; tests/transport.janet). Header names must be RFC 9110 tokens, so
+  `Cookie ` or `X-Api-Key\t` cannot pass the reserved/credential checks (tests/transport.janet).
+  Each test fails with its fix reverted. Open nits: `run` buffers output in memory until exit
+  (64 MB checked after), `syntax` builds its JSON before the 16 MB cap.
 - Slice 43 — one subagent spawn path; settings declared once by their owner (audit S7, S8).
   - Spawn: one host handler, `assembly.janet` `spawn-handler` (the hosted op `rlm-spawn`),
     with an async mode: synchronous children run in the pool within the cell's time; async

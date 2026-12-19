@@ -136,6 +136,12 @@
     (def reply (eval-cell (a :session) (string "(json-encode " code ")") 60))
     (assert (reply :ok) (string code " => " (reply :error)))
     (json-decode (reply :value)))
+  # Only a session that may run commands resolves the worktree store: a :read session's
+  # worktree-dir would otherwise resolve any host path (realpath outside its root).
+  (def reader (agent :read "s0"))
+  (defer ((reader :close))
+    (def probe (eval-cell (reader :session) `(cap/call "worktree-dir" "/etc/passwd")` 30))
+    (assert (not (probe :ok)) (string/format "%q" probe)))
   (def a (agent :shell "s1"))
   (defer ((a :close))
     (def rows (cell a `(rlm-spawn [{:name "lane-a" :prompt "RUN:(fs-write \"a.txt\" \"one\\nfrom a\\n\")"}

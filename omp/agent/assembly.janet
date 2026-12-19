@@ -398,7 +398,8 @@ you may only read files.`)
     (def own-dap (when (and (= :shell (config :access)) (nil? (config :dap))) (new-dap)))
     (when own-dap (put config :dap own-dap))
     (when (= :shell (config :access)) (merge-into handlers (dap-handlers (config :dap) (config :root) cancel)))
-    (when (config :worktrees) (merge-into handlers (worktree-handlers (config :worktrees) (config :worktree-session))))
+    # Worktrees run git, so only a session that may run commands resolves their store.
+    (when (and (config :worktrees) (= :shell (config :access))) (merge-into handlers (worktree-handlers (config :worktrees) (config :worktree-session))))
     (def session (open-eval-session :handlers handlers :ask (config :ask)
                                     :timeout (if (config :deadline) (max 1 (- (config :deadline) (os/clock :monotonic))) 30)
                                     # todo is the session's own state: an untrusted turn may keep it.
