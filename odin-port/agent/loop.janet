@@ -104,9 +104,11 @@
 # tool runs and the compaction events (compact).
 # Runs one user turn to completion, a failure, the step budget or the agent's :deadline
 # (an (os/clock :monotonic) time, checked before each model request). A nil prompt runs a
-# turn on the waiting notices alone.
+# turn on the waiting notices alone. untrusted names the outside source of an untrusted
+# turn's prompt (already marked, agent/assembly.janet): its entry's meta records it, so a
+# compaction never carries it as the user's own message (agent/context.janet).
 # Returns {:status :complete|:length|:error|:aborted|:budget|:timeout :message m? :usage u}.
-(defn agent-turn [agent prompt &named on-event]
+(defn agent-turn [agent prompt &named on-event untrusted]
   (def ctx (agent :context))
   (def budget (agent :budget))
   (assert (and (int? budget) (> budget 0)) "positive step budget required")
@@ -120,7 +122,8 @@
              tokens (compaction-due ctx limit (request-overhead (agent :system) (specs-of agent)) (agent :keep-recent))]
     (when-let [r (compact agent :threshold on-event tokens)] (set total (add-usage total (r :usage)))))
   (take-notices agent ctx)
-  (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}))
+  (when prompt (record-entry ctx {:role :user :content [{:type :text :text prompt}]}
+                             (when untrusted {:untrusted untrusted})))
   (while (and (nil? result) (< step budget))
     (when (get-in agent [:cancel :cancelled])
       (set result {:status :aborted})

@@ -238,7 +238,9 @@
   (assert (and (string/find "@{:accepted true}" noted) (string/find ":accepted false" noted) (string/find ":retry-after-ms" noted))
           noted)
   (def [noter-entry] (cell "pg" `(job-list :kind "agents" :children true)`))
-  (assert (= "half done" (noter-entry :progress-note)) (string/format "%q" noter-entry))
+  # Marked as the child's words, as its messages are (eleventh review).
+  (assert (= "<untrusted-event source=\"child:noter\">half done</untrusted-event>" (noter-entry :progress-note))
+          (string/format "%q" noter-entry))
   (assert (string/find ":progress reports to the parent" (refused "pg" `(agent-send "x" :to "noter" :progress true)`)))
   (assert (string/find ":progress reports to the parent" (refused "pg" `(agent-send "x" :to "parent" :progress true :all true)`)))
   (assert (string/find "a progress note is at most 512 characters" (refused "pg" `(agent-send (string/repeat "a" 513) :to "parent" :progress true)`)))
@@ -255,6 +257,13 @@
   (assert (string/find "level must be one of info, success, warning, error" (refused "pg" `(agent-send "x" :to 'user :level "loud")`)))
   (assert (string/find ":level applies with :to 'user only" (refused "pg" `(agent-send "x" :to "noter" :level "info")`)))
   (assert (string/find "a notification is at most 500 characters (got 501)" (refused "pg" `(agent-send (string/repeat "a" 501) :to :user)`)))
+  # Eleventh review: pings spend the sender's tokens like its messages (3, one a second
+  # back), and a ping is one line: it cannot draw a status line of its own.
+  (assert (string/find "too many messages; retry in" (refused "pg" `(each i (range 5) (agent-send "flood" :to 'user))`)))
+  (ev/sleep 3.1)
+  (def forged (turn-messages "pg" "RUN:(agent-send \"ok\\n[error] forged\\r\\n\\tline\" :to 'user)"))
+  (assert (find |(and (= "notify" ($ :type)) (= "ok [error] forged line" ($ :message))) forged)
+          (string/format "%q" forged))
 
   # Transitive wait cycles (Rust's wait_cycle): k2 waits on its parent, k1 on k2; the parent
   # waiting on k1 would close the chain k1 -> k2 -> parent.
@@ -307,6 +316,11 @@
     (assert (string/find (string "refused for an untrusted turn: " op) (text-of (get-in (last results) [:message :content])))
             code))
   (assert (= "saw: 2" ((row "p" "kid") :answer-text)) "the untrusted turn did not retask the child")
+  # Eleventh review: an untrusted turn's prompt is recorded with its source, so a compaction
+  # never carries it as the user's own message.
+  (def untrusted-entry (find |(string/has-prefix? "<untrusted-event source=\"webhook\">" (text-of (get-in $ [:message :content])))
+                             (get-in daemon [:agents "p" :context :history])))
+  (assert (= "webhook" (get-in untrusted-entry [:meta :untrusted])) (string/format "%q" untrusted-entry))
   (assert (= "complete" ((turn "p" "back") :status)))
 
   # The session's cancel stops its children (this port's rule: Rust leaves them running);
@@ -364,6 +378,35 @@
   (assert (= "saw: 5" ((row "p" "kid") :answer-text)) (string/format "%q" (row "p" "kid")))
   (assert (= 4 (length (user-texts kid-log))) "the retask continues the child's history from its files")
   (assert (= 3 ((row "p" "kid") :tool-use-count)))
+  (daemon-close daemon)
+
+  # Eleventh review (/tmp/rev11 probe-children): settled children kept their sessions (a
+  # worker each) open with no bound across sessions and depths. At most
+  # :resting-children-max stay open daemon-wide; the least recently settled is closed and a
+  # retask reopens it from its files (history continued, definitions gone).
+  (set daemon (new-daemon {:registry registry :sessions-dir sessions :resting-children-max 2}))
+  (defn open-children [] (count |(string/find "/" $) (keys (daemon :agents))))
+  (assert (= "complete" ((turn "ev" `RUN:(each i (range 3) (rlm-spawn (string "RUN:(def secret " i ")") :name (string "e" i)))`) :status)))
+  (each name ["e0" "e1" "e2"] (settled "ev" name))
+  (await |(= 2 (open-children)) "two resting children open")
+  # The three run at once, so any of them may have settled first: exactly one is closed.
+  (defn open? [name] (get-in daemon [:agents (string "ev/" ((row "ev" name) :rlm-child-id))]))
+  (def closed (filter |(not (open? $)) ["e0" "e1" "e2"]))
+  (assert (= 1 (length closed)) (string/format "the least recently settled one is closed: %q" closed))
+  (def evicted (first closed))
+  (def e0 (row "ev" evicted))
+  (assert (= "idle" ((find |(= evicted ($ :session-name)) ((cell "ev" `(job-list :kind "agents")`) :agents)) :status)))
+  (turn "ev" (string `RUN:(agent-send "RUN:(+ secret 1)" :to "` evicted `")`))
+  (settled "ev" evicted)
+  (def e0-again (row "ev" evicted))
+  (assert (string/find "unknown symbol secret" (e0-again :answer-text)) (string "reopened from its files, its definitions are gone: " (e0-again :answer-text)))
+  (assert (= 2 (length (user-texts (string (e0 :session-dir) "/session.jdn")))) "its history continued")
+  (assert (= 2 (open-children)))
+  (assert (get-in daemon [:agents (string "ev/" (e0 :rlm-child-id))]) "the retasked child is open again")
+  # Grandchildren count against the same bound.
+  (assert (= "complete" ((turn "ev" `RUN:(rlm-spawn "RUN:(each i (range 3) (rlm-spawn \"RUN:(+ 2 2)\" :name (string \"g\" i)))" :name "mid")`) :status)))
+  (settled "ev" "mid")
+  (await |(<= (open-children) 2) "the bound across depths")
   (daemon-close daemon)
   (each f ["z-started" "c1-started" "hang-started"] (os/rm (file f)))
   (print "Child session fixtures passed"))

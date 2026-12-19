@@ -52,14 +52,28 @@
   (error (string "an activated cell allocated more than its " (/ cell-memory-bytes 1024 1024) " MiB and was stopped")))
 
 # x when it holds no function or native function (one the host would call when it
-# indexes x, unbounded), else an error naming what.
-(defn- cell-data [x what]
+# indexes x, unbounded), else an error naming what. Tuples and structs are walked as a tree
+# (they are compared by value, so they cannot be marked seen cheaply), and a cell can build
+# them as a DAG whose tree is exponential: the walk stops at cell-data-max-nodes values,
+# which bounds it. With tree, tables and arrays are walked at each reference too (a cycle
+# included), as a host walk that expands shared parts sees them, and their text counts
+# against cell-memory-bytes: json-encode's value is checked so, which bounds what it writes.
+(def cell-data-max-nodes 1000000)
+
+(defn- cell-data [x what &opt tree]
   (def seen @{})
+  (var nodes 0)
+  (var text 0)
+  (defn too-large [] (error (string what " is too large (more than " cell-data-max-nodes
+                                    " values, or " (/ cell-memory-bytes 1024 1024)
+                                    " MiB of text, shared parts counted each time)")))
   (defn walk [x]
+    (when (> (++ nodes) cell-data-max-nodes) (too-large))
+    (when (and tree (bytes? x) (> (+= text (length x)) cell-memory-bytes)) (too-large))
     (cond
       (or (function? x) (cfunction? x)) (error (string what " may hold no function"))
       (or (table? x) (array? x))
-      (unless (seen x) (put seen x true) (each v (if (table? x) (kvs x) x) (walk v)))
+      (unless (seen x) (unless tree (put seen x true)) (each v (if (table? x) (kvs x) x) (walk v)))
       (struct? x) (each v (kvs x) (walk v))
       (tuple? x) (each v x (walk v))))
   (walk x)
@@ -113,7 +127,7 @@
 # What a generation may declare it needs. Every cell has the core and contribute-tool.
 (def cell-capabilities
   {:json {:doc "encode and decode JSON (json-encode, json-decode)"
-          :grants {'json-encode (host-call (fn [x & opts] (json-encode (cell-data x "json-encode's value") ;(cell-data opts "json-encode's options"))) true)
+          :grants {'json-encode (host-call (fn [x & opts] (json-encode (cell-data x "json-encode's value" true) ;(cell-data opts "json-encode's options"))) true)
                    'json-decode (host-call (fn [& args] (json-decode ;(cell-data args "json-decode's arguments"))) true)}}
    :hooks {:doc (string "wrap model requests and tool calls (around): sees every request and result "
                         "and can make tool calls with the session's access")

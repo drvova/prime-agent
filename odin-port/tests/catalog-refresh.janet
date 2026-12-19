@@ -86,6 +86,13 @@
   (assert (= 2 (fetches)))
   (assert (= 50000 ((model reopened :openai "gpt-fixture-new") :context)))
   (assert (nil? (model (catalog-at "/catalog/v2.json" dir) :openai "gpt-fixture-new")))
+  # Eleventh review: the cache is read bounded (twice the fetch's 8 MiB); a larger one is not used.
+  (def padded (string base "/padded"))
+  (os/mkdir padded)
+  (os/mkdir (string padded "/models"))
+  (spit (string padded "/models/provider-model-catalog.v1.json")
+        (string (slurp (string dir "/models/provider-model-catalog.v1.json")) (string/repeat " " (* 16 1024 1024))))
+  (assert (nil? (model (catalog-at "/catalog/v1.json" padded) :openai "gpt-fixture-new")) "an oversized cache is not read")
 
   # models.json's layer wins over the catalog, whatever lands later.
   (def custom {:patches {:openai {"gpt-5" {:context 123456}}}

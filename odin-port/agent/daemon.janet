@@ -57,11 +57,14 @@
 
 (defn new-daemon [config]
   # config: {:registry :store :runtime :mcp :sessions-dir :checkpoints-dir :worktrees? :question-timeout?
-  # :roots?} shared by every session (:roots false: a cell's rlm-spawn :root is refused, as
-  # under `run`, whose process ends with its turn). :agents holds the open sessions by key: a
-  # client's by its name, a child's by its parent's key, "/" and its id. :turns holds one
-  # token channel per session key while a turn or close of it runs.
-  (def daemon @{:config config :agents @{} :turns @{} :question-timeout (or (config :question-timeout) 300)})
+  # :roots? :resting-children-max?} shared by every session (:roots false: a cell's rlm-spawn
+  # :root is refused, as under `run`, whose process ends with its turn). :agents holds the
+  # open sessions by key: a client's by its name, a child's by its parent's key, "/" and its
+  # id. :turns holds one token channel per session key while a turn or close of it runs.
+  # :resting holds the keys of the children's sessions at rest, least recently settled first
+  # (session-service).
+  (def daemon @{:config config :agents @{} :turns @{} :resting @[] :evict @{}
+                :question-timeout (or (config :question-timeout) 300)})
   (put daemon :service (session-service daemon))
   daemon)
 
@@ -257,20 +260,48 @@
         agent)))
 
 # What a session's children need of the service (config :service, agent/assembly.janet
-# child-task): :open a child's session under its key (on-notice: its parent's retask),
-# :turn runs its task through the same turn path as a client's prompt with settle (its
-# turn token, its turn, then driven to rest) and :close closes it, returning the usage no
-# turn billed.
+# child-task): :open a child's session under its key (on-notice: its parent's retask;
+# on-evict: its parent's close of it), :turn runs its task through the same turn path as a
+# client's prompt with settle (its turn token, its turn, then driven to rest) and :close
+# closes it, returning the usage no turn billed.
+# A settled child's session stays open (its cell definitions kept for a retask), but each
+# holds a worker, at every depth: at most resting-children-max (daemon config
+# :resting-children-max) of them stay open daemon-wide. Past that the least recently
+# settled one is closed through its parent (on-evict), as when it leaves the roster: its
+# history and record stay, and a retask reopens it from its files as after a restart (its
+# cell definitions are gone).
+(def- resting-children-max 16)
+
+(defn- forget-resting [daemon key]
+  (def at (index-of key (daemon :resting)))
+  (when at (array/remove (daemon :resting) at)))
+
 (set session-service
   (fn [daemon]
-    {:open (fn [key config on-notice] (open-session daemon key config on-notice))
+    (def most (or (get-in daemon [:config :resting-children-max]) resting-children-max))
+    {:open (fn [key config on-notice &opt on-evict]
+             (put (daemon :evict) key on-evict)
+             (open-session daemon key config on-notice))
      :turn (fn [key prompt]
-             (one-at-a-time daemon key
-               (fn []
-                 (def agent (get-in daemon [:agents key]))
-                 (assert agent "the session was closed")
-                 (session-turns agent prompt :settle true))))
+             (forget-resting daemon key)
+             (def [ok result]
+               (protect
+                 (one-at-a-time daemon key
+                   (fn []
+                     (def agent (get-in daemon [:agents key]))
+                     (assert agent "the session was closed")
+                     (session-turns agent prompt :settle true)))))
+             (when (get-in daemon [:agents key])
+               (forget-resting daemon key)
+               (array/push (daemon :resting) key))
+             (while (> (length (daemon :resting)) most)
+               (def oldest (first (daemon :resting)))
+               (array/remove (daemon :resting) 0)
+               (when-let [evict (get-in daemon [:evict oldest])] (try (evict) ([_] nil))))
+             (if ok result (error result)))
      :close (fn [key]
+              (forget-resting daemon key)
+              (put (daemon :evict) key nil)
               (when-let [agent (get-in daemon [:agents key])]
                 (put (daemon :agents) key nil)
                 (def turns (get-in daemon [:turns key]))

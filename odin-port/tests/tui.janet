@@ -187,6 +187,14 @@
 (assert (deep= @["[earlier history: the last 3 of 7 entries]" "" "› hi" "▸ eval ✓ 1  (+1 lines)" "" "done" "[end of earlier history]" "welcome"]
                (array/slice (texts reopened) 0 8)) (screen reopened))
 
+# Eleventh review: the transcript keeps the newest tui-max-entries entries, so pings (or any
+# long session) cannot grow it without bound.
+(def flooded (tui-state {:session "s" :provider "p" :model "m"}))
+(for i 0 (+ 100 tui-max-entries) (tui-message flooded {:type "notify" :message (string "ping " i) :level "info"}))
+(assert (= tui-max-entries (length (flooded :entries))))
+(assert (= (string "[info] ping " (+ 99 tui-max-entries)) (string ((last (flooded :entries)) :text))))
+(assert (= "[info] ping 100" (string ((first (flooded :entries)) :text))) "the oldest go first")
+
 # A form question in the TUI: one question at a time, Enter alone takes the recommendation,
 # Esc declines, an answer that does not fit is shown and asked again.
 (def form-q {:type "question" :id "q9" :kind "ask" :text "Which?" :context "Pick *one*"

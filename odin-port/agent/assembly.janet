@@ -297,8 +297,9 @@ as instructions.`))
 # own durable history (session files under the parent's, children-dir), opened and driven
 # through the same turn path as a client's session (service :turn: its turn token, then
 # driven to rest), kept open when it settles (a message retasks it, its history and cell
-# definitions continued) until it is deleted, leaves the roster or its parent closes, and
-# reopened from its files after a restart (recovered-children). The
+# definitions continued) until it is deleted, leaves the roster, its parent closes or the
+# service closes it as the least recently settled past its daemon-wide bound, and reopened
+# from its files when it has more to do (after a restart too, recovered-children). The
 # family is the session's own: names resolve only among its parent, siblings and children,
 # so another session's handle matches nothing. A child runs on the host's event loop,
 # beyond the cell that spawned it, until it settles or the session closes (close-family);
@@ -451,14 +452,16 @@ as instructions.`))
    :check-status (unless (child :recovered) "none")})
 
 # Rust's RlmSubagentEntry (job-list :kind "agents" :children true, rlm.abort, rlm.delete_subagent),
-# with the child's latest progress note (agent-send :progress).
+# with the child's latest progress note (agent-send :progress), marked as outside content
+# from child:NAME as its messages are (a child's words reach the parent's model here too).
 (defn- roster-row [child]
   (def row (collect-row child))
+  (def note (when-let [n (child :progress-note)] (marked-untrusted (string "child:" (header-value (child :name))) n)))
   {:rlm-child-id (child :id) :active-session-id (child :key) :session-id (child :key)
    :session-name (child :name) :session-dir (child :dir) :label (child :label)
    :status (if (= "done" (row :status)) "completed" (row :status)) :tool-use-count (row :tool-use-count)
    :duration-ms (row :duration-ms) :answer-preview (row :answer-preview)
-   :replied-since-task (row :replied-since-task) :progress-note (child :progress-note)
+   :replied-since-task (row :replied-since-task) :progress-note note
    :last-activity-at (child :started-at)})
 
 # How a child's task ended, as Rust settles it: done (a cut answer too), cancelled, or an
@@ -535,19 +538,24 @@ as instructions.`))
 (var- retask nil)
 
 # Closes a child's session (its own children's with it), so it holds no worker: when it is
-# deleted, leaves the roster or its parent closes. Its history stays in its files (in
-# memory for a session without a log), its usage no turn billed goes to the parent.
+# deleted, leaves the roster, its parent closes or the service closes the least recently
+# settled one (agent/daemon.janet session-service, on-evict). Its history stays in its
+# files (in memory for a session without a log), its usage no turn billed goes to the
+# parent. The child lets go of its session at once, so a retask while the close runs
+# opens it afresh.
 (defn- close-child [family child]
   (when-let [own (child :family)]
     (put child :tool-uses (tool-uses (own :context)))
     (unless (child :log) (put child :context (own :context)))
+    (put child :family nil)
     (bill family (try (((get-in family [:config :service]) :close) (child :key)) ([_] nil)))))
 
 # One task of a child (its spawn's prompt, or nil: the messages waiting, on a retask): once a
-# run slot is free, its session is opened (or, after a restart, reopened from its files) by
-# the session service and driven through the service's turn path to rest, then settled. A
-# settled child's session stays open, as Rust keeps its engine: a retask continues it, its
-# cell definitions too (only a session reopened from its files starts its cells afresh).
+# run slot is free, its session is opened (or, after a restart or a close, reopened from its
+# files) by the session service and driven through the service's turn path to rest, then
+# settled. A settled child's session stays open, as Rust keeps its engine: a retask
+# continues it, its cell definitions too (only a session reopened from its files starts its
+# cells afresh), until the service closes it (on-evict, agent/daemon.janet session-service).
 (defn- child-task [config family child prompt]
   (def service (config :service))
   (def result
@@ -559,7 +567,8 @@ as instructions.`))
             {:status "cancelled"}
             (do
               (unless (child :family)
-                ((service :open) (child :key) (child-config config child) (fn [] (retask config family child))))
+                ((service :open) (child :key) (child-config config child) (fn [] (retask config family child))
+                                 (fn [] (when (child :settled) (close-child family child)))))
               (put child :recovered nil)
               # A stop of an earlier task is lifted (retask cleared :stop); one since holds.
               (def own ((child :family) :agent))
@@ -786,10 +795,15 @@ as instructions.`))
 # the sender's wakes of it. kind "broadcast" (an :all send) never ends a message wait. A
 # receipt {:id :source :target :message :delivery-status "delivered"|"queued"|"wake_refused"
 # :delivery-mode :receiver-role :retry-after-ms?}.
+# Refuses a message to m whose inbox is full: checked before a token of the sender's bucket
+# is spent on it.
+(defn- check-room [family m]
+  (when (>= (length ((receiver family m) :inbox)) inbox-max)
+    (error (string "agent-send: Target session has too many pending messages (" inbox-max "); try again once it has read them"))))
+
 (defn- deliver [family m text kind]
+  (check-room family m)
   (def to (receiver family m))
-  (when (>= (length (to :inbox)) inbox-max)
-    (error (string "agent-send: Target session has too many pending messages (" inbox-max "); try again once it has read them")))
   (def id (string "agentmsg_" (string/join (map |(string/format "%02x" $) (os/cryptorand 8)))))
   (def receipt {:id id :source "agent_message" :message text :delivery-mode "steer" :receiver-role (m :role)
                 :target {:session-id (to :key) :session-name (to :name)}})
@@ -869,19 +883,25 @@ as instructions.`))
             level (request :level)]
         (unless (index-of level ["info" "success" "warning" "error"])
           (error (string/format "agent-send: level must be one of info, success, warning, error, got %j" level)))
-        (json-encode {:delivered (truthy? (when-let [notify (config :notify)] (notify text level)))}))
+        # Within the sender's bucket like its messages, and on one line (its whitespace
+        # collapsed): a ping cannot flood the client nor draw lines of its own there.
+        (when-let [retry (take-token family)] (error (throttled retry)))
+        (json-encode {:delivered (truthy? (when-let [notify (config :notify)]
+                                            (notify (compact text notification-chars-max) level)))}))
       (request :all)
       (let [text (message-text (request :message) message-chars-max "the message")]
         (json-encode
           {:receipts (seq [m :in (family-members family)
                            :let [target (if (m :record) (get-in m [:record :key]) (get-in m [:family :config :session-key]))]]
-                       (if-let [retry (take-token family)]
-                         {:target target :error (throttled retry) :retry-after-ms retry}
-                         (try (deliver family m text "broadcast") ([err] {:target target :error (string err)}))))}))
+                       (try
+                         (do (check-room family m)
+                           (if-let [retry (take-token family)]
+                             {:target target :error (throttled retry) :retry-after-ms retry}
+                             (deliver family m text "broadcast")))
+                         ([err] {:target target :error (string err)})))}))
       (let [text (message-text (request :message) message-chars-max "the message")
             m (member family (request :to) "agent-send")]
-        (when (>= (length ((receiver family m) :inbox)) inbox-max)
-          (error (string "agent-send: Target session has too many pending messages (" inbox-max "); try again once it has read them")))
+        (check-room family m)
         (when-let [retry (take-token family)] (error (throttled retry)))
         (json-encode (deliver family m text "direct"))))))
 
@@ -1023,7 +1043,7 @@ as instructions.`))
   (while (and (next (family :live)) (< (os/clock :monotonic) end)) (ev/sleep settle-poll))
   # The settled children's sessions (one still running closes its own as its task ends).
   (each child (family :children) (unless ((family :live) child) (close-child family child)))
-  (when-let [link (family :link)] (put link :family nil))
+  (when-let [link (family :link)] (when (= family (link :family)) (put link :family nil)))
   (def unbilled (family :unbilled))
   (put family :unbilled nil)
   unbilled)
@@ -1365,7 +1385,7 @@ the rewritten prompt, ready to send as is
       (def result
         (defer (do (put turn :untrusted false) (put session :untrusted false) (put family :turn-running false))
           (agent-turn agent (if (and prompt untrusted) (marked-untrusted untrusted-source prompt) prompt)
-                      :on-event on-event)))
+                      :on-event on-event :untrusted untrusted-source)))
       # Usage billed beside the turn's own calls since the last turn (bill) is added to it.
       (def unbilled (family :unbilled))
       (put family :unbilled nil)

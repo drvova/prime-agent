@@ -64,6 +64,8 @@
      :mj-bound (native/credential-bound? "models:mj" origin)
      :mj-elsewhere (native/credential-bound? "models:mj" "https://example.com")
      :key-in-env (os/getenv "MJ_KEY")
+     :openai-credential (get-in registry [:providers :openai :credential])
+     :m1 (provider-model registry :mine "m1")
      :base (base-cell-description runtime :openai)})))
 
 (when (os/getenv "MODELS_JSON_CHILD") (child) (os/exit 0))
@@ -136,5 +138,37 @@
   (def invalid (prime "run" "--provider" "mj" "--model" "m" "--session" "c" "hi"))
   (assert (not= 0 (invalid :exit)))
   (assert (string/find "models.json" (invalid :err)) (invalid :err))
-  (assert (string/find "it is ignored" (invalid :err)) (invalid :err)))
+  (assert (string/find "it is ignored" (invalid :err)) (invalid :err))
+
+  # Eleventh review (/tmp/rev11 ad1, ad2): a value the registry's model contract refuses, in
+  # an override or a model, ignored the file only after every command had failed to start;
+  # now it is warned and the file ignored, the built-ins in force.
+  (defn layered-child []
+    (def proc (os/spawn [(os/getenv "PRIME_ODIN") ;modules "tests/support.janet" "tests/models-json.janet"]
+                        :pe (merge env {"MODELS_JSON_CHILD" "1" :out :pipe :err :pipe})))
+    (def out (string (or (:read (proc :out) :all) "")))
+    (def err (string (or (:read (proc :err) :all) "")))
+    {:exit (os/proc-wait proc) :out out :err err})
+  (each [text why] [[`{"providers": {"openai": {"modelOverrides": {"gpt-5": {"maxTokens": 0}}}}}` "max-output"]
+                    [(string `{"providers": {"mine": {"baseUrl": "` origin `/headers", "apiKey": "lit", "api": "openai-completions",
+                       "models": [{"id": "m1", "cost": {"input": -1}}]}}}`) "cost"]]
+    (spit models-file text)
+    (def r (layered-child))
+    (assert (= 0 (r :exit)) (r :err))
+    (assert (string/find "it is ignored" (r :err)) (r :err))
+    (assert (string/find why (r :err)) (r :err))
+    (def seen (parse (r :out)))
+    (assert (= 128000 (get-in seen [:gpt5 :max-output])) (r :out))
+    (assert (nil? (seen :m1)) (r :out))
+    # And a command starts: it gets as far as choosing its provider.
+    (def started (prime "run" "--provider" "absent" "--model" "x" "--session" (string "v-" why) "hi"))
+    (assert (string/find "unknown provider absent" (started :err)) (started :err)))
+
+  # Eleventh review (/tmp/rev11 ad3): a built-in provider's apiKey the native side refused (no
+  # baseUrl to send it to) left it bound to an unbound credential; it keeps its own.
+  (spit models-file `{"providers":{"openai":{"apiKey":"OPENAI_API_KEY_2","models":[{"id":"gpt-x"}]}}}`)
+  (def refused-key (layered-child))
+  (assert (= 0 (refused-key :exit)) (refused-key :err))
+  (assert (= "OPENAI_API_KEY" ((parse (refused-key :out)) :openai-credential)) (refused-key :out))
+  (assert (string/find "it keeps the built-in credential OPENAI_API_KEY" (refused-key :err)) (refused-key :err)))
 (print "models.json fixtures passed")

@@ -332,9 +332,20 @@
                                   id (merge-model-info (or (provider-model registry p id) {}) patch)))))
   catalog)
 
+# The cache is read bounded: twice the fetch's cap leaves room for the payload re-encoded
+# (a number may print longer than it was sent); a larger file is not used.
+(def- catalog-cache-max-bytes (* 2 catalog-max-bytes))
+
+(defn- read-cache [path]
+  (try
+    (with [f (file/open path :rb)]
+      (def text (file/read f (+ 1 catalog-cache-max-bytes)))
+      (when (and text (<= (length text) catalog-cache-max-bytes)) (string text)))
+    ([_] nil)))
+
 (defn- read-snapshot [catalog]
   (when-let [path (catalog :path)
-             text (try (slurp path) ([_] nil))]
+             text (read-cache path)]
     (try
       (let [stored (json-decode text true)]
         (assert (and (dictionary? stored) (= (stored :url) (catalog :url)) (= "public" (stored :scope))
@@ -457,7 +468,10 @@
 #     cell; its models added to (or replacing) the built-in's; its modelOverrides merged into
 #     the rows they name, whatever layer those come from (agent/catalog.janet apply-catalog).
 #     A baseUrl without an apiKey of its own keeps the built-in's credential, which native
-#     policy does not send there (Rust would send it): warned here, refused per request.
+#     policy does not send there (Rust would send it): warned here, refused per request. So
+#     does an apiKey the native side refused (one with no baseUrl to be sent to, for one).
+# A value the registry's model contract refuses (a maxTokens of 0, a negative cost, in a
+# model or an override) ignores the whole file too (checked-model).
 # A model: name and input are not used; reasoning (default false), thinkingLevelMap, cost
 # (missing parts 0; none, no cost), contextWindow (none: unknown) and maxTokens (default
 # 16,384; a stated one is sent whole, past the 32k default cap, :max-tokens-explicit).
@@ -554,6 +568,16 @@
     (put patch :cost (tuple ;(map |(let [v (c $)] (when (number? v) v)) [:input :output :cacheRead :cacheWrite]))))
   patch)
 
+# What the file makes of a model must pass the registry's own contract (agent/providers.janet
+# model-fields, which define-models checks): checked here, so a value out of range (a
+# maxTokens of 0 in an override, a negative cost) ignores the file with a warning instead
+# of stopping every command where the registry takes it. A patch is checked as it lays
+# over a row (merge-model-info).
+(defn- checked-model [where info]
+  (try (contract-decode model-fields info)
+    ([err] (invalid-models-json (string where ": " err))))
+  info)
+
 (defn models-json [builtins]
   (def native (native/models-config))
   (def empty-config {:declarations [] :layer {}})
@@ -586,10 +610,17 @@
             (nil? protocol) (skip (string "its api " (p :api) " is not one prime-odin speaks ("
                                           (string/join (sort (keys model-apis)) ", ") ")"))
             (do
-              (when (get credential :error)
-                (warn-once (string "models.json: provider " name ": its apiKey is not used: " (credential :error))))
+              # A key the native side refused is not used: a built-in provider keeps its own
+              # credential (its environment variable), a new one has none it may send.
+              (def refused (get credential :error))
+              (def own-key (and (p :apiKey) (not (and builtin refused))))
+              (when refused
+                (warn-once (string "models.json: provider " name ": its apiKey is not used: " refused
+                                   (if (and builtin (builtin :credential))
+                                     (string "; it keeps the built-in credential " (builtin :credential))
+                                     ""))))
               (def endpoint (or (p :baseUrl) (get builtin :endpoint)))
-              (when (and builtin (p :baseUrl) (not (p :apiKey)) (builtin :credential)
+              (when (and builtin (p :baseUrl) (not own-key) (builtin :credential)
                          (not (native/credential-bound? (builtin :credential) (p :baseUrl))))
                 (warn-once (string "models.json: provider " name ": its baseUrl is not an origin its credential "
                                    (builtin :credential) " is sent to; give it its own \"apiKey\"")))
@@ -602,14 +633,17 @@
                   (warn-once (string "models.json: provider " name ", model " (m :id) " is ignored: its baseUrl differs from its provider's"))
                   (do
                     (when (m :headers) (warn-once (string "models.json: provider " name ", model " (m :id) ": per-model headers are not ported")))
-                    (put models (m :id) (definition-info m protocol (p :compat))))))
+                    (put models (m :id) (checked-model (string "provider " name ", model " (m :id))
+                                                       (definition-info m protocol (p :compat)))))))
               (def patches (tabseq [[mid o] :pairs (p :modelOverrides)]
                              mid (do (when (o :headers) (warn-once (string "models.json: provider " name ", model " mid ": per-model headers are not ported")))
-                                   (override-patch o))))
+                                   (def patch (override-patch o))
+                                   (checked-model (string "provider " name ", modelOverrides." mid) (merge-model-info {} patch))
+                                   patch)))
               (def declaration @{:id id :origin :models.json :models models})
               (unless builtin (put declaration :protocol protocol))
               (when (p :baseUrl) (put declaration :endpoint (p :baseUrl)))
-              (when (p :apiKey) (put declaration :credential (p :apiKey)))
+              (when own-key (put declaration :credential (p :apiKey)))
               (when (p :headers) (put declaration :headers (p :headers)))
               (when (p :authHeader) (put declaration :auth {:header "authorization" :prefix "Bearer "}))
               (when (dictionary? (p :compat)) (put declaration :compat (p :compat)))

@@ -91,9 +91,16 @@
     :history @[] :history-at nil :draft "" :scroll 0 :mode :idle :picker nil
     :usage (usage) :last-status nil})
 
+# The transcript keeps the newest max-entries entries (each render lays out all of them):
+# a long session, or a cell pinging the user, cannot grow it without bound.
+(def tui-max-entries 2000)
+
 (defn tui-add [state kind text &opt fields]
   (def entry (merge @{:kind kind :text (buffer text)} (or fields {})))
-  (array/push (state :entries) entry)
+  (def entries (state :entries))
+  (array/push entries entry)
+  (when (> (length entries) tui-max-entries)
+    (array/remove entries 0 (- (length entries) tui-max-entries)))
   entry)
 
 (defn- append-delta [state kind delta]

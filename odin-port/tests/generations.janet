@@ -422,6 +422,21 @@
     (assert (fails? |(load-cell-source (string "{:id :configured :settings " settings " :start (fn [s _] nil)}") []))
             settings))
   (assert (fails? |(load-cell-source "(peg/match '(some 1) \"a\")" [])) "no backtracking grammar runs on the host")
+  # Eleventh review: shared tuples (a DAG, 2^40 as a tree) and shared arrays given to
+  # json-encode were walked or expanded in host code without bound; the walk stops at
+  # cell-data-max-nodes values (shared parts counted each time) and its text at the bound.
+  (defn too-large [code caps]
+    (def err (try (do (load-cell-source code caps) nil) ([e] (string e))))
+    (and err (string/find "is too large" err)))
+  (def dag-began (os/clock :monotonic))
+  (assert (too-large "(var t [1 1]) (for i 0 40 (set t [t t])) {:id :dag :start (fn [s _] nil) :x t}" []) "a declaration")
+  (assert (too-large "(var t [1 1]) (for i 0 40 (set t [t t])) (json-encode t)" [:json]) "json-encode, tuples")
+  (assert (too-large "(var t @[1 1]) (for i 0 40 (set t @[t t])) (json-encode t)" [:json]) "json-encode, shared arrays")
+  (assert (too-large "(def a @[]) (array/push a a) (json-encode a)" [:json]) "json-encode, a cycle")
+  (assert (too-large "(def s (string/repeat \"x\" 1000000)) (def a (array/new-filled 100 s)) (json-encode a)" [:json])
+          "json-encode, a shared text")
+  (assert (< (- (os/clock :monotonic) dag-began) 30) "each walk is bounded")
+  (assert (= "[[1,1],[1,1]]" (load-cell-source "(def t [1 1]) (json-encode [t t])" [:json])) "shared parts within the bound")
   # Memory: each call may allocate cell-memory-bytes (as Janet counts it), whether in a loop
   # the watchdog sees or in one core call that would make far more than it reads.
   (set cell-memory-bytes (* 8 1024 1024))
