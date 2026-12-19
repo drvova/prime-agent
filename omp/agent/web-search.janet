@@ -850,7 +850,7 @@
       (nil? status) (search-fail id (or (f :message) "request failed"))
       # OpenAI echoes (masked) keys in error messages: its status text only, as OMP.
       (= "openai" id) (search-fail id ((p :error-label) status) status)
-      (http-failure p status (or (f :message) ""))))
+      (http-failure p status (or (f :provider-message) (f :message) ""))))
   (merge {:provider id} ((p :response) (reply :message) params ctx)))
 
 (defn- run-provider [p params ctx io]

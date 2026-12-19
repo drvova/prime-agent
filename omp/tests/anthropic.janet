@@ -195,7 +195,13 @@
 (def overloaded (classify-error 529 `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_1"}`))
 (assert (= :server (overloaded :kind)))
 (assert (overloaded :retryable))
-(assert (= "Overloaded" (overloaded :message)))
+(assert (= "529 overloaded_error: Overloaded" (overloaded :message)))
+# A gateway's refusal can be one bare word: the status and the type say what happened.
+(assert (deep= {:status 429 :kind :rate-limit :provider-message "Error" :message "429 rate_limit_error: Error" :retryable true}
+              (classify-error 429 `{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`)))
+# The type counts toward the kind (a spent quota is not retried); a status already said is not repeated.
+(assert (= :quota ((classify-error 429 `{"error":{"type":"insufficient_quota","message":"Error"}}`) :kind)))
+(assert (= "429 Too Many Requests" ((classify-error 429 "429 Too Many Requests") :message)))
 (def too-long (classify-error 400 `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}`))
 (assert (= :context-overflow (too-long :kind)))
 (assert (not (too-long :retryable)))

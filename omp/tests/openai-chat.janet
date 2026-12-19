@@ -132,7 +132,7 @@
 (assert (= :quota ((classify-error 429 `{"error":{"message":"You exceeded your current quota"}}`) :kind)))
 (assert (= :auth ((classify-error 401 `{"error":{"message":"bad key"}}`) :kind)))
 (assert (= :server ((classify-error 503 "upstream connect error") :kind)))
-(assert (= "upstream connect error" ((classify-error 503 "upstream connect error") :message)))
+(assert (= "503 upstream connect error" ((classify-error 503 "upstream connect error") :message)))
 (assert (= :invalid-request ((classify-error 400 `{"error":{"message":"bad"}}`) :kind)))
 
 # Model discovery.

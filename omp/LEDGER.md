@@ -14,6 +14,26 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 52 — first live provider checks, and what an HTTP refusal tells the user. Live runs
+  go through the sandbox's gateway (both provider keys are its token); ~8 requests.
+  - Reached the API once: `--thinking off` on claude-sonnet-5-5 sends `thinking:
+    between_tools` with no effort, as OMP does (current OMP unchanged; its
+    `betweenToolsEffort` compat pins none for this route), and was refused: "effort 'max'
+    is not supported when thinking is disabled". Effort max came from the API's or the
+    gateway's default; not changed here, left open with the gateway's limit.
+  - Every later request got 429 `rate_limit_error` with message "Error" and no
+    retry-after (replayed with curl: the same with and without the gateway's custom
+    headers). Live coverage stays open.
+  - That 429 showed the user only `error: Error`. `classify-error` (model.janet) is the
+    one reader of refusal bodies: its `:message` now leads with the status and the error's
+    type (`429 rate_limit_error: Error`, a status the words already start with not
+    repeated), the bare words are `:provider-message` (web search keeps OMP's "Anthropic
+    API error (500): boom" with them), and kinds read the type with the words, so a 429
+    typed `insufficient_quota` is a spent quota, not retried, and the kind agrees with
+    compaction's overflow check, which reads the shown text.
+  - Test: anthropic.janet pins the gateway's body whole (`deep=`), the type-read quota and
+    the unrepeated status; red on the old code. Full suite green; independent review: no
+    consumer needs the bare words beyond web search.
 - Slice 51 — a stdio MCP server found gone on a write. CI's first build to link failed
   `tests/mcp.janet`: on the faster runner the write to a server that had already exited
   noticed first, raising "the MCP server is gone" where a read raises "MCP server 'NAME'

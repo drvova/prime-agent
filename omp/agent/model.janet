@@ -352,21 +352,32 @@
     (and (dictionary? payload) (string? (payload :message))) (payload :message)
     (string/slice body 0 (min 2000 (length body)))))
 
+# An HTTP refusal. Its kind is read from the error's type and the provider's own words
+# (:provider-message), as OMP reads the whole body; its :message, what a user is shown,
+# leads with the status and the type, since the words alone can be as bare as a
+# gateway's "Error".
 (defn classify-error [status body]
-  (def message (error-message-of body))
-  (def lower (string/ascii-lower message))
+  (def words (error-message-of body))
+  (def parsed (try (json-decode body) ([_] nil)))
+  (def err (get (if (indexed? parsed) (first parsed) parsed) :error))
+  (def type (and (dictionary? err) (string? (err :type)) (err :type)))
+  (def said (string/join (filter nonempty [type words]) " "))
+  (def lower (string/ascii-lower said))
   (def kind
     (cond
-      (overflow-text? message status) :context-overflow
+      (overflow-text? said status) :context-overflow
       # A bare 413 is dual-flagged in OMP (overflow and payload rejection).
-      (and (= status 413) (empty? (string/trim message))) :context-overflow
+      (and (= status 413) (empty? (string/trim said))) :context-overflow
       (= status 413) :payload-too-large
       (or (= status 401) (= status 403)) :auth
       (and (= status 429) (or (string/find "quota" lower) (string/find "billing" lower))) :quota
       (= status 429) :rate-limit
       (or (= status 408) (= status 529) (>= status 500)) :server
       :invalid-request))
-  {:status status :kind kind :message message
+  (def shown (string/trim words))
+  {:status status :kind kind :provider-message words
+   :message (string/join (filter nonempty [(unless (string/has-prefix? (string status) shown) (string status))
+                                           (and type (string type ":")) shown]) " ")
    :retryable (has-value? [:rate-limit :server] kind)})
 
 # One streaming pipeline for every protocol: bytes -> SSE -> JSON -> decode -> accumulate.

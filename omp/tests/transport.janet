@@ -62,7 +62,7 @@
   (assert (fails? |(provider-call registry :stolen request)))
   (def anonymous (provider-call registry :anonymous request))
   (assert (= :auth (get-in anonymous [:failure :kind])))
-  (assert (= "Incorrect API key provided" (anonymous :error-message)))
+  (assert (= "401 Incorrect API key provided" (anonymous :error-message)))
   (assert (fails? |(http-stream {:url (string origin "/echo") :credential "OMP_TEST_KEY"
                                  :auth {:header "x-evil" :prefix ""}} (fn [_ _] nil))))
 
