@@ -103,10 +103,11 @@
   (assert (deep= @["alpha" "beta" "gamma"] (map |($ :name) skills)) (string/format "%j" (map |($ :name) skills)))
   (assert (= "Alpha skill\nfor tests\n" ((skills 0) :description)))
   (assert ((skills 1) :hide))
-  (assert (= "Alpha body" (skill-body skills "skill://alpha")))
-  (assert (= "Alpha reference" (skill-body skills "skill://alpha/ref.md")))
-  (assert (nil? (skill-body skills "skill://alpha/../../RULES.md")) "skill files stay inside the skill")
-  (assert (nil? (skill-body skills "skill://missing")))
+  (assert (string/has-suffix? "---\nAlpha body" (internal-read inputs "skill://alpha")) "SKILL.md as it is")
+  (assert (= "Alpha reference" (internal-read inputs "skill://alpha/ref.md")))
+  (assert (= "File not found: skill://alpha/../../RULES.md"
+             (try (internal-read inputs "skill://alpha/../../RULES.md") ([e] e))) "skill files stay inside the skill")
+  (assert (string/has-prefix? (try (internal-read inputs "skill://missing") ([e] e)) "Unknown skill: missing\nAvailable: alpha, beta, gamma"))
 
   # Rules: project .omp/rules, agent dir rules, sticky RULES.md of both scopes.
   (def rules (inputs :rules))
@@ -116,7 +117,8 @@
   (assert (deep= @["no-console"] (map |(get-in $ [:rule :name]) (buckets :ttsr))))
   (assert (deep= @["style" "RULES" "RULES@project"] (map |($ :name) (buckets :always))))
   (assert (deep= @["db"] (map |($ :name) (buckets :rulebook))))
-  (assert (= "Use migrations." (rule-body rules "rule://db")))
+  (assert (= "Use migrations." (internal-read inputs "rule://db")))
+  (assert (= "Use migrations." (internal-read inputs "rule://db/extra")) "the name is the URL's host, as in OMP")
 
   # Commands and templates.
   (assert (= "Hello Ann and Bo; all: Ann Bo Cy" (expand-command inputs "/greet Ann Bo Cy")) "project commands win")

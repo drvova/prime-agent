@@ -192,7 +192,7 @@ Work statically: investigate, plan, apply. Run nothing while edits are still com
 # options: {:inputs (discover-prompt-inputs cwd) :buckets (bucket-rules rules)
 #           :tools [tool names] :model id? :subagent bool?}
 # Skills are listed only when the session can read them (a `read` tool, which resolves
-# skill:// with skill-body); hidden skills never are. Always-applied rules whose text a
+# skill:// with internal-read); hidden skills never are. Always-applied rules whose text a
 # context file already carries are left out; subagents get no AGENTS.md context files.
 (defn build-system-prompt [options]
   (def inputs (options :inputs))

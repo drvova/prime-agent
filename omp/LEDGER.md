@@ -14,6 +14,34 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 56 — skills work: `read skill://<name>` and `read rule://<name>` resolve. The system
+  prompt tells the model "Matching skill → MUST read skill://<name> first" and lists
+  rule://, but read had no such URLs (the read failed "no such file or directory"), so a
+  skill's instructions never reached the model; `skill-body`/`rule-body` were reached only
+  from tests. Found by a gap audit of this ledger against the code (below).
+  - What a read returns (OMP internal-urls skill-protocol.ts, rule-protocol.ts):
+    `skill://<name>` is the skill's SKILL.md as it is on disk, frontmatter included;
+    `skill://<name>/<path>` a file in the skill's directory; `rule://<name>` the rule's
+    content (the URL's first segment is the name, as OMP takes the host). Line selectors
+    apply (`skill://x:raw:5-9`) and the scheme is case-insensitive. An unknown name says
+    `Unknown skill: x` with the available names; a missing or escaping file says OMP's
+    `File not found: <url>`.
+  - Ownership: `agent/discovery.janet` `internal-read` is the one resolver, over the
+    session prompt's discovered inputs (it replaces `skill-body`/`rule-body`). open-agent
+    hosts it as `internal-read` where reads are allowed and the session builds OMP's prompt
+    (a session given its own `:system`, or `--tools eval`, lists no skills and hosts none);
+    read reaches it through the worker io's `:internal-read`, sharing one hosted-text read
+    (`read-hosted`) with `local://` spills. Untrusted turns are refused by the native gate.
+  - Containment: the host reads skill files outside the worker's root (`~/.omp/agent/skills`,
+    ancestors' `.omp/skills`), so the target's real path (symlinks resolved) must lie in the
+    skill directory's real path: a planted `.omp/skills/x/up -> /` cannot serve
+    `skill://x/up/home/u/.ssh/id_rsa` (OMP's resolveContainedPath does the same).
+  - Not ported: namespaced `skill://<plugin>/<name>`, MCP-advertised skill:// resources,
+    directory listings, rediscovery of skills added after session open.
+  - Checks: red then green in `tests/coding-tools.janet` (the read failed before; the
+    symlink escape returned the outside file with a spelled-path check), `tests/system-prompt.janet`;
+    full suite; independent review (symlink escape, `rule://name/x`, the handler hosted
+    where no skills are listed, frontmatter parity, the duplicated hosted read — all fixed).
 - Slice 55 — long bash output is saved, not lost (OMP's spill files). A bash result cut to
   its head and tail now names the whole output, saved as spill N: `[Showing lines 1-1500
   and 18501-20000 of 20000; 17000 middle lines (91.3KB) elided. Read local://0.log for full
@@ -1197,7 +1225,7 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   `system-prompt.janet`, `regex.odin`; tests `omp-prompt.janet`, `ttsr.janet`): OMP's context
   files (native `.omp/AGENTS.md` nearest-dir, `.claude/CLAUDE.md`, `.agent(s)/AGENTS.md`,
   standalone `AGENTS.md`/`CLAUDE.md`; provider priority, one per depth, paragraph containment,
-  `@` imports), skills (`skill-body` for `skill://`), rules (incl. sticky `RULES.md`), slash
+  `@` imports), skills (`skill://` reads since slice 56), rules (incl. sticky `RULES.md`), slash
   commands and prompt templates (`expand-command`, `/skill:<name>`), the system prompt as two
   blocks from OMP's `system-prompt.md`/`project-prompt.md` text (tool sections follow the
   session's tool names), the date/cwd `<system-reminder>` on the first user turn per request,
@@ -1292,30 +1320,41 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 ## Remaining (ordered)
 
 1. Live verification against real providers (the sandbox gateway was rate-limited).
-2. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
-3. Delete `agent/migrate.janet` (with its MODULES line, verb, `tests/migrate.janet` and the
+2. The slice-56 audit's highest-impact gaps, in order: the 24-request turn cap and 100k
+   context budget; LSP diagnostics after write/edit; bash's 300 s cap and lost shell state;
+   `@path` mentions; model roles for subagents.
+3. OMP slash commands tied to unported subsystems (listed under TUI/commands below).
+4. Delete `agent/migrate.janet` (with its MODULES line, verb, `tests/migrate.janet` and the
    Rust fixtures `tests/compat.janet` reads through `rust-messages`) once Prime-era data is
    gone.
 
 ## Compatibility gaps (known)
 
+- Found by the slice-56 audit (not listed before): a turn stops after 24 model requests
+  (`:steps`) and tool results past a 100k-token estimate are hidden (`:context-budget`),
+  where OMP has no step cap and compacts at the model's window; no LSP diagnostics after
+  write/edit (OMP's `lsp.diagnosticsOnWrite`, on by default); `@path` mentions in a prompt
+  are not read in; no steering/queued messages while a turn runs (`/queue`, `/btw`); OMP's
+  default edit mode `sloppy` (and `patch`/`apply_patch`) is missing; no `find` tool; no
+  `/temperature`; no automatic session titles.
 - Everything in "Remaining". Sealed (AES-GCM, OS-keychain key) credential rows cannot be
   opened natively without OMP's keychain entry.
 - OMP tools (slice 1): bash's timeout is capped by the session cell's 300 s wall limit; spills
   (slice 55) hold at most the native capture's 256 KB (a head/tail sample beyond), only bash
   saves them (no minimizer, column-cut or job-result spills), `local://` holds only `N.log`
   (no listing, no model writes), an untrusted turn cannot read them and spill reads keep
-  the 768-column cut (OMP skips it for spills); no background/PTY
-  bash. Hashline:
+  the 768-column cut (OMP skips it for spills); the model's bash has no `&` jobs,
+  auto-backgrounding, services or PTY (background bash is eval's `(bash … :background true)`)
+  and each call is a fresh `/bin/sh` (OMP's shell keeps state). Hashline:
   no `REM`/`MV`, stale-tag relocation/recovery or seen-line guard; OMP's apply heuristics are
   not ported (echo/boundary repair, `>N*` landing rejection, parse-regression checks, bare-row
   auto-piping, duplicate-hunk coalescing, no-change loop diagnostics); invalid-range errors
   lack the "block at N" suggestion; block locators and preview context need the grammar
-  installed (not bundled). read: no images, PDFs,
-  notebooks, archives, URLs or `:conflicts`; a directory read ignores selectors. write: no
+  installed (not bundled). read: no PDFs, notebooks,
+  archives, sqlite or `:conflicts`; a directory read ignores selectors. write: no
   shebang chmod. grep: no context lines or `[col N]`; regex is `core:text/regex` syntax.
   glob: OMP's space-separated pattern heuristic is not implemented.
-- OMP data: OAuth rows are not used (reported); `!command` apiKeys run once at startup (no
+- OMP data: OAuth rows other than anthropic's and openai-codex's are not used (reported); `!command` apiKeys run once at startup (no
   OMP-style cache invalidation or 30 s retry); an unset name-shaped `apiKey` variable is a
   gap, where OMP would send the name as a literal key. models.yml `headers` are sent as
   literal values only (OMP resolves them like apiKey) and reach Janet as written; a models.yml
@@ -1348,8 +1387,9 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
   handoff and manual `/compact` run inline (OMP generates a manual handoff in the background);
   speculation results are checked against estimates only (no non-message token accounting) and
   a failed speculation is retried at the next in-band request; no status-line speculation icon.
-- todo/ask/task: tasks complete synchronously (no background spawn + `wait`, `wake` ignored),
-  max 6 per call, no per-call model/effort/schema, no model roles; ask has no images.
+- todo/ask/task: max 6 tasks per call, no per-call model/effort/schema, no model roles
+  (`@smol` agents such as scout run on the parent's model; `thinking-level` ignored); ask has
+  no images.
 - LSP: no `rename_file`, workspace-wide diagnostics, lspmux, idle shutdown, file watching or
   server-specific heuristics.
 - Image/packaging: stack traces from the embedded image name functions without line numbers
