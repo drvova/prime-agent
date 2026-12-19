@@ -1,0 +1,39 @@
+{
+ "path": "/v1/responses",
+ "auth": {
+  "header": "authorization",
+  "prefix": "Bearer "
+ },
+ "headers": {
+  "accept": "*/*"
+ },
+ "message": {
+  "content": [
+   {
+    "type": "text",
+    "text": "hello",
+    "textSignature": "{\"v\":1,\"id\":\"msg_resp_1\"}"
+   }
+  ],
+  "stopReason": "stop",
+  "stopReasonRaw": null,
+  "errorMessage": null,
+  "responseId": "resp_1",
+  "responseModel": null,
+  "usage": {
+   "input": 5,
+   "output": 3,
+   "cacheRead": 0,
+   "cacheWrite": 0,
+   "totalTokens": 8,
+   "cost": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "total": 0
+   }
+  },
+  "reasoningTokens": "not tracked: pa_types::ai::Usage has no reasoning field (reasoning is folded into output)"
+ }
+}
