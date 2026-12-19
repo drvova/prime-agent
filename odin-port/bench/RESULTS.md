@@ -577,6 +577,17 @@ After the port's estimate was anchored on reported usage and eviction gained hys
 
 Rust's single run cost $3.04 and peaked at 31k context. It split the review across subagents; the port's runs used none.
 
+### context-rules, repeated (port only, 9 runs, about $15)
+
+The task was re-run after later commits (containment, memory bounds, compaction triggers). These are all of its port runs since the context fix, including the two above:
+
+| build | solved | turns | notes |
+|---|---|---|---|
+| before the compaction-trigger commit (`c9eb07b0` and earlier) | 5/5 | 22.5, 37, 32.5 (mean of 2) | |
+| after it (`c4b0f2a1`) | 1/4 | 40, 40, 36.5 (mean of 2) | one run missed one rule, one ran out of its 40 steps, one got 7 rules wrong |
+
+The commit changed nothing this task exercises. The first request is byte-identical: a run on the old build read the new build's prompt from the provider's cache. The functions that hide, project, estimate and recall are unchanged, line for line. Compaction runs only at turn boundaries, and none of these runs compacted. The split is therefore chance, on a task where the model works close to the 40-step budget. Each crossing of the 60k budget hides every older tool result. After a crossing, some runs recall what they need and some re-read the 1,000-rule spec from the beginning. Across all 9 runs, the task passes 6.
+
 ## Containment cost (reaper per contained command)
 
 Every shell command, job, git call and MCP helper now starts under `prime-odin --reap` (LEDGER: Containment). Same machine, scripted model, 7 reps, each binary against its own agent files:
