@@ -28,8 +28,11 @@
 
 # An activated cell's code runs on the host's thread, so each call into it (loading its
 # source, its :start, a contributed tool's :run, a hook, a provider's :shape) runs in a
-# fiber of its own that may run for at most cell-cpu-seconds before the VM interrupts it
-# (native/cell-resume, cell_env.odin); the call then fails.
+# fiber of its own that may run for at most cell-cpu-seconds, and allocate at most
+# cell-memory-bytes, before the VM interrupts it (native/cell-resume, cell_env.odin); the
+# call then fails. Its memory is what the call allocates, as Janet counts it, the
+# collector waiting until it returns (what the host does for it, between resumes, is not
+# counted).
 #
 # Host code never runs in that fiber, where an interrupt would leave it half done: the
 # host functions a cell can call (its grants; a hook's next and on-event) are given to it
@@ -40,10 +43,13 @@
 # results and the arguments it passes the host hold no function (cell-data), but in the
 # slots that carry its code, which are bounded in turn.
 (var cell-cpu-seconds 5)
+(var cell-memory-bytes (* 64 1024 1024))
 
 (defn- host-call [f charged] (fn host-call [& args] (signal 6 [f args charged])))
 
 (defn- stopped [] (error (string "an activated cell ran for more than its " cell-cpu-seconds " seconds and was stopped")))
+(defn- stopped-memory []
+  (error (string "an activated cell allocated more than its " (/ cell-memory-bytes 1024 1024) " MiB and was stopped")))
 
 # x when it holds no function or native function (one the host would call when it
 # indexes x, unbounded), else an error naming what.
@@ -64,19 +70,22 @@
 (defn- run-bounded [f args env]
   (def fiber (if env (fiber/new (fn [] (f ;args)) :e env) (fiber/new (fn [] (f ;args)) :i)))
   (var left cell-cpu-seconds)
+  (var left-bytes cell-memory-bytes)
   (var input nil)
   (var raise false)
   (var result nil)
   (var done false)
   (var charged-since nil)
   (while (not done)
-    (def [sig value spent at] (native/cell-resume fiber input raise left charged-since))
+    (def [sig value spent at allocated] (native/cell-resume fiber input raise left left-bytes charged-since))
     (-= left spent)
+    (-= left-bytes allocated)
     (set charged-since nil)
     (case sig
       :ok (do (set done true) (set result value))
       :error (propagate value fiber)
       :interrupt (stopped)
+      :memory (stopped-memory)
       :user6 (let [[host host-args charged] value
                    [ok out] (protect (host ;host-args))]
                (when charged (set charged-since at))
@@ -135,9 +144,19 @@
 # resume and fiber/status; seq the loop macro): such a value may only be called where the
 # expansion put it, at the head of a call outside any quote. Anywhere else (an argument, a
 # bracket tuple, a literal, anything quoted) only the environment's own values may appear.
+# Two forms the compiler turns into instructions that allocate without the checks a cell's
+# memory has (cell_env.odin) are refused, quoted or not: (set (ds key) v), which grows an
+# array or buffer to any index (a cell calls put, which is guarded), and a splice, which
+# copies a value once per ; with no check between (a cell calls apply, array/concat or
+# tuple/join).
 (defn- check-values [form allowed]
   (defn foreign? [v] (and (or (function? v) (cfunction? v)) (not (get allowed v))))
   (defn walk [x quoted]
+    (when (tuple? x)
+      (when (= 'splice (first x))
+        (error "generation: a cell cannot splice (;); apply, array/concat or tuple/join do it"))
+      (when (and (= 'set (first x)) (tuple? (get x 1)))
+        (error "generation: a cell cannot (set (ds key) value); put does it")))
     (cond
       (tuple? x)
       (let [quoted (or quoted (index-of (first x) ['quote 'quasiquote]))

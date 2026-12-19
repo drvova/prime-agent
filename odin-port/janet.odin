@@ -58,6 +58,11 @@ foreign janet {
 	janet_unwrap_function :: proc(x: Janet) -> ^Janet_Function ---
 	janet_gcroot :: proc(root: Janet) ---
 	janet_gcunroot :: proc(root: Janet) -> c.int ---
+	janet_gclock :: proc() -> c.int ---
+	janet_gcunlock :: proc(handle: c.int) ---
+	janet_gcpressure :: proc(size: c.size_t) ---
+	janet_put :: proc(ds, key, value: Janet) ---
+	janet_length :: proc(x: Janet) -> i32 ---
 	janet_root_fiber :: proc() -> rawptr ---
 	janet_wrap_fiber :: proc(fiber: rawptr) -> Janet ---
 	janet_fiber_can_resume :: proc(fiber: rawptr) -> c.int ---
@@ -105,7 +110,7 @@ jstring :: proc(s: string) -> Janet {
 }
 
 // Borrowed view of a string-like value; valid while the value is reachable.
-jbytes :: proc(x: Janet) -> (string, bool) {
+jbytes :: proc "contextless" (x: Janet) -> (string, bool) {
 	data: [^]u8
 	n: i32
 	if janet_bytes_view(x, &data, &n) == 0 do return "", false
@@ -116,7 +121,7 @@ jfield :: proc(ds: Janet, name: cstring) -> Janet {
 	return janet_get(ds, jkeyword(name))
 }
 
-jis :: proc(x: Janet, t: Janet_Type) -> bool {
+jis :: proc "contextless" (x: Janet, t: Janet_Type) -> bool {
 	return janet_type(x) == t
 }
 

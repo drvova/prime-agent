@@ -422,5 +422,78 @@
     (assert (fails? |(load-cell-source (string "{:id :configured :settings " settings " :start (fn [s _] nil)}") []))
             settings))
   (assert (fails? |(load-cell-source "(peg/match '(some 1) \"a\")" [])) "no backtracking grammar runs on the host")
+  # Memory: each call may allocate cell-memory-bytes (as Janet counts it), whether in a loop
+  # the watchdog sees or in one core call that would make far more than it reads.
+  (set cell-memory-bytes (* 8 1024 1024))
+  (defn rss-kb [] (scan-number (in (peg/match ~(* (thru "VmRSS:") :s* (<- :d+)) (slurp "/proc/self/status")) 0)))
+  (defn message [f] (try (do (f) nil) ([e] (string e))))
+  (defn over? [f] (def err (message f)) (and err (string/find "allocated more than its 8 MiB and was stopped" err)))
+  (def rss-began (rss-kb))
+  (each code ["(def a @[]) (forever (array/push a \"x\"))"
+              "(var s \"\") (forever (set s (string s \"xxxxxxxx\")))"
+              "(def t @{}) (var n 0) (forever (put t (++ n) @[n]))"
+              "(def a @[]) (forever (try (forever (array/push a @{})) ([e] nil)))"
+              "(apply table (range 4e5))"]
+    (assert (over? |(load-cell-source code [])) code))
+  (def big "(def s (string/repeat \"x\" 1e6)) (def many (array/new-filled 100 s)) ")
+  (def items "(def a (array/new-filled 1e5 1)) (def arrays (array/new-filled 100 a)) ")
+  (each code ["(string/repeat \"x\" 1e10)" "(string/repeat \"xy\" 1e9)" "(buffer/new 1e9)" "(buffer/new-filled 1e9)"
+              "(array/new 1e9)" "(array/new-filled 1e9)" "(table/new 1e8)" "(range 1e9)" "(range 0 1e9 0.5)"
+              "(put @[] 1e9 1)" "(put @\"\" 1e9 1)" "(def a @[]) (put a 2e8 1)"
+              (string big "(string/join many)") (string big "(string/join (array/new-filled 1e7 \"\") s)")
+              (string big "(apply string many)") (string big "(apply buffer many)") (string big "(apply keyword many)")
+              (string big "(apply symbol many)") (string big "(apply describe (array/new-filled 3 s))")
+              (string big "(apply buffer/push @\"\" many)") (string big "(apply buffer/push-string @\"\" many)")
+              (string big "(apply buffer/push-at @\"\" 0 many)")
+              (string big "(apply string/format (string/repeat \"%s\" 100) many)")
+              (string big "(apply buffer/format @\"\" (string/repeat \"%V\" 100) many)")
+              (string big "(apply buffer/format-at @\"\" 0 (string/repeat \"%v\" 100) many)")
+              (string big "(apply errorf (string/repeat \"%s\" 100) many)")
+              (string items "(apply array/concat @[] arrays)") (string items "(apply array/join @[] arrays)")
+              (string items "(apply tuple/join arrays)")
+              "(string/bytes (string/repeat \"x\" 2e6))" "(string/split \",\" (string/repeat \",\" 1e6))"
+              "(string/find-all \"aa\" (string/repeat \"a\" 1e6))"
+              "(string/replace-all \"a\" (string/repeat \"b\" 100) (string/repeat \"a\" 1e5))"]
+    (assert (over? |(load-cell-source code [])) code))
+  # What a guard refuses outright: what it cannot measure.
+  (each [code refusal] [["(string/format \"%j\" @[1 2])" "format text, numbers"] ["(string/format \"%q\" {:a 1})" "format text, numbers"]
+                        ["(string (fn named [] 1))" "a function is not made into text"]
+                        ["(string/replace-all \"a\" (fn [_] \"b\") \"aaa\")" "the substitute is text"]
+                        ["(def a @[1]) (set (a 1e9) 1)" "cannot (set (ds key) value)"] ["(+= ((array 1) 0) 1)" "cannot (set (ds key) value)"]
+                        ["(def a @[1]) (array ;a ;a)" "cannot splice"] ["'(f ;x)" "cannot splice"]
+                        ["(update @[] 1e9 inc)" "unknown symbol update"] ["(put-in @[] [1e9] 1)" "unknown symbol put-in"]
+                        ["(merge-into @[] {1e9 1})" "unknown symbol merge-into"] ["(update-in @{} [:a] inc)" "unknown symbol update-in"]
+                        ["(array/ensure @[] 1e9 1)" "unknown symbol array/ensure"] ["(assertf false \"%d\" 1)" "unknown symbol assertf"]
+                        ["(parse (string/repeat \"[\" 1e6))" "unknown symbol parse"]]
+    (def err (message |(load-cell-source code [])))
+    (assert (and err (string/find refusal err)) (string code ": " err)))
+  # What fits runs as before, and guarded functions behave as the core's.
+  (assert (deep= [@"ab\0\0\x05" "a,b" "1-2" @[0 2 4] @[1 nil 3] "x0x1" "xx" @["a" "b"] @[0 1] "bb" :ab 'ab "\"a\"" @"ab"]
+                 (load-cell-source (string "(def b @\"ab\") (put b 4 5) (def a @[1]) (put a 2 3) "
+                                           "[b (string/join [\"a\" \"b\"] \",\") (string/format \"%d-%s\" 1 \"2\") (range 0 5 2) a "
+                                           "(string \"x\" 0 \"x\" 1) (string/repeat \"x\" 2) (string/split \",\" \"a,b\") "
+                                           "(string/find-all \"a\" \"aa\") (string/replace-all \"a\" \"b\" \"aa\") (keyword \"a\" \"b\") "
+                                           "(symbol \"a\" \"b\") (describe \"a\") (buffer \"a\" \"b\")]") []))
+          "guarded functions as the core's")
+  (assert (string/find "boom 7" (message |(load-cell-source "(errorf \"boom %d\" 7)" []))) "errorf raises")
+  (assert (= 1000 (length (load-cell-source "(def a @[]) (for i 0 1000 (array/push a (string/repeat \"x\" 1000))) a" [])))
+          "a call well within its memory")
+  # A call stopped in a hook, and the host after it: the next call runs, and what a stopped
+  # call allocated is collected (the collector runs again once it returns).
+  (def hog (load-cell-source (string "{:id :hog :start (fn [scope _] "
+                                     "(around scope :tool (fn [next call] (if (= call \"hog\") (do (def a @[]) (forever (array/push a @{}))) (next call)))))}")
+                             [:hooks]))
+  (def hog-runtime (standard-runtime))
+  (assert (nil? ((replace-cell hog-runtime hog) :error)))
+  (repeat 20
+    (assert (over? |(run-hook hog-runtime :tool identity "hog")) "a hook is bounded in memory")
+    (assert (= "ok" (run-hook hog-runtime :tool identity "ok")) "the next call runs"))
+  (repeat 100 (string/repeat "garbage" 1e5))
+  (gccollect)
+  (def grown (- (rss-kb) rss-began))
+  (assert (< grown (* 64 1024)) (string "the host's memory grew by " grown " KiB"))
+  (assert (stopped? |(load-cell-source "(while true nil)" [])) "time is still bounded")
+  (assert (string/find "ran for more than" (message |(load-cell-source "(while true nil)" []))))
+  (set cell-memory-bytes (* 64 1024 1024))
   (set cell-cpu-seconds 5)
   (print "Generation lifecycle fixtures passed"))
