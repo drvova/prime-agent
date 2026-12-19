@@ -1,6 +1,6 @@
 # Prime Odin + Janet migration
 
-Experimental first slice, not a replacement for the Rust release.
+Not yet a replacement for the Rust release, which stays installable from its release channels (its source is in git history).
 
 ## Build (Linux, initial target)
 

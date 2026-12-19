@@ -4,6 +4,7 @@ Concise record of the Odin + Janet migration on `odin-janet-rsi`. Newest first w
 
 ## Completed
 
+- The Rust implementation is out of the tree (main): nothing in the port builds from it; parity fixtures are recorded files, and the real-model benchmark's `codebase-qa` task reads its Rust sources from git (`bench/real.py` `RUST_REV`, the last commit that holds them); `--rust` takes an installed or previously built binary.
 - Context reliability (`agent/context.janet` `fit-context`, `agent/assembly.janet` `default-system-prompt`; tests `history`; `bench/RESULTS.md` "context-rules: eviction low-water mark and prompt"):
   - An eviction hides the oldest tool results only down to half the budget (never within the newest keep-recent tokens, nor the step in progress's; every result before the cut when half is out of reach). The one estimate of what a hide saves (`saving`) serves eviction and the compaction trigger.
   - The system prompt has Rust's usage-layer rule: one cell that answers rather than several that probe.

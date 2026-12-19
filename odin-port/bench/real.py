@@ -34,6 +34,7 @@ after every run (OUT/results.json, OUT/summary.md), so a stop leaves partial res
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -41,6 +42,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -402,11 +404,19 @@ def check_context_rules(ws, answer, before):
 
 
 QA_DIRS = ("crates/pa-core/src/session_engine", "crates/pa-core/src/settings")
+# The Rust sources the task reads: the last commit that holds them.
+RUST_REV = "b3d14bc138b04926a9af079cc2cca73d0957da9f"
 
 
 def make_codebase_qa(ws):
-    for rel in QA_DIRS:
-        shutil.copytree(os.path.join(REPO_ROOT, rel), os.path.join(ws, rel[len("crates/"):]))
+    archive = subprocess.run(["git", "-C", REPO_ROOT, "archive", RUST_REV, *QA_DIRS],
+                             check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for member in tar.getmembers():
+            if not (member.isdir() or member.isfile()):
+                continue
+            member.name = member.name[len("crates/"):]
+            tar.extract(member, ws, filter="data")
 
 
 def check_codebase_qa(ws, answer, before):
