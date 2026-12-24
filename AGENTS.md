@@ -161,8 +161,9 @@ launch path must keep that test red-first.
   direction) and classify the change: internals, new `pub` surface, or a new
   dependency/cross-crate re-export. The latter two are architectural changes — an innocent-looking
   `pub use` is a very simple way to break encapsulation.
-- The compiled fallback model catalog `crates/pa-ai/src/models_generated.rs` is
-  hand-maintained Rust — edit it by hand (there is no generator). The catalog fixture
+- The built-in model catalog `odin/ai/catalog.json` is hand-maintained, one model a line —
+  edit it by hand (there is no generator). `crates/pa-ai/src/models_generated.rs` is what it
+  was recorded from; nothing builds it, so it is not edited. The catalog fixture
   `crates/pa-models/tests/fixtures/catalog.v1.json` refreshes with
   `scripts/generate-catalog-fixture.py`. Bulk data files are exempt from the size guidance.
 
@@ -228,7 +229,9 @@ were `pa-sources`, are `odin/sources`; the SQLite store, which was `pa-log`, is 
 the embedded Chez Scheme, which was `pa-chez`, is `odin/chez`; the shared types, which were
 `pa-types`, are `odin/ai`, `odin/session`, `odin/events`, `odin/daemon`, `odin/wire2` and the
 smaller packages `odin/README.md` lists, the session scope `odin/scope` and the platform layer
-`odin/platform`.
+`odin/platform`. `pa-ai` is moving in parts: what decides without the network is
+`odin/providers` and `odin/json/partial`; the crate stays, as the reference, until its requests
+and streams have moved as well.
 Every crate left needs one of them, so none builds and the workspace has no members: the
 product cannot be built or released from this tree until they have moved too. To run a crate,
 for a recording or a comparison, check out the parent of the commit that removed `pa-types`

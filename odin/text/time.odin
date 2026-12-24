@@ -1,6 +1,8 @@
 package text
 
+import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // Unix milliseconds of an ISO 8601 date, or date and time; without a zone it is
 // UTC.
@@ -75,4 +77,21 @@ parse_time :: proc(text: string) -> (ms: i64, ok: bool) {
 		rest^ = rest[len(prefix):]
 		return true
 	}
+}
+
+// Unix milliseconds in UTC: `2026-09-29T16:51:45.951Z`.
+time_text :: proc(ms: i64) -> string {
+	at := time.unix(0, ms * 1_000_000)
+	year, month, day := time.date(at)
+	hour, minute, second := time.clock(at)
+	return fmt.aprintf(
+		"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+		year,
+		int(month),
+		day,
+		hour,
+		minute,
+		second,
+		ms %% 1000,
+	)
 }

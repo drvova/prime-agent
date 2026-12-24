@@ -5,6 +5,7 @@ import "core:mem"
 import "core:reflect"
 import "core:time"
 import "pa:json"
+import "pa:text"
 
 // What a property can hold. Null is `nil`.
 Value :: union {
@@ -44,7 +45,7 @@ event_document :: proc(event: Event) -> json.Object {
 	members := make([]json.Member, 4)
 	members[0] = {"id", event.id}
 	members[1] = {"name", event.name}
-	members[2] = {"timestamp", timestamp(event.at)}
+	members[2] = {"timestamp", text.time_text(time.to_unix_nanoseconds(event.at) / 1_000_000)}
 	members[3] = {"properties", properties_document(event.properties)}
 	return json.Object(members)
 }
@@ -73,23 +74,6 @@ properties_document :: proc(properties: []Property) -> json.Object {
 		}
 	}
 	return json.Object(members)
-}
-
-// UTC with milliseconds: `2026-09-29T16:51:45.951Z`.
-@(private = "file")
-timestamp :: proc(at: time.Time) -> string {
-	year, month, day := time.date(at)
-	hour, minute, second, nanosecond := time.precise_clock_from_time(at)
-	return fmt.aprintf(
-		"%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
-		year,
-		int(month),
-		day,
-		hour,
-		minute,
-		second,
-		nanosecond / int(time.Millisecond),
-	)
 }
 
 // Sets `key`, in its place when it is there already.

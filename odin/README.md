@@ -13,11 +13,13 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 | --- | --- | --- |
 | `odin/text` | Text and dates as Unicode and ISO 8601 have them, where core differs | none |
 | `odin/json` | JSON values: read, compared, changed, written | `text` |
+| `odin/json/partial` | JSON that is cut or malformed, as models stream it | `json` |
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
 | `odin/wire/recorded` | Replays what the Rust crates answered, in a package's test | `json`, `wire` |
 | `odin/scope` | A session's own environment, directory, log and lifetime, in a process that hosts many | `wire` |
 | `odin/platform` | What the systems do differently: files replaced whole, processes, the terminal, local streams | `scope` |
-| `odin/ai` | Messages, models and what the catalog says of them | `json`, `wire` |
+| `odin/ai` | Messages, models, what the catalog says of them, and the built-in catalog | `json`, `wire` |
+| `odin/providers` | What is decided about a provider without asking it: failures, waits, keys, budgets, prices, what is replayed, and when a reply only repeats itself (part of `pa-ai`) | `ai`, `control`, `json`, `platform`, `scope`, `text`, `wire` |
 | `odin/commands` | The slash commands and how a line names one | `json`, `text` |
 | `odin/control` | The rate a provider is asked at, and how deep children may go | `json`, `wire` |
 | `odin/events` | What the event bus carries and the tasks it starts, for every package that publishes, runs or stores them | `ai`, `json`, `wire` |
@@ -31,7 +33,7 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 | `odin/chez` | Chez Scheme (`vendor/chez-scheme`) in this process: confined sandboxes and the cells run in them (was `pa-chez`) | none |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
-| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `platform`, `wire` |
+| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `platform`, `text`, `wire` |
 | `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `events`, `json`, `wire` |
 | `odin/store` | The agent's one database: events, tasks, transcripts, and the state that was files (was `pa-log`) | `events`, `json`, `sqlite`, `wire` |
 
@@ -71,6 +73,11 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
   of a name and an address (`odin/chez/boot.odin`); a sandbox is the names it
   allows and its host functions, each a procedure beside its `data`. The
   collection policy is a value and two decisions over it, which a test replays.
+
+- **What a provider means is a table.** The phrases a failure is told by, the
+  variables that hold a key, the limits on images and the plans calls are billed
+  to are rows (`odin/providers`), and a phrase is a small pattern, not a regular
+  expression.
 
 ## Contracts
 
@@ -217,6 +224,19 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 - A scope is entered by the thread. There is no runtime whose threads inherit it.
 - The streams block their thread; there is none to await.
 
+`pa-ai`, of which only `odin/providers`, `odin/json/partial` and the catalog have
+moved so far:
+
+- JSON with an escape such as `\u00e9` that needs a repair elsewhere keeps the
+  character as it is. Rust repeated the escape's last digit (`é9`).
+- Half of a surrogate pair in cut JSON reads as U+FFFD; Rust gave up on the
+  document. Nesting is bounded there as in all other JSON; Rust recursed until
+  its stack ended.
+- An IPv4 address is four numbers: the short forms (`127.1`) count as names, so a
+  call to one is billed. A rate limit takes no `+` sign.
+- Rust computed a budget of its own for two APIs by names no API has, so it never
+  applied. `default_max_tokens` is what was in effect.
+
 Two things are as they were, though the Rust docs said otherwise: a host
 function's problem reads `Exception in <name>: ~a with irritant "<problem>"`,
 the text being the irritant and not the message; and a sandbox that is given no
@@ -278,3 +298,9 @@ where the package answers otherwise. `odin/session/testdata/captured.jsonl` and
 `foreign.jsonl` are lines of real sessions. `scope` and `platform` ask the system,
 so nothing is recorded of them: their tests make the files, processes, sockets and
 terminals they need.
+
+`testdata/calls.json` of `providers` and `json/partial`, and `odin/ai/catalog.json`,
+are what `pa-ai` answered and holds (`crates/pa-ai/src/record_calls.rs`, an ignored
+test there: `cargo test -p pa-ai --lib record_calls -- --ignored`, run in the last
+tree that builds the crate). What the recording cannot have, such as a moment still
+to come, is in `odin/providers/providers_test.odin`.
