@@ -38,16 +38,19 @@ windows-msvc-cross:
 	@command -v cargo-xwin >/dev/null 2>&1 || { echo "cargo-xwin not installed (cargo install cargo-xwin --locked; it provisions the MSVC CRT + expects clang-cl/llvm-lib on PATH)"; exit 1; }
 	PA_CHEZ_CHECK_ONLY=1 cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
 
-# The Odin packages (odin/README.md): each package's tests, and the agent's again
-# under AddressSanitizer. A test build type-checks what it imports.
+# The Odin packages (odin/README.md): each package's tests, and those with threads
+# again under AddressSanitizer. A test build type-checks what it imports.
 ODIN_FLAGS = -collection:pa=odin -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+ODIN_ASAN_FLAGS = -sanitize:address -debug -define:ODIN_TEST_LOG_LEVEL=info
 odin-check:
 	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
 	mkdir -p target/odin
 	odin test odin/json $(ODIN_FLAGS) -out:target/odin/json
 	odin test odin/wire $(ODIN_FLAGS) -out:target/odin/wire
 	odin test odin/agent/tests $(ODIN_FLAGS) -out:target/odin/agent
-	odin test odin/agent/tests $(ODIN_FLAGS) -sanitize:address -debug -out:target/odin/agent-asan
+	odin test odin/agent/tests $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/agent-asan
+	odin test odin/telemetry $(ODIN_FLAGS) -out:target/odin/telemetry
+	odin test odin/telemetry $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/telemetry-asan
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).

@@ -13,6 +13,7 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
+| `odin/telemetry` | The events the product may report, and their delivery (takes over from `pa-telemetry`) | `json`, `wire` |
 
 ## How it is put together
 
@@ -24,7 +25,11 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   `conclude`, `report` (`odin/agent/tools.odin`). Running calls in order, side
   by side or before their message ends are three schedules of the same stages.
 - **Behaviour is data.** A tool, a model, a hook or a listener is a procedure
-  beside the `data` it is called with (`Hook`); there are no interfaces.
+  beside the `data` it is called with (`Hook`, `Sink`); there are no interfaces.
+- **The catalog is a table.** What an event may carry is a row per property
+  (`odin/telemetry/events_*.odin`): its key, its kind and whether it is
+  required. One procedure, `sanitize`, reads the rows. Keys that repeat over a
+  vocabulary are one `Family` (`error_*_count`), spelled recursively.
 
 ## Contracts
 
@@ -37,11 +42,19 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 - **Stopping.** A stop is a signal that work must observe. An agent is idle
   only once what it started has returned, so a tool or a model that ignores the
   signal delays the stop.
+- **Telemetry never holds its caller.** `track` copies the event and returns;
+  the client's one worker does the rest. `flush` and `shutdown` do wait for the
+  sinks, so they are never called where the user waits for a frame.
+- **Nothing undeclared leaves.** A sink sees an event after `sanitize`, which
+  drops every property the catalog does not list. A property holds a boolean, a
+  number, a string or a map of phase timings; nothing else can be expressed.
 - **A panic ends the process.** Odin does not unwind. The Rust daemon ends only
   the session whose thread panicked (AGENTS.md, "Reliability model"); before
   sessions run on this package, they need isolation of another kind.
 
-## Differences from the Rust crate
+## Differences from the Rust crates
+
+`pa-agent`:
 
 - The Rust loop dropped the future of a stopped tool or stream. This one waits
   for it to return (see "Stopping"), and so does a message that failed with a
@@ -49,11 +62,28 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 - `Agent::signal` is `is_running`: whether a run is active was all that its
   callers asked.
 
+`pa-telemetry`:
+
+- At most `queue_capacity` events wait while a sink is slow; the oldest are
+  dropped and counted. The Rust client's channel had no bound.
+- A sink that refuses a batch rests alone. In Rust it stretched the interval of
+  the healthy sinks as well.
+- An event is dropped when its last try fails, not when the next one is due, and
+  the end offers a refusing sink one batch, not every retry.
+- `flush` and `shutdown` block their caller; there is no runtime to await on.
+- The analytics request follows no redirect.
+- The version is a parameter of `base_properties` and `analytics_init`, not a
+  value set for the process. A startup stage requires its duration.
+- `cpu_baseline` is read on every x64 system; Windows reported `unknown`.
+- There is no inert client: one without sinks sends nothing.
+
 ## Tests
 
 `make odin-check` type-checks the packages, runs their tests, and runs the
-agent's again under AddressSanitizer. It needs `odin` dev-2026-12 on `PATH` and
-clang (`.github/workflows/odin.yml` installs both).
+agent's and the telemetry's again under AddressSanitizer. It needs `odin`
+dev-2026-12 on `PATH`, clang, and the headers of libcurl and zlib
+(`.github/workflows/odin.yml` installs them all). No test reaches the network:
+the analytics sink is given a server on this machine.
 
 `odin/agent/testdata/scenarios.json` declares messages, tool arguments and
 whole runs; `golden.json` is what the Rust crate answered for each, and the
@@ -62,3 +92,7 @@ tests compare with it exactly, clock readings aside. The recorder was
 from the last commit that has it:
 `git log -1 --format=%H --diff-filter=D -- crates/pa-agent/Cargo.toml` names
 the commit that removed it.
+
+`odin/telemetry/testdata/golden.json` is the Rust crate's whole catalog, what it
+made of each kind's probe values, and the exact text of a request and of the
+mirror's lines. `crates/pa-telemetry/examples/record_golden.rs` wrote it.
