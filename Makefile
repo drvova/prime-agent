@@ -17,11 +17,13 @@ deny:
 # Windows cfg-hygiene gate: cross-target check +
 # clippy at -D warnings for every crate and test, the local mirror of the
 # ci.yml windows-cross job (.github/workflows/ci.yml). Fails loudly when the
-# target is missing instead of silently skipping the gate.
+# target is missing instead of silently skipping the gate. Both Windows gates
+# type-check only, so pa-chez skips its Chez Scheme build there and links
+# nothing (PA_CHEZ_CHECK_ONLY, crates/pa-chez/README.md).
 windows-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-gnu || { echo "x86_64-pc-windows-gnu target not installed (rustup target add x86_64-pc-windows-gnu)"; exit 1; }
-	cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
-	cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+	PA_CHEZ_CHECK_ONLY=1 cargo check --workspace --target x86_64-pc-windows-gnu --all-targets
+	PA_CHEZ_CHECK_ONLY=1 cargo clippy --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
 # Windows MSVC cross-check: the release target's own triple (release.yml's
 # build-windows job builds x86_64-pc-windows-msvc natively on windows-2022;
@@ -34,68 +36,7 @@ windows-cross:
 windows-msvc-cross:
 	@rustup target list --installed | grep -q x86_64-pc-windows-msvc || { echo "x86_64-pc-windows-msvc target not installed (rustup target add x86_64-pc-windows-msvc)"; exit 1; }
 	@command -v cargo-xwin >/dev/null 2>&1 || { echo "cargo-xwin not installed (cargo install cargo-xwin --locked; it provisions the MSVC CRT + expects clang-cl/llvm-lib on PATH)"; exit 1; }
-	cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
-
-# The Odin packages (odin/README.md): each package's tests, and those with threads
-# again under AddressSanitizer. A test build type-checks what it imports.
-ODIN_FLAGS = -collection:pa=odin -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-ODIN_ASAN_FLAGS = -sanitize:address -debug -define:ODIN_TEST_LOG_LEVEL=info
-# SQLite as `odin/sqlite` links it: the vendored release, compared with its
-# checksum and built with what vendor/sqlite/UPSTREAM.md says and why.
-target/odin/sqlite3.a: vendor/sqlite/sqlite3.c vendor/sqlite/MANIFEST.sha256
-	cd vendor/sqlite && shasum -a 256 -c MANIFEST.sha256
-	mkdir -p target/odin
-	clang -c -O2 -fPIC -DSQLITE_THREADSAFE=1 -DHAVE_USLEEP=1 -DSQLITE_OMIT_LOAD_EXTENSION vendor/sqlite/sqlite3.c -o target/odin/sqlite3.o
-	rm -f $@
-	ar rcs $@ target/odin/sqlite3.o
-
-# Chez Scheme as `odin/chez` links and embeds it: upstream's own build (about 5
-# minutes on 4 cores, once), made on a copy of the vendored tree that is named by
-# the tree's digest. ZUO_JOBS is its parallelism; it does not know this make's.
-CHEZ = target/odin/chez
-CHEZ_MACHINE_Linux_x86_64 = ta6le
-CHEZ_MACHINE_Linux_aarch64 = tarm64le
-CHEZ_MACHINE_Darwin_x86_64 = ta6osx
-CHEZ_MACHINE_Darwin_arm64 = tarm64osx
-CHEZ_MACHINE = $(CHEZ_MACHINE_$(shell uname -s)_$(shell uname -m))
-CHEZ_BUILD = $(CHEZ)/build-$(shell shasum -a 256 vendor/chez-scheme/MANIFEST.sha256 | cut -c1-12)
-
-$(CHEZ)/scheme.boot: vendor/chez-scheme/MANIFEST.sha256
-	test -n "$(CHEZ_MACHINE)"
-	mkdir -p $(CHEZ_BUILD)
-	cp -R vendor/chez-scheme/. $(CHEZ_BUILD)
-	cd $(CHEZ_BUILD) && ./configure --threads --disable-x11 --disable-curses -m=$(CHEZ_MACHINE) CFLAGS+=-fPIC
-	cd $(CHEZ_BUILD) && env -u MAKEFLAGS -u MFLAGS ZUO_JOBS="$$(getconf _NPROCESSORS_ONLN)" make
-	cd $(CHEZ_BUILD)/$(CHEZ_MACHINE) && cp zlib/libz.a lz4/lib/liblz4.a $(CURDIR)/$(CHEZ)
-	cd $(CHEZ_BUILD)/$(CHEZ_MACHINE)/boot/$(CHEZ_MACHINE) && \
-		cp libkernel.a scheme.h petite.boot $(CURDIR)/$(CHEZ) && cp scheme.boot $(CURDIR)/$@
-
-$(CHEZ)/shim.a: odin/chez/shim.c $(CHEZ)/scheme.boot
-	clang -c -O2 -fPIC -Wall -Werror -I$(CHEZ) odin/chez/shim.c -o $(CHEZ)/shim.o
-	ar rcs $@ $(CHEZ)/shim.o
-
-# The vendored Chez is upstream's, unmodified: every file is as the manifest says,
-# and none is missing or unlisted, but for the three that are this repository's.
-chez-vendored:
-	cd vendor/chez-scheme && shasum -a 256 -c MANIFEST.sha256 >/dev/null
-	cd vendor/chez-scheme && test "$$(cut -c67- MANIFEST.sha256 | LC_ALL=C sort)" = "$$(find . -type f \
-		! -path ./MANIFEST.sha256 ! -path ./UPSTREAM.md ! -path ./.gitattributes | cut -c3- | LC_ALL=C sort)"
-
-# Each package's tests run as they ship and again under the address sanitizer.
-ODIN_PACKAGES = json json/partial http wire text scope platform sqlite ai commands control daemon events frames \
-	incident providers session themes wire2 agent/tests telemetry sources store chez
-
-odin-check: chez-vendored $(ODIN_PACKAGES:%=odin-test/%) $(ODIN_PACKAGES:%=odin-asan/%)
-
-$(ODIN_PACKAGES:%=odin-test/%): odin-test/%: odin-libraries
-	odin test odin/$* $(ODIN_FLAGS) -out:target/odin/test-$(subst /,-,$*)
-
-$(ODIN_PACKAGES:%=odin-asan/%): odin-asan/%: odin-libraries
-	odin test odin/$* $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/asan-$(subst /,-,$*)
-
-# What the packages link, and the compiler.
-odin-libraries: target/odin/sqlite3.a $(CHEZ)/shim.a
-	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
+	PA_CHEZ_CHECK_ONLY=1 cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).
@@ -103,7 +44,7 @@ actionlint:
 	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint not installed (see rhysd/actionlint releases)"; exit 1; }
 	actionlint .github/workflows/ci.yml .github/workflows/codebase-health.yml .github/workflows/contribution-gate.yml \
 		.github/workflows/continuous.yml .github/workflows/release.yml .github/workflows/windows-runtime-triage.yml \
-		.github/workflows/release-prepare.yml .github/workflows/odin.yml
+		.github/workflows/release-prepare.yml
 
 # GLIBC baseline gate (the continuous.yml/release.yml build-gnu jobs): a
 # GNU/Linux artifact must not require symbols above GLIBC_2.35, the Ubuntu
@@ -275,7 +216,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check chez-vendored odin-check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
+.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:

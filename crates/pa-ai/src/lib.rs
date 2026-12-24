@@ -85,8 +85,6 @@ pub mod utils {
     pub use crate::utils_inner::stream_failure;
     pub use crate::utils_inner::tls;
 }
-#[cfg(test)]
-mod record_calls;
 mod utils_inner;
 
 pub use utils::json_parse::{

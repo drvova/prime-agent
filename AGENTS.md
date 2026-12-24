@@ -25,7 +25,7 @@ Every contributor (human or agent) must read this before working on this repo.
 ## Style and structure
 
 - Workspace crates are prefixed `pa-`. The hard ownership rules: one owned area per crate,
-  `odin/ai`, `odin/session`, `odin/events` and `odin/daemon` hold the shared types, cycle-free dependency direction, minimal public APIs,
+  pa-types is the only shared crate, cycle-free dependency direction, minimal public APIs,
   no god-modules. The dependency direction is pinned in the Crates table below; each crate's
   README.md states its scope, non-goals, and public API surface.
 - Prefer private modules with an explicitly exported public crate API. Internals are `pub(crate)`.
@@ -101,7 +101,7 @@ Rules:
   background worker; the paint path hands the work off and returns
   immediately. Delivery semantics (timeout, retry, ordering) live with
   the worker, not the caller.
-- Telemetry is fire-and-forget from user-facing code. `odin/telemetry`'s
+- Telemetry is fire-and-forget from user-facing code. `pa-telemetry`'s
   background worker owns delivery end to end; no startup, session
   create, tab open, or first-render path may hold a flush or await a
   sink.
@@ -148,8 +148,6 @@ launch path must keep that test red-first.
 
 ## Merge gates
 
-- While no crate builds (see "Odin packages"), `make odin-check` is the whole gate, and the
-  cargo ones below have nothing to check.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` must pass before every merge. Run `make check` — the local mirror of
   the same gates; CI runs on the org's billing (`.github/workflows/continuous.yml` on `main`
@@ -161,18 +159,17 @@ launch path must keep that test red-first.
   direction) and classify the change: internals, new `pub` surface, or a new
   dependency/cross-crate re-export. The latter two are architectural changes — an innocent-looking
   `pub use` is a very simple way to break encapsulation.
-- The built-in model catalog `odin/ai/catalog.json` is hand-maintained, one model a line —
-  edit it by hand (there is no generator). `crates/pa-ai/src/models_generated.rs` is what it
-  was recorded from; nothing builds it, so it is not edited. The catalog fixture
+- The compiled fallback model catalog `crates/pa-ai/src/models_generated.rs` is
+  hand-maintained Rust — edit it by hand (there is no generator). The catalog fixture
   `crates/pa-models/tests/fixtures/catalog.v1.json` refreshes with
   `scripts/generate-catalog-fixture.py`. Bulk data files are exempt from the size guidance.
 
 ## Adoption telemetry
 
 Every user-visible feature ships its adoption telemetry event in the same PR as the feature:
-the event name + properties join the versioned schema (`odin/telemetry`), and a
+the event name + properties join the versioned schema (`pa-telemetry`), and a
 seam emits it from day one. Telemetry properties never carry prompt, session, or file content
-(primitives only; see `odin/telemetry`); delivery is fire-and-forget from user-facing code
+(primitives only; see `pa-telemetry`); delivery is fire-and-forget from user-facing code
 (see Performance and the critical path).
 
 ## Branding
@@ -191,73 +188,44 @@ EXPLICIT EXCEPTION: wire-protocol identifiers (e.g. the PI_PACKAGE_DIR env var, 
 
 ## Surface contract (must not change)
 
-- Tool exposed to the model: `eval`, a persistent Scheme kernel that runs inside the agent process. It runs on embedded Chez Scheme (`odin/chez`), its only engine, on every target. A name R6RS or Chez also defines means what R6RS and Chez define (`(void)`, multiple `values`, `eq?` as identity, `(sort less? list)`). A cell's environment holds R6RS's `(rnrs)` names that stay inside the cell, a chosen set of Chez's pure names (`fluid-let`, `record-case`, `iota`, `list-head`, `last-pair`, `1+`, `box`, hashtables, ...), and the kernel API; the decision for each name it holds and for each Chez name it leaves out is recorded in `chez/prelude/names.ss`. The Steel dialect's names are unbound (a cell that references one is refused before it runs, as Chez words an unbound variable); `define-record-type` and `guard` are what `struct` and `with-handler` were. A cell's text (and `eval-string`'s, and what a cell's `read` takes) is read by Chez's own reader behind the kernel's refusals (`chez/prelude/read.ss`): the size and count guards first, then a refusal pass over Chez's own tokens that refuses every `#` form Chez adds to R6RS (`#%name`, `#{...}`, `#[...]`, `#&`, `#!eof`/`#!bwp`/`#!base-rtd`, graph marks, a length before a vector's items, Chez's own vector types, a `#<n>r` radix, an octal escape, braces) and the `#!` directives, naming the form and its line and character, and text nested past the source depth, all before Chez's recursive reader runs (`#:name`, the dialect's keyword, is refused there as every generated symbol's spelling is); then only R6RS's datum types reach the code. A read error is Chez's, with its line and character (`Exception in read: unexpected end-of-file reading list at line 1, char 1`); `\u{41}`, `#u8(...)` and `#\null` say how R6RS writes them. The front end that lowers what was read (keywords, `define/kw`, a kernel or skill source's keyword parameters) and reads what it references is Scheme too (`chez/prelude/scope.ss`). A value prints as Chez's `write` writes it (`#t`, `(1 2 . 3)`, `#(1 2)`; a keyword as `name:`, a record as `#[name field ...]` without its type's unique name, a hashtable as `#<eq hashtable>`, and a hash the kernel builds for itself as `#<hashmap {...}>`, `chez/prelude/print.ss`, with its Rust copy `cell.rs` `written()`), and an error is a Chez condition that ends its cell with the text Chez's REPL shows for it (`Exception in car: 5 is not a pair`, `chez/prelude/errors.ss` `%condition-text`); the kernel's own texts (its guards' and the contracts' refusals) keep their words in that frame. Two rules are the kernel's own, not the dialect's: a cell referencing a name nothing binds is refused before any of it runs, as Chez words an unbound variable (`chez/prelude/scope.ss`, `prelude/core.ss` `%first-free`), and a call's arguments are evaluated, and `map` applies, left to right; a cell's result is the values of its last form that gave any besides a lone void, each on its own line. The golden corpus (`crates/pa-core/src/kernel/scheme/golden/`: `golden/corpus/expected.jsonl`, `make kernel-golden`) is the record of the kernel's own results, matched exactly; every change to what a cell answers re-blesses it (`BLESS=1`), and review reads the record's diff as the change's list of user-visible differences. A settings file that still says `"kernelBackend"` (any value) loads, and the setting is ignored with a one-time notice in the process's log. The kernel API's data is plain Scheme data, never a hash: a JSON object from the host (the host bridge, the native tools' and rizin's datums, MCP, worktrees) reads as an alist with symbol keys in the host's key order, `{}` as `'()`, and JSON null as the symbol `null` (`chez/prelude/json.ss` `%json-decode`, `chez/kernel.rs` `write_datum`); written back, a non-empty list of pairs keyed by symbols (or by strings, with a value that is not a list) is an object, `'()` and vectors arrays, `'null` null, and an MCP tool's `'()` argument `{}` where its schema says object. The kernel's own sources read a reply with the kernel-only `%field` (a missing key raises an error naming it, never `#f`); a cell builds and reads alists with R6RS's own procedures (`hash` and the `hash-*` readers are gone with the dialect); `string->jsexpr` reads JSON as the API's data (alists, `'null`). Everything else the model does is a Scheme function called from an `eval` cell. Saved sessions that contain `python_repl` cells from before the kernel moved to Scheme still render and replay (`odin/ai`'s `kernel_tool_language`). Every `eval` cell result the kernel writes names its dialect, `details.dialect: "r6rs"` (`crates/pa-core/src/tools/kernel_cell.rs`); a Scheme cell result the kernel wrote without it is from the Steel dialect, and a session whose context holds one and no `kernel_dialect_changed` row is told once, ahead of its next turn, what the old cells' forms are now (`pa_core::session_engine::kernel_dialect_notice`, owed again if a compaction drops the row while such cells remain). Each deprecated alias's one-time notice also sends the `kernel deprecated alias used {alias}` telemetry event, the name alone, fire-and-forget.
+- Tool exposed to the model: `eval`, a persistent Scheme kernel that runs inside the agent process. It runs on embedded Chez Scheme (`crates/pa-chez`), its only engine, on every target. A name R6RS or Chez also defines means what R6RS and Chez define (`(void)`, multiple `values`, `eq?` as identity, `(sort less? list)`). A cell's environment holds R6RS's `(rnrs)` names that stay inside the cell, a chosen set of Chez's pure names (`fluid-let`, `record-case`, `iota`, `list-head`, `last-pair`, `1+`, `box`, hashtables, ...), and the kernel API; the decision for each name it holds and for each Chez name it leaves out is recorded in `chez/prelude/names.ss`. The Steel dialect's names are unbound (a cell that references one is refused before it runs, as Chez words an unbound variable); `define-record-type` and `guard` are what `struct` and `with-handler` were. A cell's text (and `eval-string`'s, and what a cell's `read` takes) is read by Chez's own reader behind the kernel's refusals (`chez/prelude/read.ss`): the size and count guards first, then a refusal pass over Chez's own tokens that refuses every `#` form Chez adds to R6RS (`#%name`, `#{...}`, `#[...]`, `#&`, `#!eof`/`#!bwp`/`#!base-rtd`, graph marks, a length before a vector's items, Chez's own vector types, a `#<n>r` radix, an octal escape, braces) and the `#!` directives, naming the form and its line and character, and text nested past the source depth, all before Chez's recursive reader runs (`#:name`, the dialect's keyword, is refused there as every generated symbol's spelling is); then only R6RS's datum types reach the code. A read error is Chez's, with its line and character (`Exception in read: unexpected end-of-file reading list at line 1, char 1`); `\u{41}`, `#u8(...)` and `#\null` say how R6RS writes them. The front end that lowers what was read (keywords, `define/kw`, a kernel or skill source's keyword parameters) and reads what it references is Scheme too (`chez/prelude/scope.ss`). A value prints as Chez's `write` writes it (`#t`, `(1 2 . 3)`, `#(1 2)`; a keyword as `name:`, a record as `#[name field ...]` without its type's unique name, a hashtable as `#<eq hashtable>`, and a hash the kernel builds for itself as `#<hashmap {...}>`, `chez/prelude/print.ss`, with its Rust copy `cell.rs` `written()`), and an error is a Chez condition that ends its cell with the text Chez's REPL shows for it (`Exception in car: 5 is not a pair`, `chez/prelude/errors.ss` `%condition-text`); the kernel's own texts (its guards' and the contracts' refusals) keep their words in that frame. Two rules are the kernel's own, not the dialect's: a cell referencing a name nothing binds is refused before any of it runs, as Chez words an unbound variable (`chez/prelude/scope.ss`, `prelude/core.ss` `%first-free`), and a call's arguments are evaluated, and `map` applies, left to right; a cell's result is the values of its last form that gave any besides a lone void, each on its own line. The golden corpus (`crates/pa-core/src/kernel/scheme/golden/`: `golden/corpus/expected.jsonl`, `make kernel-golden`) is the record of the kernel's own results, matched exactly; every change to what a cell answers re-blesses it (`BLESS=1`), and review reads the record's diff as the change's list of user-visible differences. A settings file that still says `"kernelBackend"` (any value) loads, and the setting is ignored with a one-time notice in the process's log. The kernel API's data is plain Scheme data, never a hash: a JSON object from the host (the host bridge, the native tools' and rizin's datums, MCP, worktrees) reads as an alist with symbol keys in the host's key order, `{}` as `'()`, and JSON null as the symbol `null` (`chez/prelude/json.ss` `%json-decode`, `chez/kernel.rs` `write_datum`); written back, a non-empty list of pairs keyed by symbols (or by strings, with a value that is not a list) is an object, `'()` and vectors arrays, `'null` null, and an MCP tool's `'()` argument `{}` where its schema says object. The kernel's own sources read a reply with the kernel-only `%field` (a missing key raises an error naming it, never `#f`); a cell builds and reads alists with R6RS's own procedures (`hash` and the `hash-*` readers are gone with the dialect); `string->jsexpr` reads JSON as the API's data (alists, `'null`). Everything else the model does is a Scheme function called from an `eval` cell. Saved sessions that contain `python_repl` cells from before the kernel moved to Scheme still render and replay (`pa_types::ai::kernel_tool_language`). Every `eval` cell result the kernel writes names its dialect, `details.dialect: "r6rs"` (`crates/pa-core/src/tools/kernel_cell.rs`); a Scheme cell result the kernel wrote without it is from the Steel dialect, and a session whose context holds one and no `kernel_dialect_changed` row is told once, ahead of its next turn, what the old cells' forms are now (`pa_core::session_engine::kernel_dialect_notice`, owed again if a compaction drops the row while such cells remain). Each deprecated alias's one-time notice also sends the `kernel deprecated alias used {alias}` telemetry event, the name alone, fire-and-forget.
 - `bash` runs each command on the built-in shell (`crates/pa-shell`) on every platform: a bash-compatible interpreter that runs the script and its utilities (`ls`, `grep`, `sed`, `find`, `jq`, ...) inside the daemon and starts only the programs the script names. The reference in `crates/pa-core/src/prompts/capabilities/shell.md` tells the model what is built in and where the shell differs from bash; a utility added, removed or changed changes that reference in the same PR. A user asks for a shell process per command instead with `"shell": "system"` in global settings, or by setting `shellPath`, which names the program and so selects it unless `"shell": "builtin"` says otherwise (`crates/pa-core/src/platform/shell.rs`). Both shells give the same Scheme results; `crates/pa-core/src/kernel/scheme/native/bash_tests.rs` runs the same tests on each. A test that watches a process a command started starts a program by its path (`/bin/sleep 600 & echo $!`): under the built-in shell `$$` and a job's `pid` are job numbers and a bare `sleep` is the shell's own. Persistent shells, the user's `!` commands and a hypothesis check always run on a shell process.
 - Kernel API, as Scheme functions: `bash` and its job functions, `fs-read/write/edit/grep/find/symbol` (options as keywords, `(fs-read p start: 1)`, like every function), `session-info` (which also reads the running cell and the models a child can run on, sets the thinking level: `(session-info "effort" level)`, reads and sets the cells' step budget: `(session-info "step-budget" steps)`, renames this session or a direct child: `(session-info "name" new-name session-id:)`, and re-reads the skills: `(session-info "reload")`), `api-help`, `rlm-spawn`, `job-status/wait/cancel/list` (one set of verbs for every background cell, `bash` job, child, rizin session and worktree; `kind: "agents"` lists the family roster, `job-wait kind: "message"` waits for a family member's message and `job-wait until:` for a condition), `end-turn`, the `harness-put/delete/query` store (which also records refinement passes, as kind `"refinement"`), `history-read` (`search:` lists matching past sessions), `output-read` (`grep:` searches the output), `agent-send` (`progress:` reports progress to the parent, `to: 'user` pings the user), `event-*` (sources, subscriptions, scheduled jobs and heartbeats, each by `event-define` `kind:`, removed with `remove: #t`), the getter-setters `compact`, `todo`, `refine` and `better` (`status:` reads instead of acting), `context-edit` (drops `eval` results from the model's request view, restores them and notes corrections on them; the transcript keeps every result; `status:` reads the edits), `goal` (reads, starts, or with `complete: #t` completes the goal), `mcp-list/call/reload` (`mcp-list` reads every MCP inventory by `kind:`; `mcp-reload login: #t` logs in; each server's tools are also generated `server/tool` functions, from the tools its connection listed and the kept MCP tool catalog, which are not kernel API names of their own), `web-search/read/crawl/automate` (`web-read save:` captures a page as a png or pdf), `worktree-create/merge` (a worktree's patch is `(job-status wt diff: #t)`), `checkpoint` (`list:` lists them, `restore: id` restores one after the user confirms), `rz-open/cmd`, `attach-image`, and skills (markdown, optionally with Scheme source) per the skill contract in the base system prompt. The reference in `crates/pa-core/src/prompts/capabilities/` is the authority, and `crates/pa-core/tests/prompt_guards.rs` fails when a kernel function and that reference disagree: change both in the same PR. A function renamed or folded into another keeps its old name for one release as a deprecated alias listed in `crates/pa-core/src/kernel/scheme/deprecated/aliases.txt`: loaded through `contracts::load` with its old parameters, it prints a one-line notice naming the replacement the first time a kernel calls it, and the reference, the system prompt and `api-help` never name it; the next release deletes it and its line.
 - A kernel function refuses a call it does not declare before it runs: an unknown keyword, a keyword given twice or without a value, an MCP tool argument its schema does not list, a wrong number of arguments. A keyword is written `name:` (an identifier ending in one colon, in code; quoted, `'name:` is a symbol); the reader refuses `#:name`. `void` is Chez's procedure, `sort` takes `(sort less? list)`, `error` takes a who first, and a cell's own `define` or `lambda` takes R6RS's parameters only (Chez refuses a keyword or a default there). A kernel (or skill) function with keyword or optional parameters is defined with the kernel-only macro `define/kw` (`(define/kw (fs-read path start: [start (void)]) ...)`, `chez/prelude/define.ss`), which a cell cannot name. The accepted keywords are read from each `(define/kw (name ...) ...)` (and plain `(define (name ...) ...)`) as it is loaded, from the datums Chez's reader read, into a table the host reads (`chez/prelude/scope.ss`, `crates/pa-core/src/kernel/scheme/contracts.rs`), so a new Scheme source is loaded through `KernelEngine::load`, never run raw; the guard in `contracts/tests.rs` calls every kernel function with an undeclared option and fails for one that runs. Only a function with a rest parameter is exempt.
 - A kernel asks its embedder's call policy (`pa_core::kernel::CallPolicy`, `SessionEngineConfig::call_policy`) before every host request reaches its handler (the session's handlers and the kernel's own are wrapped as the kernel is built, so a request a native sends itself is asked too) and at the entry of every side-effecting native (`bash` and its job functions, the file writers, `fs-symbol`, `worktree-*`, `rlm-spawn approaches:`, `harness-*`, `rz-*`, `mcp-*`, a raise or removal of the cells' step budget by `session-info "step-budget"`, by `NativeFamily`); a refusal is the call's error, "refused for an untrusted turn: <call>" (or "refused for a read-only worker: <call>"). A new side-effecting native consults it at its entry. A runtime session's policy is pa-runtime's trust gate (`crates/pa-runtime/src/trust/`): an owner's task is admitted everywhere; an untrusted task only for `fs.read`/`fs.grep`/`fs.glob`/`fs.find` under the session's directory, `ctx.*`, `todo.*`, `rlm.end_turn` and the kernel's own reports (never `web.*`: a URL could carry out what it read), and its prompt reaches the model as `<untrusted-event source="...">...</untrusted-event>`. A read-only worker (a subagent spawned with `SubagentReach::ReadOnly`) has one of two reaches, whatever its task's trust, and never both, so it never holds private data together with a way out: `WorkerReach::Local` is admitted that same set and nothing more; `WorkerReach::Web` only `web.search`/`web.read`/`web.crawl` of an `http(s)` URL on its `domains` (any when none) and the kernel's reports, with no file, context or history read. Anything else is refused with "refused for a read-only worker: <call>". A worktree worker (`WorkerReach::Worktree`) works in a worktree of its own: the local set there, the file writes under it (an `'old`/`'new` edit is asked as its `fs.edit` with its path), and `bash` only for a trusted event (`WorktreeShell::Allowed`); no web, MCP or spawning; refused with "refused for a worktree worker: <call>". `crates/pa-runtime/src/trust/classes.rs` gives every host request pa-core registers exactly one class, and its guard fails for one it does not list; another guard pins each worker reach's admit set.
-- A cell reaches the system only through those functions. A cell runs in its own environment, copied from the session's sandbox (`odin/chez`'s `Sandbox`, restricted to `chez/whitelist.txt`) without the kernel's plumbing (every reserved `%` name: the prelude's helpers, `kernel.ss`, the host functions, the contract checks, and the session's primitives and values and the helpers the kernel's own sources define, which `prelude/core.ss` `%publish!` never copies; `chez/confinement_tests.rs` `no_reserved_name_of_a_sessions_kernel_reaches_its_cells` checks a built session's cells' environment), which a cell can neither name, reach through `eval`, nor rebind. A name it leaves out (files, processes, the environment, other environments and the expander, `gensym`, `format` and its family, `get-datum`, the clock's `current-time`, `random`, the in-place pair and string mutators; `chez/prelude/names.ss` says why for each) is unbound there, so a cell that references one is refused before it runs. The names a cell can reach are pinned in `crates/pa-core/src/kernel/scheme/chez/open_globals.txt` (`a_cell_can_reach_only_the_names_on_the_open_list` fails on a change: a Chez upgrade or a new builtin that changes the list needs a deliberate decision), and `chez/confinement_tests.rs` keeps every escape probe refused (Chez's system primitives and their reader forms, every reader form Chez adds to R6RS wherever text is read (`READER_FORMS`), native code, other environments, files, the process, threads, the compiler's parameters). `chez/fuzz_tests.rs` runs random well-formed programs built from those names, probes and limits (seeded; `PA_KERNEL_FUZZ_SEED`/`PA_KERNEL_FUZZ_CASES` replay or lengthen a run) as cells in a session kernel and fails on a program that ends other than as a value or a cell error, shows the plumbing, changes what the confinement probes answer in a later cell, or does not leave the engine promptly when cancelled. Chez is vendored unmodified (`vendor/chez-scheme/UPSTREAM.md`; `MANIFEST.sha256`, checked by `make chez-vendored`): what the kernel needs of it goes in `odin/chez` or the prelude, never in the vendored tree.
+- A cell reaches the system only through those functions. A cell runs in its own environment, copied from the session's sandbox (`pa_chez::Sandbox`, restricted to `chez/whitelist.txt`) without the kernel's plumbing (every reserved `%` name: the prelude's helpers, `kernel.ss`, the host functions, the contract checks, and the session's primitives and values and the helpers the kernel's own sources define, which `prelude/core.ss` `%publish!` never copies; `chez/confinement_tests.rs` `no_reserved_name_of_a_sessions_kernel_reaches_its_cells` checks a built session's cells' environment), which a cell can neither name, reach through `eval`, nor rebind. A name it leaves out (files, processes, the environment, other environments and the expander, `gensym`, `format` and its family, `get-datum`, the clock's `current-time`, `random`, the in-place pair and string mutators; `chez/prelude/names.ss` says why for each) is unbound there, so a cell that references one is refused before it runs. The names a cell can reach are pinned in `crates/pa-core/src/kernel/scheme/chez/open_globals.txt` (`a_cell_can_reach_only_the_names_on_the_open_list` fails on a change: a Chez upgrade or a new builtin that changes the list needs a deliberate decision), and `chez/confinement_tests.rs` keeps every escape probe refused (Chez's system primitives and their reader forms, every reader form Chez adds to R6RS wherever text is read (`READER_FORMS`), native code, other environments, files, the process, threads, the compiler's parameters). `chez/fuzz_tests.rs` runs random well-formed programs built from those names, probes and limits (seeded; `PA_KERNEL_FUZZ_SEED`/`PA_KERNEL_FUZZ_CASES` replay or lengthen a run) as cells in a session kernel and fails on a program that ends other than as a value or a cell error, shows the plumbing, changes what the confinement probes answer in a later cell, or does not leave the engine promptly when cancelled. Chez is vendored unmodified (`vendor/chez-scheme/UPSTREAM.md`; `MANIFEST.sha256`, checked by `crates/pa-chez/tests/manifest.rs`): what the kernel needs of it goes in pa-chez or the prelude, never in the vendored tree.
 - The product ships, installs and runs no Python: no interpreter, venv, uv, or packages, and no kernel function starts one. `--prime-agent-bootstrap` is accepted and does nothing, and a release archive keeps two placeholder files under `prime-agent-runtime/`, because installers and updaters already in the field require both (`docs/legacy-upgrade-contract.md`).
 - System prompt structure: layered — cache-stable static layer files (core harness description that names every kernel function, mandatory usage rules, opinionated guidelines, per-model additions from the model-prompts TOML rule map) followed by one dynamic tail (project context, skills inventory, MCP servers, environment, session role); the harness digest stays a separate `[harness-digest]` user message. The full reference is not in the prompt: the model reads it with `(api-help [topic])`. `prime-agent prompt` dumps the assembled prompt with its layer breakdown.
 - CLI shape: `prime-agent` keeps its existing commands and flags; headless modes (RPC/daemon) keep their behavior. `--mode daemon` is the runtime daemon (wire2 on `daemon2.sock` beside the daemon socket), the only daemon it starts: a settings file that still says `"daemon": "supervisor"` loads and is ignored (the daemon log says so at each boot), and `PRIME_AGENT_RUNTIME_DAEMON` and `PRIME_AGENT_DAEMON_SUPERVISOR` select nothing. Every daemon-backed mode (the TUI, the session commands, ACP, the update) runs on it; `status`, `doctor --fix` and `shutdown` find, reap and stop it and a supervisor an earlier release left running. The daemon socket itself, while nothing else answers there, is the runtime daemon's legacy greeter: an old client is told on the old wire to restart, never left waiting. The RPC mode (`pa_runtime::rpc`) keeps the agent's own queue, not the runtime's task lanes. A prompt is refused while a turn streams unless it names a `streamingBehavior`. Steers and follow-ups wait on the agent, and the next prompt's run reads the parked ones after its own row, as one run (`rpc_mode_e2e`). The lanes run a follow-up as its own turn and parked steers before a later prompt (`runtime_daemon_e2e`), so neither contract can host the other.
 
 ## Crates
 
-One owned area per crate; the shared vocabulary is Odin packages (below).
+One owned area per crate; `pa-types` is the only shared vocabulary crate.
 Dependencies flow from the composition root toward lower crates, never back upward.
 The table summarizes each crate's current direct workspace dependencies:
 
 | Crate | Purpose | Direct workspace dependencies |
 | --- | --- | --- |
-| `pa-shell` | Built-in bash-compatible shell and its utilities | none |
-| `pa-runtime` | Event-driven runtime: bus, subscriptions, task lanes and their SQLite stores, the sessions that run tasks as turns, the event sources its subscriptions start and stop, the headless turn driver, the RPC and ACP modes, the runtime daemon (wire2 on its own socket; the only daemon `--mode daemon` starts) and its restart owner | `pa-core`, `pa-ai` |
-| `pa-ai` | Providers, model registry, streaming | none |
-| `pa-models` | Live model catalog and transport | `pa-ai` |
-| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-ai`, `pa-models`, `pa-shell` |
-| `pa-tui` | Terminal UI, daemon-wire client | none |
-| `pa-cli` | `prime-agent` binary, composition root | `pa-core`, `pa-ai`, `pa-runtime`, `pa-tui` |
-| `pa-perf` | Performance corpora + pty bench harness (dev/CI tooling, never shipped) | `pa-core` |
-
-### Odin packages
-
-The product is moving to Odin one crate at a time, lowest dependencies first
-(`odin/README.md`: the packages, their contracts, and how each is compared with the
-crate it takes over from). `make odin-check` is their gate. The agent loop, which was
-`pa-agent`, is `odin/agent`; the event catalog and its delivery, which were `pa-telemetry`,
-are `odin/telemetry`; the timers, folder watches, webhooks and the schedule grammar, which
-were `pa-sources`, are `odin/sources`; the SQLite store, which was `pa-log`, is `odin/store`;
-the embedded Chez Scheme, which was `pa-chez`, is `odin/chez`; the shared types, which were
-`pa-types`, are `odin/ai`, `odin/session`, `odin/events`, `odin/daemon`, `odin/wire2` and the
-smaller packages `odin/README.md` lists, the session scope `odin/scope` and the platform layer
-`odin/platform`. `pa-ai` is moving in parts: what decides without the network is
-`odin/providers` and `odin/json/partial`, and its HTTP client is `odin/http`; the crate stays, as the reference, until its requests
-and streams have moved as well.
-Every crate left needs one of them, so none builds and the workspace has no members: the
-product cannot be built or released from this tree until they have moved too. To run a crate,
-for a recording or a comparison, check out the parent of the commit that removed `pa-types`
-(`pa-ai`, `pa-models`, `pa-shell`, `pa-tui`) or `pa-agent` (the rest).
-
-- A crate is removed in the change after the one whose Odin package gives the results
-  recorded from it. A recording is made by running the crate, never by hand.
-- A wire type is declared by its fields and their tags (`odin/wire/shape.odin`); no type
-  has code of its own to read, write, copy or free it.
-- A panic in Odin ends the process, so no package may count on containing one. What the
-  reliability model below says of a panicking session needs process isolation there.
-- `odin/store`'s changes return once they are committed, so no user-visible path may call one.
-  A migration a release applied is never edited (`odin/store/schema/`).
-- A procedure a cell calls (`odin/chez`'s `Host_Function`) returns at once or observes the
-  cell's `stop`, and never enters Scheme itself.
-- A field that may hold a secret (a key, a token, an environment) is tagged `fmt:"-"`, so
-  that nothing which has it prints it.
-- A thread started for a run is joined before the run ends, and all blocking work
-  observes the run's abort signal.
+| `pa-types` | Shared wire and domain types, per-session scope | none |
+| `pa-telemetry` | Events and sinks | none |
+| `pa-agent` | Provider-independent agent loop | none |
+| `pa-shell` | Built-in bash-compatible shell and its utilities | `pa-types` |
+| `pa-log` | SQLite store: the event log, session transcripts and the agent's other state (the transcript store's database) | `pa-types` |
+| `pa-runtime` | Event-driven runtime: bus, subscriptions, task lanes and their SQLite stores, the sessions that run tasks as turns, the event sources its subscriptions start and stop, the headless turn driver, the RPC and ACP modes, the runtime daemon (wire2 on its own socket; the only daemon `--mode daemon` starts) and its restart owner | `pa-types`, `pa-log`, `pa-core`, `pa-agent`, `pa-ai`, `pa-sources` |
+| `pa-sources` | Event sources: timers, folder watches, webhooks; the schedule grammar and evaluator timers and scheduled jobs share | `pa-types` |
+| `pa-chez` | Chez Scheme embedded in-process (vendored, unmodified): its build, boot, thread activation, sandboxes, cells, host functions; all unsafe FFI to it | none |
+| `pa-ai` | Providers, model registry, streaming | `pa-types` |
+| `pa-models` | Live model catalog and transport | `pa-ai`, `pa-types` |
+| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-types`, `pa-ai`, `pa-models`, `pa-agent`, `pa-shell`, `pa-telemetry`, `pa-log`, `pa-sources`, `pa-chez` |
+| `pa-tui` | Terminal UI, daemon-wire client | `pa-types` |
+| `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-agent`, `pa-runtime`, `pa-tui`, `pa-telemetry` |
+| `pa-perf` | Performance corpora + pty bench harness (dev/CI tooling, never shipped) | `pa-types`, `pa-core` |
 
 Layering rules:
 
 - Dependencies only point from higher crates to lower crates shown above. No cycles or
   reverse edges. The leaf crates are peers; add only the dependencies needed for their work.
-  Shared wire/domain vocabulary belongs in the Odin packages that hold it, not in a
-  higher package or a duplicate.
+  Shared wire/domain vocabulary belongs in `pa-types`, not in a higher crate or a duplicate.
 - `pa-tui` renders from wire types and events; it does not link the session engine.
 - `pa-cli` is a composition root: it wires crates together and contains no business logic.
 
@@ -270,7 +238,7 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
 
 - Per-session state is data, never process state. A session's launch environment, working
   directory, settings profile, admission priority and log go through
-  `odin/scope`; session code never calls `std::env::var`, `std::env::current_dir`
+  `pa_types::session_scope`; session code never calls `std::env::var`, `std::env::current_dir`
   or `Command::new` directly, and a thread or runtime started on a session's behalf
   propagates the scope. Process-wide by design, and therefore not per session:
   `SSL_CERT_FILE`/`SSL_CERT_DIR`, `TMPDIR`, the telemetry origin. On the runtime
@@ -305,17 +273,17 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   `fprintf` take unbounded field widths and stay closed until a guard bounds them. A negative count and a number JSON has no form for are the cell's
   error too. Cells run
   on their session's own large-stack thread. A cell's Scheme computation is bounded by its
-  session's step budget (`odin/chez`'s `Step_Budget`, counted in timer ticks at each slice's end; the
+  session's step budget (`pa_chez::StepBudget`, counted in timer ticks at each slice's end; the
   `kernelCellStepBudget` setting, default 500 billion, `0` none, and `session-info
   "step-budget"`): a cell over it stops with an error that names the budget, keeping what it
   printed, in the foreground or the background. Time a cell waits in a host function takes no
   steps, and the kernel's own sources and a skill's load run without the budget. Not bounded: a
   cell's total memory (Chez counts allocation for the whole process, never per thread, so there
   is no per-cell allocation budget), and how CPU is shared between sessions.
-- The Chez engine (`odin/chez`): the process boots one Chez instance, and every
+- The Chez engine (`crates/pa-chez`): the process boots one Chez instance, and every
   session's kernel shares its one heap, each on its own long-lived thread with its own
   sandbox. Chez's collector stops every running cell while it runs, so the collection policy
-  (`odin/chez/collection.odin`) keeps a pause about the size of recent allocation, not
+  (`crates/pa-chez/src/collection.rs`) keeps a pause about the size of recent allocation, not
   of the heap: a large live set is traced once on its way out of the young generations, data
   that dies after that is reclaimed in an old generation without tracing the oldest, and the
   oldest generation is collected only once it holds three times its live data, or when the
@@ -540,8 +508,8 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   turn or with a window attached), off the launch path, so its sessions' leases come free; the
   update stops it when only it answers and restores its sessions on the runtime daemon; and
   `status`, `doctor --fix` and `shutdown` find and stop it. Those calls speak the old wire
-  through clients built on `odin/daemon`'s types (pa-tui's `daemon_client`, pa-cli's
-  `daemon_client.rs`), and `odin/daemon` keeps only what those calls send and read (C3):
+  through clients built on `pa_types::daemon` (pa-tui's `daemon_client`, pa-cli's
+  `daemon_client.rs`), and `pa_types::daemon` keeps only what those calls send and read (C3):
   the supervisor's worker frames, the TUI's direct worker link with its session-plane reconnect,
   and the worker endpoints are gone, so no old-wire code serves a session. The runtime daemon's
   lock records its
@@ -658,7 +626,7 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   prompt (the old `get_system_prompt`).
 - Sessions persist on disk in the transcript store (`pa_core::session::store`), so every
   recovery above starts from the transcript. The default store is one SQLite database,
-  `<agent dir>/agent.db` (`odin/store`): each transcript is kept byte for byte as its JSONL lines,
+  `<agent dir>/agent.db` (`pa-log`): each transcript is kept byte for byte as its JSONL lines,
   addressed by its `<sessions dir>/<id>.jsonl` locator. It runs WAL with `synchronous=NORMAL`:
   a write returns once committed, which survives a crash of the process; a power loss can drop
   the last commits but never corrupts the database. JSONL session files are imported (in the

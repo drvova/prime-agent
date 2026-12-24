@@ -1,16 +1,18 @@
 [workspace]
 resolver = "2"
-# Every crate left needs pa-types, which is Odin packages now (odin/README.md), so none
-# builds here and cargo refuses the workspace. A commit that still has what a crate needs
-# builds it. Cargo.lock stays as the last such commit had it.
-members = []
-exclude = [
+members = [
+    "crates/pa-telemetry",
+    "crates/pa-types",
+    "crates/pa-log",
     "crates/pa-ai",
     "crates/pa-models",
+    "crates/pa-agent",
     "crates/pa-shell",
-    "crates/pa-tui",
     "crates/pa-runtime",
+    "crates/pa-sources",
+    "crates/pa-chez",
     "crates/pa-core",
+    "crates/pa-tui",
     "crates/pa-cli",
     "crates/pa-perf",
 ]
@@ -65,8 +67,14 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = { version = "0.1", features = ["attributes"] }
+pa-telemetry = { path = "crates/pa-telemetry" }
+pa-types = { path = "crates/pa-types" }
 pa-ai = { path = "crates/pa-ai" }
+pa-agent = { path = "crates/pa-agent" }
 pa-shell = { path = "crates/pa-shell" }
+pa-log = { path = "crates/pa-log" }
+pa-sources = { path = "crates/pa-sources" }
+pa-chez = { path = "crates/pa-chez" }
 thiserror = "2"
 futures = "0.3"
 toml = "0.9"

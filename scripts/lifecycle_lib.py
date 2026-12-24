@@ -137,7 +137,7 @@ def wire2_socket(path):
 
 
 def wire2_frame(header, payload=b''):
-    """One private frame (`odin/frames`): the u32 BE header and
+    """One private frame (`pa_types::daemon::framing`): the u32 BE header and
     payload lengths, the JSON header, the payload."""
     data = json.dumps(header).encode()
     return struct.pack('>II', len(data), len(payload)) + data + payload
@@ -617,7 +617,7 @@ EVENT_IDS = itertools.count(1)
 
 def topic_matches(pattern, topic):
     """Whether wire2 topic filter `pattern` (`+` one level, a final `#` the
-    rest) matches `topic` (`odin/events`' `Topic_Filter`)."""
+    rest) matches `topic` (`pa_types::event_log::TopicFilter`)."""
     wanted, levels = pattern.split('/'), topic.split('/')
     for index, level in enumerate(wanted):
         if level == '#':
