@@ -13,7 +13,7 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
-| `odin/telemetry` | The events the product may report, and their delivery (takes over from `pa-telemetry`) | `json`, `wire` |
+| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `wire` |
 
 ## How it is put together
 
@@ -95,4 +95,5 @@ the commit that removed it.
 
 `odin/telemetry/testdata/golden.json` is the Rust crate's whole catalog, what it
 made of each kind's probe values, and the exact text of a request and of the
-mirror's lines. `crates/pa-telemetry/examples/record_golden.rs` wrote it.
+mirror's lines. `crates/pa-telemetry/examples/record_golden.rs` wrote
+it, and is found the same way.

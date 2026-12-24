@@ -2376,22 +2376,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pa-telemetry"
-version = "0.10.3"
-dependencies = [
- "anyhow",
- "reqwest",
- "rustix 1.1.6",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "pa-tui"
 version = "0.10.3"
 dependencies = [

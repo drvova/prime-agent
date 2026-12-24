@@ -101,7 +101,7 @@ Rules:
   background worker; the paint path hands the work off and returns
   immediately. Delivery semantics (timeout, retry, ordering) live with
   the worker, not the caller.
-- Telemetry is fire-and-forget from user-facing code. `pa-telemetry`'s
+- Telemetry is fire-and-forget from user-facing code. `odin/telemetry`'s
   background worker owns delivery end to end; no startup, session
   create, tab open, or first-render path may hold a flush or await a
   sink.
@@ -167,9 +167,9 @@ launch path must keep that test red-first.
 ## Adoption telemetry
 
 Every user-visible feature ships its adoption telemetry event in the same PR as the feature:
-the event name + properties join the versioned schema (`pa-telemetry`), and a
+the event name + properties join the versioned schema (`odin/telemetry`), and a
 seam emits it from day one. Telemetry properties never carry prompt, session, or file content
-(primitives only; see `pa-telemetry`); delivery is fire-and-forget from user-facing code
+(primitives only; see `odin/telemetry`); delivery is fire-and-forget from user-facing code
 (see Performance and the critical path).
 
 ## Branding
@@ -207,7 +207,6 @@ The table summarizes each crate's current direct workspace dependencies:
 | Crate | Purpose | Direct workspace dependencies |
 | --- | --- | --- |
 | `pa-types` | Shared wire and domain types, per-session scope | none |
-| `pa-telemetry` | Events and sinks | none |
 | `pa-shell` | Built-in bash-compatible shell and its utilities | `pa-types` |
 | `pa-log` | SQLite store: the event log, session transcripts and the agent's other state (the transcript store's database) | `pa-types` |
 | `pa-runtime` | Event-driven runtime: bus, subscriptions, task lanes and their SQLite stores, the sessions that run tasks as turns, the event sources its subscriptions start and stop, the headless turn driver, the RPC and ACP modes, the runtime daemon (wire2 on its own socket; the only daemon `--mode daemon` starts) and its restart owner | `pa-types`, `pa-log`, `pa-core`, `pa-ai`, `pa-sources` |
@@ -215,9 +214,9 @@ The table summarizes each crate's current direct workspace dependencies:
 | `pa-chez` | Chez Scheme embedded in-process (vendored, unmodified): its build, boot, thread activation, sandboxes, cells, host functions; all unsafe FFI to it | none |
 | `pa-ai` | Providers, model registry, streaming | `pa-types` |
 | `pa-models` | Live model catalog and transport | `pa-ai`, `pa-types` |
-| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-types`, `pa-ai`, `pa-models`, `pa-shell`, `pa-telemetry`, `pa-log`, `pa-sources`, `pa-chez` |
+| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-types`, `pa-ai`, `pa-models`, `pa-shell`, `pa-log`, `pa-sources`, `pa-chez` |
 | `pa-tui` | Terminal UI, daemon-wire client | `pa-types` |
-| `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-runtime`, `pa-tui`, `pa-telemetry` |
+| `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-runtime`, `pa-tui` |
 | `pa-perf` | Performance corpora + pty bench harness (dev/CI tooling, never shipped) | `pa-types`, `pa-core` |
 
 ### Odin packages
@@ -225,7 +224,8 @@ The table summarizes each crate's current direct workspace dependencies:
 The product is moving to Odin one crate at a time, lowest dependencies first
 (`odin/README.md`: the packages, their contracts, and how each is compared with the
 crate it takes over from). `make odin-check` is their gate. The agent loop, which was
-`pa-agent`, is `odin/agent`. `pa-core`, `pa-runtime`, `pa-cli` and `pa-perf` need it, so
+`pa-agent`, is `odin/agent`; the event catalog and its delivery, which were `pa-telemetry`,
+are `odin/telemetry`. `pa-core`, `pa-runtime`, `pa-cli` and `pa-perf` need them, so
 they do not build and are excluded from the workspace: the product cannot be built or
 released from this tree until they have moved too, and the merge gates below cover only
 the crates the workspace still lists.

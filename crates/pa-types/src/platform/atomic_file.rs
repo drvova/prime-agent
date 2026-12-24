@@ -7,8 +7,7 @@
 //! failed write removes its temp file and leaves the old file as it was.
 //!
 //! pa-types holds this because it is the one crate every writer can reach (pa-shell and pa-tui
-//! depend on pa-types alone). pa-telemetry depends on no workspace crate and keeps its own
-//! install-id rename for that reason.
+//! depend on pa-types alone).
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};

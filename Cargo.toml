@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/pa-telemetry",
     "crates/pa-types",
     "crates/pa-log",
     "crates/pa-ai",
@@ -11,8 +10,8 @@ members = [
     "crates/pa-chez",
     "crates/pa-tui",
 ]
-# These need pa-agent, which is an Odin package now (odin/README.md), and do not
-# build until they have moved too. Left out so that the crates above still do.
+# These need pa-agent and pa-telemetry, which are Odin packages now
+# (odin/README.md), and do not build until they have moved too. Left out so that the crates above still do.
 exclude = [
     "crates/pa-runtime",
     "crates/pa-core",
@@ -70,7 +69,6 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = { version = "0.1", features = ["attributes"] }
-pa-telemetry = { path = "crates/pa-telemetry" }
 pa-types = { path = "crates/pa-types" }
 pa-ai = { path = "crates/pa-ai" }
 pa-shell = { path = "crates/pa-shell" }
