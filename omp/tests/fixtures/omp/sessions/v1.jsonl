@@ -1,6 +1,0 @@
-{"type":"session","id":"019adf80-5c00-7000-8000-0000000000a4","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/work/demo"}
-{"type":"message","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"user","content":"old one","timestamp":1764583201000}}
-{"type":"message","timestamp":"2026-12-01T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"old answer"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120,"cost":{"input":0.001,"output":0.002,"cacheRead":0,"cacheWrite":0,"total":0.003}},"stopReason":"stop","timestamp":1764583202000}}
-{"type":"message","timestamp":"2026-12-01T10:00:03.000Z","message":{"role":"user","content":"old two","timestamp":1764583203000}}
-{"type":"compaction","timestamp":"2026-12-01T10:00:04.000Z","summary":"v1 summary","firstKeptEntryIndex":3,"tokensBefore":50}
-{"type":"message","timestamp":"2026-12-01T10:00:05.000Z","message":{"role":"hookMessage","customType":"hook","content":"from a hook","display":true,"timestamp":1764583205000}}

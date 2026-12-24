@@ -1,0 +1,1 @@
+- Secrets a cell prints or returns (API keys and tokens, private keys, env-style `NAME=value` secrets, the credentials in `auth.json`) now reach the model and the transcript as `[REDACTED:<kind>]`, with a note counting them; files and commands are unchanged, and `"maskSecrets": false` in the global settings turns it off.

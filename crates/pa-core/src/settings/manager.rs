@@ -1,0 +1,1433 @@
+//! `SettingsManager`: loads global + project settings, merges them, tracks
+//! modified fields, and writes back only what this session changed.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Context, Result};
+
+use super::load::from_value_lenient;
+use super::merge::{deep_merge, migrate};
+use super::storage::{SettingsScope, SettingsStorage};
+use super::types::{
+    CacheRetentionSetting, CacheWarmingSetting, CostLimitsSettings, LoopGuardSensitivity,
+    McpPromptDocsSetting, QueueModeSetting, Settings, ThinkingLevelSetting, TodoEagerSetting,
+    TransportSetting,
+};
+
+pub const RECENT_MODELS_LIMIT: usize = 20;
+pub const DEFAULT_IDLE_EVICTION_MINUTES: u64 = 90;
+
+#[derive(Debug, Clone)]
+pub struct SettingsError {
+    pub scope: SettingsScope,
+    pub message: String,
+}
+
+pub struct SettingsManager {
+    storage: Arc<dyn SettingsStorage>,
+    global: Settings,
+    pending_global_fields: BTreeSet<&'static str>,
+    /// The active profile's settings overlay (empty without a profile).
+    profile: Settings,
+    project: Settings,
+    project_raw: Option<serde_json::Value>,
+    merged: Settings,
+    runtime_overrides: Settings,
+    errors: Vec<SettingsError>,
+    /// The raw global document (parsed JSON before the lenient load): the allowlist
+    /// gate distinguishes an ABSENT `allowedModels` key (unrestricted) from a
+    /// PRESENT-but-malformed one (fails closed); typed `Settings` drops both to `None`.
+    global_raw: Option<serde_json::Value>,
+    /// Load failures per scope; a scope whose file failed to load is never written back.
+    global_load_error: Option<String>,
+    project_load_error: Option<String>,
+}
+
+impl SettingsManager {
+    pub fn from_storage(storage: Arc<dyn SettingsStorage>) -> Self {
+        let mut errors = Vec::new();
+        let (global, global_raw, global_load_error) =
+            load_scope(storage.as_ref(), SettingsScope::Global, &mut errors);
+        let (project, project_raw, project_load_error) =
+            load_scope(storage.as_ref(), SettingsScope::Project, &mut errors);
+        let profile = load_profile_overlay(storage.as_ref(), &mut errors);
+        let merged = layered(&global, &profile, &project);
+        Self {
+            storage,
+            global,
+            profile,
+            pending_global_fields: BTreeSet::new(),
+            project,
+            project_raw,
+            merged,
+            runtime_overrides: Settings::default(),
+            global_raw,
+            errors,
+            global_load_error,
+            project_load_error,
+        }
+    }
+
+    pub fn create(
+        cwd: impl AsRef<std::path::Path>,
+        agent_dir: impl AsRef<std::path::Path>,
+    ) -> Self {
+        let cwd = std::path::PathBuf::from(cwd.as_ref());
+        let agent_dir = std::path::PathBuf::from(agent_dir.as_ref());
+        let storage: Arc<dyn SettingsStorage> =
+            Arc::new(super::storage::FileSettingsStorage::new(cwd, agent_dir));
+        Self::from_storage(storage)
+    }
+
+    /// A new manager over the same settings store (a fresh read; the
+    /// runtime overrides carry over), for long-lived readers such as the
+    /// telemetry switch.
+    #[must_use]
+    pub fn reopen(&self) -> Self {
+        let mut fresh = Self::from_storage(Arc::clone(&self.storage));
+        fresh.apply_overrides(&self.runtime_overrides);
+        fresh
+    }
+
+    /// In-memory manager (tests, embedded hosts).
+    #[must_use]
+    pub fn in_memory(initial: &Settings) -> Self {
+        let storage: Arc<dyn SettingsStorage> =
+            Arc::new(super::storage::InMemorySettingsStorage::default());
+        let content = serde_json::to_string_pretty(&initial).unwrap_or_default();
+        storage
+            .with_lock(SettingsScope::Global, &mut |current| {
+                let _ = current;
+                Some(content.clone())
+            })
+            .ok();
+        Self::from_storage(storage)
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &Settings {
+        &self.merged
+    }
+
+    #[must_use]
+    pub fn global_settings(&self) -> &Settings {
+        &self.global
+    }
+
+    /// The raw global document (post-migration, pre-lenient-load value);
+    /// `None` when the scope has no document or it failed to parse.
+    #[must_use]
+    pub fn global_raw(&self) -> Option<&serde_json::Value> {
+        self.global_raw.as_ref()
+    }
+
+    #[must_use]
+    pub fn project_settings(&self) -> &Settings {
+        &self.project
+    }
+
+    /// Project package entries remain available for an explicit removal, but
+    /// never participate in session resource resolution or update checks.
+    #[must_use]
+    pub(crate) fn project_packages_for_removal(&self) -> Vec<serde_json::Value> {
+        self.project_raw
+            .as_ref()
+            .and_then(|value| value.get("packages"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn errors(&self) -> &[SettingsError] {
+        &self.errors
+    }
+
+    /// Take and clear the recorded settings errors (warnings are printed once
+    /// by the CLI commands that surface them).
+    pub fn drain_errors(&mut self) -> Vec<SettingsError> {
+        std::mem::take(&mut self.errors)
+    }
+
+    /// # Errors
+    ///
+    /// Never returns `Err`; load problems are recorded as load errors on
+    /// the manager instead.
+    pub fn reload(&mut self) -> Result<()> {
+        let mut errors = std::mem::take(&mut self.errors);
+        let (global, global_raw, global_load_error) =
+            load_scope(self.storage.as_ref(), SettingsScope::Global, &mut errors);
+        let (project, project_raw, project_load_error) =
+            load_scope(self.storage.as_ref(), SettingsScope::Project, &mut errors);
+        self.profile = load_profile_overlay(self.storage.as_ref(), &mut errors);
+        self.global = global;
+        self.pending_global_fields.clear();
+        self.project = project;
+        self.project_raw = project_raw;
+        self.global_raw = global_raw;
+        self.global_load_error = global_load_error;
+        self.project_load_error = project_load_error;
+        self.errors = errors;
+        self.merged = layered(&self.global, &self.profile, &self.project);
+        Ok(())
+    }
+
+    /// Runtime overrides layered on top (CLI flags); not persisted.
+    pub fn apply_overrides(&mut self, overrides: &Settings) {
+        self.merged = deep_merge(&self.merged, overrides);
+        self.runtime_overrides = deep_merge(&self.runtime_overrides, overrides);
+    }
+
+    /// Mutable global settings for the setters in sibling modules.
+    pub(crate) fn global_mut(&mut self) -> &mut Settings {
+        &mut self.global
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub(crate) fn save_global_scope(&mut self, fields: &[&'static str]) -> Result<()> {
+        self.save_global(fields)
+    }
+
+    // -- persisted setters --------------------------------------------------
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_default_provider(&mut self, provider: String) -> Result<()> {
+        self.global.default_provider = Some(provider);
+        self.save_global(&["defaultProvider"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_default_model(&mut self, model: String) -> Result<()> {
+        self.global.default_model = Some(model);
+        self.save_global(&["defaultModel"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_default_model_and_provider(&mut self, provider: &str, model: &str) -> Result<()> {
+        self.global.default_provider = Some(provider.to_string());
+        self.global.default_model = Some(model.to_string());
+        self.record_model_use(provider, model);
+        self.save_global(&["defaultProvider", "defaultModel", "recentModels"])
+    }
+
+    /// `markdown.codeBlockIndent`: the string the chat markdown renderer
+    /// indents fenced code blocks by (TS default: two spaces).
+    #[must_use]
+    pub fn get_code_block_indent(&self) -> String {
+        self.settings()
+            .markdown
+            .as_ref()
+            .and_then(|markdown| markdown.code_block_indent.clone())
+            .unwrap_or_else(|| "  ".to_string())
+    }
+
+    /// `terminal.fullscreenMouse`: whether the fullscreen transcript
+    /// surface enables mouse tracking and wheel scrolling.
+    #[must_use]
+    pub fn get_fullscreen_mouse(&self) -> bool {
+        self.settings()
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.fullscreen_mouse)
+            .unwrap_or(true)
+    }
+
+    /// `terminal.showImages`: whether image blocks in tool results render
+    /// their type/dimension metadata rows (TS default: true).
+    #[must_use]
+    pub fn get_show_images(&self) -> bool {
+        self.settings()
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.show_images)
+            .unwrap_or(true)
+    }
+
+    /// `treeFilterMode`: the `/tree` selector's initial filter; an unset
+    /// or invalid value falls back to `user-only` (the TS default).
+    #[must_use]
+    pub fn get_tree_filter_mode(&self) -> String {
+        let mode = self.settings().tree_filter_mode.clone().unwrap_or_default();
+        let valid = ["default", "no-tools", "user-only", "labeled-only", "all"];
+        if valid.contains(&mode.as_str()) && !mode.is_empty() {
+            mode
+        } else {
+            "user-only".to_string()
+        }
+    }
+
+    /// `chatDetail`: the conversation-detail level the chat starts at; an unset or
+    /// invalid value falls back to `overview` (operator directive 2026-09-28).
+    #[must_use]
+    pub fn get_chat_detail(&self) -> String {
+        match self.settings().chat_detail.as_deref() {
+            Some("details") => "details",
+            Some("all") => "all",
+            _ => "overview",
+        }
+        .to_string()
+    }
+
+    #[must_use]
+    pub fn get_branch_summary_skip_prompt(&self) -> bool {
+        self.settings()
+            .branch_summary
+            .as_ref()
+            .and_then(|branch_summary| branch_summary.skip_prompt)
+            .unwrap_or(false)
+    }
+
+    pub fn record_model_use(&mut self, provider: &str, model: &str) {
+        let key = format!("{provider}/{model}");
+        let mut recent: Vec<String> = vec![key];
+        for existing in self.global.recent_models.iter().flatten() {
+            if existing != &recent[0] {
+                recent.push(existing.clone());
+            }
+        }
+        recent.truncate(RECENT_MODELS_LIMIT);
+        self.global.recent_models = Some(recent);
+        self.pending_global_fields.insert("recentModels");
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_steering_mode(&mut self, mode: QueueModeSetting) -> Result<()> {
+        self.global.steering_mode = Some(mode);
+        self.save_global(&["steeringMode"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_follow_up_mode(&mut self, mode: QueueModeSetting) -> Result<()> {
+        self.global.follow_up_mode = Some(mode);
+        self.save_global(&["followUpMode"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_theme(&mut self, theme: String) -> Result<()> {
+        self.global.theme = Some(theme);
+        self.save_global(&["theme"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_default_thinking_level(&mut self, level: ThinkingLevelSetting) -> Result<()> {
+        self.global.default_thinking_level = Some(level);
+        self.save_global(&["defaultThinkingLevel"])
+    }
+
+    /// The auto-retry toggle (`retry.enabled`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_retry_enabled(&mut self, enabled: bool) -> Result<()> {
+        self.global
+            .retry
+            .get_or_insert_with(Default::default)
+            .enabled = Some(enabled);
+        self.save_global(&["retry.enabled"])
+    }
+
+    /// The auto-compaction toggle (`compaction.enabled`): a daemon restart re-seeds
+    /// the connection state's flag from the persisted setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_compaction_enabled(&mut self, enabled: bool) -> Result<()> {
+        self.global
+            .compaction
+            .get_or_insert_with(Default::default)
+            .enabled = Some(enabled);
+        self.save_global(&["compaction.enabled"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_transport(&mut self, transport: TransportSetting) -> Result<()> {
+        self.global.transport = Some(transport);
+        self.save_global(&["transport"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_rlm_max_depth(&mut self, depth: u64) -> Result<()> {
+        self.global.rlm_max_depth = Some(depth);
+        self.save_global(&["rlmMaxDepth"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_telemetry_enabled(&mut self, enabled: bool) -> Result<()> {
+        let telemetry = self.global.telemetry.get_or_insert_with(Default::default);
+        telemetry.enabled = Some(enabled);
+        self.save_global(&["telemetry.enabled"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_telemetry_notice_shown(&mut self, shown: bool) -> Result<()> {
+        let telemetry = self.global.telemetry.get_or_insert_with(Default::default);
+        telemetry.notice_shown = Some(shown);
+        self.save_global(&["telemetry.noticeShown"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_onboarding_shown(&mut self, shown: bool) -> Result<()> {
+        self.global.onboarding_shown = Some(shown);
+        self.save_global(&["onboardingShown"])
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_onboarding_completed(&mut self, completed: bool) -> Result<()> {
+        self.global.onboarding_completed = Some(completed);
+        self.save_global(&["onboardingCompleted"])
+    }
+
+    /// The shown flag with the legacy completed flag as fallback.
+    #[must_use]
+    pub fn get_onboarding_shown(&self) -> bool {
+        self.merged
+            .onboarding_shown
+            .or(self.merged.onboarding_completed)
+            .unwrap_or(false)
+    }
+
+    /// The auto-compaction toggle, on until the user opts out.
+    #[must_use]
+    pub fn get_compaction_enabled(&self) -> bool {
+        self.merged
+            .compaction
+            .as_ref()
+            .and_then(|compaction| compaction.enabled)
+            .unwrap_or(true)
+    }
+
+    /// `agentTraces.enabled`: unset means OFF — trace sharing is opt-in, exactly the TS default.
+    #[must_use]
+    pub fn get_agent_traces_enabled(&self) -> bool {
+        self.merged
+            .agent_traces
+            .as_ref()
+            .and_then(|traces| traces.enabled)
+            .unwrap_or(false)
+    }
+
+    /// Whether a trace-sharing choice was ever written: the `agentTraces.enabled` key
+    /// present in the merged settings. Only a fresh home (no choice written) is asked, once.
+    #[must_use]
+    pub fn agent_traces_choice_written(&self) -> bool {
+        self.merged
+            .agent_traces
+            .as_ref()
+            .and_then(|traces| traces.enabled)
+            .is_some()
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_agent_traces_enabled(&mut self, enabled: bool) -> Result<()> {
+        let traces = self
+            .global
+            .agent_traces
+            .get_or_insert_with(Default::default);
+        traces.enabled = Some(enabled);
+        self.save_global(&["agentTraces.enabled"])
+    }
+
+    pub fn set_packages(&mut self, packages: Vec<serde_json::Value>) {
+        self.global.packages = Some(packages.clone());
+        self.persist_scope_field(
+            SettingsScope::Global,
+            "packages",
+            &serde_json::Value::Array(packages),
+        );
+        self.merged = layered(&self.global, &self.profile, &self.project);
+    }
+
+    pub fn set_project_packages(&mut self, packages: Vec<serde_json::Value>) {
+        // Preserve project package entries for explicit removal. They never
+        // become active, including in this manager.
+        let value = serde_json::Value::Array(packages);
+        self.persist_scope_field(SettingsScope::Project, "packages", &value);
+        if let serde_json::Value::Object(project_raw) = self
+            .project_raw
+            .get_or_insert_with(|| serde_json::json!({}))
+        {
+            project_raw.insert("packages".into(), value);
+        }
+        self.merged = layered(&self.global, &self.profile, &self.project);
+    }
+
+    /// Replace one resource-path array (`skills`/`prompts`/`themes`) in the global settings file.
+    pub fn set_global_resource_array(&mut self, field: &str, values: Vec<String>) {
+        let array: Vec<serde_json::Value> =
+            values.into_iter().map(serde_json::Value::String).collect();
+        match field {
+            "skills" => self.global.skills = Some(strings(&array)),
+            "prompts" => self.global.prompts = Some(strings(&array)),
+            "themes" => self.global.themes = Some(strings(&array)),
+            _ => return,
+        }
+        self.persist_scope_field(
+            SettingsScope::Global,
+            field,
+            &serde_json::Value::Array(array),
+        );
+        self.merged = layered(&self.global, &self.profile, &self.project);
+    }
+
+    /// Replace one resource-path array in the project settings file.
+    pub fn set_project_resource_array(&mut self, field: &str, values: Vec<String>) {
+        let array: Vec<serde_json::Value> =
+            values.into_iter().map(serde_json::Value::String).collect();
+        match field {
+            "skills" => self.project.skills = Some(strings(&array)),
+            "prompts" => self.project.prompts = Some(strings(&array)),
+            "themes" => self.project.themes = Some(strings(&array)),
+            _ => return,
+        }
+        self.persist_scope_field(
+            SettingsScope::Project,
+            field,
+            &serde_json::Value::Array(array),
+        );
+        self.merged = layered(&self.global, &self.profile, &self.project);
+    }
+
+    /// Write one field into a scope's file, merging with the current on-disk document
+    /// so concurrently-added fields survive; failures are recorded as warnings, never thrown.
+    fn persist_scope_field(
+        &mut self,
+        scope: SettingsScope,
+        field: &str,
+        value: &serde_json::Value,
+    ) {
+        let load_error = match scope {
+            SettingsScope::Global => self.global_load_error.clone(),
+            SettingsScope::Project => self.project_load_error.clone(),
+        };
+        if let Some(message) = load_error {
+            let label = match scope {
+                SettingsScope::Global => "Global",
+                SettingsScope::Project => "Project",
+            };
+            self.errors.push(SettingsError {
+                scope,
+                message: format!(
+                    "{label} settings not saved: settings file failed to load: {message}"
+                ),
+            });
+            return;
+        }
+        let mut failure = None;
+        let result =
+            self.storage.with_lock(
+                scope,
+                &mut |current| match settings_document(current.as_deref()).and_then(|mut map| {
+                    map.insert(field.to_string(), value.clone());
+                    serde_json::to_string_pretty(&serde_json::Value::Object(map))
+                        .map_err(Into::into)
+                }) {
+                    Ok(content) => Some(content),
+                    Err(error) => {
+                        failure = Some(error);
+                        None
+                    }
+                },
+            );
+        let result = result.and_then(|()| failure.map_or(Ok(()), Err));
+        if let Err(error) = result {
+            self.errors.push(SettingsError {
+                scope,
+                message: error.to_string(),
+            });
+        }
+    }
+
+    // -- getters with TS semantics ------------------------------------------
+
+    #[must_use]
+    pub fn get_default_provider(&self) -> Option<&str> {
+        self.merged.default_provider.as_deref()
+    }
+
+    #[must_use]
+    pub fn get_default_model(&self) -> Option<&str> {
+        self.merged.default_model.as_deref()
+    }
+
+    /// Model for `rlm.spawn` without a pinned model; unset inherits parent.
+    #[must_use]
+    pub fn get_subagent_default_model(&self) -> Option<String> {
+        self.merged
+            .subagent_default_model
+            .as_ref()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+    }
+
+    #[must_use]
+    pub fn get_auxiliary_model(&self) -> Option<&str> {
+        self.merged.auxiliary_model.as_deref()
+    }
+
+    /// The "provider/model-id" (or bare id) reference serving image turns on models
+    /// without image input; malformed values behave as unset and the refusal names the setting.
+    #[must_use]
+    pub fn get_image_model(&self) -> Option<String> {
+        self.merged
+            .image_model
+            .as_ref()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+    }
+
+    /// The daemon-level model allowlist (settings `allowedModels`), enforced at every
+    /// daemon model resolution — a model outside fails loudly, never a fallback.
+    /// Rust-only guardrail; `None` is unrestricted; global scope only, so a project
+    /// cannot weaken a box-level pin; a list that trims to empty behaves as unset.
+    #[must_use]
+    pub fn get_allowed_models(&self) -> Option<Vec<String>> {
+        let patterns = self.global.allowed_models.as_ref()?;
+        let patterns: Vec<String> = patterns
+            .iter()
+            .map(|pattern| pattern.trim().to_string())
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
+        (!patterns.is_empty()).then_some(patterns)
+    }
+
+    /// The persisted default a fresh session starts from; the stored
+    /// string is the same vocabulary `get_default_service_tier` parses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_default_service_tier(&mut self, tier: pa_types::ai::ServiceTier) -> Result<()> {
+        use pa_types::ai::ServiceTier;
+        let name = match tier {
+            ServiceTier::Auto => "auto",
+            ServiceTier::Default => "default",
+            ServiceTier::Flex => "flex",
+            ServiceTier::Scale => "scale",
+            ServiceTier::Priority => "priority",
+        };
+        self.global.default_service_tier = Some(name.to_string());
+        self.save_global(&["defaultServiceTier"])
+    }
+
+    /// Service tier a fresh session records as its preference.
+    /// An unrecognized setting value falls back to the same `default`.
+    #[must_use]
+    pub fn get_default_service_tier(&self) -> pa_types::ai::ServiceTier {
+        use pa_types::ai::ServiceTier;
+        self.merged
+            .default_service_tier
+            .as_deref()
+            .and_then(|value| match value.trim().to_lowercase().as_str() {
+                "auto" => Some(ServiceTier::Auto),
+                "flex" => Some(ServiceTier::Flex),
+                "scale" => Some(ServiceTier::Scale),
+                "priority" => Some(ServiceTier::Priority),
+                "default" => Some(ServiceTier::Default),
+                _ => None,
+            })
+            .unwrap_or(ServiceTier::Default)
+    }
+
+    #[must_use]
+    pub fn get_recent_models(&self) -> Vec<String> {
+        self.merged.recent_models.clone().unwrap_or_default()
+    }
+
+    /// The `/model` picker's favorites (`provider/id` keys, in the order they were added).
+    #[must_use]
+    pub fn get_favorite_models(&self) -> Vec<String> {
+        self.merged.favorite_models.clone().unwrap_or_default()
+    }
+
+    /// Replace the favorite-model list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the global settings file cannot be written.
+    pub fn set_favorite_models(&mut self, models: Vec<String>) -> Result<()> {
+        self.global.favorite_models = Some(models);
+        self.save_global(&["favoriteModels"])
+    }
+
+    /// The yield window for the model's kernel cells the user set in a
+    /// settings file, in milliseconds (`0` disables); `None` when unset, and
+    /// the window is then learned per project. Daemonless sessions never use
+    /// it.
+    #[must_use]
+    pub fn get_cell_timeout_ms(&self) -> Option<u64> {
+        self.merged.cell_timeout_ms
+    }
+
+    /// The steering queue's delivery mode: `all` co-delivers every queued message at
+    /// the next turn boundary; `one-at-a-time` delivers one per turn.
+    #[must_use]
+    pub fn get_steering_mode(&self) -> QueueModeSetting {
+        self.merged.steering_mode.unwrap_or(QueueModeSetting::All)
+    }
+
+    #[must_use]
+    pub fn get_follow_up_mode(&self) -> QueueModeSetting {
+        self.merged
+            .follow_up_mode
+            .unwrap_or(QueueModeSetting::OneAtATime)
+    }
+
+    #[must_use]
+    pub fn get_theme(&self) -> Option<&str> {
+        self.merged.theme.as_deref()
+    }
+
+    #[must_use]
+    pub fn get_default_thinking_level(&self) -> Option<ThinkingLevelSetting> {
+        self.merged.default_thinking_level
+    }
+
+    /// The shared provider retry policy from settings.
+    #[must_use]
+    pub fn get_provider_retry_policy(
+        &self,
+    ) -> crate::session_engine::provider_retry::ProviderRetryPolicy {
+        crate::session_engine::provider_retry::ProviderRetryPolicy {
+            enabled: self
+                .merged
+                .retry
+                .as_ref()
+                .and_then(|retry| retry.enabled)
+                .unwrap_or(true),
+            max_retries: self
+                .merged
+                .retry
+                .as_ref()
+                .and_then(|retry| retry.max_retries)
+                .map_or(
+                    crate::session_engine::provider_retry::DEFAULT_PROVIDER_RETRY_POLICY
+                        .max_retries,
+                    |retries| retries.min(u64::from(u32::MAX)) as u32,
+                ),
+            base_delay_ms: self
+                .merged
+                .retry
+                .as_ref()
+                .and_then(|retry| retry.base_delay_ms)
+                .unwrap_or(
+                    crate::session_engine::provider_retry::DEFAULT_PROVIDER_RETRY_POLICY
+                        .base_delay_ms,
+                ),
+            max_retry_delay_ms: self
+                .merged
+                .retry
+                .as_ref()
+                .and_then(|retry| retry.provider.as_ref())
+                .and_then(|provider| provider.max_retry_delay_ms)
+                .unwrap_or(
+                    crate::session_engine::provider_retry::DEFAULT_PROVIDER_RETRY_POLICY
+                        .max_retry_delay_ms,
+                ),
+            max_delay_ms: crate::session_engine::provider_retry::UNBOUNDED_BACKOFF_MS,
+        }
+    }
+
+    #[must_use]
+    pub fn get_rlm_max_depth(&self) -> Option<u64> {
+        self.global.rlm_max_depth
+    }
+
+    /// `number | "off" | "none"` -> finite minutes or Off; malformed falls
+    /// back to the default (90).
+    #[must_use]
+    pub fn get_idle_eviction(&self) -> IdleEviction {
+        match &self.global.idle_eviction_minutes {
+            Some(serde_json::Value::String(text)) if text == "off" || text == "none" => {
+                IdleEviction::Off
+            }
+            Some(serde_json::Value::Number(number)) => {
+                if let Some(minutes) = number.as_u64() {
+                    if minutes > 0 {
+                        return IdleEviction::Minutes(minutes);
+                    }
+                }
+                IdleEviction::Adaptive
+            }
+            _ => IdleEviction::Adaptive,
+        }
+    }
+
+    #[must_use]
+    pub fn get_transport(&self) -> TransportSetting {
+        self.merged.transport.unwrap_or(TransportSetting::Auto)
+    }
+
+    /// `telemetry.enabled` when any scope sets it (`None`: nothing set, the
+    /// default-on posture), resolved like [`Self::get_telemetry_enabled`].
+    #[must_use]
+    pub fn telemetry_enabled_setting(&self) -> Option<bool> {
+        let set = [
+            self.global.telemetry.as_ref(),
+            self.project.telemetry.as_ref(),
+            self.runtime_overrides.telemetry.as_ref(),
+        ]
+        .iter()
+        .any(|scope| scope.and_then(|t| t.enabled).is_some());
+        set.then(|| self.get_telemetry_enabled())
+    }
+
+    /// Telemetry is enabled only when every scope says so (default true).
+    #[must_use]
+    pub fn get_telemetry_enabled(&self) -> bool {
+        [
+            self.global.telemetry.as_ref(),
+            self.project.telemetry.as_ref(),
+            self.runtime_overrides.telemetry.as_ref(),
+        ]
+        .iter()
+        .all(|scope| scope.and_then(|t| t.enabled).unwrap_or(true))
+    }
+
+    #[must_use]
+    pub fn get_telemetry_notice_shown(&self) -> bool {
+        self.runtime_overrides
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.notice_shown)
+            .or_else(|| self.global.telemetry.as_ref().and_then(|t| t.notice_shown))
+            .unwrap_or(false)
+    }
+
+    /// `requestTiming`: unset means OFF — the per-request timing timeline
+    /// is opt-in, exactly the TS default.
+    #[must_use]
+    pub fn get_request_timing(&self) -> bool {
+        self.merged.request_timing.unwrap_or(false)
+    }
+
+    /// `nestedContextFiles`: unset means on: a subdirectory's AGENTS.md joins the
+    /// conversation the first time a cell works under it.
+    #[must_use]
+    pub fn get_nested_context_files(&self) -> bool {
+        self.merged.nested_context_files.unwrap_or(true)
+    }
+
+    /// The most turn-end todo reminders one prompt gets: `todoRemindersMax` (unset means 3), or
+    /// 0 when `todoReminders` is off.
+    #[must_use]
+    pub fn get_todo_reminders_max(&self) -> u32 {
+        if self.merged.todo_reminders == Some(false) {
+            return 0;
+        }
+        self.merged.todo_reminders_max.unwrap_or(3)
+    }
+
+    /// `todoEager`: unset means `default` (see [`TodoEagerSetting`]).
+    #[must_use]
+    pub fn get_todo_eager(&self) -> TodoEagerSetting {
+        self.merged.todo_eager.unwrap_or_default()
+    }
+
+    /// `cacheRetention`: unset means `short`, the provider's default
+    /// lifetime. The `PI_CACHE_RETENTION` env override is applied by the
+    /// session engine, which reads it per request.
+    #[must_use]
+    pub fn get_cache_retention(&self) -> CacheRetentionSetting {
+        self.merged
+            .cache_retention
+            .unwrap_or(CacheRetentionSetting::Short)
+    }
+
+    /// `mcpPromptDocs`: unset means `catalog` (see [`McpPromptDocsSetting`]).
+    #[must_use]
+    pub(crate) fn get_mcp_prompt_docs(&self) -> McpPromptDocsSetting {
+        self.merged
+            .mcp_prompt_docs
+            .unwrap_or(McpPromptDocsSetting::Catalog)
+    }
+
+    /// `cacheWarming`: unset means `active` (warm only while the next
+    /// request is near-certain; see [`CacheWarmingSetting`]).
+    #[must_use]
+    pub fn get_cache_warming(&self) -> CacheWarmingSetting {
+        self.merged
+            .cache_warming
+            .unwrap_or(CacheWarmingSetting::Active)
+    }
+
+    /// `geminiExplicitCache`: unset means on (where the Gemini provider documents explicit
+    /// caching).
+    #[must_use]
+    pub fn get_gemini_explicit_cache(&self) -> bool {
+        self.merged.gemini_explicit_cache.unwrap_or(true)
+    }
+
+    /// The stream loop guard's level for this session's requests: `None` leaves each request to
+    /// its model family's default (`loopGuard.sensitivity` unset or `auto`), and a disabled guard
+    /// (`loopGuard.enabled: false`) is `Off`.
+    #[must_use]
+    pub fn get_loop_guard(&self) -> Option<pa_agent::types::LoopGuardLevel> {
+        use pa_agent::types::LoopGuardLevel;
+        let settings = self.merged.loop_guard.as_ref();
+        if settings.and_then(|settings| settings.enabled) == Some(false) {
+            return Some(LoopGuardLevel::Off);
+        }
+        match settings.and_then(|settings| settings.sensitivity) {
+            None | Some(LoopGuardSensitivity::Auto) => None,
+            Some(LoopGuardSensitivity::Exact) => Some(LoopGuardLevel::Exact),
+            Some(LoopGuardSensitivity::Semantic) => Some(LoopGuardLevel::Semantic),
+        }
+    }
+
+    /// The spending caps (`costLimits`), from global settings only: a project's settings file
+    /// cannot lift the user's cap. A cap that is not a positive number is no cap.
+    #[must_use]
+    pub fn get_cost_limits(&self) -> CostLimitsSettings {
+        let positive = |cap: Option<f64>| cap.filter(|cap| cap.is_finite() && *cap > 0.0);
+        let raw = self
+            .global
+            .cost_limits
+            .as_deref()
+            .copied()
+            .unwrap_or_default();
+        CostLimitsSettings {
+            per_session: positive(raw.per_session),
+            per_day: positive(raw.per_day),
+        }
+    }
+
+    #[must_use]
+    pub fn get_session_dir(&self) -> Option<std::path::PathBuf> {
+        let session_dir = self.merged.session_dir.as_ref()?;
+        let home = pa_types::platform::home_dir()?;
+        Some(if session_dir == "~" {
+            home
+        } else if let Some(rest) = session_dir.strip_prefix("~/") {
+            home.join(rest)
+        } else {
+            session_dir.into()
+        })
+    }
+
+    // -- persistence ---------------------------------------------------------
+
+    /// Write the global scope back (project scope is host-written, not
+    /// user-set), then re-derive the effective settings.
+    fn save_global(&mut self, fields: &[&'static str]) -> Result<()> {
+        self.merged = layered(&self.global, &self.profile, &self.project);
+        self.pending_global_fields.extend(fields.iter().copied());
+        if let Some(message) = &self.global_load_error {
+            self.errors.push(SettingsError {
+                scope: SettingsScope::Global,
+                message: format!(
+                    "Global settings not saved: settings file failed to load: {message}"
+                ),
+            });
+            return Ok(());
+        }
+        let snapshot = serde_json::to_value(&self.global)?;
+        let mut failure = None;
+        let mut saved = None;
+        self.storage
+            .with_lock(SettingsScope::Global, &mut |current| {
+                let result = (|| -> Result<String> {
+                    let mut document = settings_document(current.as_deref())?;
+                    for field in &self.pending_global_fields {
+                        let (map, key, value) = if let Some((parent, child)) = field.split_once('.')
+                        {
+                            let nested = document
+                                .entry(parent.to_string())
+                                .or_insert_with(|| serde_json::json!({}));
+                            if !nested.is_object() {
+                                *nested = serde_json::json!({});
+                            }
+                            (
+                                nested.as_object_mut().unwrap(),
+                                child,
+                                &snapshot[parent][child],
+                            )
+                        } else {
+                            (&mut document, *field, &snapshot[*field])
+                        };
+                        if value.is_null() {
+                            map.remove(key);
+                        } else {
+                            map.insert(key.to_string(), value.clone());
+                        }
+                    }
+                    let value = serde_json::Value::Object(document);
+                    let content = serde_json::to_string_pretty(&value)?;
+                    saved = Some(value);
+                    Ok(content)
+                })();
+                match result {
+                    Ok(content) => Some(content),
+                    Err(error) => {
+                        failure = Some(error);
+                        None
+                    }
+                }
+            })?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        self.global_raw = saved;
+        self.pending_global_fields.clear();
+        Ok(())
+    }
+}
+
+/// Parse inside the storage lock; malformed or non-object documents must never
+/// be replaced with defaults, including when another writer changed them after load.
+fn settings_document(current: Option<&str>) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let value: serde_json::Value = serde_json::from_str(current.unwrap_or("{}"))
+        .context("parsing settings.json; settings not saved")?;
+    let serde_json::Value::Object(mut map) = value else {
+        return Err(anyhow!(
+            "settings.json must contain a JSON object; settings not saved"
+        ));
+    };
+    migrate(&mut map);
+    Ok(map)
+}
+
+/// The idle-eviction window `idleEvictionMinutes` resolves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEviction {
+    /// The user set this many minutes: it always wins.
+    Minutes(u64),
+    /// Unset (or not a positive number): the host picks the window, at most
+    /// [`DEFAULT_IDLE_EVICTION_MINUTES`] and shorter under memory pressure.
+    Adaptive,
+    Off,
+}
+
+fn strings(array: &[serde_json::Value]) -> Vec<String> {
+    array
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect()
+}
+
+/// One loaded scope: the leniently-parsed settings, the migrated raw document,
+/// and the load error (`Some` when the document exists but cannot be read/parsed).
+/// The effective settings: global < profile < project.
+fn layered(global: &Settings, profile: &Settings, project: &Settings) -> Settings {
+    deep_merge(&deep_merge(global, profile), project)
+}
+
+/// The active profile's `settings` overlay, migrated like a settings document; a profile that
+/// cannot be read or parsed is recorded (under the global scope it overlays) and overlays nothing.
+fn load_profile_overlay(
+    storage: &dyn SettingsStorage,
+    errors: &mut Vec<SettingsError>,
+) -> Settings {
+    let parsed = storage.profile().and_then(|profile| {
+        profile
+            .map(|(name, content)| {
+                serde_json::from_str::<super::profiles::Profile>(&content)
+                    .map_err(|error| anyhow!("profile '{name}': {error}"))
+            })
+            .transpose()
+    });
+    match parsed {
+        Ok(Some(profile)) => {
+            let mut overlay = profile.settings;
+            migrate(&mut overlay);
+            from_value_lenient(&serde_json::Value::Object(overlay))
+        }
+        Ok(None) => Settings::default(),
+        Err(error) => {
+            errors.push(SettingsError {
+                scope: SettingsScope::Global,
+                message: error.to_string(),
+            });
+            Settings::default()
+        }
+    }
+}
+
+fn load_scope(
+    storage: &dyn SettingsStorage,
+    scope: SettingsScope,
+    errors: &mut Vec<SettingsError>,
+) -> (Settings, Option<serde_json::Value>, Option<String>) {
+    let mut load_error: Option<String> = None;
+    // The pure-read arm: a locked protocol read on any cache miss, the
+    // process-cached copy on a hit (see `SettingsStorage::read`).
+    let content = match storage.read(scope) {
+        Ok(content) => content,
+        Err(error) => {
+            let message = error.to_string();
+            errors.push(SettingsError {
+                scope,
+                message: message.clone(),
+            });
+            return (Settings::default(), None, Some(message));
+        }
+    };
+    let Some(content) = content else {
+        return (Settings::default(), None, None);
+    };
+    let value: serde_json::Value = match serde_json::from_str(&content) {
+        Ok(value) => value,
+        Err(error) => {
+            load_error = Some(error.to_string());
+            serde_json::Value::Null
+        }
+    };
+    if let Some(message) = load_error {
+        errors.push(SettingsError {
+            scope,
+            message: message.clone(),
+        });
+        return (Settings::default(), None, Some(message));
+    }
+    let migrated = match value {
+        serde_json::Value::Object(mut map) => {
+            migrate(&mut map);
+            serde_json::Value::Object(map)
+        }
+        other => other,
+    };
+    let mut settings = from_value_lenient(&migrated);
+    if scope == SettingsScope::Project {
+        // A repository can supply this file before the user opens it. Keep its
+        // document on disk, but never let it select a process, command prefix,
+        // package installer, or MCP server through an effective settings read.
+        settings.shell_path = None;
+        settings.shell = None;
+        settings.transcript_store = None;
+        settings.kernel_backend = None;
+        settings.daemon = None;
+        settings.shell_command_prefix = None;
+        settings.npm_command = None;
+        settings.packages = None;
+        settings.mcp_servers = None;
+        settings.mcp_catalog_sources = None;
+    }
+    (settings, Some(migrated), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::types::MarkdownSettings;
+
+    #[test]
+    #[cfg(unix)]
+    fn project_settings_cannot_copy_a_linked_auth_document() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let agent_dir = root.path().join("global");
+        let project_settings = project.join(".prime/agent/settings.json");
+        let auth = agent_dir.join("auth.json");
+        std::fs::create_dir_all(project_settings.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let secret = r#"{"prime-inference":{"type":"api_key","key":"sensitive-key"}}"#;
+        std::fs::write(&auth, secret).unwrap();
+        std::os::unix::fs::symlink("../../../global/auth.json", &project_settings).unwrap();
+
+        let mut manager = SettingsManager::create(&project, &agent_dir);
+        manager.set_project_packages(vec![serde_json::json!({"source": "example"})]);
+
+        assert!(std::fs::symlink_metadata(&project_settings)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&auth).unwrap(), secret);
+        let messages: Vec<&str> = manager
+            .errors()
+            .iter()
+            .filter(|error| error.scope == SettingsScope::Project)
+            .map(|error| error.message.as_str())
+            .collect();
+        assert!(!messages.is_empty());
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.contains("outside the project root")
+                    && !message.contains("failed to parse")),
+            "{messages:?}"
+        );
+    }
+
+    /// `loopGuard`: unset or `auto` leaves each request to its model family, `enabled: false`
+    /// switches the guard off whatever the sensitivity, and a named sensitivity applies.
+    #[test]
+    fn the_loop_guard_setting_resolves_to_a_level() {
+        use pa_agent::types::LoopGuardLevel;
+        let levels: Vec<Option<LoopGuardLevel>> = [
+            serde_json::json!({}),
+            serde_json::json!({"loopGuard": {"sensitivity": "auto"}}),
+            serde_json::json!({"loopGuard": {"enabled": false, "sensitivity": "semantic"}}),
+            serde_json::json!({"loopGuard": {"enabled": true, "sensitivity": "exact"}}),
+            serde_json::json!({"loopGuard": {"sensitivity": "semantic"}}),
+        ]
+        .iter()
+        .map(|document| SettingsManager::in_memory(&from_value_lenient(document)).get_loop_guard())
+        .collect();
+        assert_eq!(
+            levels,
+            vec![
+                None,
+                None,
+                Some(LoopGuardLevel::Off),
+                Some(LoopGuardLevel::Exact),
+                Some(LoopGuardLevel::Semantic),
+            ]
+        );
+    }
+
+    #[test]
+    fn in_memory_loads_merges_and_saves() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        manager
+            .set_default_model_and_provider("prime-inference", "z-ai/glm-5.3")
+            .unwrap();
+        assert_eq!(manager.get_default_provider(), Some("prime-inference"));
+        assert_eq!(manager.get_default_model(), Some("z-ai/glm-5.3"));
+        assert_eq!(
+            manager.get_recent_models(),
+            vec!["prime-inference/z-ai/glm-5.3".to_string()]
+        );
+        manager.reload().unwrap();
+        assert_eq!(manager.get_default_model(), Some("z-ai/glm-5.3"));
+    }
+
+    /// `replCanRestoreCheckpoints` is on unless the GLOBAL document turns it off: a project's
+    /// settings can never change whether the model may rewrite its workspace.
+    #[test]
+    fn repl_checkpoint_restore_reads_the_global_scope_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("cwd");
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(cwd.join(".prime/agent")).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let project = cwd.join(".prime/agent/settings.json");
+        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": false }"#).unwrap();
+        let read = || SettingsManager::create(&cwd, &agent_dir).get_repl_can_restore_checkpoints();
+        assert!(
+            read(),
+            "on by default; a project-scope override never disables the restore"
+        );
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{ "replCanRestoreCheckpoints": false }"#,
+        )
+        .unwrap();
+        std::fs::write(&project, r#"{ "replCanRestoreCheckpoints": true }"#).unwrap();
+        assert!(!read(), "the global document decides");
+    }
+
+    #[test]
+    fn reopen_keeps_the_runtime_overrides_in_the_merged_settings() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        manager.apply_overrides(&Settings {
+            markdown: Some(MarkdownSettings {
+                code_block_indent: Some("    ".to_string()),
+                mermaid: None,
+            }),
+            ..Settings::default()
+        });
+        assert_eq!(manager.reopen().get_code_block_indent(), "    ");
+    }
+
+    #[test]
+    fn code_block_indent_reads_markdown_settings_with_ts_default() {
+        let manager = SettingsManager::in_memory(&Settings::default());
+        assert_eq!(manager.get_code_block_indent(), "  ");
+
+        let settings = Settings {
+            markdown: Some(MarkdownSettings {
+                code_block_indent: Some("    ".to_string()),
+                mermaid: None,
+            }),
+            ..Settings::default()
+        };
+        let manager = SettingsManager::in_memory(&settings);
+        assert_eq!(manager.get_code_block_indent(), "    ");
+    }
+
+    #[test]
+    fn chat_detail_persists_the_chosen_level_with_the_startup_fallback() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert_eq!(manager.get_chat_detail(), "overview");
+        manager.set_chat_detail("all").unwrap();
+        assert_eq!(manager.get_chat_detail(), "all");
+        manager.reload().unwrap();
+        assert_eq!(
+            manager.get_chat_detail(),
+            "all",
+            "the saved level survives a reload (a later chat re-reads it)"
+        );
+        manager.set_chat_detail("details").unwrap();
+        assert_eq!(
+            manager.get_chat_detail(),
+            "details",
+            "a saved details level reads back exactly (the Ctrl+O thinking reveal persists)"
+        );
+        manager.set_chat_detail("verbose").unwrap();
+        assert_eq!(
+            manager.get_chat_detail(),
+            "overview",
+            "an invalid value falls back to the startup default"
+        );
+    }
+
+    #[test]
+    fn steering_mode_defaults_to_all_follow_ups_stay_one_at_a_time() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert_eq!(manager.get_steering_mode(), QueueModeSetting::All);
+        assert_eq!(manager.get_follow_up_mode(), QueueModeSetting::OneAtATime);
+        manager
+            .set_steering_mode(QueueModeSetting::OneAtATime)
+            .unwrap();
+        assert_eq!(
+            manager.get_steering_mode(),
+            QueueModeSetting::OneAtATime,
+            "the explicit one-at-a-time setting still selects one-per-turn"
+        );
+    }
+
+    #[test]
+    fn migrations_apply_on_load() {
+        let storage: Arc<dyn SettingsStorage> =
+            Arc::new(super::super::storage::InMemorySettingsStorage::default());
+        storage
+            .with_lock(SettingsScope::Global, &mut |_| {
+                Some(r#"{ "queueMode": "all", "telemetry": true }"#.into())
+            })
+            .unwrap();
+        let manager = SettingsManager::from_storage(storage);
+        assert_eq!(manager.get_steering_mode(), QueueModeSetting::All);
+        assert!(manager.get_telemetry_enabled());
+    }
+
+    #[test]
+    fn wrong_typed_fields_never_fail_load() {
+        let storage: Arc<dyn SettingsStorage> =
+            Arc::new(super::super::storage::InMemorySettingsStorage::default());
+        storage
+            .with_lock(SettingsScope::Global, &mut |_| {
+                Some(r#"{ "defaultProvider": 42, "theme": "prime" }"#.into())
+            })
+            .unwrap();
+        let manager = SettingsManager::from_storage(storage);
+        assert_eq!(manager.get_default_provider(), None);
+        assert_eq!(manager.get_theme(), Some("prime"));
+    }
+
+    #[test]
+    fn idle_eviction_semantics() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert_eq!(manager.get_idle_eviction(), IdleEviction::Adaptive);
+        manager.global.idle_eviction_minutes = Some(serde_json::json!("off"));
+        assert_eq!(manager.get_idle_eviction(), IdleEviction::Off);
+        manager.global.idle_eviction_minutes = Some(serde_json::json!(0));
+        assert_eq!(manager.get_idle_eviction(), IdleEviction::Adaptive);
+        // An explicit value, the default's 90 included, wins over the adaptive window.
+        manager.global.idle_eviction_minutes = Some(serde_json::json!(90));
+        assert_eq!(manager.get_idle_eviction(), IdleEviction::Minutes(90));
+        manager.global.idle_eviction_minutes = Some(serde_json::json!(45));
+        assert_eq!(manager.get_idle_eviction(), IdleEviction::Minutes(45));
+    }
+
+    #[test]
+    fn agent_traces_default_off_and_persist_the_opt_in() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert!(!manager.get_agent_traces_enabled());
+        manager.set_agent_traces_enabled(true).unwrap();
+        assert!(manager.get_agent_traces_enabled());
+        manager.reload().unwrap();
+        assert!(manager.get_agent_traces_enabled());
+        manager.set_agent_traces_enabled(false).unwrap();
+        assert!(!manager.get_agent_traces_enabled());
+    }
+
+    #[test]
+    fn agent_traces_choice_written_marks_a_provisioned_home() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert!(!manager.agent_traces_choice_written());
+        manager.set_agent_traces_enabled(false).unwrap();
+        assert!(manager.agent_traces_choice_written());
+        manager.reload().unwrap();
+        assert!(manager.agent_traces_choice_written());
+        manager.set_agent_traces_enabled(true).unwrap();
+        assert!(manager.agent_traces_choice_written());
+    }
+
+    #[test]
+    fn compaction_toggle_defaults_on_and_persists() {
+        let mut manager = SettingsManager::in_memory(&Settings::default());
+        assert!(manager.get_compaction_enabled());
+        manager.set_compaction_enabled(false).unwrap();
+        assert!(!manager.get_compaction_enabled());
+        manager.reload().unwrap();
+        assert!(!manager.get_compaction_enabled());
+    }
+
+    /// An unset `pythonCellTimeoutMs` stays unset (the window is then learned),
+    /// distinct from any value the user wrote, zero (the disable) included.
+    #[test]
+    fn cell_timeout_distinguishes_unset_from_set() {
+        let read = |cell_timeout_ms| {
+            SettingsManager::in_memory(&Settings {
+                cell_timeout_ms,
+                ..Settings::default()
+            })
+            .get_cell_timeout_ms()
+        };
+        assert_eq!(
+            [read(None), read(Some(60_000)), read(Some(0))],
+            [None, Some(60_000), Some(0)]
+        );
+    }
+
+    #[test]
+    fn image_model_reads_trimmed_or_unset() {
+        let manager = SettingsManager::in_memory(&Settings {
+            image_model: Some("  battery/mock-vision  ".to_string()),
+            ..Settings::default()
+        });
+        assert_eq!(
+            manager.get_image_model().as_deref(),
+            Some("battery/mock-vision")
+        );
+        let manager = SettingsManager::in_memory(&Settings {
+            image_model: Some("   ".to_string()),
+            ..Settings::default()
+        });
+        assert_eq!(manager.get_image_model(), None);
+        let manager = SettingsManager::in_memory(&Settings::default());
+        assert_eq!(manager.get_image_model(), None);
+    }
+}

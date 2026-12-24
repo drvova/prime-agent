@@ -1,0 +1,1 @@
+- The kernel folds its searches and checkpoint list into existing functions: `(history-read search: query)` replaces `history-search`, `(output-read handle grep: pattern)` replaces `output-grep`, and `(checkpoint [label])` / `(checkpoint list: #t)` replace `checkpoint-create` / `checkpoint-list`.

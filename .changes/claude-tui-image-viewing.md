@@ -1,0 +1,1 @@
+- Click an image in the transcript to view it full-screen (Esc, q or a click closes it), and images in sixel terminals such as Windows Terminal now use their own colours with dithering instead of a fixed 216-colour palette, so they look much sharper.

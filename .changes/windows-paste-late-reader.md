@@ -1,0 +1,1 @@
+- Fixed a Windows paste without bracketed paste submitting the draft at its first line break when the machine was busy.

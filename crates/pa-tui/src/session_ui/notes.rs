@@ -1,0 +1,437 @@
+//! The note/toast/error-row rendering family, the tray rebuild, the
+//! goal-tray glue, and the anthropic-subscription warning pair that
+//! rides it.
+use super::{
+    format_goal_status, terminal_columns, AgentView, ChatEntry, DaemonCommand, Duration, Map,
+    SessionUi, StatusKind, Value, ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, UI_REQUEST_TIMEOUT_MS,
+};
+
+/// When [`SessionUi::show_keybinding_takeovers`] runs: a run's start reports the takeover count,
+/// a `/reload` only shows the row.
+#[derive(Clone, Copy)]
+pub(crate) enum TakeoverMoment {
+    Startup,
+    Reload,
+}
+
+/// Where [`SessionUi::maybe_warn_anthropic_subscription_auth_if_subscribed`] reads the session's
+/// persisted once-per-lifecycle marker from.
+#[derive(Clone, Copy)]
+pub(crate) enum AnthropicWarningMarker {
+    /// The attach snapshot the open just folded (`summary.anthropicWarningShown`, the same
+    /// summary `get_state` serves): the startup check, which sends no state read.
+    Attach,
+    /// A fresh `get_state` read: a model switch or a credential change, where another view of
+    /// the session may have drawn and marked the warning since the attach.
+    Daemon,
+}
+
+impl SessionUi {
+    /// One `goal_update` session event: store the state, announce as a status
+    /// row when the dedupe rules say so, and sync the tray goal label.
+    pub(super) fn apply_goal_update(&mut self, goal: Value, view: &mut AgentView) {
+        let Ok(goal) = serde_json::from_value::<pa_types::goal::GoalState>(goal) else {
+            return;
+        };
+        let announce = self.goal_view.apply_update(goal.clone());
+        if announce {
+            self.announce_goal_status(view);
+        }
+        // An open goal panel rides the live state, never a stale
+        // snapshot of the objective it was opened to show.
+        if let Some(panel) = view.goal_panel.as_mut() {
+            panel.goal = goal;
+        }
+        self.sync_goal_tray(view);
+    }
+
+    /// The goal status row: a consecutive announcement rewrites the previous
+    /// status row in place while it is still the transcript's last entry.
+    fn announce_goal_status(&mut self, view: &mut AgentView) {
+        let columns = terminal_columns();
+        let text = format_goal_status(&self.goal_view.goal, columns);
+        let updated_in_place = match self.goal_view.last_status_index {
+            Some(index) if index + 1 == view.chat_len() => {
+                view.update_status_row(index, &text, StatusKind::Info)
+            }
+            _ => false,
+        };
+        if !updated_in_place {
+            view.push_entry(ChatEntry::Status {
+                text,
+                kind: StatusKind::Info,
+            });
+            self.goal_view.last_status_index = Some(view.chat_len() - 1);
+        }
+        self.dirty = true;
+    }
+
+    /// The goal's dock row follows the current goal state; the tray's TS cluster is deliberately
+    /// not ported (the operator's 2026-09-24 directive).
+    pub(crate) fn sync_goal_tray(&mut self, view: &mut AgentView) {
+        let previous = view.chrome.activity.clone();
+        self.update_subagent_summary(view);
+        if previous != view.chrome.activity {
+            self.dirty = true;
+        }
+    }
+
+    /// Re-apply the refreshed context usage to the chrome state.
+    pub(crate) fn rebuild_tray(&mut self, view: &mut AgentView) {
+        view.chrome.context = self.context;
+        view.chrome.compaction_percent = self.compaction_tick();
+        view.chrome.chat_name = self.session_display();
+        self.dirty = true;
+    }
+
+    /// Where the tray gauge ticks: the auto-compaction threshold (the local settings seam) while
+    /// the session compacts automatically, else nowhere.
+    pub(super) fn compaction_tick(&self) -> Option<f64> {
+        self.client_settings
+            .as_ref()
+            .filter(|_| self.auto_compaction)
+            .map(|settings| settings.compaction_threshold_percent())
+    }
+
+    pub(crate) fn note(&mut self, text: &str, view: &mut AgentView) {
+        self.note_as(text, StatusKind::Info, view);
+    }
+
+    /// Show an ephemeral action confirmation (a sanctioned divergence from TS — see `toast`): it
+    /// never lands in the transcript, and the frame repaints so it appears at once, dim in the
+    /// empty composer's text row while that row is on screen, else as the overlay toast (see
+    /// [`AgentView::toast`]).
+    pub(crate) fn toast(&mut self, text: &str, view: &mut AgentView) {
+        view.toast(text);
+        self.dirty = true;
+    }
+
+    /// A plain appended dim row (`/name` and `/rlm-max-depth` report rows): unlike `note` it never
+    /// rewrites the previous status in place, so back-to-back rows stack.
+    pub(crate) fn plain_row(&mut self, text: &str, view: &mut AgentView) {
+        view.push_entry(ChatEntry::Status {
+            text: text.to_string(),
+            kind: StatusKind::Info,
+        });
+        self.last_status_index = None;
+        self.dirty = true;
+    }
+
+    /// [`Self::note`] with a tone: the same back-to-back in-place rewrite.
+    pub(crate) fn note_as(&mut self, text: &str, kind: StatusKind, view: &mut AgentView) {
+        // TS `showStatus`: a status emitted back-to-back (nothing else reached the chat since the
+        // previous one) rewrites the previous status row in place.
+        let updated_in_place = match self.last_status_index {
+            Some(index) if index + 1 == view.chat_len() => {
+                view.update_status_row(index, text, kind.clone())
+            }
+            _ => false,
+        };
+        if !updated_in_place {
+            view.push_entry(ChatEntry::Status {
+                text: text.to_string(),
+                kind,
+            });
+            self.last_status_index = Some(view.chat_len() - 1);
+        }
+        self.dirty = true;
+    }
+
+    /// TS `maybeWarnAboutAnthropicSubscriptionAuth`'s login-completed
+    /// slice (`onLoginCompleted`): a COMPLETED Anthropic subscription
+    /// login draws the ban-risk warning, gated by the settings toggle
+    /// (`warnings.anthropicExtraUsage`, TS default true — an absent
+    /// settings seam keeps the warning ENABLED).
+    ///
+    /// Operator directive 2026-09-29 (the TS delta this arm carries): a
+    /// fresh auth landing RE-WARNS — the login-completed slice is NOT
+    /// gated by the once-per-session-lifecycle marker (each completed
+    /// subscription login is its own landing, the user just re-proved the
+    /// credential shape), so the per-instance dedup flag drops out of this
+    /// arm's gate. The marker is still marked
+    /// ([`Self::mark_anthropic_warning_shown`]), so a later open of this
+    /// session does not draw a second copy.
+    /// The warning STACKS — `note_as` would rewrite the just-shown
+    /// login-success row in place — and carries the same `⚠` prefix as
+    /// the credential-detection arm.
+    pub(crate) fn maybe_warn_anthropic_subscription_auth(
+        &mut self,
+        provider: &str,
+        view: &mut AgentView,
+    ) {
+        if provider != crate::provider_auth::ANTHROPIC_PROVIDER_ID
+            || !self
+                .client_settings
+                .as_ref()
+                .is_none_or(|settings| settings.warnings_anthropic_extra_usage())
+        {
+            return;
+        }
+        self.anthropic_subscription_warning_shown = true;
+        self.mark_anthropic_warning_shown();
+        view.push_entry(ChatEntry::Status {
+            text: format!("\u{26a0} {ANTHROPIC_SUBSCRIPTION_AUTH_WARNING}"),
+            kind: StatusKind::Warning,
+        });
+        self.last_status_index = None;
+        self.dirty = true;
+    }
+
+    /// The credential-detection arm of TS
+    /// `maybeWarnAboutAnthropicSubscriptionAuth` (#2645): the startup,
+    /// model-selection, and api-key-save triggers need the ACTIVE
+    /// CREDENTIAL's shape — the composition root's
+    /// [`ProviderAuthCommands::anthropic_subscription_warning`] resolves
+    /// it (a stored `Oauth` credential or an `sk-ant-oat` key is the
+    /// subscription; a plain API key never warns). The login-completed
+    /// slice — where the just-settled subscription OAuth login itself
+    /// proves the shape — lives in
+    /// [`Self::maybe_warn_anthropic_subscription_auth`]. Both share the
+    /// `warnings.anthropicExtraUsage` setting.
+    ///
+    /// Operator directive 2026-09-29 (the TS delta this arm carries): the
+    /// warning fires once per SESSION LIFECYCLE, not once per TUI
+    /// instance — the per-instance flag stays as this view's own dedup,
+    /// but the real gate is the session's persisted marker, read where
+    /// `marker` says ([`AnthropicWarningMarker`]: the attach snapshot at
+    /// startup, else [`Self::anthropic_warning_already_shown`]): a reattach or
+    /// a resume of a session that already drew the warning skips it, a
+    /// genuinely new session draws it once (and marks it shown). The
+    /// check runs LAST — after the settings toggle, the provider, and
+    /// the credential shape resolved an actual pending warning — so the
+    /// extra `get_state` round trip of a later switch never happens for sessions that
+    /// would not warn anyway, and it fails OPEN (an absent field from an
+    /// older daemon, or an unreadable state, draws the warning rather
+    /// than suppressing it).
+    /// The once-per-installation telemetry disclosure (TS
+    /// agent-session-services): the interactive session renders it as an
+    /// info row — the alt screen hides any pre-TUI stderr print, so the
+    /// row is the only shape the user actually sees — and the shown
+    /// marker persists the moment the row renders (TS
+    /// `setTelemetryNoticeShown`).
+    pub(crate) fn maybe_show_telemetry_notice(&mut self, view: &mut AgentView) {
+        let Some(settings) = self.client_settings.clone() else {
+            return;
+        };
+        if !settings.telemetry_notice_due() {
+            return;
+        }
+        view.push_entry(ChatEntry::Status {
+            // The same disclosure text the print-mode notice carries
+            // (pa-cli `telemetry_notice`), plus the interactive switch.
+            text: "Prime Agent sends pseudonymous usage and performance metrics without prompts, responses, tool content, file paths, or repository data. Disable this with /telemetry off, telemetry.enabled=false, PRIME_AGENT_TELEMETRY=0, DO_NOT_TRACK=1, or offline mode."
+                .to_string(),
+            kind: StatusKind::Info,
+        });
+        let _ = settings.set_telemetry_notice_shown();
+        self.dirty = true;
+    }
+
+    /// The quiet row naming the default keys the user's keybindings took that no notice of this
+    /// run has named yet (the manager's clones share the record, so a startup after an
+    /// agents-view handoff or a `/reload` with nothing new stays silent). The bindings are
+    /// already in memory: nothing is read. A startup with takeovers also reports their count.
+    pub(crate) fn show_keybinding_takeovers(
+        &mut self,
+        moment: TakeoverMoment,
+        view: &mut AgentView,
+    ) {
+        let kb = view.editor.keybindings();
+        let fresh = kb.take_unannounced_takeovers();
+        let Some(text) = crate::keybinding_notice::takeover_notice(kb, &fresh) else {
+            return;
+        };
+        match moment {
+            TakeoverMoment::Startup => crate::keybinding_notice::report_takeovers(
+                self.telemetry.as_ref(),
+                u64::try_from(fresh.len()).unwrap_or(u64::MAX),
+            ),
+            TakeoverMoment::Reload => {}
+        }
+        self.plain_row(&text, view);
+    }
+
+    pub(crate) async fn maybe_warn_anthropic_subscription_auth_if_subscribed(
+        &mut self,
+        provider: Option<&str>,
+        marker: AnthropicWarningMarker,
+        view: &mut AgentView,
+    ) {
+        if self.anthropic_subscription_warning_shown {
+            return;
+        }
+        let warnings_enabled = self
+            .client_settings
+            .as_ref()
+            .is_none_or(|settings| settings.warnings_anthropic_extra_usage());
+        if !warnings_enabled || provider != Some("anthropic") {
+            return;
+        }
+        let Some(auth) = self.provider_auth.clone() else {
+            return;
+        };
+        if let Some(warning) = auth.0.anthropic_subscription_warning().await {
+            let already_shown = match marker {
+                AnthropicWarningMarker::Attach => self.attached_anthropic_warning_shown,
+                AnthropicWarningMarker::Daemon => self.anthropic_warning_already_shown().await,
+            };
+            if already_shown {
+                // This session already drew the warning somewhere (this
+                // view attaches to, or resumes, a session that warned
+                // before): hold the view-local gate too, so a later
+                // model switch in THIS instance costs no further reads.
+                self.anthropic_subscription_warning_shown = true;
+                return;
+            }
+            self.anthropic_subscription_warning_shown = true;
+            self.mark_anthropic_warning_shown();
+            // The warning STACKS, never rewrites: `note_as` would replace
+            // the just-shown `Model: ...` or login-success confirmation
+            // row in place (TS `showStatus`'s back-to-back rewrite); a
+            // plain pushed row keeps both, and clearing the status index
+            // keeps the NEXT status from rewriting the warning either.
+            view.push_entry(ChatEntry::Status {
+                text: format!("\u{26a0} {warning}"),
+                kind: StatusKind::Warning,
+            });
+            self.last_status_index = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The session's persisted once-per-lifecycle gate (operator
+    /// directive 2026-09-29): whether THIS session has already drawn the
+    /// Anthropic subscription ban-risk warning — the daemon's `get_state`
+    /// carries `anthropicWarningShown`, hydrated from the session file's
+    /// marker row, so every view of the session (a reattach, a resume, a
+    /// fresh process) reads the same truth. Best-effort and fail-open: an
+    /// unreadable state, or a field an older daemon never emits, answers
+    /// `false` — the warning shows rather than being suppressed by a
+    /// failed read.
+    async fn anthropic_warning_already_shown(&mut self) -> bool {
+        self.bounded_request(
+            Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
+            DaemonCommand::GetState {
+                id: None,
+                active_session_id: self.active_session_id.clone(),
+                rest: Map::default(),
+            },
+        )
+        .await
+        .ok()
+        .and_then(|state| {
+            state
+                .get("anthropicWarningShown")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Persist the session's once-per-lifecycle marker with the daemon
+    /// (`mark_anthropic_warning_shown`): fire-and-forget and bounded — the
+    /// durable row is never a render dependency; a failed or
+    /// unacknowledged mark costs one repeated warning on this session's
+    /// next open, never a suppressed one.
+    fn mark_anthropic_warning_shown(&self) {
+        let client = self.client.clone();
+        let active_session_id = self.active_session_id.clone();
+        let pending = self.anthropic_warning_mark_pending.clone();
+        pending.store(true, std::sync::atomic::Ordering::Release);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(UI_REQUEST_TIMEOUT_MS),
+                client.request_ok(DaemonCommand::MarkAnthropicWarningShown {
+                    id: None,
+                    active_session_id,
+                    rest: Map::default(),
+                }),
+            )
+            .await;
+            pending.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+
+    /// Whether the session's `mark_anthropic_warning_shown` write is still
+    /// in flight (the headless exit gate holds the run until the durable
+    /// write resolves — the mark is never a render dependency, but a
+    /// scripted run must not end with it un-acked).
+    pub(crate) fn anthropic_warning_mark_pending(&self) -> bool {
+        self.anthropic_warning_mark_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The TS `showError` row: `⚠ Error: <message>` in the error color.
+    pub(crate) fn error_row(&mut self, message: &str, view: &mut AgentView) {
+        view.push_entry(ChatEntry::Status {
+            text: format!("\u{26a0} Error: {message}"),
+            kind: StatusKind::Error,
+        });
+        self.dirty = true;
+    }
+}
+
+/// The empty composer's self-retiring key hint (omp's `⇧⇥ thinking effort`): it names the
+/// thinking-cycle key from the effective bindings until that key has been used
+/// [`RetiringHint::RETIRE_AFTER`] times, then stops showing for good (the count persists in the
+/// client settings store).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetiringHint {
+    uses: u64,
+}
+
+impl RetiringHint {
+    /// Uses of the named key after which the hint retires.
+    pub(crate) const RETIRE_AFTER: u64 = 3;
+
+    pub(crate) fn new(uses: u64) -> Self {
+        RetiringHint { uses }
+    }
+
+    /// The hint text while it is live, spelled with the effective key.
+    pub(crate) fn label(
+        self,
+        keybindings: &crate::keybindings::KeybindingsManager,
+    ) -> Option<String> {
+        if self.uses >= Self::RETIRE_AFTER {
+            return None;
+        }
+        keybindings.first_key("app.thinking.cycle").map(|key| {
+            // The default key wears omp's compact glyphs; a rebound key spells its own label.
+            let key = match key.as_str() {
+                "shift+tab" => "\u{21e7}\u{21e5}".to_string(),
+                other => crate::keybindings::format_key_text(other),
+            };
+            format!("{key} thinking effort")
+        })
+    }
+
+    /// Count one use of the named key: the new count to persist while the hint was live,
+    /// `None` once it had retired (nothing left to count).
+    pub(crate) fn record_use(&mut self) -> Option<u64> {
+        if self.uses >= Self::RETIRE_AFTER {
+            return None;
+        }
+        self.uses += 1;
+        Some(self.uses)
+    }
+}
+
+#[cfg(test)]
+mod retiring_hint_tests {
+    use super::RetiringHint;
+    use crate::keybindings::KeybindingsManager;
+
+    /// The hint names the thinking-cycle key until its third use, then retires and stops
+    /// counting.
+    #[test]
+    fn the_hint_retires_after_three_uses() {
+        let kb = KeybindingsManager::new();
+        let label = Some("\u{21e7}\u{21e5} thinking effort".to_string());
+        let mut hint = RetiringHint::new(1);
+        assert_eq!(hint.label(&kb), label);
+        let uses: Vec<Option<u64>> = (0..3).map(|_| hint.record_use()).collect();
+        assert_eq!(uses, vec![Some(2), Some(3), None]);
+        assert_eq!(hint, RetiringHint::new(3));
+        assert_eq!(hint.label(&kb), None);
+    }
+}

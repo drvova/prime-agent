@@ -1,0 +1,1 @@
+- The kernel subscribes to an event with `(event-define source kind: "subscription" prompt: …)` and cancels one with `(event-define id kind: "subscription" remove: #t)`, and waits for a family member's message with `(job-wait kind: "message" timeout-ms: …)`; they replace `event-subscribe`, `event-unsubscribe` and `event-wait`.

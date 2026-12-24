@@ -1,0 +1,1 @@
+- A command's progress bars and spinners now reach the agent as their final frame instead of every frame they redrew, so a long download or build no longer fills the result with repeated progress lines.

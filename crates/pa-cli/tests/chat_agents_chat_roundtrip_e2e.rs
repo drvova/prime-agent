@@ -1,0 +1,424 @@
+//! End-to-end verifier for the agents-view round trip's layout handoff:
+//! a chat run that exits through the agents-back handoff holds its
+//! visible-window entry packs, the agents view's Enter opens the same
+//! session, and the re-entry adopts the handoff and renders the same rows.
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::large_futures,
+        reason = "the headless `run_interactive` futures stay on the stack; each test awaits one at a time"
+    )
+)]
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::too_many_lines,
+        reason = "the two round-trip reentry scenarios each read top to bottom"
+    )
+)]
+#![cfg(unix)]
+
+mod support;
+
+use support::runtime_daemon::RuntimeDaemon;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use pa_tui::agents_view::{AgentsHeadlessPlan, AgentsStep, AgentsViewOptions, AgentsViewUiMode};
+use pa_tui::interactive::{
+    HeadlessPlan, HeadlessStep, InteractiveOptions, ModelSelection, SessionSelection, UiMode,
+};
+
+/// The layout handoff store is process-wide: the two round-trip tests
+/// serialize through this lock so one test's stash is never adopted by
+/// the other's (the slot lives inside pa-tui and cannot be reset from
+/// this crate).
+static HANDOFF_E2E_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One saved-session fixture: header, display name, and a user/assistant exchange.
+fn write_fixture(dir: &Path, id: &str, name: &str, turns: &[(&str, &str)]) -> PathBuf {
+    let path = dir.join(format!("{id}.jsonl"));
+    let mut content = format!(
+        "{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"2024-01-01T00:00:00.000Z\",\"cwd\":\"/tmp\"}}\n"
+    );
+    let _ = writeln!(content,
+        "{{\"type\":\"session_info\",\"id\":\"{id}-info\",\"timestamp\":\"2024-01-01T00:00:00.000Z\",\"name\":\"{name}\"}}"
+    );
+    for (index, (user, assistant)) in turns.iter().enumerate() {
+        let _ = writeln!(content,
+            "{{\"type\":\"message\",\"id\":\"{id}-m{index}u\",\"timestamp\":\"2024-01-01T00:00:0{index}.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"{user}\",\"timestamp\":{}}}}}",
+            index * 1000
+        );
+        let _ = writeln!(content,
+            "{{\"type\":\"message\",\"id\":\"{id}-m{index}a\",\"timestamp\":\"2024-01-01T00:00:0{index}.000Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{assistant}\"}}],\"timestamp\":{}}}}}",
+            index * 1000 + 1
+        );
+    }
+    std::fs::write(&path, support::valid_transcript(&content)).expect("write fixture");
+    path
+}
+
+/// The scripted faux provider's script file: one scripted reply drives a
+/// REAL turn through the worker, so the transcript grows and the event
+/// sequence advances — the class the layout handoff's live-sequence key
+/// serves.
+fn write_faux_script(dir: &Path, replies: &[&str]) -> PathBuf {
+    let responses: Vec<serde_json::Value> = replies
+        .iter()
+        .map(|text| serde_json::json!({ "text": text }))
+        .collect();
+    let script = serde_json::json!({ "engine": "faux", "responses": responses });
+    let path = dir.join("script.json");
+    std::fs::write(&path, script.to_string()).expect("write faux script");
+    path
+}
+
+fn chat_options(socket: PathBuf, cwd: PathBuf) -> InteractiveOptions {
+    InteractiveOptions {
+        models: None,
+        socket_path: socket,
+        cwd,
+        session_dir: None,
+        script_path: None,
+        model_selection: ModelSelection::default(),
+        model_catalog: Vec::new(),
+        model_configured_providers: std::collections::HashSet::default(),
+        model_recent_models: Vec::new(),
+        default_thinking_level: None,
+        no_session: false,
+        session: SessionSelection::New,
+        initial_message: None,
+        show_images: true,
+        fullscreen_mouse: true,
+        theme: "prime".to_string(),
+        code_block_indent: "  ".to_string(),
+        tree_filter_mode: String::new(),
+        branch_summary_skip_prompt: false,
+        version: "0.0.0".to_string(),
+        onboarding: None,
+        telemetry_disabled: None,
+        client_auth: None,
+        traces: None,
+        provider_auth: None,
+        update_commands: None,
+        telemetry: None,
+        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
+        session_rlm_depth: None,
+        prompt_stash: std::sync::Arc::default(),
+        session_has_children: false,
+        restore_dock_focus: false,
+        client_settings: None,
+    }
+}
+
+/// The real round trip over one daemon: chat (agents-back) -> view -> the re-entry adopts
+/// the held handoff and renders the same rows.
+#[tokio::test]
+async fn the_roundtrip_reentry_renders_the_same_transcript() {
+    let _handoff_guard = HANDOFF_E2E_LOCK.lock().await;
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let session_dir = dir.path().join("sessions");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    let daemon = RuntimeDaemon::spawn(dir.path());
+
+    let fixture = write_fixture(
+        &session_dir,
+        "roundtrip-01",
+        "roundtrip session",
+        &[
+            ("ship the feature", "shipped the feature"),
+            ("audit the flow", "flow audit clean"),
+        ],
+    );
+
+    // The first chat run exits through the agents-back LEFT handoff.
+    let mut first = chat_options(daemon.socket.clone(), dir.path().to_path_buf());
+    first.session = SessionSelection::Resume(fixture.clone());
+    let first_outcome = pa_tui::interactive::run_interactive(
+        first,
+        UiMode::Headless(HeadlessPlan {
+            steps: vec![
+                HeadlessStep::WaitRender {
+                    needle: "flow audit clean".to_string(),
+                    timeout_ms: 20_000,
+                },
+                HeadlessStep::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+                HeadlessStep::WaitMs(500),
+            ],
+            width: 120,
+            height: 36,
+        }),
+    )
+    .await
+    .expect("the first chat run");
+    assert!(
+        first_outcome.return_to_agents_view,
+        "the LEFT handoff ended the run into the agents view"
+    );
+    assert!(
+        first_outcome
+            .frames
+            .iter()
+            .any(|frame| frame.contains("flow audit clean")),
+        "the first run rendered the fixture rows"
+    );
+    assert_eq!(
+        first_outcome.handoff_seeds, 0,
+        "the FIRST run holds no handoff to serve (nothing stashed for it)"
+    );
+
+    // The agents view anchored on the session just left: Enter opens it.
+    let view_options = AgentsViewOptions {
+        socket_path: daemon.socket.clone(),
+        cwd: dir.path().to_path_buf(),
+        session_dir: Some(session_dir.clone()),
+        theme: "prime".to_string(),
+        version: "0.0.0".to_string(),
+        anchor_session_id: (!first_outcome.session_id.is_empty())
+            .then(|| first_outcome.session_id.clone())
+            .or(Some("roundtrip-01".to_string())),
+        scope: None,
+        folder_scope: None,
+        query: None,
+        expanded_ancestors: Vec::new(),
+        selected_row_identity: None,
+        selected_key: None,
+        status_message: None,
+        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
+        show_hardware_cursor: false,
+        incident_notice_state: None,
+        create_config: serde_json::json!({}),
+    };
+    let view_run = pa_tui::agents_view::run_agents_view(
+        view_options,
+        AgentsViewUiMode::Headless(AgentsHeadlessPlan {
+            steps: vec![
+                AgentsStep::WaitSettle { timeout_ms: 1000 },
+                AgentsStep::Key("enter".to_string()),
+            ],
+            width: 120,
+            height: 36,
+        }),
+        None,
+    )
+    .await
+    .expect("the agents view run");
+    if let Some(link) = view_run.link {
+        link.close();
+    }
+    let selection = view_run
+        .outcome
+        .selection
+        .expect("Enter selected a session");
+
+    // The re-entry: the held handoff's key matches this attach (the
+    // worker, the generation, the event sequence, and the entry count all
+    // unchanged), and the re-entry renders the same transcript rows over
+    // the adopted packs.
+    let mut reentry = chat_options(daemon.socket.clone(), dir.path().to_path_buf());
+    reentry.session = selection;
+    let reentry_outcome = pa_tui::interactive::run_interactive(
+        reentry,
+        UiMode::Headless(HeadlessPlan {
+            steps: vec![
+                HeadlessStep::WaitRender {
+                    needle: "flow audit clean".to_string(),
+                    timeout_ms: 20_000,
+                },
+                HeadlessStep::WaitMs(500),
+            ],
+            width: 120,
+            height: 36,
+        }),
+    )
+    .await
+    .expect("the re-entry chat run");
+    assert!(
+        !reentry_outcome.return_to_agents_view,
+        "the re-entry run completed"
+    );
+    assert!(
+        reentry_outcome
+            .frames
+            .iter()
+            .any(|frame| frame.contains("flow audit clean")),
+        "the re-entry rendered the same transcript rows over the adopted handoff"
+    );
+    // The served-path assertion (the frames are byte-identical either way, so
+    // the reuse needs its own observable): the re-entry SERVED the held packs.
+    assert!(
+        reentry_outcome.handoff_seeds > 0,
+        "the idle round trip's re-entry served its first draw from the held packs"
+    );
+}
+
+/// The post-turn sojourn class (the live-sequence key, `view::handoff`):
+/// a turn run DURING the chat run advances the worker's event sequence
+/// past the run's own attach value, the exit stashes under the LATEST
+/// sequence, and the transcript-unchanged sojourn's re-entry still
+/// adopts — the re-entry's first draw serves the held packs (the
+/// observable the byte-identical frames cannot prove on their own).
+/// The turn is submitted through the settle barrier, so the exit stashes
+/// under the worker's final sequence (the settle update after
+/// `agent_end`).
+#[tokio::test]
+async fn a_post_turn_sojourn_reentry_still_serves_the_held_packs() {
+    let _handoff_guard = HANDOFF_E2E_LOCK.lock().await;
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let session_dir = dir.path().join("sessions");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+
+    let fixture = write_fixture(
+        &session_dir,
+        "roundtrip-turn-01",
+        "roundtrip turn session",
+        &[
+            ("ship the feature", "shipped the feature"),
+            ("audit the flow", "flow audit clean"),
+        ],
+    );
+    let script_path = write_faux_script(dir.path(), &["the live turn reply"]);
+    // The runtime daemon answers its sessions' turns from the script in its environment.
+    let daemon = RuntimeDaemon::spawn_with(dir.path(), |command| {
+        command.env("PRIME_AGENT_FAUX_SCRIPT", &script_path);
+    });
+
+    // The first chat run runs a REAL scripted turn (the event sequence advances
+    // past this run's attach value), then exits through the agents-back handoff.
+    let mut first = chat_options(daemon.socket.clone(), dir.path().to_path_buf());
+    first.session = SessionSelection::Resume(fixture.clone());
+    first.script_path = Some(script_path.clone());
+    let first_outcome = pa_tui::interactive::run_interactive(
+        first,
+        UiMode::Headless(HeadlessPlan {
+            steps: vec![
+                HeadlessStep::WaitRender {
+                    needle: "flow audit clean".to_string(),
+                    timeout_ms: 20_000,
+                },
+                HeadlessStep::SubmitAndSettle {
+                    text: "one more turn".to_string(),
+                    timeout_ms: 30_000,
+                },
+                HeadlessStep::WaitRender {
+                    needle: "the live turn reply".to_string(),
+                    timeout_ms: 20_000,
+                },
+                HeadlessStep::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+                HeadlessStep::WaitMs(500),
+            ],
+            width: 120,
+            height: 36,
+        }),
+    )
+    .await
+    .expect("the first chat run with the live turn");
+    assert!(
+        first_outcome.return_to_agents_view,
+        "the LEFT handoff ended the run into the agents view"
+    );
+    assert!(
+        first_outcome
+            .frames
+            .iter()
+            .any(|frame| frame.contains("the live turn reply")),
+        "the scripted turn landed in the transcript before the exit"
+    );
+    assert_eq!(
+        first_outcome.handoff_seeds, 0,
+        "the FIRST run holds no handoff to serve (nothing stashed for it)"
+    );
+
+    // The agents view anchored on the session just left: Enter opens it.
+    let view_options = AgentsViewOptions {
+        socket_path: daemon.socket.clone(),
+        cwd: dir.path().to_path_buf(),
+        session_dir: Some(session_dir.clone()),
+        theme: "prime".to_string(),
+        version: "0.0.0".to_string(),
+        anchor_session_id: (!first_outcome.session_id.is_empty())
+            .then(|| first_outcome.session_id.clone())
+            .or(Some("roundtrip-turn-01".to_string())),
+        scope: None,
+        folder_scope: None,
+        query: None,
+        expanded_ancestors: Vec::new(),
+        selected_row_identity: None,
+        selected_key: None,
+        status_message: None,
+        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
+        show_hardware_cursor: false,
+        incident_notice_state: None,
+        create_config: serde_json::json!({}),
+    };
+    let view_run = pa_tui::agents_view::run_agents_view(
+        view_options,
+        AgentsViewUiMode::Headless(AgentsHeadlessPlan {
+            steps: vec![
+                AgentsStep::WaitSettle { timeout_ms: 1000 },
+                AgentsStep::Key("enter".to_string()),
+            ],
+            width: 120,
+            height: 36,
+        }),
+        None,
+    )
+    .await
+    .expect("the agents view run");
+    if let Some(link) = view_run.link {
+        link.close();
+    }
+    let selection = view_run
+        .outcome
+        .selection
+        .expect("Enter selected a session");
+
+    // The re-entry over the transcript-unchanged sojourn: the stash was
+    // keyed under the LATEST event sequence, so this attach — reporting
+    // the same post-turn value — adopts, and the re-entry's first draw
+    // serves the held packs (the post-turn class the stale
+    // attach-sequence key always missed).
+    let mut reentry = chat_options(daemon.socket.clone(), dir.path().to_path_buf());
+    reentry.session = selection;
+    reentry.script_path = Some(script_path);
+    let reentry_outcome = pa_tui::interactive::run_interactive(
+        reentry,
+        UiMode::Headless(HeadlessPlan {
+            steps: vec![
+                HeadlessStep::WaitRender {
+                    needle: "the live turn reply".to_string(),
+                    timeout_ms: 20_000,
+                },
+                HeadlessStep::WaitMs(500),
+            ],
+            width: 120,
+            height: 36,
+        }),
+    )
+    .await
+    .expect("the post-turn re-entry chat run");
+    assert!(
+        !reentry_outcome.return_to_agents_view,
+        "the re-entry run completed"
+    );
+    assert!(
+        reentry_outcome
+            .frames
+            .iter()
+            .any(|frame| frame.contains("the live turn reply")),
+        "the re-entry rendered the turn's rows"
+    );
+    assert!(
+        reentry_outcome
+            .frames
+            .iter()
+            .any(|frame| frame.contains("flow audit clean")),
+        "the re-entry rendered the fixture rows too"
+    );
+    assert!(
+        reentry_outcome.handoff_seeds > 0,
+        "the post-turn sojourn's re-entry served its first draw from the held packs (the live-sequence key)"
+    );
+}

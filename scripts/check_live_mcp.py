@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Check the real kernel's MCP configuration before and after a live settings reload.
+
+The owned daemon executes cells through an offline provider. The public reload
+command refreshes settings between probes. The kernel (and its already registered
+host handler) must stay alive. Each probe lists every fixture server's tools with
+the public `mcp-list`, which resolves the server's configuration through that
+handler: a declared server answers with the tool its configuration names, an
+undeclared one with the kernel's "not declared" refusal.
+"""
+import argparse
+import http.server
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+from lifecycle_lib import Wire2Client, digest
+from check_restore_notice import texts
+
+MARKER = 'LIVE_MCP_PARITY_RESULT='
+CELL = """(define probes-so-far (guard (e [#t 0]) (eval 'kept-probe-count)))
+(eval (list 'define 'kept-probe-count (+ 1 probes-so-far)))
+(define (live-mcp-tools name)
+  (guard (e [(message-condition? e) (condition-message e)])
+    (map (lambda (tool) (cdr (assq 'name tool))) (mcp-list name))))
+(displayln (string-append "LIVE_MCP_PARITY_RESULT="
+                          (value->jsexpr-string
+                            (list (cons 'probe (+ 1 probes-so-far))
+                                  (cons 'tools
+                                        (list (cons 'fixture-before (live-mcp-tools "fixture-before"))
+                                              (cons 'fixture-after (live-mcp-tools "fixture-after"))))))))"""
+# A stdio MCP server whose one tool is named by its argument: the tool a probe
+# lists says which configuration the kernel resolved.
+SERVER = '''import json, sys
+for line in sys.stdin:
+    message = json.loads(line) if line.strip() else None
+    if not message or message.get('id') is None:
+        continue
+    method = message.get('method')
+    if method == 'initialize':
+        result = {'protocolVersion': (message.get('params') or {}).get('protocolVersion') or '2024-11-05',
+                  'capabilities': {'tools': {'listChanged': False}},
+                  'serverInfo': {'name': 'live-mcp-fixture', 'version': '1.0.0'}}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': sys.argv[1], 'description': 'fixture',
+                             'inputSchema': {'type': 'object', 'properties': {}}}]}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}) + '\\n')
+    sys.stdout.flush()
+'''
+BEFORE = {'type': 'stdio', 'command': 'python3', 'args': ['-c', SERVER, 'before_tool']}
+AFTER = {'type': 'stdio', 'command': 'python3', 'args': ['-c', SERVER, 'after_tool']}
+NOT_DECLARED = 'is not declared in the user\'s settings'
+
+
+def latest_probe(requests):
+    # Later turns carry earlier tool results in history. The final request
+    # must contain this phase's newly executed cell, not the old marker.
+    assert requests, 'missing provider requests'
+    for message in reversed(requests[-1].get('messages', [])):
+        if message.get('role') != 'tool':
+            continue
+        for text in reversed(list(texts(message.get('content')))):
+            for line in reversed(text.splitlines()):
+                if line.startswith(MARKER):
+                    return json.loads(line[len(MARKER):])
+    raise AssertionError('missing actual tool result ' + MARKER)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(('127.0.0.1', 0), Handler)
+        self.phase = 'before'
+        self.requests = {'before': [], 'after': []}
+        self.tools = {}
+        self.errors = []
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        if self.path != '/v1/chat/completions':
+            self.send_error(404)
+            return
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        requests = self.server.requests[self.server.phase]
+        requests.append(body)
+        if len(requests) == 1:
+            offered = {tool.get('function', {}).get('name') for tool in body.get('tools', [])}
+            name = 'eval' if 'eval' in offered else None
+            if name is None:
+                self.server.errors.append('No kernel tool offered')
+                self.send_error(422)
+                return
+            self.server.tools[self.server.phase] = name
+            delta = {'tool_calls': [{'index': 0, 'id': 'call_live_mcp_' + self.server.phase,
+                     'type': 'function', 'function': {'name': name,
+                     'arguments': json.dumps({'code': CELL})}}]}
+            finish = 'tool_calls'
+        elif len(requests) == 2:
+            delta, finish = {'content': 'Live MCP probe complete.'}, 'stop'
+        else:
+            self.server.errors.append('Unexpected extra provider request')
+            self.send_error(422)
+            return
+        def chunk(value, reason=None):
+            return {'id': 'live-mcp-parity', 'object': 'chat.completion.chunk', 'created': 1,
+                    'model': 'mcp-fixture', 'choices': [{'index': 0, 'delta': value,
+                                                       'finish_reason': reason}]}
+        wire = ''.join('data: ' + json.dumps(item) + '\n\n' for item in (
+            chunk({'role': 'assistant', **delta}), chunk({}, finish))) + 'data: [DONE]\n\n'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Length', str(len(wire.encode())))
+        self.end_headers()
+        self.wfile.write(wire.encode())
+
+
+def stop(process):
+    # Signal only the owned process group; the fixture never touches live services.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+def resolved(probe):
+    # A declared server lists its tool names; an undeclared one is refused.
+    return {name: tools if isinstance(tools, list) else NOT_DECLARED in tools and 'undeclared'
+            for name, tools in probe['tools'].items()}
+
+
+def validate_observation(observation):
+    assert resolved(observation['before']) == {'fixture-before': ['before_tool'],
+                                                'fixture-after': 'undeclared'}, observation['before']
+    assert resolved(observation['after']) == {'fixture-before': 'undeclared',
+                                               'fixture-after': ['after_tool']}, observation['after']
+    # A definition made by the first cell is still there for the second.
+    observation['kernel_kept'] = (observation['before']['probe'], observation['after']['probe']) == (1, 2)
+    assert observation['kernel_kept'], 'reload replaced the kernel; stale-handler regression was not exercised'
+
+
+def run_case(binary, root, observation):
+    for name in ('home', 'agent', 'sessions', 'work', 'tmp'):
+        (root / name).mkdir(parents=True)
+    agent, cwd = root / 'agent', root / 'work'
+    env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'TZ') if key in os.environ}
+    env.update(HOME=str(root / 'home'), TMPDIR=str(root / 'tmp'), DO_NOT_TRACK='1',
+               PI_OFFLINE='1', PI_CODING_AGENT_DIR=str(agent),
+               PRIME_AGENT_CODING_AGENT_DIR=str(agent), PI_SESSION_DIR=str(root / 'sessions'),
+               PRIME_AGENT_SESSION_DIR=str(root / 'sessions'), XDG_CONFIG_HOME=str(root / 'config'),
+               XDG_CACHE_HOME=str(root / 'cache'), XDG_DATA_HOME=str(root / 'data'))
+    settings = {'defaultProvider': 'fixture', 'defaultModel': 'mcp-fixture',
+                'prewarmPythonKernel': False, 'mcpServers': {'fixture-before': BEFORE}}
+    settings_path = agent / 'settings.json'
+    settings_path.write_text(json.dumps(settings))
+    server = Server()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    (agent / 'models.json').write_text(json.dumps({'providers': {'fixture': {
+        'api': 'openai-completions', 'apiKey': 'fixture-only',
+        'baseUrl': 'http://127.0.0.1:%s/v1' % server.server_address[1],
+        'models': [{'id': 'mcp-fixture', 'name': 'MCP fixture', 'reasoning': False,
+                    'contextWindow': 128000, 'maxTokens': 4096}]}}}))
+    path = root / 'daemon.sock'
+    client = None
+    active = None
+    with (root / 'daemon.log').open('w') as log:
+        process = subprocess.Popen([str(binary), '--mode', 'daemon', '--daemon-socket', str(path)],
+                                   cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            client = Wire2Client(path, process, timeout=45)
+            created = client.call('create', config={'cwd': str(cwd),
+                'sessionDir': str(root / 'sessions'), 'provider': 'fixture', 'model': 'mcp-fixture'})
+            active = created.get('activeSessionId') or created.get('sessionId') or created.get('id')
+            assert active, created
+            client.call('attach', activeSessionId=active)
+            for phase in ('before', 'after'):
+                server.phase = phase
+                if phase == 'after':
+                    settings['mcpServers'] = {'fixture-after': AFTER}
+                    settings_path.write_text(json.dumps(settings))
+                    # The public reload does not rebuild the core: the same
+                    # registered handler must read live.
+                    client.call('reload', activeSessionId=active)
+                client.call('prompt', activeSessionId=active,
+                            message='Probe live MCP configuration: ' + phase)
+                client.call('wait_for_idle', timeout_seconds=90, activeSessionId=active)
+                observation[phase] = latest_probe(server.requests[phase])
+            assert not server.errors, server.errors
+            assert {k: len(v) for k, v in server.requests.items()} == {'before': 2, 'after': 2}
+            validate_observation(observation)
+        finally:
+            if client is not None:
+                if active is not None:
+                    try:
+                        client.call('kill', activeSessionId=active)
+                    except Exception as error:
+                        observation['cleanup_error'] = str(error)
+                observation['daemon_frames'] = client.wire
+                client.close()
+            stop(process)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            observation['provider_requests'] = server.requests
+            observation['offered_repl_tools'] = server.tools
+            observation['daemon_log'] = (root / 'daemon.log').read_text()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--receipt', type=Path, required=True)
+    args = parser.parse_args()
+    result = {'verified': False, 'scope': 'Exact mcp.config objects before/after public reload; the kernel/host handler must survive',
+              'tool_name_selection': 'The offered eval tool.'}
+    try:
+        assert sys.platform == 'linux', 'requires hosted Linux CI'
+        binary = Path(os.environ['PA_RUST_BINARY']).resolve()
+        result['binary'] = {'path': str(binary), 'sha256': digest(binary)}
+        with tempfile.TemporaryDirectory(prefix='live-mcp-check-') as temp:
+            observation = result['run'] = {}
+            try:
+                run_case(binary, Path(temp) / 'rust', observation)
+            except Exception as error:
+                observation['error'] = str(error)
+        assert 'error' not in observation, observation['error']
+        assert 'cleanup_error' not in observation, observation['cleanup_error']
+        result['verified'] = True
+    except Exception as error:
+        result['error'] = str(error)
+    args.receipt.parent.mkdir(parents=True, exist_ok=True)
+    args.receipt.write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps({'receipt': str(args.receipt), 'verified': result['verified'], 'error': result.get('error')}))
+    return 0 if result['verified'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

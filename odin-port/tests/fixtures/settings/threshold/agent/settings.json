@@ -1,1 +1,0 @@
-{ "compaction": { "thresholdPercent": 150, "keepRecentTokens": 8000, "reserveTokens": 4000 } }

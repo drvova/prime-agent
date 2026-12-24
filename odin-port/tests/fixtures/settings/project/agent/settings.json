@@ -1,6 +1,0 @@
-{
-  "defaultProvider": "anthropic",
-  "defaultModel": "claude-opus-5-5",
-  "compaction": { "enabled": true, "reserveTokens": 8192 },
-  "allowedModels": ["anthropic/claude-*"]
-}

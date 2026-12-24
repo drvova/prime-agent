@@ -1,1 +1,0 @@
-"""kit: small independent utilities."""

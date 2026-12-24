@@ -1,0 +1,1 @@
+- Removed the factory: the `factory-run` kernel function and its deprecated `factory-*` aliases, the harness store's machine library, the `/factory` command, page and dock group, the agents view's factory lines, and the `prime-agent factory` command are gone. Saved sessions with factory cells still open and replay, and a settings file with a `factory` key still loads.

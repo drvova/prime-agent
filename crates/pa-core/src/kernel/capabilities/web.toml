@@ -1,0 +1,43 @@
+[[telemetry]]
+event = "agent web reads"
+properties = [
+  "web_read_count",
+  "web_read_failed_count",
+  "web_read_site_count",
+  "web_read_pdf_count",
+  "web_read_page_count",
+  "web_read_transformed_count",
+  "web_read_truncated_count",
+  "web_read_max_ms",
+]
+
+[[telemetry]]
+event = "agent web crawls"
+properties = [
+  "web_crawl_count",
+  "web_crawl_failed_count",
+  "web_crawl_plain_count",
+  "web_crawl_rendered_count",
+  "web_crawl_smart_count",
+  "web_crawl_page_count",
+  "web_crawl_identity_count",
+  "web_crawl_warc_count",
+  "web_crawl_transformed_count",
+  "web_crawl_extract_count",
+  "web_crawl_session_cookie_count",
+  "web_crawl_automate_count",
+  "web_crawl_automate_model_call_count",
+  "web_crawl_max_ms",
+  "web_screenshot_count",
+  "web_pdf_count",
+  "web_screenshot_marked_count",
+  "web_capture_failed_count",
+  "web_capture_session_cookie_count",
+  "web_extract_count",
+  "web_extract_failed_count",
+  "web_automate_count",
+  "web_automate_failed_count",
+  "web_automate_refused_count",
+  "web_automate_step_count",
+  "web_automate_model_call_count",
+]

@@ -1,0 +1,1 @@
+- In the Tern terminal, the full-screen image viewer (a click on an inline image) now shows the image at full resolution, drawn by Tern itself, with nothing to set up; inline transcript images keep their half-block cells there.

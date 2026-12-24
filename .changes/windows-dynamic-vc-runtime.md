@@ -1,0 +1,1 @@
+- The Windows build now links the Visual C++ runtime dynamically and ships the runtime DLLs it needs (`vcruntime140.dll`) beside `prime-agent.exe` in the archive, so it still starts on a machine with no Visual C++ runtime installed; the archive's third-party notices name them.

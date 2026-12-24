@@ -1,0 +1,62 @@
+{
+  "service": "example.chat.v1.ChatService",
+  "method": "StreamChat",
+  "contentType": "application/connect+proto",
+  "streaming": true,
+  "compression": "identity",
+  "headers": {
+    "x-client-name": "prime-agent"
+  },
+  "dynamicHeaders": {
+    "x-session-id": "{{sessionId}}",
+    "x-client-version": "{{clientVersion}}"
+  },
+  "request": {
+    "root": [
+      { "name": "model", "field": 1, "type": "string", "from": "modelId" },
+      { "name": "system", "field": 2, "type": "string", "from": "systemPrompt" },
+      {
+        "name": "messages", "field": 3, "type": "repeated message", "from": "messages",
+        "fields": [
+          { "name": "role", "field": 1, "type": "varint", "from": "role",
+            "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+          { "name": "text", "field": 2, "type": "string", "from": "text" },
+          { "name": "toolCallId", "field": 3, "type": "string", "from": "toolCallId" },
+          {
+            "name": "toolCalls", "field": 4, "type": "repeated message", "from": "toolCalls",
+            "fields": [
+              { "name": "id", "field": 1, "type": "string", "from": "id" },
+              { "name": "name", "field": 2, "type": "string", "from": "name" },
+              { "name": "arguments", "field": 3, "type": "string", "from": "arguments" }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "tools", "field": 4, "type": "repeated message", "from": "tools",
+        "fields": [
+          { "name": "name", "field": 1, "type": "string", "from": "name" },
+          { "name": "description", "field": 2, "type": "string", "from": "description" },
+          { "name": "parameters", "field": 3, "type": "json", "from": "parameters" }
+        ]
+      },
+      {
+        "name": "options", "field": 5, "type": "message",
+        "fields": [
+          { "name": "maxTokens", "field": 1, "type": "varint", "from": "maxTokens" },
+          { "name": "reasoning", "field": 2, "type": "varint", "from": "reasoning",
+            "map": { "low": 1, "medium": 2, "high": 3 } }
+        ]
+      },
+      { "name": "client", "field": 6, "type": "string", "value": "prime-agent" }
+    ]
+  },
+  "response": {
+    "text": "1.2",
+    "thinking": "1.1",
+    "toolCalls": { "path": "2", "id": "1", "name": "2", "arguments": "3" },
+    "usage": { "input": "3.1", "output": "3.2" },
+    "done": "4",
+    "deltaMode": "delta"
+  }
+}

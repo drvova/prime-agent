@@ -1,0 +1,1 @@
+- A steer the running turn has already taken can no longer be opened for editing from the queue (Alt+↑); editing one was refused and its text was then sent again as a new message.

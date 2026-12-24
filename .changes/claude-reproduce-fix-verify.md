@@ -1,0 +1,1 @@
+- The system prompt now asks the agent to fix a bug by reproducing it first, then running the same check again to show the fix works, along with the project's tests for the changed code.

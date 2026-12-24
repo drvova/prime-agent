@@ -1,9 +1,0 @@
-{
-  "defaultProvider": 42,
-  "defaultModel": "gpt-5",
-  "defaultThinkingLevel": "extreme",
-  "compaction": { "enabled": false, "reserveTokens": "lots" },
-  "mcpServers": [1],
-  "telemetry": true,
-  "queueMode": "all"
-}

@@ -1,0 +1,1 @@
+{"model":"example-model","system":"You are terse.","messages":[{"role":1,"text":"Say hello."}],"tools":[{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}],"options":{"maxTokens":256},"client":"prime-agent"}

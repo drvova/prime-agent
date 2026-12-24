@@ -1,0 +1,1 @@
+- On the runtime daemon, `prime-agent list`, `sessions`, `stop`, `rename`, `send` and `schedule` talk to it with the same output, and opening a session the daemon revived after a restart attaches to it instead of failing.

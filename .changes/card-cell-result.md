@@ -1,0 +1,1 @@
+- Fixed a finished `eval` cell's card saying `no output` when the cell returned a reply whose `text` was blank, such as `job-wait` on a background cell that printed nothing: the card now shows the reply the model got back.
