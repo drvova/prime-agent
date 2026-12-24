@@ -75,14 +75,13 @@ def is_guaranteed_metadata(path: str) -> bool:
 # The changes job must select without installing Rust or running Cargo.
 WORKSPACE_DEPS = {
     "pa-types": set(),
-    "pa-log": {"pa-types"},
     "pa-ai": {"pa-types"},
     "pa-models": {"pa-ai", "pa-types"},
     "pa-shell": {"pa-types"},
-    "pa-runtime": {"pa-types", "pa-log", "pa-core", "pa-ai"},
+    "pa-runtime": {"pa-types", "pa-core", "pa-ai"},
     "pa-chez": set(),
     "pa-core": {"pa-ai", "pa-models", "pa-types",
-                "pa-shell", "pa-log", "pa-chez"},
+                "pa-shell", "pa-chez"},
     "pa-tui": {"pa-types", "pa-core"},
     "pa-cli": {"pa-types", "pa-telemetry", "pa-ai", "pa-models",
                "pa-agent", "pa-core", "pa-runtime", "pa-tui"},

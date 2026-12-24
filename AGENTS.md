@@ -208,12 +208,11 @@ The table summarizes each crate's current direct workspace dependencies:
 | --- | --- | --- |
 | `pa-types` | Shared wire and domain types, per-session scope | none |
 | `pa-shell` | Built-in bash-compatible shell and its utilities | `pa-types` |
-| `pa-log` | SQLite store: the event log, session transcripts and the agent's other state (the transcript store's database) | `pa-types` |
-| `pa-runtime` | Event-driven runtime: bus, subscriptions, task lanes and their SQLite stores, the sessions that run tasks as turns, the event sources its subscriptions start and stop, the headless turn driver, the RPC and ACP modes, the runtime daemon (wire2 on its own socket; the only daemon `--mode daemon` starts) and its restart owner | `pa-types`, `pa-log`, `pa-core`, `pa-ai` |
+| `pa-runtime` | Event-driven runtime: bus, subscriptions, task lanes and their SQLite stores, the sessions that run tasks as turns, the event sources its subscriptions start and stop, the headless turn driver, the RPC and ACP modes, the runtime daemon (wire2 on its own socket; the only daemon `--mode daemon` starts) and its restart owner | `pa-types`, `pa-core`, `pa-ai` |
 | `pa-chez` | Chez Scheme embedded in-process (vendored, unmodified): its build, boot, thread activation, sandboxes, cells, host functions; all unsafe FFI to it | none |
 | `pa-ai` | Providers, model registry, streaming | `pa-types` |
 | `pa-models` | Live model catalog and transport | `pa-ai`, `pa-types` |
-| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-types`, `pa-ai`, `pa-models`, `pa-shell`, `pa-log`, `pa-chez` |
+| `pa-core` | Session engine, tools, skills, Scheme kernel, settings, transcript store, session leases | `pa-types`, `pa-ai`, `pa-models`, `pa-shell`, `pa-chez` |
 | `pa-tui` | Terminal UI, daemon-wire client | `pa-types` |
 | `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-runtime`, `pa-tui` |
 | `pa-perf` | Performance corpora + pty bench harness (dev/CI tooling, never shipped) | `pa-types`, `pa-core` |
@@ -225,10 +224,11 @@ The product is moving to Odin one crate at a time, lowest dependencies first
 crate it takes over from). `make odin-check` is their gate. The agent loop, which was
 `pa-agent`, is `odin/agent`; the event catalog and its delivery, which were `pa-telemetry`,
 are `odin/telemetry`; the timers, folder watches, webhooks and the schedule grammar, which
-were `pa-sources`, are `odin/sources`. `pa-core`, `pa-runtime`, `pa-cli` and `pa-perf` need them, so
-they do not build and are excluded from the workspace: the product cannot be built or
-released from this tree until they have moved too, and the merge gates below cover only
-the crates the workspace still lists.
+were `pa-sources`, are `odin/sources`; the SQLite store, which was `pa-log`, is `odin/store`.
+`pa-core`, `pa-runtime`, `pa-cli` and `pa-perf` need them, so they do not build and are
+excluded from the workspace: the product cannot be built or released from this tree until
+they have moved too, and the merge gates below cover only the crates the workspace still
+lists.
 
 - A crate is removed in the change after the one whose Odin package gives the results
   recorded from it. A recording is made by running the crate, never by hand.
@@ -236,6 +236,8 @@ the crates the workspace still lists.
   has code of its own to read, write, copy or free it.
 - A panic in Odin ends the process, so no package may count on containing one. What the
   reliability model below says of a panicking session needs process isolation there.
+- `odin/store`'s changes return once they are committed, so no user-visible path may call one.
+  A migration a release applied is never edited (`odin/store/schema/`).
 - A thread started for a run is joined before the run ends, and all blocking work
   observes the run's abort signal.
 
@@ -644,7 +646,7 @@ below. A change that weakens one of them needs the same scrutiny as a change to 
   prompt (the old `get_system_prompt`).
 - Sessions persist on disk in the transcript store (`pa_core::session::store`), so every
   recovery above starts from the transcript. The default store is one SQLite database,
-  `<agent dir>/agent.db` (`pa-log`): each transcript is kept byte for byte as its JSONL lines,
+  `<agent dir>/agent.db` (`odin/store`): each transcript is kept byte for byte as its JSONL lines,
   addressed by its `<sessions dir>/<id>.jsonl` locator. It runs WAL with `synchronous=NORMAL`:
   a write returns once committed, which survives a crash of the process; a power loss can drop
   the last commits but never corrupts the database. JSONL session files are imported (in the
