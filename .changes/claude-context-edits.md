@@ -1,0 +1,1 @@
+- The agent can now drop its own dead-end `eval` results from what it re-reads, restore them, and leave short corrections on them with `context-edit`; your transcript and screen keep every result (`"contextEdits": {"enabled": false}` turns it off).

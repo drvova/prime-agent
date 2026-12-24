@@ -1,0 +1,1 @@
+- Fixed a stopped daemon staying alive until its background import of saved sessions finished; the import now stops at the next file and resumes on the next start.

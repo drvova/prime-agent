@@ -1,0 +1,1 @@
+- The Scheme kernel has miniKanren for constraint problems: `mk-run`/`mk-run*` search relations built from `mk-==`, `mk-=/=`, `mk-fresh`, `mk-conde`, `mk-conso`, `mk-appendo` and `mk-membero` inside a cell (`(api-help "logic")`).

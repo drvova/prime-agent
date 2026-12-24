@@ -1,0 +1,1 @@
+- Sessions and subagents in one daemon now share a stdio MCP server they configure alike instead of each starting its own copy; set `"shared": false` in a server's `mcpServers` entry to keep one per session.

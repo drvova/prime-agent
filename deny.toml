@@ -1,0 +1,91 @@
+# cargo-deny configuration for the prime-agent Rust workspace.
+# Runs in CI (ci.yml) and locally via `make deny`.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Fail the build on any reachable vulnerability or withdrawn advisory.
+yanked = "deny"
+# Also report unsound advisories for transitive crates (the default covers
+# only direct dependencies of workspace crates).
+unsound = "all"
+# Triaged exceptions — every entry must carry a reason and a review date;
+# a landed fix upstream means the entry is removed instead of silenced.
+ignore = [
+  # Marvin Attack timing sidechannel in rsa; no patch exists upstream
+  # (RustCrypto/RSA#626 tracks it). The Prime browser login
+  # (pa-core/src/auth/prime_traces.rs, run_prime_browser_login) generates a
+  # fresh 2048-bit key per login and OAEP-decrypts exactly one challenge
+  # result with it, locally. The attack needs many timed decryptions under one
+  # key, so no oracle exists. pa-cli uses it only in tests. Reviewed
+  # 2026-11-11; re-triage when rsa publishes a fix.
+  { id = "RUSTSEC-2023-0071", reason = "unpatched upstream; pa-core decrypts one local OAEP login result per fresh key, no repeated-decryption oracle (reviewed 2026-11-11)" },
+  # `paste` proc-macro is unmaintained; pulled by ratatui (build-time only,
+  # no vulnerable code path). Reviewed 2026-09-17; revisit when ratatui
+  # drops the dep.
+  { id = "RUSTSEC-2024-0436", reason = "unmaintained proc-macro via ratatui, build-time only (reviewed 2026-09-17)" },
+  # lru 0.12.5 is pulled only by ratatui 0.29, whose private thread-local
+  # layout cache (src/layout/layout.rs) calls only get_or_insert and resize:
+  # it never constructs IterMut (0002) or calls pop (0253), and its
+  # (Rect, Layout) keys have no custom Drop. The fixed lru releases are outside
+  # ratatui 0.29's ^0.12 requirement. Reviewed 2026-11-11; drop both entries
+  # with the ratatui upgrade.
+  { id = "RUSTSEC-2026-0002", reason = "lru via ratatui 0.29; its layout cache never constructs IterMut (reviewed 2026-11-11)" },
+  { id = "RUSTSEC-2026-0253", reason = "lru via ratatui 0.29; its layout cache never calls pop, keys have no custom Drop (reviewed 2026-11-11)" },
+  # ttf-parser is unmaintained (no known vulnerability); lopdf 0.42 depends on
+  # it unconditionally to read embedded fonts, and pa-core reaches lopdf only
+  # through pdf-extract for `web.read`'s PDF text, on a dedicated big-stack
+  # thread. Reviewed 2026-11-19; drop with the lopdf release that moves off it.
+  { id = "RUSTSEC-2026-0192", reason = "unmaintained, no vulnerability; via lopdf/pdf-extract for web.read PDF text (reviewed 2026-11-19)" },
+  # chrono is unmaintained with no vulnerability reported. Since the Scheme kernel left
+  # steel-core, it comes through brush-core/brush-builtins (the built-in shell, pa-shell) and
+  # spider's sitemap support, neither of which has a release without it. Reviewed 2026-12-01;
+  # drop with the brush and spider releases that move off it.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; via brush (pa-shell) and spider's sitemap (reviewed 2026-12-01)" },
+]
+
+[licenses]
+version = 2
+# Deny-by-default; the allowlist below is the exact set carried by the
+# dependency graph (verified with `cargo deny check licenses`).
+# The exact set carried by the dependency graph (verified with
+# `cargo deny check licenses`); unmatched entries are removed on bump.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "ISC",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "Zlib",
+  "Unicode-3.0",
+  "CDLA-Permissive-2.0",
+  # notify (the `@` file index watcher) — CC0 public domain dedication.
+  "CC0-1.0",
+  # adblock (spider's built-in filter list) and cssparser, cssparser-macros, dtoa-short and
+  # selectors (lol_html's and spider_scraper's CSS selection) are MPL-2.0: file-level copyleft,
+  # linked unmodified. Accepted by the owner 2026-11-21 (for steel-core's crates then).
+  "MPL-2.0",
+]
+# Development-only tools are not shipped; we keep the graph tight instead of
+# adding private/exceptions stanzas.
+
+[bans]
+# Multiple versions of a crate are allowed (few genuine duplicates exist and
+# cargo resolves them fine); duplicates and wildcards are surfaced instead.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# Everything must come from crates.io or vendored path dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

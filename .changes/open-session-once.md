@@ -1,0 +1,1 @@
+- Opening a session paints its first frame sooner: the daemon composes the session's summary once for the attach and the agents roster instead of reading the whole transcript for each.

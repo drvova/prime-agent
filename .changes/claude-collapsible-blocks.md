@@ -1,0 +1,1 @@
+- Thinking blocks and a cell's edit diffs are now collapsible blocks with a `▸`/`▾` header you can click to open or close on their own, in every detail level: overview shows each thinking block as a `▸ Thinking` header instead of hiding it from reach, and Ctrl+O still sets the level for everything.

@@ -1,0 +1,1 @@
+- When a restart or crash cuts off an `eval` cell that only reads files (`fs-read`, `fs-grep`, `fs-find` with literal arguments), the revived session now runs it again and gives the agent what it read, instead of a result of unknown outcome.

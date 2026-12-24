@@ -1,0 +1,1432 @@
+//! The installer-takeover update funnel: `prime-agent update` and the TUI's
+//! `/update` download the release installer and run it — the official
+//! domain's install endpoint (or a distribution build's own); never a
+//! GitHub raw or workflow URL. The script is the single source of truth
+//! for the whole move — it resolves
+//! and downloads the latest build, uninstalls the TypeScript version,
+//! publishes the payload, and never touches `~/.prime/agent` (the sessions
+//! and configuration the products share). The command's contract is "fetch
+//! from the official source, run it". This module only fetches and execs
+//! the script, then reports what landed; every install/uninstall decision
+//! stays in the script the installer-takeover lane owns, so the two
+//! surfaces can never drift from it.
+
+use std::io::{Seek as _, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+
+use super::release::update_user_agent;
+
+/// `PRIME_AGENT_RUST_PREFIX`: the installer's own prefix knob (the launcher
+/// probe reads the same value the script installs under).
+pub const ENV_PREFIX: &str = "PRIME_AGENT_RUST_PREFIX";
+/// `PRIME_AGENT_RUST_INSTALLER_URL`: the installer script URL override —
+/// tests serve their own script, a pinned install can point elsewhere.
+pub const ENV_INSTALLER_URL: &str = "PRIME_AGENT_RUST_INSTALLER_URL";
+/// The installer's download-base knob (the bucket holding the release
+/// manifest and release archives).
+pub const ENV_DOWNLOAD_BASE_URL: &str = "PRIME_AGENT_DOWNLOAD_BASE_URL";
+/// `install-rust.sh`'s `DOWNLOAD_BASE_URL_DEFAULT`: where the release
+/// manifest (`latest.json`) is published.
+pub const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev";
+
+/// The official domain's install endpoint — the release installer's
+/// source; never a GitHub raw or workflow URL (the override env var stays
+/// for tests and pinned installs).
+pub const OFFICIAL_INSTALLER_URL: &str = "https://app.primeintellect.ai/prime-agent/install.sh";
+
+/// Where this build's updates come from: the official release channel, or
+/// a distribution build's own releases. A distribution build is stamped at
+/// compile time (the `PRIME_AGENT_DIST_*` variables its release workflow
+/// sets, all six or none), so its `update` installs from its own releases
+/// into its own prefix and never reinstalls the official build, it answers
+/// as its own command, and it keeps its own per-user state (the variant's
+/// [`pa_types::platform::StateLayout`]); every other build is
+/// [`Distribution::Official`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Distribution {
+    Official,
+    Build(DistributionBuild),
+}
+
+/// A distribution build's update source and install location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DistributionBuild {
+    /// The product name the update surfaces print, e.g. "Prime Agent (drvova build)".
+    pub name: &'static str,
+    /// The stable installer script (the official domain's `install.sh` counterpart).
+    pub installer_url: &'static str,
+    /// The base serving the channel pointer and `latest.json`.
+    pub download_base_url: &'static str,
+    /// The default install prefix, relative to the home directory.
+    pub home_prefix: &'static str,
+    /// The command its installer creates instead of `prime-agent` (the
+    /// launcher `<prefix>/bin/<command>`), e.g. "prime".
+    pub command: &'static str,
+    /// The variant naming its own per-user state: the agent dir
+    /// `~/.prime/agent-<variant>` and the daemon endpoints
+    /// `prime-agent-<variant>-*` (the installers' launchers pin the same
+    /// names), e.g. "fork".
+    pub variant: &'static str,
+}
+
+/// The compile-time `PRIME_AGENT_DIST_*` stamp, before validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DistributionStamp {
+    pub name: Option<&'static str>,
+    pub installer_url: Option<&'static str>,
+    pub download_base_url: Option<&'static str>,
+    pub home_prefix: Option<&'static str>,
+    pub command: Option<&'static str>,
+    pub variant: Option<&'static str>,
+}
+
+impl DistributionStamp {
+    /// The distribution the stamp names: none of the variables is the
+    /// official build; all six are a distribution build. A partial stamp
+    /// fails the build (in const evaluation), so a half-stamped binary can
+    /// never fall back to updating from the official channel.
+    ///
+    /// # Panics
+    ///
+    /// Panics (a compile error for the [`BUILD_DISTRIBUTION`] const) when
+    /// the stamp sets some but not all of the six variables.
+    #[must_use]
+    pub const fn resolve(self) -> Distribution {
+        match (
+            self.name,
+            self.installer_url,
+            self.download_base_url,
+            self.home_prefix,
+            self.command,
+            self.variant,
+        ) {
+            (None, None, None, None, None, None) => Distribution::Official,
+            (
+                Some(name),
+                Some(installer_url),
+                Some(download_base_url),
+                Some(home_prefix),
+                Some(command),
+                Some(variant),
+            ) => Distribution::Build(DistributionBuild {
+                name,
+                installer_url,
+                download_base_url,
+                home_prefix,
+                command,
+                variant,
+            }),
+            (
+                Some(_) | None,
+                Some(_) | None,
+                Some(_) | None,
+                Some(_) | None,
+                Some(_) | None,
+                Some(_) | None,
+            ) => {
+                panic!(
+                    "a distribution build sets all of PRIME_AGENT_DIST_NAME, \
+                 PRIME_AGENT_DIST_INSTALLER_URL, PRIME_AGENT_DIST_DOWNLOAD_BASE_URL, \
+                 PRIME_AGENT_DIST_HOME_PREFIX, PRIME_AGENT_DIST_COMMAND, and \
+                 PRIME_AGENT_DIST_VARIANT, or none of them"
+                )
+            }
+        }
+    }
+}
+
+/// The distribution this binary was built as.
+pub const BUILD_DISTRIBUTION: Distribution = DistributionStamp {
+    name: option_env!("PRIME_AGENT_DIST_NAME"),
+    installer_url: option_env!("PRIME_AGENT_DIST_INSTALLER_URL"),
+    download_base_url: option_env!("PRIME_AGENT_DIST_DOWNLOAD_BASE_URL"),
+    home_prefix: option_env!("PRIME_AGENT_DIST_HOME_PREFIX"),
+    command: option_env!("PRIME_AGENT_DIST_COMMAND"),
+    // The one read of the variant stamp: pa-types' StateLayout::BUILD (the
+    // agent dir and daemon endpoints) resolves from the same constant.
+    variant: pa_types::platform::dirs::DIST_VARIANT_STAMP,
+}
+.resolve();
+
+impl Distribution {
+    /// The installer script URL.
+    #[must_use]
+    pub const fn installer_url(self) -> &'static str {
+        match self {
+            Self::Official => OFFICIAL_INSTALLER_URL,
+            Self::Build(build) => build.installer_url,
+        }
+    }
+
+    /// The default download base (the channel pointer and `latest.json`).
+    #[must_use]
+    pub const fn download_base_url(self) -> &'static str {
+        match self {
+            Self::Official => DEFAULT_DOWNLOAD_BASE_URL,
+            Self::Build(build) => build.download_base_url,
+        }
+    }
+
+    /// The default install prefix, relative to the home directory.
+    #[must_use]
+    pub const fn home_prefix(self) -> &'static str {
+        match self {
+            Self::Official => ".local",
+            Self::Build(build) => build.home_prefix,
+        }
+    }
+
+    /// The command users type: `prime-agent`, or a distribution build's
+    /// own (its installer's launcher name).
+    #[must_use]
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::Official => "prime-agent",
+            Self::Build(build) => build.command,
+        }
+    }
+}
+
+/// `install-rust.sh` as this build shipped it. The local operations
+/// (`prime-agent update --rollback` and `--archive`) run this copy: they
+/// need no network, and the script matches the layout this build was
+/// installed with.
+const BUNDLED_INSTALLER: &str = include_str!("../../../../install-rust.sh");
+
+/// The payload binary's file name under `<prefix>/share/prime-agent`.
+const PAYLOAD_BINARY: &str = if cfg!(windows) {
+    "prime-agent.exe"
+} else {
+    "prime-agent"
+};
+
+/// The small-file budget for the script download (the script is a few KB;
+/// a hung fetch must not hang the update).
+const SCRIPT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// The launcher `--version` probe budget (the same bound the release
+/// probe uses; a hung launcher must not hang the report).
+const LAUNCHER_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The installer script URL: the build distribution's installer (the
+/// official domain's install endpoint for the official build).
+/// `PRIME_AGENT_RUST_INSTALLER_URL` overrides it — tests serve their own
+/// script, a pinned install can point elsewhere.
+#[must_use]
+pub fn installer_script_url() -> String {
+    if let Ok(url) = pa_types::session_scope::var(ENV_INSTALLER_URL) {
+        if !url.trim().is_empty() {
+            return url;
+        }
+    }
+    BUILD_DISTRIBUTION.installer_url().to_string()
+}
+
+/// The download base `--check` reads the release manifest from: the
+/// installer's own knob, else its default.
+#[must_use]
+pub fn download_base_url() -> String {
+    pa_types::session_scope::var(ENV_DOWNLOAD_BASE_URL)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| BUILD_DISTRIBUTION.download_base_url().to_string())
+}
+
+/// The install prefix the launcher probe reads (`PRIME_AGENT_RUST_PREFIX`,
+/// the installer's own `~/.local` default).
+#[must_use]
+pub fn install_prefix() -> PathBuf {
+    if let Some(prefix) = pa_types::session_scope::var_os(ENV_PREFIX) {
+        if !prefix.is_empty() {
+            return PathBuf::from(prefix);
+        }
+    }
+    if let Some(prefix) = running_installer_prefix() {
+        return prefix;
+    }
+    pa_types::platform::home_dir()
+        .unwrap_or_default()
+        .join(BUILD_DISTRIBUTION.home_prefix())
+}
+
+/// The target triple for one platform pair (`std::env::consts`' vocabulary:
+/// the installer's own `uname -s`/`-m` mapping over the same three targets).
+#[must_use]
+pub fn target_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+        _ => None,
+    }
+}
+
+/// The target triple this machine's update would install.
+///
+/// # Errors
+/// Returns an error naming the machine when no continuous build is published for its platform.
+pub fn current_target() -> Result<&'static str> {
+    target_for(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        anyhow!(
+            "{}",
+            no_build_message(std::env::consts::OS, std::env::consts::ARCH)
+        )
+    })
+}
+
+/// The refusal `--check` prints for one platform pair: the machine plus the
+/// full published matrix, so an unsupported machine sees exactly what the
+/// channel builds (the same message install-rust.sh's uname arm dies with).
+#[must_use]
+pub fn no_build_message(os: &str, arch: &str) -> String {
+    format!(
+        "no rust build is published for {os} {arch} (the release channel \
+         builds aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, and \
+         x86_64-pc-windows-msvc)"
+    )
+}
+
+/// The commit a running version's `-continuous.<sha>` stamp names — the
+/// identity `--check` compares against the latest run's `head_sha`.
+#[must_use]
+pub fn running_commit(version: &str) -> Option<&str> {
+    let (_, commit) = version.trim().rsplit_once("-continuous.")?;
+    let hex =
+        (7..=40).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    hex.then_some(commit)
+}
+
+/// Where the installer's output goes while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerOutput {
+    /// The CLI's run: the installer's own progress streams to the user's terminal.
+    Inherit,
+    /// The TUI's run: the output is captured (the live frame stays intact)
+    /// and the failure tail becomes the message; the run is detached from
+    /// the terminal (it can never prompt).
+    Capture,
+}
+
+/// What a completed installer run landed: the new build's version line, when the probe found one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub version: Option<String>,
+}
+
+/// Why an update run failed: the actionable message the surfaces print
+/// (the CLI as its `Error:` line, the TUI as the error row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateFailure {
+    pub message: String,
+}
+
+/// Run the takeover update with the environment's knobs (the install
+/// prefix and the script URL): the composition root's entry.
+///
+/// # Errors
+/// Returns the failure message for every non-installing outcome (see
+/// [`run_installer_from`]).
+pub async fn run_installer(
+    output: InstallerOutput,
+) -> std::result::Result<Installed, UpdateFailure> {
+    run_installer_from(&installer_script_url(), &install_prefix(), output).await
+}
+
+/// Run the takeover update from one explicit script URL and install
+/// prefix: platform preflight, fetch the branch's installer script, and
+/// exec it with the environment passed through (the installer's own
+/// `PRIME_AGENT_RUST_*` knobs ride the process environment; the script
+/// owns download, the TypeScript uninstall, the publish, and the
+/// `~/.prime/agent` preserve). On success the
+/// launcher's `--version` answers the new version; on failure the
+/// previous install is kept (the script's own rollback covers a
+/// mid-publish crash).
+///
+/// # Errors
+/// Returns the failure message for every non-installing outcome.
+pub async fn run_installer_from(
+    url: &str,
+    prefix: &Path,
+    output: InstallerOutput,
+) -> std::result::Result<Installed, UpdateFailure> {
+    current_target().map_err(|error| UpdateFailure {
+        message: format!("{error:#}"),
+    })?;
+    let (script, handle) = fetch_script(url).await.map_err(|error| UpdateFailure {
+        message: format!("could not download the installer from {url}: {error:#}"),
+    })?;
+    let result = execute_script(&handle, &[], prefix, output).await;
+    let _ = std::fs::remove_file(&script);
+    result?;
+    let version = launcher_version(prefix).await;
+    Ok(Installed { version })
+}
+
+/// Run the bundled `install-rust.sh` with `args` (`--rollback`, or `--archive
+/// <path>`) against the install under `prefix`. On success the version is
+/// the one the published payload's install marker records — except on the
+/// Windows payload handoff, where the caller IS the locked payload: the
+/// child is spawned detached and no version is read (the installer's own
+/// streamed output carries the outcome).
+///
+/// # Errors
+/// Returns the failure message when the script cannot be written or run,
+/// or exits nonzero (its own message already streamed to the terminal).
+pub async fn run_bundled_installer(
+    prefix: &Path,
+    args: &[&std::ffi::OsStr],
+) -> std::result::Result<Installed, UpdateFailure> {
+    #[cfg_attr(
+        not(windows),
+        expect(
+            unused_mut,
+            reason = "only the Windows handoff rewinds the handle after the pre-flight; unix only borrows it"
+        )
+    )]
+    let (script, mut handle) =
+        write_script(BUNDLED_INSTALLER.as_bytes()).map_err(|error| UpdateFailure {
+            message: format!("could not write the bundled installer: {error:#}"),
+        })?;
+    #[cfg(windows)]
+    if caller_owns_payload(prefix) {
+        // THE HANDOFF (Windows rename rule): this process's image sits inside
+        // <prefix>/share/prime-agent and Windows refuses to rename a directory
+        // that contains a running image, so the script's publish step can only
+        // succeed after this process exits. The child is spawned without
+        // waiting and inherits the terminal, so the installer's own steps and
+        // error messages still print there. The script rides the child's stdin
+        // (`bash -s --`, the curl|sh one-liner's own invocation form), so the
+        // temp file's name is removed the moment the child holds its handle —
+        // nothing of this run outlives the process, not even on a failed
+        // spawn (std opens with FILE_SHARE_DELETE; a failure leaves nobody
+        // reading and the removal is the same). The caller returns
+        // immediately; the outcome rides the installer's own output.
+        // The local-mode pre-flight (the exact-equivalence source): the
+        // rollback's generations record rides the script's OWN prefix
+        // spelling (cygpath + physical_path), and the archive's checks
+        // (name, tar, payload, the version the packaged package.json
+        // reports) are the script's staged run's own — no native mirror
+        // can answer either faithfully, so the script itself answers, in
+        // its PRIME_AGENT_ROLLBACK_CHECK / PRIME_AGENT_ARCHIVE_CHECK
+        // modes, synchronously. Neither mode claims the lock or renames
+        // the live tree (the rollback check only reads; the archive
+        // check's extraction rides a temporary stage swept on its own
+        // exit), so waiting never fights this process's locked image,
+        // and the refusal they print is the one the handed-off run
+        // would die with — the caller exits with the real status, and
+        // only the publication itself stays async (the platform-
+        // inherent residue).
+        if let Err(error) = local_mode_preflight(&handle, prefix, args).await {
+            let _ = std::fs::remove_file(&script);
+            return Err(error);
+        }
+        // The pre-flight child read the script to EOF through its own
+        // descriptor — a clone shares this handle's file position, so the
+        // real child must start from the first byte again.
+        handle.seek(SeekFrom::Start(0)).map_err(|error| {
+            let _ = std::fs::remove_file(&script);
+            UpdateFailure {
+                message: format!("could not run the installer: {error}"),
+            }
+        })?;
+        let shell = trusted_shell().inspect_err(|_| {
+            let _ = std::fs::remove_file(&script);
+        })?;
+        let mut command = installer_child(&shell, prefix);
+        command
+            .arg("-s")
+            .arg("--")
+            .args(args)
+            .stdin(std::process::Stdio::from(handle));
+        // THE PROCESS-CONTROL WALL (the in-house detached-spawn wrapper:
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, its own windowless
+        // console, the product's detached-survives-parent mapping): a console-
+        // attached child dies with the caller's terminal close (the
+        // CTRL_CLOSE broadcast) — mid-publish, exactly when the handoff
+        // exists to let it finish — and Ctrl+C at the caller's terminal
+        // must not reach the installer either. The inherited stdio
+        // handles keep the installer's own steps printing to the
+        // caller's window for as long as that window lives.
+        crate::platform::process::set_new_process_group(command.as_std_mut());
+        // THE PARENT EXIT: the payload unlock this whole handoff exists
+        // for happens only when THIS process dies — the child gets the
+        // pid and the script's head waits for it (bounded) before any
+        // step touches the payload, so the release-before-publish
+        // ordering is explicit instead of a spawn-timing coincidence.
+        command.env(
+            "PRIME_AGENT_INSTALLER_PARENT_PID",
+            std::process::id().to_string(),
+        );
+        let spawned = command.spawn();
+        let _ = std::fs::remove_file(&script);
+        spawned.map_err(|error| UpdateFailure {
+            message: format!("could not run the installer: {error}"),
+        })?;
+        return Ok(Installed { version: None });
+    }
+    let result = execute_script(&handle, args, prefix, InstallerOutput::Inherit).await;
+    let _ = std::fs::remove_file(&script);
+    result?;
+    Ok(Installed {
+        version: installed_version(prefix),
+    })
+}
+
+/// The install prefix of an installer-owned binary: `exe` is
+/// `<prefix>/share/prime-agent/prime-agent` (`prime-agent.exe` on Windows)
+/// and that payload carries the installer's marker. `None` for any other
+/// binary (a managed release, a development build).
+#[must_use]
+fn installer_prefix_of(exe: &Path) -> Option<PathBuf> {
+    let payload = exe.parent()?;
+    let share = payload.parent()?;
+    let owned = exe.file_name()? == PAYLOAD_BINARY
+        && payload.file_name()? == "prime-agent"
+        && share.file_name()? == "share";
+    let prefix = share.parent()?;
+    (owned && installer_marked(prefix)).then(|| prefix.to_path_buf())
+}
+
+/// The install prefix of the running binary when the installer owns it
+/// (`<prefix>/share/prime-agent/prime-agent` in a marked payload).
+#[must_use]
+pub fn running_installer_prefix() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // Windows answers the module path already absolute; its canonical form
+    // is the \\?\ verbatim spelling, which the installer cannot take as a
+    // prefix.
+    #[cfg(not(windows))]
+    let exe = pa_types::platform::canonicalize(exe).ok()?;
+    installer_prefix_of(&exe)
+}
+
+/// True when this process's own image is the payload binary of `prefix`
+/// (`<prefix>/share/prime-agent/prime-agent.exe` with the install marker):
+/// the Windows rename rule — a running image locks its directory, so an
+/// installer child can only publish this payload after this process exits.
+/// On unix a rename never fights a running image, so the answer is false.
+#[must_use]
+pub fn caller_owns_payload(prefix: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = prefix;
+        false
+    }
+    #[cfg(windows)]
+    {
+        // The same helper the CLI read its prefix from: both sides then
+        // spell the path identically (canonicalizing here would answer
+        // the \\?\ verbatim form the prefix never equals).
+        running_installer_prefix().is_some_and(|self_prefix| self_prefix == prefix)
+    }
+}
+
+/// The synchronous local-mode pre-flight for the Windows handoff: run the
+/// bundled installer ITSELF in its check mode — `PRIME_AGENT_ROLLBACK_CHECK`
+/// or `PRIME_AGENT_ARCHIVE_CHECK` by the requested mode — and fail with the
+/// script's own refusal when the operation cannot run. Neither mode ever
+/// claims the publication lock or renames the live tree — the rollback
+/// check only reads, and the archive check's extraction lives in a
+/// temporary stage swept on its own exit — so waiting never fights the
+/// locked image; and the answer is the script's OWN scan, the exact
+/// equivalence the caller's exit code needs (once handed off, the
+/// outcome can no longer be this process's exit status).
+///
+/// # Errors
+/// Returns the pre-flight's captured refusal tail or the spawn failure.
+#[cfg(windows)]
+async fn local_mode_preflight(
+    script: &std::fs::File,
+    prefix: &Path,
+    args: &[&std::ffi::OsStr],
+) -> std::result::Result<(), UpdateFailure> {
+    let shell = trusted_shell()?;
+    let mut command = installer_child(&shell, prefix);
+    command
+        .arg("-s")
+        .arg("--")
+        .args(args)
+        .stdin(std::process::Stdio::from(script.try_clone().map_err(
+            |error| UpdateFailure {
+                message: format!("could not run the installer: {error}"),
+            },
+        )?));
+    if args.first().copied() == Some(std::ffi::OsStr::new("--rollback")) {
+        command.env("PRIME_AGENT_ROLLBACK_CHECK", "1");
+    } else {
+        command.env("PRIME_AGENT_ARCHIVE_CHECK", "1");
+    }
+    let output = command.output().await.map_err(|error| UpdateFailure {
+        message: format!("could not run the installer: {error}"),
+    })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let refusal =
+        output_tail(&output).unwrap_or_else(|| "the installer refused the request".to_string());
+    Err(UpdateFailure { message: refusal })
+}
+
+/// Flatten an install marker's ps1-era encodings to plain bytes: strip a
+/// leading UTF-8 or UTF-16 BOM, then drop the NULs (UTF-16's interleave;
+/// this script's own ASCII markers contain none). UTF-16BE text loses its
+/// byte pairing, but the marker content is ASCII, so both UTF-16 orders
+/// read back as the same ASCII bytes.
+fn normalize_marker_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let bytes = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] | [0xFF, 0xFE, rest @ ..] | [0xFE, 0xFF, rest @ ..] => rest,
+        _ => bytes,
+    };
+    if bytes.contains(&0) {
+        std::borrow::Cow::Owned(
+            bytes
+                .iter()
+                .copied()
+                .filter(|byte| *byte != 0)
+                .collect::<Vec<u8>>(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(bytes)
+    }
+}
+
+/// The installed payload's version, read from the install marker's
+/// "version <v>" line — through the same encoding normalization as
+/// [`installer_marked`]: a ps1-written marker can be UTF-16 or
+/// BOM-prefixed, and the version line of an encoded marker must read too.
+fn installed_version(prefix: &Path) -> Option<String> {
+    let bytes = std::fs::read(prefix.join("share/prime-agent/.prime-agent-install")).ok()?;
+    let normalized = normalize_marker_bytes(&bytes).into_owned();
+    let marker = String::from_utf8_lossy(&normalized);
+    let version = marker.lines().nth(1)?.strip_prefix("version ")?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// Whether the prefix carries the installer's own install marker (its
+/// `.prime-agent-install` under the prefix's share dir, whose first line is
+/// "install-rust.sh channel <name>"). `false` when the marker is absent (a
+/// pre-marker install or a foreign tree) or names no channel an installer
+/// wrote: `stable`, or `beta` from an install of an earlier release.
+fn installer_marked(prefix: &Path) -> bool {
+    // The marker read mirrors install-rust.sh's marker_text: install.ps1's
+    // Set-Content follows $PSDefaultParameterValues['*:Encoding'], so a
+    // ps1-published live marker can be UTF-16 (NUL-interleaved, and its
+    // BOM is not valid UTF-8, failing the whole read) or BOM-prefixed.
+    // Flattening the NULs and stripping a leading BOM keeps the exact
+    // prefix check working for this script's own ASCII writes and for the
+    // ps1-written ones alike (a plain marker passes through untouched).
+    let Ok(bytes) = std::fs::read(prefix.join("share/prime-agent/.prime-agent-install")) else {
+        return false;
+    };
+    let bytes = normalize_marker_bytes(&bytes);
+    let marker = String::from_utf8_lossy(&bytes);
+    // The marker's first line must be the installer's OWN write shape —
+    // "install-rust.sh channel <name>" — the exact prefix is the ownership
+    // proof, so a foreign marker never claims the tree.
+    marker
+        .lines()
+        .next()
+        .and_then(|line| line.trim().strip_prefix("install-rust.sh channel "))
+        .is_some_and(|channel| matches!(channel.trim(), "stable" | "beta"))
+}
+
+/// Fetch the installer script into a per-run temp file (the small-file
+/// budget; the file is the exact bytes the branch serves) — the path with
+/// the held handle [`write_script`] created it through.
+///
+/// # Errors
+/// Returns an error when the request fails, answers a non-success status,
+/// or the body cannot be read or written.
+async fn fetch_script(url: &str) -> Result<(PathBuf, std::fs::File)> {
+    let response = pa_ai::utils::tls::http_client_builder()
+        .build()
+        .expect("installer client")
+        .get(url)
+        .header("User-Agent", update_user_agent(env!("CARGO_PKG_VERSION")))
+        .timeout(SCRIPT_FETCH_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("request {url}"))?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .await
+        .with_context(|| "read the installer script")?;
+    if !status.is_success() {
+        anyhow::bail!("download {url} returned {status}");
+    }
+    if bytes.is_empty() {
+        anyhow::bail!("the installer script at {url} was empty");
+    }
+    write_script(&bytes)
+}
+
+/// Write installer script bytes to a per-run temp file, created fresh
+/// under an unguessable name and returned together with the OPEN HANDLE
+/// the bytes were written through. The temp directory is writable by
+/// every process of this user (and, under a permissive umask, by every
+/// local user), so a script the child later re-opens BY NAME could be
+/// swapped between this write and the run — executing the swap with the
+/// credentials this funnel is hardened to guard. The handle is therefore
+/// the only thing every consumer hands to the child (as its stdin, the
+/// `curl|sh` one-liner's own invocation form): the bytes that run are
+/// the bytes written here, and the name only serves the post-run
+/// cleanup.
+fn write_script(bytes: &[u8]) -> Result<(PathBuf, std::fs::File)> {
+    let script = std::env::temp_dir().join(format!(
+        "prime-agent-update-{}.sh",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // Owner-only: the default umask would leave the shared temp
+        // directory's other users a write window into the file the
+        // child is about to run.
+        options.mode(0o600);
+    }
+    let mut script_file = options
+        .open(&script)
+        .with_context(|| format!("create {}", script.display()))?;
+    script_file
+        .write_all(bytes)
+        .with_context(|| format!("write {}", script.display()))?;
+    // Every consumer hands a clone of this handle to the child as its
+    // stdin, and a clone shares the file position: start them all from
+    // the first byte.
+    script_file
+        .seek(SeekFrom::Start(0))
+        .with_context(|| format!("rewind {}", script.display()))?;
+    Ok((script, script_file))
+}
+
+/// The trusted interpreter for the installer child (the `curl|sh`
+/// one-liner's own): the absolute /bin/sh on unix — never PATH-resolved,
+/// so a poisoned `PATH` cannot substitute the interpreter that runs the
+/// installer with the inherited credentials.
+#[cfg(not(windows))]
+fn trusted_shell() -> PathBuf {
+    PathBuf::from("/bin/sh")
+}
+
+/// On Windows the kernel shell default's TRUSTED Git Bash roots -
+/// hardcoded install-dir literals, never PATH and never `where bash.exe`
+/// (the `get_shell_config` fallback that serves the kernel shell would
+/// let a repo-controlled `PATH` place the interpreter that receives the
+/// inherited `GITHUB_TOKEN`; the funnel must not use it).
+///
+/// # Errors
+/// Returns the failure when no trusted Git Bash root exists.
+#[cfg(windows)]
+fn trusted_shell() -> std::result::Result<std::path::PathBuf, UpdateFailure> {
+    crate::platform::shell::default_kernel_bash_shell()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| UpdateFailure {
+            // No shellPath guidance here: the funnel, like its unix side
+            // (the hardcoded /bin/sh), resolves only the trusted roots -
+            // the settings key serves the kernel shell, not this privileged
+            // execution (the promise would lie).
+            message: "could not run the installer: no Git Bash found at \
+                  the trusted install roots \
+                  (C:\\Program Files\\Git\\bin\\bash.exe); install \
+                  Git for Windows (https://git-scm.com/download/win) \
+                  to update from this machine"
+                .to_string(),
+        })
+}
+
+/// Build the installer's child command: [`trusted_shell`]'s interpreter
+/// with the installer's env knobs (the caller completes it with the
+/// `-s --` form — the `curl|sh` one-liner's own — where the script rides
+/// the child's stdin from the handle [`write_script`] returned and
+/// `args` stay the child's positional parameters), so both wait modes
+/// ([`execute_script`]) and the Windows handoff spawn this same command:
+/// the install prefix riding the child's environment as the installer's
+/// own knob, so the script publishes exactly where the probe looks —
+/// every other `PRIME_AGENT_RUST_*` knob passes through untouched.
+fn installer_child(shell: &Path, prefix: &Path) -> tokio::process::Command {
+    let mut command = pa_types::session_scope::tokio_command(shell);
+    command.env(ENV_PREFIX, prefix);
+    // The check knobs are the PRE-FLIGHT's alone: a user shell carrying
+    // either would make the real run validate and exit without
+    // publishing, so the shared builder strips both (the pre-flight sets
+    // its own back after this).
+    command.env_remove("PRIME_AGENT_ROLLBACK_CHECK");
+    command.env_remove("PRIME_AGENT_ARCHIVE_CHECK");
+    command
+}
+
+/// Exec the script and wait for it: [`trusted_shell`]'s interpreter
+/// under [`installer_child`]'s env wiring, the `-s --` form with the
+/// script riding the child's stdin from the handle [`write_script`]
+/// returned (the shared temp directory can never swap the bytes under a
+/// name — the handle IS what runs) and `args` as the child's positional
+/// parameters. The script's own
+/// die messages already streamed with [`InstallerOutput::Inherit`];
+/// with [`InstallerOutput::Capture`] the tail becomes the failure
+/// message.
+///
+/// # Errors
+/// Returns the failure when the script cannot start or exits nonzero.
+async fn execute_script(
+    script: &std::fs::File,
+    args: &[&std::ffi::OsStr],
+    prefix: &Path,
+    output: InstallerOutput,
+) -> std::result::Result<(), UpdateFailure> {
+    #[cfg(windows)]
+    let shell = trusted_shell()?;
+    #[cfg(not(windows))]
+    let shell = trusted_shell();
+    let stdin = std::process::Stdio::from(script.try_clone().map_err(|error| UpdateFailure {
+        message: format!("could not run the installer: {error}"),
+    })?);
+    let mut command = installer_child(&shell, prefix);
+    command.arg("-s").arg("--").args(args).stdin(stdin);
+    match output {
+        InstallerOutput::Inherit => {
+            let status = command.status().await.map_err(|error| UpdateFailure {
+                message: format!("could not run the installer: {error}"),
+            })?;
+            if status.success() {
+                return Ok(());
+            }
+            Err(UpdateFailure {
+                message: match status.code() {
+                    Some(code) => format!(
+                        "the installer exited with code {code}; the current install was kept"
+                    ),
+                    None => {
+                        "the installer was terminated by a signal; the current install was kept"
+                            .to_string()
+                    }
+                },
+            })
+        }
+        InstallerOutput::Capture => {
+            // The TUI owns the terminal: no controlling tty, and the
+            // child's stdin is the script itself — so the script cannot
+            // open /dev/tty to prompt and never reads a terminal.
+            #[cfg(unix)]
+            crate::platform::process::set_new_session(command.as_std_mut());
+            let captured = command.output().await.map_err(|error| UpdateFailure {
+                message: format!("could not run the installer: {error}"),
+            })?;
+            if captured.status.success() {
+                return Ok(());
+            }
+            let tail = output_tail(&captured);
+            let detail = tail.map_or_else(String::new, |tail| format!(":\n{tail}"));
+            Err(UpdateFailure {
+                message: match captured.status.code() {
+                    Some(code) => {
+                        format!("the installer exited with code {code}{detail}")
+                    }
+                    None => {
+                        format!("the installer was terminated by a signal{detail}")
+                    }
+                },
+            })
+        }
+    }
+}
+
+/// The last informative lines of a captured installer run (die messages go
+/// to stderr; a silent failure falls back to stdout's last line).
+fn output_tail(captured: &std::process::Output) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&captured.stderr);
+    let mut last_stderr: Vec<String> = stderr
+        .lines()
+        .rev()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect();
+    if last_stderr.is_empty() {
+        let stdout = String::from_utf8_lossy(&captured.stdout);
+        last_stderr = stdout
+            .lines()
+            .rev()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .take(1)
+            .collect();
+    }
+    last_stderr.reverse();
+    let joined = last_stderr.join("\n");
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// The installed launcher's `--version` answer: the takeover layout's `bin/<command>` first (the
+/// build's [`Distribution::command`]), the pre-takeover `bin/prime-agent-rust` second, and only
+/// answers stamped `-continuous.<commit>` count (the TS product's launcher never matches).
+async fn launcher_version(prefix: &Path) -> Option<String> {
+    // The launcher names: the .cmd twin on Windows (the sh-script launcher
+    // cannot be exec'd by CreateProcess; Rust runs .cmd through cmd.exe),
+    // the sh launcher pair on unix (the pre-takeover name second).
+    let command = BUILD_DISTRIBUTION.command();
+    #[cfg(windows)]
+    let launcher_names = [format!("{command}.cmd"), command.to_string()];
+    #[cfg(not(windows))]
+    let launcher_names = [command.to_string(), "prime-agent-rust".to_string()];
+    for name in launcher_names {
+        let launcher = prefix.join("bin").join(name);
+        if !launcher.is_file() {
+            continue;
+        }
+        let probe = pa_types::session_scope::tokio_command(&launcher)
+            .arg("--version")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let Ok(output) = tokio::time::timeout(LAUNCHER_PROBE_TIMEOUT, probe).await else {
+            continue;
+        };
+        let Ok(output) = output else {
+            continue;
+        };
+        let first = String::from_utf8_lossy(&output.stdout);
+        let version = first.lines().next().map_or_default(str::trim);
+        if running_commit(version).is_some() {
+            return Some(version.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The platform map `prime-agent update --check` names on every
+    /// supported platform pair (the same set install-rust.sh's uname case
+    /// resolves): the Windows pair ships the MSVC target, and the refusal
+    /// covers every other pair with the full matrix in the message.
+    #[test]
+    fn target_for_covers_the_published_matrix() {
+        assert_eq!(
+            target_for("linux", "x86_64"),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            target_for("linux", "aarch64"),
+            Some("aarch64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            target_for("windows", "x86_64"),
+            Some("x86_64-pc-windows-msvc")
+        );
+        // The unsupported pairs refuse; the message names the machine and
+        // the full matrix (the Windows build included, so a refused
+        // Windows-adjacent machine sees the MSVC target it needs).
+        assert_eq!(target_for("windows", "aarch64"), None);
+        assert_eq!(target_for("freebsd", "x86_64"), None);
+        assert_eq!(target_for("macos", "aarch64"), None);
+        let message = no_build_message("windows", "aarch64");
+        assert!(message.contains("windows aarch64"), "{message}");
+        assert!(message.contains("x86_64-pc-windows-msvc"), "{message}");
+    }
+
+    /// The ps1-era marker encodings read back as their ASCII content: a
+    /// UTF-16 or BOM-prefixed live marker (install.ps1's Set-Content
+    /// followed $`PSDefaultParameterValues`) keeps the installer-ownership
+    /// gate working instead of sending a ps1-updated machine down the
+    /// managed path.
+    #[test]
+    fn installer_marked_reads_the_ps1_encoded_marker() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prefix = dir.path().join("prefix");
+        let payload = prefix.join("share/prime-agent");
+        std::fs::create_dir_all(&payload).unwrap();
+        let cases: [(&str, Vec<u8>); 4] = [
+            ("utf-16le", {
+                let text: Vec<u16> = "install-rust.sh channel beta\nversion 1\n"
+                    .encode_utf16()
+                    .collect();
+                let mut bytes = vec![0xFF, 0xFE];
+                for unit in &text {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                bytes
+            }),
+            ("utf-8-bom", {
+                let mut bytes = vec![0xEF, 0xBB, 0xBF];
+                bytes.extend_from_slice(b"install-rust.sh channel stable\nversion 1\n");
+                bytes
+            }),
+            ("utf-16be", {
+                let text: Vec<u16> = "install-rust.sh channel stable\nversion 1\n"
+                    .encode_utf16()
+                    .collect();
+                let mut bytes = vec![0xFE, 0xFF];
+                for unit in &text {
+                    bytes.extend_from_slice(&unit.to_be_bytes());
+                }
+                bytes
+            }),
+            (
+                "ascii",
+                b"install-rust.sh channel stable\nversion 1\n".to_vec(),
+            ),
+        ];
+        for (name, bytes) in cases {
+            std::fs::write(payload.join(".prime-agent-install"), &bytes).unwrap();
+            assert!(
+                installer_marked(&prefix),
+                "{name}: the ps1-era encoding reads back as its ASCII marker"
+            );
+            assert_eq!(
+                installed_version(&prefix).as_deref(),
+                Some("1"),
+                "{name}: the version line of an encoded marker reads too"
+            );
+        }
+    }
+
+    /// The installer's marker proves ownership: the marker it writes at
+    /// publish (`stable`, or `beta` from an install of an earlier release),
+    /// never a missing or foreign one.
+    #[test]
+    fn installer_marked_reads_the_publish_marker() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prefix = dir.path().join("prefix");
+        assert!(!installer_marked(&prefix));
+        let share = prefix.join("share/prime-agent");
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::write(
+            share.join(".prime-agent-install"),
+            "install-rust.sh channel beta\nversion 0.10.0\n",
+        )
+        .unwrap();
+        assert!(installer_marked(&prefix));
+        std::fs::write(
+            share.join(".prime-agent-install"),
+            "install-rust.sh channel stable\nversion 0.10.0\n",
+        )
+        .unwrap();
+        assert!(installer_marked(&prefix));
+        std::fs::write(share.join(".prime-agent-install"), "nightly\n").unwrap();
+        assert!(!installer_marked(&prefix));
+        std::fs::write(
+            share.join(".prime-agent-install"),
+            "other installer channel beta\n",
+        )
+        .unwrap();
+        assert!(!installer_marked(&prefix));
+        std::fs::write(share.join(".prime-agent-install"), "channel beta\n").unwrap();
+        assert!(!installer_marked(&prefix));
+    }
+
+    /// Only the payload binary of a marked installer tree is
+    /// installer-owned; the marker's version line is the installed
+    /// version.
+    #[test]
+    fn installer_prefix_of_needs_the_payload_path_and_the_marker() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prefix = dir.path().join("prefix");
+        let payload = prefix.join("share/prime-agent");
+        std::fs::create_dir_all(&payload).unwrap();
+        let exe = payload.join(PAYLOAD_BINARY);
+        assert_eq!(installer_prefix_of(&exe), None, "no marker: not owned");
+        std::fs::write(
+            payload.join(".prime-agent-install"),
+            "install-rust.sh channel beta\nversion 0.9.9-beta.10\n",
+        )
+        .unwrap();
+        assert_eq!(installer_prefix_of(&exe), Some(prefix.clone()));
+        assert_eq!(installed_version(&prefix).as_deref(), Some("0.9.9-beta.10"));
+        // A binary elsewhere in the tree, or a managed release, is not.
+        assert_eq!(installer_prefix_of(&payload.join("other")), None);
+        assert_eq!(
+            installer_prefix_of(&prefix.join("releases/0.9.8/prime-agent")),
+            None
+        );
+    }
+
+    /// The handoff gate never opens on unix: a rename never fights a
+    /// running image, so the local operations always wait for the
+    /// installer — even a fully staged, marker-bearing payload prefix
+    /// stays closed (the platform alone decides).
+    #[test]
+    #[cfg(not(windows))]
+    fn caller_owns_payload_stays_false_for_a_staged_prefix_on_unix() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prefix = dir.path().join("prefix");
+        let payload = prefix.join("share/prime-agent");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(
+            payload.join(".prime-agent-install"),
+            "install-rust.sh channel beta\nversion 0.9.9-beta.10\n",
+        )
+        .unwrap();
+        assert!(
+            !caller_owns_payload(&prefix),
+            "unix renames never fight a running image"
+        );
+    }
+
+    /// The handoff gate opens only when the marker-bearing payload path
+    /// IS this process's own image: the test binary never runs from a
+    /// payload dir, so even a fully staged prefix stays closed on
+    /// Windows — the true arm needs a real self-installed run (the e2e
+    /// covers the wait path).
+    #[test]
+    #[cfg(windows)]
+    fn caller_owns_payload_needs_the_running_image_on_windows() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prefix = dir.path().join("prefix");
+        let payload = prefix.join("share/prime-agent");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(
+            payload.join(".prime-agent-install"),
+            "install-rust.sh channel beta\nversion 0.9.9-beta.10\n",
+        )
+        .unwrap();
+        assert!(
+            !caller_owns_payload(&prefix),
+            "a staged prefix never names this process's own image"
+        );
+    }
+
+    /// Serve `body` over one plain HTTP request (the hermetic source the
+    /// funnel fetches its mock installer from): bind an ephemeral loopback
+    /// socket, answer the first request, return the URL the funnel uses.
+    /// Unix only: its callers are the unix shell-installer tests.
+    #[cfg(unix)]
+    fn serve(body: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("local address");
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            if let Ok((mut stream, _)) = listener.accept() {
+                // Read the request head first: answering before the request is drained can
+                // reset the connection mid-write (the client then reports a broken response).
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match std::io::Read::read(&mut stream, &mut byte) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => head.push(byte[0]),
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{address}/install.sh")
+    }
+
+    /// The sandboxed preserve fixture: a session file under a home the installer
+    /// world shares, with its exact bytes snapshotted for the byte-identity assert.
+    struct Preserve {
+        #[cfg_attr(
+            not(unix),
+            expect(
+                dead_code,
+                reason = "only the unix `assert_untouched` checks read the snapshot; elsewhere it only stages the file"
+            )
+        )]
+        session_file: PathBuf,
+        #[cfg_attr(
+            not(unix),
+            expect(
+                dead_code,
+                reason = "only the unix `assert_untouched` checks read the snapshot bytes"
+            )
+        )]
+        bytes: Vec<u8>,
+    }
+
+    impl Preserve {
+        fn new(root: &Path) -> Self {
+            let session_file = root
+                .join("home")
+                .join(".prime/agent/sessions/session.jsonl");
+            std::fs::create_dir_all(session_file.parent().expect("session dir"))
+                .expect("session dir");
+            let bytes =
+                b"{\"type\":\"user_message\",\"content\":\"the session the update must preserve\"}\n"
+                    .to_vec();
+            std::fs::write(&session_file, &bytes).expect("write session file");
+            Self {
+                session_file,
+                bytes,
+            }
+        }
+
+        /// Unix only: the update-flow tests that read the snapshot sit behind the unix gate.
+        #[cfg(unix)]
+        fn assert_untouched(&self) {
+            let observed =
+                std::fs::read(&self.session_file).expect("session file survives the update");
+            assert_eq!(
+                observed, self.bytes,
+                "the session store is byte-identical after the update"
+            );
+        }
+    }
+
+    /// The mock installer the funnel downloads in the tests: it installs a launcher
+    /// that answers a stamped `--version`, exactly the takeover's contract. Unix only.
+    #[cfg(unix)]
+    const MOCK_INSTALLER: &str = r#"#!/bin/sh
+set -eu
+# Fails only under a controlling terminal (a developer run or `script`); headless CI has none.
+if ( : <>/dev/tty ) 2>/dev/null || [ -t 0 ]; then echo "the captured installer reached the terminal" >&2; exit 9; fi
+mkdir -p "${PRIME_AGENT_RUST_PREFIX}/bin"
+printf '#!/bin/sh\necho "9.9.9-continuous.0123456789abcdef"\n' > "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent"
+chmod 0755 "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent"
+echo "installed: 9.9.9-continuous.0123456789abcdef"
+"#;
+
+    /// The pre-takeover installer: the launcher carries the legacy `prime-agent-rust`
+    /// name the probe still accepts. Unix only: same sh-script class as [`MOCK_INSTALLER`].
+    #[cfg(unix)]
+    const LEGACY_INSTALLER: &str = r#"#!/bin/sh
+set -eu
+mkdir -p "${PRIME_AGENT_RUST_PREFIX}/bin"
+printf '#!/bin/sh\necho "9.9.8-continuous.fedcba9876543210"\n' > "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent-rust"
+chmod 0755 "${PRIME_AGENT_RUST_PREFIX}/bin/prime-agent-rust"
+echo "installed: 9.9.8-continuous.fedcba9876543210"
+"#;
+
+    fn sandbox() -> (tempfile::TempDir, Preserve, PathBuf) {
+        let root = tempfile::tempdir().expect("sandbox root");
+        let preserve = Preserve::new(root.path());
+        let prefix = root.path().join("prefix/.local");
+        std::fs::create_dir_all(&prefix).expect("prefix");
+        (root, preserve, prefix)
+    }
+
+    /// The funnel fetches the build distribution's installer (the official
+    /// domain's install endpoint here), and the override pins it.
+    #[test]
+    fn the_installer_url_is_the_distributions_unless_pinned() {
+        // The knob is SAVED and RESTORED around the probe: the env is
+        // process-global, so a pinned value in the surrounding
+        // environment must survive it.
+        let prior_override = pa_types::session_scope::var(ENV_INSTALLER_URL).ok();
+        std::env::remove_var(ENV_INSTALLER_URL);
+        assert_eq!(
+            installer_script_url(),
+            "https://app.primeintellect.ai/prime-agent/install.sh"
+        );
+        std::env::set_var(ENV_INSTALLER_URL, "http://127.0.0.1:9/pinned.sh");
+        assert_eq!(installer_script_url(), "http://127.0.0.1:9/pinned.sh");
+        match prior_override {
+            Some(value) => std::env::set_var(ENV_INSTALLER_URL, value),
+            None => std::env::remove_var(ENV_INSTALLER_URL),
+        }
+    }
+
+    /// The default build updates from the official channel; a full
+    /// `PRIME_AGENT_DIST_*` stamp routes the installer, the manifest
+    /// base, and the default prefix to the distribution's own releases.
+    #[test]
+    fn the_build_distribution_defaults_to_official_and_a_stamp_routes_to_the_fork() {
+        assert_eq!(BUILD_DISTRIBUTION, Distribution::Official);
+        assert_eq!(
+            BUILD_DISTRIBUTION.installer_url(),
+            "https://app.primeintellect.ai/prime-agent/install.sh"
+        );
+        assert_eq!(
+            BUILD_DISTRIBUTION.download_base_url(),
+            "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev"
+        );
+        assert_eq!(BUILD_DISTRIBUTION.home_prefix(), ".local");
+        assert_eq!(BUILD_DISTRIBUTION.command(), "prime-agent");
+        let releases = "https://github.com/drvova/prime-agent/releases/latest/download";
+        let installer = "https://github.com/drvova/prime-agent/releases/latest/download/install.sh";
+        let fork = DistributionStamp {
+            name: Some("Prime Agent (drvova build)"),
+            installer_url: Some(installer),
+            download_base_url: Some(releases),
+            home_prefix: Some(".local/share/prime-agent-fork"),
+            command: Some("prime"),
+            variant: Some("fork"),
+        }
+        .resolve();
+        assert_eq!(
+            fork,
+            Distribution::Build(DistributionBuild {
+                name: "Prime Agent (drvova build)",
+                installer_url: installer,
+                download_base_url: releases,
+                home_prefix: ".local/share/prime-agent-fork",
+                command: "prime",
+                variant: "fork",
+            })
+        );
+        assert_eq!(
+            (
+                fork.installer_url(),
+                fork.download_base_url(),
+                fork.home_prefix(),
+                fork.command()
+            ),
+            (
+                installer,
+                releases,
+                ".local/share/prime-agent-fork",
+                "prime"
+            )
+        );
+    }
+
+    #[test]
+    fn the_target_matrix_covers_the_published_builds() {
+        assert_eq!(
+            target_for("linux", "x86_64"),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            target_for("linux", "aarch64"),
+            Some("aarch64-unknown-linux-gnu")
+        );
+        // The Windows pair ships the MSVC build.
+        assert_eq!(
+            target_for("windows", "x86_64"),
+            Some("x86_64-pc-windows-msvc")
+        );
+        // Windows ARM64 (the only unsupported Windows shape) and every
+        // other OS refuse.
+        assert_eq!(target_for("windows", "aarch64"), None);
+        assert!(
+            current_target().is_ok(),
+            "the test matrix runs on a supported platform"
+        );
+    }
+
+    #[test]
+    fn running_commit_reads_the_continuous_stamp() {
+        assert_eq!(
+            running_commit("0.5.2-continuous.07f42eaa3a6159f942c6c24beb0352ce120a192c"),
+            Some("07f42eaa3a6159f942c6c24beb0352ce120a192c")
+        );
+        assert_eq!(
+            running_commit(" 9.9.9-continuous.0123456 "),
+            Some("0123456")
+        );
+        assert_eq!(
+            running_commit("0.5.2"),
+            None,
+            "a dev build carries no stamp"
+        );
+        assert_eq!(
+            running_commit("2.31.4"),
+            None,
+            "the TypeScript product's version never reads as a rust commit"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn the_funnel_runs_the_downloaded_installer_and_preserves_the_session_store() {
+        let (root, preserve, prefix) = sandbox();
+        let installed =
+            run_installer_from(&serve(MOCK_INSTALLER), &prefix, InstallerOutput::Capture)
+                .await
+                .expect("the funnel installs the mock build");
+        assert_eq!(
+            installed.version.as_deref(),
+            Some("9.9.9-continuous.0123456789abcdef"),
+            "the probe reads the launcher's own --version answer"
+        );
+        let launcher = prefix.join("bin/prime-agent");
+        assert!(launcher.is_file(), "the launcher landed");
+        let mode = std::fs::metadata(&launcher).expect("launcher metadata");
+        assert!(unix_mode_is_executable(&mode), "the launcher is executable");
+        preserve.assert_untouched();
+        drop(root);
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn the_probe_still_reads_a_pre_takeover_launchers_version() {
+        let (root, _preserve, prefix) = sandbox();
+        let installed =
+            run_installer_from(&serve(LEGACY_INSTALLER), &prefix, InstallerOutput::Capture)
+                .await
+                .expect("the funnel installs the legacy-named build");
+        assert_eq!(
+            installed.version.as_deref(),
+            Some("9.9.8-continuous.fedcba9876543210"),
+            "the pre-takeover launcher answers through the probe"
+        );
+        drop(root);
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_failed_installer_keeps_the_previous_install_and_reports_the_error() {
+        let (root, preserve, prefix) = sandbox();
+        std::fs::create_dir_all(prefix.join("bin")).expect("bin dir");
+        let previous = prefix.join("bin/prime-agent");
+        std::fs::write(&previous, "#!/bin/sh\necho 9.9.7-continuous.0000001\n")
+            .expect("previous launcher");
+        make_executable(&previous);
+
+        let failure = run_installer_from(
+            &serve("#!/bin/sh\necho 'install-rust.sh: the artifact download failed' >&2\nexit 3\n"),
+            &prefix,
+            InstallerOutput::Capture,
+        )
+        .await
+        .expect_err("the failing script fails the update");
+        assert!(
+            failure.message.contains("the artifact download failed"),
+            "the failure carries the script's own die message: {}",
+            failure.message
+        );
+        assert!(failure.message.contains("code 3"), "{}", failure.message);
+        let version = launcher_version(&prefix).await;
+        assert_eq!(version.as_deref(), Some("9.9.7-continuous.0000001"));
+        preserve.assert_untouched();
+        drop(root);
+    }
+
+    #[tokio::test]
+    async fn an_unfetchable_script_fails_without_installing() {
+        let (_root, _preserve, prefix) = sandbox();
+        let failure = run_installer_from(
+            "http://127.0.0.1:9/install-rust.sh",
+            &prefix,
+            InstallerOutput::Capture,
+        )
+        .await
+        .expect_err("the unreachable URL fails the update");
+        assert!(
+            failure.message.contains("could not download the installer"),
+            "the failure names the fetch: {}",
+            failure.message
+        );
+        assert!(
+            !prefix.join("bin").exists(),
+            "nothing landed from a failed fetch"
+        );
+    }
+
+    #[cfg(unix)]
+    fn unix_mode_is_executable(metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(permissions.mode() | 0o755);
+        std::fs::set_permissions(path, permissions).expect("chmod");
+    }
+}

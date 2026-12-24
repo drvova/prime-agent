@@ -1,0 +1,865 @@
+# CI gates for the prime-agent Rust port: the tip-compiles-tests guarantee
+# plus PR gating, in one workflow (the shape of the TS product's ci.yml).
+# `.github/workflows/` is the one home for workflow files; the
+# windows-cross/windows/deny jobs run live in this file alongside the unix
+# gates.
+# Two triggers, one
+# gate set mirroring `make check` exactly (fmt --all --check, clippy --workspace
+# --all-targets -- -D warnings, cargo test --workspace) on the pinned
+# toolchain (1.100.0) and runner image the continuous/release builds use:
+#
+#   push to main — every merge is a push. continuous.yml proves the
+#   release binaries link; THIS workflow proves the tip's test/bench/example
+#   targets compile (`cargo check --workspace --all-targets`) and the test
+#   suites pass (the test suite sharded below; the count is the SHARD_COUNT
+#   knob in this file's env). Until ci.yml existed
+#   no workflow ever compiled tests on the tip or ran any test: on 2026-09-23
+#   alone that gap let #2620's epoch hunk-skip and #2632's missing IsTerminal
+#   import land as red tip builds, #2632's missed initial_images fixture and
+#   #2627's fork_from test-target errors land as latent compile breaks, and
+#   #2635's login-recovery test land red — none noticed by CI.
+#
+#   pull_request against main — the same gates on the merge candidate,
+#   so the merge bar stops relying solely on review bots.
+#
+#   merge_group — full workspace tests on the queued merge candidate,
+#   not the PR's narrowed selection. Branch protection must separately
+#   enable merge queue and require the final gates.
+#
+# THE PR SMOKE MODEL (the touched-crate path filter): the PR wave narrows
+# the TEST phase to touched crates and their reverse dependents' units
+# (the `changes` job maps the PR's changed files to crates; any path
+# outside crates/<pkg>/** fails safe
+# to the full selection — CI/scripts/vendor/runtime changes affect the
+# whole suite, and docs-only waste is cheaper than a silent hole). The
+# stable crc32 shard assignment is untouched — only the unit selection
+# narrows — and the push wave keeps running the full union, so main is the
+# authority: the PR proves the touched crates' runtime behavior fast, the
+# merge proves the whole workspace. fmt + check/clippy stay full-scope on
+# PRs (the compile authority); reverse-dep selection also runs tests of
+# crates affected by a dependency's behavior change. The shard manifests
+# record the selection scope and the summary job audits the union against it, so a
+# narrowed run can never masquerade as a full one and coverage can never
+# silently regress.
+#
+# The test phase is sharded: `cargo test --workspace` ran every test binary
+# serially in one job (~13 minutes; the per-PR wall-clock floor). It is now
+# the union of SHARD_COUNT parallel shard jobs: scripts/ci_test_shard.py enumerates
+# the workspace's test binaries via `cargo metadata --no-deps` and each shard
+# runs the units whose stable crc32 hash lands in its slice — every binary
+# lands in exactly one shard on every run (never rebalanced mid-suite), so
+# flake attribution stays put when tests are added or renamed. The union
+# covers exactly what the serial `cargo test --workspace` built and ran:
+# lib/bin/doc unittests, every tests/ integration target, the
+# example/bench compile targets (compile parity, `--no-run`), and the
+# workspace bins the serial build left in the profile dir as a side effect
+# (each shard links them up front — the e2e suites look each other's
+# binaries up there). The summary
+# job audits the shard manifests — same enumeration, disjoint shards, every
+# assigned unit executed — and merges the failure reports into one table
+# naming the failing binaries; the gate is green only when all shards are.
+#
+# Strictly read-only: contents: read, persist-credentials: false, no secrets
+# (the trust job's vouch step reads the GitHub API with the ambient
+# GITHUB_TOKEN). The contributor-trust gate (the `trust` job, ported from
+# main's ci.yml — the vouch mechanism) precedes every job: push events are
+# always allowed; PR authors must be a bot, a collaborator with write
+# access, or a vouched contributor (mitchellh/vouch; the vouched list
+# resolves from the repo's default branch — `.github/VOUCHED.td` on main,
+# nothing local on this branch), so unvouched PR authors never bill a
+# runner minute. The auto-close enforcement lives in contribution-gate.yml.
+#
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # PRs: a newer push supersedes stale gates. Queue entries use their own
+  # merge-group ref; a superseded entry's gates can be cancelled. Pushes:
+  # the newest tip supersedes the older run instead of billing stale tips.
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # THE shard-count knob: the one declared value of the test phase's shard
+  # count. Both manifest tools read it as their --total (the shard legs and
+  # the summary audit below), so the audit re-derives exactly the partition
+  # the legs ran. A bump is the two adjacent edits: this value + the
+  # test-shard matrix leg list; the strategy context cannot read the
+  # workflow env, so the count cannot be declared in one place for both.
+  # A partial bump cannot pass silently: too few legs leaves units
+  # unassigned and the summary audit goes red; too many leaves dead 0-unit
+  # legs visible in the summary report (the partition that ran is still
+  # audited complete - waste, never a coverage hole).
+  # THE ATTRIBUTION RULE (the conductor's 2026-09-29 ruling, 4 -> 8): bump
+  # only in powers of two — crc32 % 8 is a bit-refinement of crc32 % 4, so
+  # an 8-way shard s contains only units whose 4-way home was
+  # ((s-1) % 4) + 1; the flake history stays interpretable and every old
+  # manifest stays derivable (measured at the flip: 0/186 units left
+  # their 4-way parent).
+  SHARD_COUNT: "8"
+
+jobs:
+  # The touched-crate path filter (the PR smoke's selection). Push and queue
+  # runs use the full selection; PR runs select crates plus reverse deps,
+  # skipping the guaranteed-metadata paths (.changes/ fragments - no test
+  # unit reads them) and failing safe to the full selection on any other
+  # non-crate path. The output feeds test shards' --crates; empty means
+  # "the full union".
+  changes:
+    name: touched crates (PR) / full selection (push + queue)
+    needs: trust
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    outputs:
+      crates: ${{ steps.select.outputs.crates }}
+      scope: ${{ steps.select.outputs.scope }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Select the touched crates
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "${{ github.event_name }} wave: the full selection"
+            echo "crates=" >> "${GITHUB_OUTPUT}"
+            echo "scope=all" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # The PR's exact change set: the pulls files API (merge-base
+          # semantics, renames carrying both sides), fully paginated —
+          # `gh pr view --json files` caps at 100 rows and would silently
+          # under-map a large PR, and its field names differ from the REST
+          # rows (`path` vs `filename`). The mapping is fail-safe by
+          # construction (scripts/ci_pr_crates.py + its battery): a crate
+          # path narrows to its wave; `.changes/` fragments are skipped
+          # (no test unit reads them, and a fragment-only PR keeps the
+          # FULL selection); any OTHER non-crate path, a rename's removed
+          # side, an empty column, or the API's 3000-file ceiling means
+          # the FULL selection runs.
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+            --paginate --jq '.[] | [.filename, .previous_filename // ""] | @tsv' \
+            > "${RUNNER_TEMP}/pr-files.tsv"
+          python3 scripts/ci_pr_crates.py "${RUNNER_TEMP}/pr-files.tsv"
+      - name: Report the selection
+        run: |
+          set -euo pipefail
+          echo "wave selection: ${{ steps.select.outputs.scope }}"
+          if [ -n "${{ steps.select.outputs.crates }}" ]; then
+            echo "crates under test: ${{ steps.select.outputs.crates }}"
+          fi
+
+  # The contributor-trust gate (this PR's port from main's TS-era ci.yml):
+  # the `allowed` output every job below keys on — push events are always
+  # allowed, PR authors must be a bot, a collaborator with write access,
+  # or vouched. allow-fail keeps this job green: the gate is the output,
+  # not the step.
+  trust:
+    name: contributor trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      # merge_group auto-allows: the queued candidate already passed the
+      # vouch-gated pull_request wave (the queue only takes vouched PRs);
+      # the merge-group run is the full-selection validation of the
+      # already-vouched candidate.
+      allowed: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || steps.vouch.outputs.vouched == 'true' }}
+    steps:
+      - name: Check pull request author
+        id: vouch
+        if: github.event_name == 'pull_request'
+        uses: mitchellh/vouch/action/check-user@d66fa29a64600490892131ad87597c30c91fcac4 # v1
+        with:
+          user: ${{ github.event.pull_request.user.login }}
+          allow-fail: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  fmt:
+    name: fmt
+    needs: trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Draft PRs do not gate (no billing on work-in-progress pushes); the
+    # ready_for_review trigger runs the gates once a draft is marked ready.
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  discussion-notifier:
+    name: discussion notification contract
+    needs: trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/discussion-notifier/test_notify.py
+
+  migration-packaging:
+    name: historical upgrade packaging
+    needs: trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify native and npm compatibility packaging
+        run: |
+          python3 scripts/release/test_native_compat.py
+          python3 scripts/release/test_npm_bridge.py
+          python3 scripts/release/test_channel_version.py
+          python3 scripts/release/test_fork_release.py
+          python3 scripts/release/test_windows_runtime.py
+
+  clippy-test:
+    name: check + clippy (workspace)
+    needs: trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # Red gates cache too: an iterating PR keeps its dependency set
+          # warm instead of paying a cold rebuild per fix push.
+          cache-on-failure: true
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing (about 5 minutes); the push wave saves it below.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+      # --locked everywhere: the lockfile is committed, so a PR that changes
+      # Cargo.toml without its lockfile in the same push fails here instead
+      # of in a teammate's local build.
+      # --all-targets compiles the test/bench/example targets the release
+      # builds never touch (#2632's missed `initial_images` fixture was
+      # exactly this class: a latent test-target compile break no workflow
+      # could see).
+      - name: Check (workspace, all targets, locked)
+        run: cargo check --workspace --all-targets --locked
+      - name: Clippy (workspace, all targets, deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Save the Chez Scheme build (pa-chez)
+        if: github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
+
+  # The test suite, sharded per the SHARD_COUNT knob above: each shard runs
+  # the test binaries whose stable crc32 hash lands in its slice
+  # (scripts/ci_test_shard.py); fmt and clippy run above, a shard job runs
+  # ONLY its test subset. The union of the shards is exactly the old serial
+  # `cargo test --workspace`.
+  test-shard:
+    # The shard legs need the wave's selection (the changes job's crates
+    # output) before they can decide what to run — and whether the
+    # sibling-binary build is needed at all.
+    needs: [changes, trust]
+    # strategy.job-total (the matrix leg count) auto-derives the displayed
+    # total; the env context is not reachable from a job name.
+    name: test shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    strategy:
+      # One red shard must not cancel the others: their own conclusions are
+      # the per-shard signal the summary merges.
+      fail-fast: false
+      matrix:
+        # The leg list is the partition's other half: it must stay in
+        # lockstep with SHARD_COUNT (see the env block for why one value
+        # cannot drive both, and what a partial bump does).
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          cache-on-failure: true
+          # One shared dependency cache for all legs: per-shard keys held
+          # 8x ~500 MB per ref and evicted the release-build caches (the
+          # repo sits at the 10 GB Actions-cache quota; the shards were 83%
+          # of it). The shards' dev-dependencies differ, and whichever leg
+          # saves first defines the shared entry, so other legs get a
+          # partial hit and compile the rest. Slower hits, no correctness
+          # issue.
+          shared-key: test-shards
+          # Only the push wave writes the entry: PR and merge-queue legs
+          # restore (the restore key falls back to the push wave's entry)
+          # and save nothing - a PR's save would land under the PR's own
+          # ref, and PR-ref entries are the eviction pressure on the
+          # release-build caches.
+          save-if: ${{ github.event_name == 'push' }}
+      # pa-chez's tests link Chez Scheme; the check job's push wave saves
+      # the build this restores.
+      - name: Restore the Chez Scheme build (pa-chez)
+        uses: ./.github/actions/restore-chez-build
+      # The wave's selection, resolved once per leg before anything builds:
+      # the narrowed selection's unit list decides whether the bins build
+      # below has any work to do (an empty selection runs no units and needs
+      # no sibling binaries).
+      - name: Resolve this shard's selection
+        id: selection
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_test_shard.py --shard ${{ matrix.shard }} --total ${{ env.SHARD_COUNT }}             --crates "${{ needs.changes.outputs.crates }}" --print-selection
+      # Sibling-binary parity: the serial `cargo test --workspace` built every
+      # workspace bin into the shared profile dir as a side effect, and the
+      # e2e suites can look each other's binaries up there. A shard builds its
+      # test subset only, so the bins are built explicitly once up front —
+      # first measured on run 36085993711, where a missing sibling bin
+      # failed an e2e suite. A leg with no selected units skips this
+      # (and runs nothing below); the push wave always selects units, so its
+      # behavior is unchanged.
+      - name: Build the workspace bins (sibling-binary parity for the e2e suites)
+        if: steps.selection.outputs.units != '0'
+        # --examples pulls in dev-dependencies, so the bins build with the same
+        # feature set as the test units below (CI-only; release jobs unaffected).
+        run: cargo build --locked --workspace --bins --examples
+      # The tmux user-level verifiers (pa-cli `*_tmux_e2e`) drive the real binary in a private
+      # tmux server; the runner image may not ship tmux.
+      - name: Ensure tmux (the tmux user-level verifiers drive the binary through it)
+        if: steps.selection.outputs.units != '0'
+        run: command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
+      - name: Run this shard's test subset
+        run: |
+          python3 scripts/ci_test_shard.py --shard ${{ matrix.shard }} --total ${{ env.SHARD_COUNT }}             --crates "${{ needs.changes.outputs.crates }}"             --manifest "$RUNNER_TEMP/shard-manifest-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
+      - name: Upload the shard manifest (always — the summary audits it)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shard-manifest-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shard-manifest-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json
+
+  # The real-binary lifecycle checks drive the debug binary through owned
+  # daemons, PTYs and loopback providers only. They used to run in front of
+  # shard 1's test subset, which made shard 1 the wave's longest leg (about
+  # 10 min against a 4-9 min spread; the checks took 2.5 min of that). As
+  # their own job they run beside the shards. The setup is the shard's:
+  # the same bins build, the same shared dependency cache (restore only,
+  # the shards own the save).
+  lifecycle:
+    name: rust lifecycle checks
+    needs: trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: test-shards
+          save-if: false
+      - name: Build the workspace bins (the binaries the checks drive)
+        if: hashFiles('scripts/check_*.py') != ''
+        run: cargo build --locked --workspace --bins --examples
+      - name: Run the rust lifecycle checks
+        if: hashFiles('scripts/check_*.py') != ''
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/lifecycle-check-receipts"
+          export PA_RUST_BINARY="${GITHUB_WORKSPACE}/target/debug/prime-agent"
+          check_status=0
+          python3 scripts/test_lifecycle_lib.py || check_status=1
+          # Discover independently added checks so feature PRs do not
+          # overwrite or conflict with each other's selection.
+          for check in scripts/check_*.py; do
+            [ -f "${check}" ] || continue
+            scenario="${check#scripts/check_}"
+            scenario="${scenario%.py}"
+            check_test="scripts/test_check_${scenario}.py"
+            if [ -f "${check_test}" ]; then
+              python3 "${check_test}" || check_status=1
+            fi
+            python3 "${check}" --receipt "${RUNNER_TEMP}/lifecycle-check-receipts/${scenario}.json" || check_status=1
+          done
+          exit "${check_status}"
+      - name: Upload the lifecycle check receipts
+        if: always() && hashFiles('scripts/check_*.py') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lifecycle-check-receipts-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lifecycle-check-receipts/
+          if-no-files-found: error
+
+  # The aggregate: audits the partition (same enumeration everywhere,
+  # disjoint shards, every assigned unit executed — coverage can never
+  # silently regress) and merges the per-shard failure reports into one
+  # table naming the failing binaries. Green only when every shard is green.
+  test-summary:
+    name: test summary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [trust, test-shard]
+    if: always() && needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shard-manifest-*
+          merge-multiple: true
+          path: manifests
+      - name: Audit the shards and merge their failure reports
+        run: |
+          python3 scripts/test_ci_test_shard.py
+          python3 scripts/test_ci_pr_crates.py
+          python3 scripts/test_ci_test_shard_summary.py
+          python3 scripts/ci_test_shard_summary.py --total ${{ env.SHARD_COUNT }} --dir manifests
+
+  # The Windows job set + the supply-chain deny gate:
+  #
+  #   windows-cross — the cfg-hygiene cross-target gate, the CI mirror of
+  #   `make windows-cross`. The Sep-23..25
+  #   unix-only test regressions that broke it were fixed by #2833, so it
+  #   type-checks every crate (including the cfg(windows) implementations
+  #   and the Windows-only tests) for x86_64-pc-windows-gnu; ring's C needs
+  #   the mingw cross compiler even for check builds.
+  #
+  #   windows-latest — NOT in this promotion set. The full MSVC battery
+  #   surfaced tip-side windows product debt the trunk has carried invisibly
+  #   (the on-demand windows-runtime-triage.yml battery never ran on main;
+  #   its first dispatches read deep red across crates, and the ACP
+  #   daemon-attach e2e deadlocks on the named-pipe transport). The
+  #   windows-latest promotion lands with the windows-readiness lane's
+  #   product fixes; windows-cross below stays this PR's windows authority
+  #   (the compile + clippy proof for the whole workspace incl. the
+  #   cfg(windows) implementations).
+  #
+  #   deny — cargo-deny advisories + licenses, the CI mirror of `make deny`,
+  #   the same check continuous.yml's deny job runs on every push.
+  #   Promoted on the operator's 2026-09-28 policy decision: the advisory
+  #   DB drifts daily, so a drifted advisory can gate PRs — that is the
+  #   accepted trade.
+  windows-cross:
+    name: windows cross-check + clippy (x86_64-pc-windows-gnu)
+    needs: trust
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name == 'push' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # the ref IS the 1.100.0 toolchain; the action ignores the toolchain input
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+      # The mingw-w64 cross gcc comes from a .deb cache. The runner's ubuntu
+      # archive mirror served these packages at ~100 kB/s: on run 44390136031
+      # the 115 MB fetch took 18m37s of the job's 21m. So the .debs are cached
+      # under the package version the image's apt lists name, and only a
+      # cache miss (a new listed version) downloads them. Only the
+      # win32-thread compiler is installed. It is the x86_64-w64-mingw32-gcc
+      # alternative the old gcc-mingw-w64-x86-64 metapackage already selected
+      # (priority win32 > posix), so ring's C sees the same compiler. The
+      # posix-thread twin was half the download and never ran.
+      - name: Resolve the mingw-w64 package version (the .deb cache key)
+        id: mingw
+        run: |
+          set -euo pipefail
+          candidate() {
+            apt-cache policy gcc-mingw-w64-x86-64-win32 | sed -n 's/^ *Candidate: //p'
+          }
+          version="$(candidate)"
+          if [ -z "${version}" ] || [ "${version}" = "(none)" ]; then
+            sudo apt-get update
+            version="$(candidate)"
+          fi
+          test -n "${version}" && test "${version}" != "(none)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+      - name: Restore the mingw-w64 .deb cache
+        id: mingw-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/mingw-debs
+          key: mingw-w64-debs-ubuntu-24.04-${{ steps.mingw.outputs.version }}
+      - name: Install the mingw-w64 cross toolchain (ring C for the target)
+        run: |
+          set -euo pipefail
+          debs="${HOME}/mingw-debs"
+          if [ "${{ steps.mingw-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get update
+            mkdir -p "${debs}/partial"
+            sudo apt-get install -y --no-install-recommends --download-only \
+              -o Dir::Cache::archives="${debs}" gcc-mingw-w64-x86-64-win32
+            sudo rm -rf "${debs}/partial" "${debs}/lock"
+          fi
+          # dpkg, not `apt-get install ./*.deb`: apt still fetched the same
+          # 65 MB from the mirror when the archive carried the identical
+          # version, even on a cache hit (run 44400928969, 13m50s at
+          # 78 kB/s). dpkg installs only the cached files and never touches
+          # the network. Their dependencies are all base-image libraries.
+          sudo dpkg -i "${debs}"/*.deb
+          x86_64-w64-mingw32-gcc --version
+      - name: Save the mingw-w64 .deb cache
+        if: steps.mingw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/mingw-debs
+          key: mingw-w64-debs-ubuntu-24.04-${{ steps.mingw.outputs.version }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: windows-cross
+      # A type-check lane: pa-chez does not cross-build Chez Scheme here and
+      # links nothing (PA_CHEZ_CHECK_ONLY, crates/pa-chez/README.md).
+      - run: cargo check --locked --workspace --target x86_64-pc-windows-gnu --all-targets
+        env:
+          PA_CHEZ_CHECK_ONLY: "1"
+      - run: cargo clippy --locked --workspace --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+        env:
+          PA_CHEZ_CHECK_ONLY: "1"
+
+  # The Chez Scheme kernel on the release targets no other job tests it on
+  # (crates/pa-chez/README.md, "Targets and their build routes"): each leg
+  # builds pa-chez's Chez for real on the route the release would take, and
+  # runs pa-chez's tests and pa-core's kernel tests. Chez is the kernel's
+  # engine, and every release binary links it.
+  #
+  # x86_64 Linux has no leg: the test shards above run pa-chez's tests and
+  # pa-core's kernel tests on ubuntu-24.04 in every wave, and chez-release-linux
+  # below builds it in the release's container.
+  #
+  #   aarch64 Linux  - native on the arm runner the release builds it on; no
+  #                    other job runs the kernel's tests on arm64 Linux.
+  #   x86_64 Windows - MSVC on the release's windows-2022 (build.bat), twice:
+  #                    with the dynamic C runtime (`/MD`, what a dev build
+  #                    and release.yml build-windows link), and with RUSTFLAGS
+  #                    `-C target-feature=+crt-static` (fork-release.yml's
+  #                    Windows build still ships static), which pa-chez's
+  #                    build script maps to Chez's `/MT` build and its `mts`
+  #                    zlib and LZ4. Both legs link and start `prime-agent`,
+  #                    and the `/MD` leg runs the release's stock-machine
+  #                    gate on it (its VC runtime DLLs staged beside it, then
+  #                    started in a container with no VC runtime).
+  #
+  # The aarch64 Linux leg builds on the runner's own glibc; the release builds
+  # Linux inside the Ubuntu 22.04 container under a GLIBC_2.35 symbol gate,
+  # which the chez-release-linux job below holds a Chez-linked binary to.
+  #
+  # NOT A REQUIRED CHECK: the job has its own name (branch protection
+  # requires checks by name, and none names this one), it is not in
+  # trust-audit's needs, and nothing else waits on it, so a red leg reports
+  # without blocking unrelated PRs or holding up the wave's required gates. A
+  # release still builds and livechecks every target's binary (release.yml).
+  #
+  # PR waves run it only when the changes job's selection includes pa-core
+  # (a change to pa-chez selects pa-core as its reverse dependent; the full
+  # selection is empty): a PR that cannot change either crate's tests skips
+  # its runners. Push and merge-queue waves always run it.
+  chez-targets:
+    name: chez kernel (${{ matrix.target }}${{ matrix.crt-static && ', +crt-static' || '' }})
+    needs: [trust, changes]
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
+    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-24.04-arm' || 'windows-2022' }}
+    timeout-minutes: 90
+    strategy:
+      # Each target's result is its own signal.
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+        target:
+          - aarch64-unknown-linux-gnu
+          - x86_64-pc-windows-msvc
+        crt-static: [false, true]
+        exclude:
+          - { os: linux, target: x86_64-pc-windows-msvc }
+          - { os: linux, crt-static: true }
+          - { os: windows, target: aarch64-unknown-linux-gnu }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          targets: ${{ matrix.target }}
+      # The release's Windows build (release.yml build-windows) sets RUSTFLAGS
+      # `-C target-feature=+crt-static` on its build step; this leg sets the
+      # same RUSTFLAGS for every cargo step, before the caches are keyed.
+      - name: Link the static C runtime, as the release's Windows build does
+        if: matrix.crt-static
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "${GITHUB_ENV}"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: chez-${{ matrix.target }}${{ matrix.crt-static && '-crt-static' || '' }}
+          # The push wave writes the entry, PR and queue legs restore it (the
+          # test-shard rule: PR-ref entries evict the release-build caches).
+          save-if: ${{ github.event_name == 'push' }}
+      # pa-chez's build script builds Chez Scheme into this cache when the
+      # entry is missing; the push wave saves it below. The static leg's
+      # `/MT` build has its own key, so neither leg's entry hides the other's
+      # (the build script names its entries by their build.bat arguments, but
+      # one Actions cache key holds one directory).
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: ${{ matrix.crt-static && 'crt-static' || '' }}
+      - name: Test pa-chez
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
+      - name: Test the kernel (pa-core kernel::scheme)
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-core --lib -- kernel::scheme
+      # Each leg links `prime-agent` under its own C runtime: an object of
+      # the other kind anywhere in the link (Chez's kernel, zlib, LZ4, the
+      # shim) fails it with a RuntimeLibrary mismatch.
+      - name: Build prime-agent
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent
+      - name: "Livecheck: prime-agent --version starts"
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: |
+          set -euo pipefail
+          "target/${{ matrix.target }}/debug/prime-agent.exe" --version
+      # release.yml build-windows's stock-machine gate on the `/MD` link: the
+      # VC runtime DLLs it imports staged beside it from the runner's redist
+      # folder (as the release assembly stages them), the import check, and
+      # the start in Windows Server Core with no VC runtime, with the
+      # without-DLLs control. A debug link imports the release runtime (Rust
+      # and cc link `/MD`, never `/MDd`), so the DLL set is the release's.
+      - name: "Stock-machine gate: the /MD link starts with its runtime beside it"
+        if: matrix.target == 'x86_64-pc-windows-msvc' && !matrix.crt-static
+        run: |
+          set -euo pipefail
+          payload="target/${{ matrix.target }}/stock-payload"
+          rm -rf "${payload}"
+          mkdir -p "${payload}"
+          cp "target/${{ matrix.target }}/debug/prime-agent.exe" "${payload}/"
+          redist="$(python scripts/release/windows_runtime.py locate)"
+          python scripts/release/windows_runtime.py stage "${payload}/prime-agent.exe" \
+            --redist-dir "${redist}" --into "${payload}"
+          python scripts/release/windows_runtime.py check "${payload}"
+          python scripts/release/windows_runtime.py stock-start "${payload}"
+      # A leg whose tests fail still saves a Chez build that finished, so a
+      # rerun does not rebuild it; a leg whose Chez build failed has none.
+      - name: Find a finished Chez Scheme build to save
+        id: chez-built
+        if: always() && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.chez.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [ -d "${CACHE}" ] && find "${CACHE}" -maxdepth 1 -name 'chez-*' ! -name '*.tmp-*' | grep -q .; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Save the Chez Scheme build (pa-chez)
+        if: always() && steps.chez-built.outputs.present == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
+
+  # The Chez Scheme kernel in the release's Linux build configuration: the
+  # test shards and chez-targets' arm64 Linux leg build Chez against the
+  # runner's glibc, but the
+  # release (and continuous) build-gnu jobs build inside the digest-pinned
+  # Ubuntu 22.04 container and refuse a binary that needs a symbol above
+  # GLIBC_2.35. This job builds in that container (the release's image,
+  # prerequisites and toolchain pin), runs pa-chez's tests there, and links
+  # `prime-agent`: the binary must hold
+  # Chez's kernel (`Sscheme_init`), start, and pass the release's GLIBC
+  # baseline gate, so Chez's objects compiled against 22.04's headers are
+  # proven to need nothing newer. A debug link imports a superset of the
+  # release link's symbols (thin LTO only drops code), so the gate here is
+  # no weaker.
+  #
+  # Not a required check, for the reasons chez-targets gives, and run on the
+  # same waves.
+  chez-release-linux:
+    name: chez kernel (${{ matrix.target }}, release container)
+    needs: [trust, changes]
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.crates == '' || contains(format(',{0},', needs.changes.outputs.crates), ',pa-core,'))
+    runs-on: ${{ matrix.runs-on }}
+    # release.yml build-gnu's image, pinned to the same multi-arch index
+    # digest (one reviewed image for both arches).
+    container:
+      image: mirror.gcr.io/library/ubuntu@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02
+    # Container jobs run `run:` steps with the image's /bin/sh (dash on
+    # ubuntu:22.04), which rejects `set -o pipefail`; pin the steps to bash.
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+    steps:
+      # The release's prerequisites for the minimal base image (git before
+      # checkout so clones do not fall back to the REST-API download path).
+      - name: Install build prerequisites (Ubuntu 22.04 container)
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates python3 git binutils
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0 action pin; the SHA selects the toolchain
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # The glibc235 marker keeps this container's target/ tree apart
+          # from the runner-glibc legs' (cargo fingerprints do not encode the
+          # host libc).
+          key: chez-${{ matrix.target }}-glibc235
+          save-if: ${{ github.event_name == 'push' }}
+      # The release's own cache entry: the same target and glibc235 baseline,
+      # so a Chez build this job saves is the one the release would restore.
+      - name: Restore the Chez Scheme build (pa-chez)
+        id: chez
+        uses: ./.github/actions/restore-chez-build
+        with:
+          target: ${{ matrix.target }}
+          baseline: glibc235
+      - name: Test pa-chez
+        run: cargo test --locked --target ${{ matrix.target }} -p pa-chez
+      - name: Build prime-agent
+        run: cargo build --locked --target ${{ matrix.target }} -p pa-cli --bin prime-agent
+      - name: The binary links Chez Scheme
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/debug/prime-agent"
+          # grep reads nm's whole output (no -q): under pipefail, a grep that
+          # exits at the first match fails the pipeline with nm's SIGPIPE.
+          if ! nm "${bin}" | grep -w Sscheme_init >/dev/null; then
+            echo "::error::${bin} does not link Chez Scheme (no Sscheme_init symbol)"
+            exit 1
+          fi
+      - name: "Livecheck: prime-agent --version starts on Ubuntu 22.04"
+        run: |
+          set -euo pipefail
+          "target/${{ matrix.target }}/debug/prime-agent" --version
+      # release.yml build-gnu's gate, on the Chez-linked binary.
+      - name: "GLIBC baseline gate: no symbols above GLIBC_2.35 (Ubuntu 22.04)"
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/debug/prime-agent"
+          syms="$(objdump -T "${bin}" | grep -o 'GLIBC_[0-9.]*' || true)"
+          if [ -z "${syms}" ]; then
+            echo "::error::could not inspect ${bin} with objdump (no GLIBC symbols found) - refusing to pass the gate without evidence"
+            exit 1
+          fi
+          max_glibc="$(printf '%s\n' "${syms}" | sort -Vu | tail -1)"
+          echo "highest GLIBC symbol required: ${max_glibc}"
+          top="$(printf '%s\nGLIBC_2.35\n' "${max_glibc}" | sort -Vu | tail -1)"
+          if [ "${top}" != "GLIBC_2.35" ]; then
+            echo "::error::binary requires ${max_glibc}, above the GLIBC_2.35 (Ubuntu 22.04) release baseline"
+            exit 1
+          fi
+      - name: Find a finished Chez Scheme build to save
+        id: chez-built
+        if: always() && github.event_name == 'push' && steps.chez.outputs.cache-hit != 'true'
+        env:
+          CACHE: ${{ steps.chez.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [ -d "${CACHE}" ] && find "${CACHE}" -maxdepth 1 -name 'chez-*' ! -name '*.tmp-*' | grep -q .; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Save the Chez Scheme build (pa-chez)
+        if: always() && steps.chez-built.outputs.present == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.chez.outputs.path }}
+          key: ${{ steps.chez.outputs.key }}
+
+  deny:
+    name: deny (cargo-deny advisories + licenses)
+    needs: trust
+    if: needs.trust.result == 'success' && needs.trust.outputs.allowed == 'true' && (github.event_name == 'push' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dependency audit (cargo-deny advisories + licenses)
+        uses: ./.github/actions/dependency-audit
+
+  # The trust gate's own failure made visible: a vouch-step error (the
+  # action's setup, the runner) would otherwise leave every dependent job
+  # skipped, and skipped required checks read as passing to branch
+  # protection - a green-looking wave with no gates run. This audit runs
+  # unconditionally (always()) and fails the required-check set when the
+  # trust job itself did not conclude success. The deliberate not-vouched
+  # path is unaffected: there the trust job SUCCEEDS with allowed=false,
+  # the dependents skip by design, and the contribution-gate auto-close
+  # enforces.
+  trust-audit:
+    name: trust gate audit
+    needs:
+      [
+        trust,
+        changes,
+        fmt,
+        clippy-test,
+        test-shard,
+        test-summary,
+        lifecycle,
+        windows-cross,
+        deny,
+      ]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Audit the contributor-trust gate's own outcome
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.trust.result }}" != "success" ]; then
+            echo "::error::the contributor-trust gate did not conclude cleanly (result: ${{ needs.trust.result }}) - the wave is NOT trustworthy: every gate below it skipped"
+            exit 1
+          fi
+          echo "trust gate concluded cleanly (the allowed verdict: ${{ needs.trust.outputs.allowed }})"

@@ -1,0 +1,39 @@
+{
+  "service": "sample.content.v1.ContentService",
+  "method": "Chat",
+  "request": {
+    "root": [
+      {
+        "name": "messages", "field": 1, "type": "repeated message", "from": "messages",
+        "fields": [
+          { "name": "role", "field": 1, "type": "varint", "from": "role",
+            "map": { "user": 1, "assistant": 2, "toolResult": 3 } },
+          {
+            "name": "images", "field": 2, "type": "repeated message", "from": "images",
+            "fields": [
+              { "name": "mimeType", "field": 1, "type": "string", "from": "mimeType" },
+              { "name": "bytes", "field": 2, "type": "bytes", "from": "data" },
+              { "name": "base64", "field": 3, "type": "string", "from": "data" }
+            ]
+          },
+          {
+            "name": "blocks", "field": 3, "type": "repeated message", "from": "blocks",
+            "fields": [
+              { "name": "kind", "field": 1, "type": "varint", "from": "kind",
+                "map": { "text": 1, "image": 2, "toolCall": 3, "toolResult": 4, "thinking": 5 } },
+              { "name": "text", "field": 2, "type": "string", "from": "text" },
+              { "name": "thinking", "field": 3, "type": "string", "from": "thinking" },
+              { "name": "mimeType", "field": 4, "type": "string", "from": "mimeType" },
+              { "name": "data", "field": 5, "type": "bytes", "from": "data" },
+              { "name": "id", "field": 6, "type": "string", "from": "id" },
+              { "name": "name", "field": 7, "type": "string", "from": "name" },
+              { "name": "arguments", "field": 8, "type": "json", "from": "arguments" },
+              { "name": "isError", "field": 9, "type": "bool", "from": "isError" }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "response": { "text": "1", "done": "2" }
+}

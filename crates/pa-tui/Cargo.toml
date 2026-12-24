@@ -1,0 +1,57 @@
+[package]
+name = "pa-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Terminal UI for Prime Agent."
+
+[dependencies]
+pa-types = { path = "../pa-types" }
+# `unstable-backend-writer`: the chat paint reaches its per-frame buffer through the backend
+# (`CrosstermBackend::writer_mut`) to collect one frame into one terminal write.
+ratatui = { version = "0.29", default-features = false, features = ["crossterm", "unstable-backend-writer"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+unicode-width = "0.2"
+unicode-properties = "0.1"
+unicode-segmentation = "1"
+emojis = "0.9"
+fancy-regex = "0.14"
+url = "2"
+regex = "1"
+ignore = "0.4"
+notify = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+anyhow = "1"
+base64 = "0.22"
+# Inline transcript images: decode PNG/JPEG/GIF/WebP payloads off the paint path, scale them, and
+# re-encode the scaled PNG the kitty/iTerm2 protocols carry (no codec existed in the workspace).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Tern's blob ids: the lowercase hex SHA-256 of an image's bytes (the image viewer's Tern
+# surface, `inline_image::tern`). The workspace's existing hasher (pa-ai, pa-core, pa-log, ...);
+# pa-tui cannot reach those crates, and no hasher in its tree computes SHA-256.
+sha2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process"] }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+
+[[bin]]
+name = "pa-tui-replay"
+path = "src/bin/pa-tui-replay.rs"
+
+# The Windows clipboard-bitmap PNG encoder's IDAT compression and chunk CRCs (already a
+# pa-core/pa-cli dependency; pa-tui cannot reach pa-core). A dev-dependency too: the bitmap
+# decode and encode are tested on every host.
+[target.'cfg(windows)'.dependencies]
+flate2 = "1"
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3"
+proptest = { workspace = true }
+vt100 = "0.15"
+
+[lints]
+workspace = true

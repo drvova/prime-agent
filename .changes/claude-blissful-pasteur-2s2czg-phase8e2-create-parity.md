@@ -1,0 +1,1 @@
+- New sessions from the TUI honour `--api-key`, `--credential`, `--profile`, `--models`, `--session-dir` and the agents view's new child session on the runtime daemon, run in the launching terminal's environment, `prime-agent shutdown` stops the runtime daemon, and print mode honours `--api-key`.

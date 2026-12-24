@@ -1,0 +1,1 @@
+- The system prompt now asks the agent to delete the scratch files its own runs created (probe scripts, logs, temporary outputs) before its final answer, and never a file it did not create or one the task asked for.

@@ -1,0 +1,24 @@
+# Per-model system-prompt additions.
+#
+# File names resolve inside the agent dir; absolute paths and ".." are rejected.
+# The user map is <agent_dir>/model-prompts.toml; matching, order, and
+# error rules live in pa_core::prompts::model_prompts.
+
+[[rule]]
+match = ["glm-5.3*"]
+files = ["bash-over-subprocess.md"]
+
+# Families that end a turn on a description of the step instead of the call,
+# or write the call as text (Hermes Agent's tool-use enforcement set:
+# `agent/prompt_builder.py`, `TOOL_USE_ENFORCEMENT_MODELS`; Muse Spark answers
+# in prose with no call, GLM writes its calls as plain text).
+[[rule]]
+match = ["*glm*", "*deepseek*", "*qwen*", "muse-*"]
+files = ["tool-use-enforcement.md"]
+
+# Families that state system facts from memory, skip reading back a write, or
+# claim a task complete on a subset of its requirements (Hermes Agent's
+# execution guidance set, `EXECUTION_GUIDANCE_MODELS`).
+[[rule]]
+match = ["*glm*", "*deepseek*", "*qwen*", "muse-*", "*kimi*", "*minimax*", "*mimo*", "*mistral*"]
+files = ["execution-discipline.md"]

@@ -1,0 +1,80 @@
+internal_host_requests = ["cell.completed", "cell.consumed", "call.refused"]
+
+[[telemetry]]
+event = "agent repl background cells"
+properties = [
+  "cell_backgrounded_count",
+  "cell_background_ok_count",
+  "cell_background_error_count",
+  "cell_background_interrupted_count",
+  "cell_window_learned_count",
+  "cell_window_timeout_count",
+  "cell_window_setting_count",
+  "cell_window_default_count",
+]
+
+[[telemetry]]
+event = "agent kernel call refusals"
+properties = [
+  "call_refused_unknown_option_count",
+  "call_refused_repeated_option_count",
+  "call_refused_option_without_value_count",
+  "call_refused_arity_count",
+  "call_refused_tool_argument_count",
+]
+
+[[telemetry]]
+event = "agent kernel waits"
+properties = [
+  "wait_until_count",
+  "wait_until_met_count",
+  "wait_until_timed_out_count",
+]
+
+[[telemetry]]
+event = "agent kernel reference lookups"
+properties = ["api_help_count", "api_search_count", "api_search_miss_count"]
+
+[[telemetry]]
+event = "agent kernel step budget"
+properties = ["cell_step_budget_exhausted_count", "cell_step_budget_changed_count"]
+
+[[telemetry]]
+event = "agent kernel concurrency"
+properties = [
+  "fan_out_count",
+  "fan_out_task_count",
+  "fan_out_overlapped_count",
+  "fan_out_failed_count",
+  "fan_out_automatic_count",
+  "fan_out_stopped_task_count",
+  "cell_parked_count",
+  "jobs_done_notice_count",
+  "jobs_done_job_count",
+  "scoped_job_own_notice_count",
+  "cell_early_start_count",
+]
+
+[[telemetry]]
+event = "agent secret masking"
+properties = [
+  "secret_masked_result_count",
+  "secret_masked_credential_count",
+  "secret_masked_private_key_count",
+  "secret_masked_aws_count",
+  "secret_masked_github_count",
+  "secret_masked_api_key_count",
+  "secret_masked_slack_count",
+  "secret_masked_google_count",
+  "secret_masked_jwt_count",
+  "secret_masked_env_count",
+]
+
+[[telemetry]]
+event = "agent auto delegations"
+properties = [
+  "auto_delegation_summary_count",
+  "auto_delegation_below_threshold_count",
+  "auto_delegation_failed_count",
+  "auto_delegation_cost_refused_count",
+]

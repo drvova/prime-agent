@@ -1,0 +1,1 @@
+- Building Prime Agent from source no longer stalls while compiling the bundled Chez Scheme: the Chez build runs its own parallel jobs instead of waiting on cargo's job slots.

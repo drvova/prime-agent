@@ -1,0 +1,1 @@
+- Kernel: a ping to the user is now `(agent-send message to: 'user level: ...)` and a page capture is `(web-read source save: path format: "png"|"pdf" ...)`, replacing `notify` and `web-capture`.

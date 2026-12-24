@@ -1,0 +1,1 @@
+- The interactive TUI and its agents view run on the runtime daemon over its own socket.

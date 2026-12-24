@@ -1,0 +1,545 @@
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::large_futures,
+        reason = "the headless `run_interactive` futures stay on the stack; each test awaits one at a time"
+    )
+)]
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::too_many_lines,
+        reason = "`down_arrow_focuses_the_dock_and_enter_opens_the_scoped_agents_view` is one scenario, top to bottom"
+    )
+)]
+
+//! End-to-end verifier for the subagent panel's keyboard path from the
+//! main chat (Kevin's live-dogfood ruling, TS parity): Down focuses the
+//! panel, Enter opens the scoped agents view, Enter drills into the
+//! child, and the agents-back key returns.
+#![cfg(unix)]
+
+mod support;
+
+use support::runtime_daemon::RuntimeDaemon;
+
+use std::fmt::Write as _;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use pa_tui::agents_view::{AgentsHeadlessPlan, AgentsStep, AgentsViewOptions, AgentsViewUiMode};
+use pa_tui::interactive::SessionSelection;
+use pa_tui::interactive::UiMode;
+
+/// One saved-session fixture: a header with the subagent linkage
+/// (`parentSession`, `rlmDepth`), a display name, and an exchange.
+fn write_fixture(
+    dir: &Path,
+    id: &str,
+    name: &str,
+    parent: Option<&Path>,
+    rlm_depth: u64,
+    turns: &[(&str, &str)],
+) -> PathBuf {
+    let path = dir.join(format!("{id}.jsonl"));
+    let mut content = format!(
+        "{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"2024-01-01T00:00:00.000Z\",\"cwd\":\"/tmp\""
+    );
+    if let Some(parent) = parent {
+        let _ = write!(content, ",\"parentSession\":\"{}\"", parent.display());
+    }
+    let _ = write!(content, ",\"rlmDepth\":{rlm_depth}}}");
+    content.push('\n');
+    let _ = writeln!(content,
+        "{{\"type\":\"session_info\",\"id\":\"{id}-info\",\"timestamp\":\"2024-01-01T00:00:00.000Z\",\"name\":\"{name}\"}}"
+    );
+    for (index, (user, assistant)) in turns.iter().enumerate() {
+        let _ = writeln!(content,
+            "{{\"type\":\"message\",\"id\":\"{id}-m{index}u\",\"timestamp\":\"2024-01-01T00:00:0{index}.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"{user}\",\"timestamp\":{}}}}}",
+            index * 1000
+        );
+        let _ = writeln!(content,
+            "{{\"type\":\"message\",\"id\":\"{id}-m{index}a\",\"timestamp\":\"2024-01-01T00:00:0{index}.000Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{assistant}\"}}],\"timestamp\":{}}}}}",
+            index * 1000 + 1
+        );
+    }
+    std::fs::write(&path, support::valid_transcript(&content)).expect("write fixture");
+    path
+}
+
+/// One billed assistant turn appended to a fixture transcript: the
+/// usage-bearing row the own-usage fold reads.
+fn append_billed_turn(path: &Path, id: &str, input: u64, output: u64, cost: f64) {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("open the fixture for its billed turn");
+    let _ = writeln!(
+        file,
+        "{{\"type\":\"message\",\"id\":\"{id}\",\"timestamp\":\"2026-09-29T00:00:02.100Z\",\"message\":{{\"role\":\"assistant\",\"provider\":\"prime-inference\",\"model\":\"internal/glm-5.3-fast\",\"content\":[{{\"type\":\"text\",\"text\":\"work complete\"}}],\"stopReason\":\"stop\",\"timestamp\":2100,\"usage\":{{\"input\":{input},\"output\":{output},\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":{},\"cost\":{{\"input\":0.0,\"output\":{cost},\"cacheRead\":0.0,\"cacheWrite\":0.0,\"total\":{cost}}}}}}}}}",
+        input + output,
+    );
+}
+
+/// The first frame showing `marker` (the state before the later keystrokes
+/// mutate it).
+fn first_frame_of(frames: &[String], marker: &str) -> String {
+    frames
+        .iter()
+        .find(|frame| frame.contains(marker))
+        .unwrap_or_else(|| {
+            panic!(
+                "no frame shows {marker:?}; frames:\n{}",
+                frames.join("\n---frame---\n")
+            )
+        })
+        .clone()
+}
+
+/// The last frame showing `marker`.
+fn frame_of(frames: &[String], marker: &str) -> String {
+    frames
+        .iter()
+        .rev()
+        .find(|frame| frame.contains(marker))
+        .unwrap_or_else(|| {
+            panic!(
+                "no frame shows {marker:?}; frames:\n{}",
+                frames.join("\n---frame---\n")
+            )
+        })
+        .clone()
+}
+
+/// The interactive options for one fixture session.
+fn session_options(
+    socket: &Path,
+    session_dir: &Path,
+    session: SessionSelection,
+    rlm_depth: Option<u32>,
+    has_children: bool,
+) -> pa_tui::interactive::InteractiveOptions {
+    pa_tui::interactive::InteractiveOptions {
+        models: None,
+        socket_path: socket.to_path_buf(),
+        cwd: PathBuf::from("/tmp"),
+        model_catalog: Vec::new(),
+        model_configured_providers: std::collections::HashSet::default(),
+        model_recent_models: Vec::new(),
+        default_thinking_level: None,
+        session_dir: Some(session_dir.to_path_buf()),
+        script_path: None,
+        model_selection: pa_tui::interactive::ModelSelection::default(),
+        no_session: false,
+        session,
+        initial_message: None,
+        show_images: true,
+        fullscreen_mouse: true,
+        theme: "prime".to_string(),
+        code_block_indent: "  ".to_string(),
+        tree_filter_mode: String::new(),
+        branch_summary_skip_prompt: false,
+        version: "0.0.0".to_string(),
+        onboarding: None,
+        telemetry_disabled: None,
+        client_auth: None,
+        traces: None,
+        provider_auth: None,
+        update_commands: None,
+        client_settings: None,
+        telemetry: None,
+        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
+        session_rlm_depth: rlm_depth,
+        prompt_stash: std::sync::Arc::default(),
+        session_has_children: has_children,
+        restore_dock_focus: false,
+    }
+}
+
+#[tokio::test]
+async fn down_arrow_focuses_the_dock_and_enter_opens_the_scoped_agents_view() {
+    // The daemon reports canonical session paths; macOS temp dirs sit behind
+    // the /var -> /private/var symlink.
+    let dir = tempfile::TempDir::new_in(
+        pa_types::platform::canonicalize(std::env::temp_dir()).expect("temp root"),
+    )
+    .expect("temp dir");
+    let agent_dir = dir.path().join("agent");
+    let session_dir = agent_dir.join("sessions");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    let daemon = RuntimeDaemon::spawn(dir.path());
+
+    // The family fixture: a parent with a transcript, and a child under
+    // it (the linkage the ledger edge carries).
+    let parent_path = write_fixture(
+        &session_dir,
+        "panel-nav-parent",
+        "panel nav parent",
+        None,
+        0,
+        &[("dispatch the worker", "worker dispatched")],
+    );
+    let child_path = write_fixture(
+        &session_dir,
+        "panel-nav-worker",
+        "panel nav worker",
+        Some(&parent_path),
+        1,
+        &[("do the work", "work complete alpha")],
+    );
+    // The durable spawn edge: the roster surfaces the child as the
+    // parent's passive descendant, so the parent renders the summary box.
+    let ledger =
+        pa_core::session_engine::rlm_ledger::RlmSpawnLedger::new(&agent_dir, &session_dir, |_m| {});
+    ledger
+        .append_spawn(&pa_core::session_engine::rlm_ledger::RlmSpawnInput {
+            child_id: "panel-nav-child".to_string(),
+            parent: parent_path.to_string_lossy().to_string(),
+            child: child_path.to_string_lossy().to_string(),
+            depth: 1,
+            name: "panel nav worker".to_string(),
+        })
+        .expect("append spawn edge");
+
+    // Run 1 — the attached parent: Down focuses the dock, and Enter
+    // opens the scoped agents view directly (no grouped panel).
+    let parent_options = session_options(
+        &daemon.socket,
+        &session_dir,
+        SessionSelection::Resume(parent_path.clone()),
+        None,
+        true,
+    );
+    let parent_plan = pa_tui::interactive::HeadlessPlan {
+        steps: vec![
+            pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 15_000 },
+            pa_tui::interactive::HeadlessStep::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+            pa_tui::interactive::HeadlessStep::WaitMs(300),
+            pa_tui::interactive::HeadlessStep::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Enter,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+        ],
+        width: 120,
+        height: 36,
+    };
+    let parent_run =
+        pa_tui::interactive::run_interactive(parent_options, UiMode::Headless(parent_plan))
+            .await
+            .expect("parent session run");
+
+    // The dock renders at attach as the one-line activity row (unfocused;
+    // Enter is the direct launcher). The consolidated subagents segment
+    // reads zero (the passivated child is finished) and stays mounted —
+    // the child remains browsable history.
+    let attached = first_frame_of(&parent_run.frames, "subagent");
+    assert!(
+        attached.contains("\u{25c6} 0 subagents"),
+        "the unfocused dock shows the consolidated subagents segment:\n{attached}"
+    );
+    assert!(
+        !parent_run
+            .frames
+            .iter()
+            .any(|frame| frame.contains("Activity")),
+        "the grouped activity panel never opens (the direct-navigation redesign)"
+    );
+    assert!(
+        parent_run.return_to_agents_view,
+        "the dock's Enter hands the pane to the scoped agents view"
+    );
+    let scope = parent_run
+        .agents_view_scope
+        .clone()
+        .expect("the open came from the dock's direct navigation (scoped)");
+
+    // Run 2 — the scoped agents view: Enter drills into the child.
+    let view_options = AgentsViewOptions {
+        socket_path: daemon.socket.clone(),
+        cwd: PathBuf::from("/tmp"),
+        session_dir: Some(session_dir.clone()),
+        theme: "prime".to_string(),
+        version: "0.0.0".to_string(),
+        anchor_session_id: None,
+        scope: Some(scope),
+        folder_scope: None,
+        query: None,
+        expanded_ancestors: Vec::new(),
+        selected_row_identity: None,
+        selected_key: None,
+        status_message: None,
+        keybindings: pa_tui::keybindings::KeybindingsManager::new(),
+        show_hardware_cursor: false,
+        incident_notice_state: None,
+        create_config: serde_json::json!({}),
+    };
+    let view_plan = AgentsHeadlessPlan {
+        steps: vec![
+            AgentsStep::WaitSettle { timeout_ms: 2_000 },
+            AgentsStep::Key("enter".to_string()),
+        ],
+        width: 120,
+        height: 36,
+    };
+    let view = pa_tui::agents_view::run_agents_view(
+        view_options,
+        AgentsViewUiMode::Headless(view_plan),
+        None,
+    )
+    .await
+    .expect("scoped agents view run")
+    .outcome;
+    let scoped = frame_of(&view.frames, "panel nav worker");
+    assert!(
+        scoped.contains("panel nav parent") || scoped.contains("subagent"),
+        "the scoped view lists the child under the parent's subtree:\n{scoped}"
+    );
+    assert_eq!(
+        view.selection,
+        Some(SessionSelection::Resume(child_path.clone())),
+        "Enter on the child row opened the child's transcript"
+    );
+    // The scope root is excluded from its own subtree, so a direct
+    // scoped child carries no expansion ancestors (TS `openSelected`).
+    assert!(
+        view.expanded_ancestors.is_empty(),
+        "a direct scoped child carries no expansion ancestors: {:?}",
+        view.expanded_ancestors
+    );
+    assert_eq!(view.opened_rlm_depth, Some(1), "the child's rlmDepth");
+
+    // Run 3 — the child's transcript: the agents-back key returns to the agents view.
+    let child_options = session_options(
+        &daemon.socket,
+        &session_dir,
+        SessionSelection::Resume(child_path.clone()),
+        view.opened_rlm_depth,
+        view.opened_has_children,
+    );
+    let child_plan = pa_tui::interactive::HeadlessPlan {
+        steps: vec![
+            pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 15_000 },
+            pa_tui::interactive::HeadlessStep::ScrollTop,
+            pa_tui::interactive::HeadlessStep::Key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Left,
+                crossterm::event::KeyModifiers::NONE,
+            )),
+        ],
+        width: 120,
+        height: 36,
+    };
+    let child_run =
+        pa_tui::interactive::run_interactive(child_options, UiMode::Headless(child_plan))
+            .await
+            .expect("child session run");
+    let child_frame = frame_of(&child_run.frames, "work complete alpha");
+    assert!(
+        child_frame.contains("\u{2190} manage  depth 1"),
+        "the drilled-in child tray shows the manage hint and its depth:\n{child_frame}"
+    );
+    assert!(
+        child_run.return_to_agents_view,
+        "the agents-back key returned to the view"
+    );
+}
+
+/// The attached parent's top bar bills the ledger-seeded passive child's
+/// spend: the parent's own $1.00 plus the child's $0.30.
+#[tokio::test]
+async fn the_title_bills_a_passive_subagents_spend() {
+    // The daemon reports canonical session paths; macOS temp dirs sit behind
+    // the /var -> /private/var symlink.
+    let dir = tempfile::TempDir::new_in(
+        pa_types::platform::canonicalize(std::env::temp_dir()).expect("temp root"),
+    )
+    .expect("temp dir");
+    let agent_dir = dir.path().join("agent");
+    let session_dir = agent_dir.join("sessions");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    let daemon = RuntimeDaemon::spawn(dir.path());
+
+    // The family fixture: the parent and its ledger-linked child, each
+    // with one billed turn ($1.00 / $0.30).
+    let parent_path = write_fixture(
+        &session_dir,
+        "title-bill-parent",
+        "title bill parent",
+        None,
+        0,
+        &[],
+    );
+    let child_path = write_fixture(
+        &session_dir,
+        "title-bill-worker",
+        "title bill worker",
+        Some(&parent_path),
+        1,
+        &[],
+    );
+    for (path, id, input, output, cost) in [
+        (&parent_path, "pm1a", 100, 10, 1.0),
+        (&child_path, "cm1a", 50, 5, 0.3),
+    ] {
+        append_billed_turn(path, id, input, output, cost);
+    }
+
+    // The durable spawn edge: the title rolls the child's spend up from
+    // the real daemon's seeded row.
+    let ledger =
+        pa_core::session_engine::rlm_ledger::RlmSpawnLedger::new(&agent_dir, &session_dir, |_m| {});
+    ledger
+        .append_spawn(&pa_core::session_engine::rlm_ledger::RlmSpawnInput {
+            child_id: "title-bill-child".to_string(),
+            parent: parent_path.to_string_lossy().to_string(),
+            child: child_path.to_string_lossy().to_string(),
+            depth: 1,
+            name: "title bill worker".to_string(),
+        })
+        .expect("append spawn edge");
+
+    let options = session_options(
+        &daemon.socket,
+        &session_dir,
+        SessionSelection::Resume(parent_path.clone()),
+        None,
+        true,
+    );
+    let plan = pa_tui::interactive::HeadlessPlan {
+        steps: vec![
+            pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 15_000 },
+            pa_tui::interactive::HeadlessStep::WaitRender {
+                needle: "$1.30".to_string(),
+                timeout_ms: 15_000,
+            },
+        ],
+        width: 120,
+        height: 36,
+    };
+    let run = pa_tui::interactive::run_interactive(options, UiMode::Headless(plan))
+        .await
+        .expect("parent session run");
+    // The top bar row: the chat name plus the family rollup, with no split.
+    let top_bar = frame_of(&run.frames, "$1.30")
+        .lines()
+        .next()
+        .expect("the top bar row")
+        .to_string();
+    assert!(
+        top_bar.contains("title bill parent") && top_bar.contains("$1.30"),
+        "the top bar bills the family rollup beside the chat name:\n{top_bar}"
+    );
+}
+
+/// The attached parent's top bar bills a deleted subagent's spend: the
+/// RLM-deleted child keeps its transcript under session-artifacts (no
+/// catalog row exists for it), so its captured spend rides the parent's
+/// roster row through the deleted-descendant bucket. This test asserts
+/// the top bar; the agents-view row reads the same row through the same
+/// `compute_rollups`, so it bills the same number.
+#[tokio::test]
+async fn the_title_bills_a_deleted_subagents_spend() {
+    // The daemon reports canonical session paths; macOS temp dirs sit behind
+    // the /var -> /private/var symlink.
+    let dir = tempfile::TempDir::new_in(
+        pa_types::platform::canonicalize(std::env::temp_dir()).expect("temp root"),
+    )
+    .expect("temp dir");
+    let agent_dir = dir.path().join("agent");
+    let session_dir = agent_dir.join("sessions");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    let daemon = RuntimeDaemon::spawn(dir.path());
+
+    // The parent ($1.00 own) and its child, whose transcript lives under
+    // the parent's session-artifacts tree (the real RLM child location:
+    // the flat catalog never lists it, so the child has no row anywhere).
+    let parent_path = write_fixture(
+        &session_dir,
+        "title-del-parent",
+        "title del parent",
+        None,
+        0,
+        &[],
+    );
+    let child_dir = agent_dir
+        .join("session-artifacts")
+        .join("title-del-parent")
+        .join("title-del-child");
+    std::fs::create_dir_all(&child_dir).expect("child artifacts dir");
+    let child_path = write_fixture(
+        &child_dir,
+        "title-del-worker",
+        "title del worker",
+        Some(&parent_path),
+        1,
+        &[],
+    );
+    // The billed turns: the parent $1.00, the deleted child $0.30.
+    append_billed_turn(&parent_path, "dm1a", 100, 10, 1.0);
+    append_billed_turn(&child_path, "dm1c", 50, 5, 0.3);
+
+    // The durable spawn edge plus the RLM delete's tombstone carrying
+    // the captured usage (the amendment the stop finalize appends after
+    // the flush barrier): the child's spend survives the deletion.
+    let ledger =
+        pa_core::session_engine::rlm_ledger::RlmSpawnLedger::new(&agent_dir, &session_dir, |_m| {});
+    ledger
+        .append_spawn(&pa_core::session_engine::rlm_ledger::RlmSpawnInput {
+            child_id: "title-del-child".to_string(),
+            parent: parent_path.to_string_lossy().to_string(),
+            child: child_path.to_string_lossy().to_string(),
+            depth: 1,
+            name: "title del worker".to_string(),
+        })
+        .expect("append spawn edge");
+    ledger
+        .append_delete_with_usage(
+            "title-del-child",
+            &child_path.to_string_lossy(),
+            pa_core::session_engine::rlm_ledger::RlmLedgerDeleteReason::User,
+            &pa_core::session::usage_summary::SessionUsageSummary {
+                input_tokens: 50,
+                output_tokens: 5,
+                cost: 0.3,
+                billing: None,
+            },
+            None,
+        )
+        .expect("append delete tombstone");
+
+    let options = session_options(
+        &daemon.socket,
+        &session_dir,
+        SessionSelection::Resume(parent_path.clone()),
+        None,
+        true,
+    );
+    let plan = pa_tui::interactive::HeadlessPlan {
+        steps: vec![
+            pa_tui::interactive::HeadlessStep::WaitIdle { timeout_ms: 15_000 },
+            pa_tui::interactive::HeadlessStep::WaitRender {
+                needle: "$1.30".to_string(),
+                timeout_ms: 15_000,
+            },
+        ],
+        width: 120,
+        height: 36,
+    };
+    let run = pa_tui::interactive::run_interactive(options, UiMode::Headless(plan))
+        .await
+        .expect("parent session run");
+    // The top bar row (render_top_bar): the parent's own $1.00 plus the
+    // deleted child's $0.30, the family rollup - the child's spend
+    // bills through the bucket even though no row exists for it.
+    let top_bar = frame_of(&run.frames, "$1.30")
+        .lines()
+        .next()
+        .expect("the top bar row")
+        .to_string();
+    assert!(
+        top_bar.contains("title del parent") && top_bar.contains("$1.30"),
+        "the top bar bills the family rollup beside the chat name:\n{top_bar}"
+    );
+}

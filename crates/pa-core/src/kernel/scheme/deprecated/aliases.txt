@@ -1,0 +1,9 @@
+# Deprecated kernel names, one per line: the old name, a space, and the call that replaces it
+# (a kernel function the reference documents, or a name of the cells' environment,
+# `chez/open_globals.txt`).
+# A function renamed or folded into another keeps its old name here for one release: it is still
+# defined (as an alias loaded through `KernelEngine::load`) whose body first calls
+# `(%deprecated "old-name")`, prints a one-line notice the first time a kernel calls it, and is
+# left out of the reference, the system prompt and `api-help`. The release after the one that adds
+# a line deletes the alias and the line; `tests/prompt_guards.rs` reads this file. None is listed
+# now.

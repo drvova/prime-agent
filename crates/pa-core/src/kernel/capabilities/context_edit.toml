@@ -1,0 +1,8 @@
+[[telemetry]]
+event = "agent context edits"
+properties = [
+  "context_edit_drop_count",
+  "context_edit_restore_count",
+  "context_edit_note_count",
+  "context_edit_refused_count",
+]

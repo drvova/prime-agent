@@ -1,0 +1,236 @@
+//! Disposable, generation-certified session window snapshots.
+use super::store::{store, TranscriptGeneration, TranscriptReader};
+use super::window::{WindowReadStats, WindowStats};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// A snapshot certifies `generation` only while both the open handle and the
+/// path still answer it: a same-generation transcript is the same bytes.
+/// Unix only: the certificate anchors on inode identity, and a same-length
+/// replace is indistinguishable under weaker metadata.
+pub(super) fn certified(
+    generation: &TranscriptGeneration,
+    reader: &dyn TranscriptReader,
+    path: &Path,
+) -> io::Result<bool> {
+    Ok(cfg!(unix)
+        && *generation == reader.stat()?.generation
+        && *generation == store().stat(path)?.generation)
+}
+/// The snapshot format version: a sidecar serves only at exactly this
+/// version (any other version is rebuilt by the full walk). A served
+/// snapshot's `WindowStats` already folds the child usage attributions and
+/// the older path's billed rows, and unread keys are ignored on load (no
+/// `deny_unknown_fields`).
+pub(super) const SNAPSHOT_VERSION: u32 = 9;
+// `retained_whole_file` is `#[serde(default)]` false: older sidecars
+// deserialize it as false and skip the full-history fast paths until the
+// next walk rewrites the sidecar (a version bump would force a re-walk).
+
+#[derive(Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the booleans mirror the TS API shape: they are the product's own surface"
+)]
+pub(super) struct Snapshot {
+    pub version: u32,
+    pub generation: TranscriptGeneration,
+    pub header: String,
+    pub start: u64,
+    pub leaf: String,
+    pub thinking: String,
+    pub thinking_present: bool,
+    pub tier: Option<pa_types::ai::ServiceTier>,
+    pub tier_present: bool,
+    pub model: Option<(String, String)>,
+    pub boundary_model: Option<(String, String)>,
+    pub metadata: Vec<String>,
+    pub message_count: usize,
+    pub compaction_count: usize,
+    pub stats: WindowStats,
+    pub first_user: Option<serde_json::Value>,
+    pub goal: Option<crate::goals::GoalState>,
+    /// The newest todo list snapshot on the active branch, hydrated from the
+    /// walk like `goal`. Older sidecars predate todo rows: `None`.
+    #[serde(default)]
+    pub todos: Option<pa_types::todo::TodoList>,
+    /// Whether the active branch already carries an
+    /// [`crate::session::ANTHROPIC_WARNING_SHOWN_CUSTOM_TYPE`] row: the
+    /// subscription warning's once-per-session-lifecycle gate, hydrated
+    /// from the walk like `goal`. Older sidecars deserialize this as
+    /// `false` (the conservative default: the warning shows again rather
+    /// than being suppressed by a cache that predates the flag).
+    #[serde(default)]
+    pub anthropic_warning_shown: bool,
+    pub non_bootstrap: bool,
+    /// The open's walk retained every file row (no compaction boundary): the
+    /// window covers the whole session file. Older sidecars deserialize this
+    /// as `false` (the conservative default).
+    #[serde(default)]
+    pub retained_whole_file: bool,
+}
+fn cache_path(path: &Path) -> PathBuf {
+    path.with_extension("window-cache.json")
+}
+
+fn live_snapshots() -> &'static Mutex<HashMap<PathBuf, Snapshot>> {
+    static SNAPSHOTS: OnceLock<Mutex<HashMap<PathBuf, Snapshot>>> = OnceLock::new();
+    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn load(
+    path: &Path,
+    reader: &dyn TranscriptReader,
+    stats: &mut WindowReadStats,
+) -> Option<Snapshot> {
+    // Clone out of the guard before the staleness check: the `if let`
+    // scrutinee guard would live through the block and self-deadlock on
+    // the eviction re-lock.
+    let live = live_snapshots().lock().ok()?.get(path).cloned();
+    if let Some(snapshot) = live {
+        if snapshot.version == SNAPSHOT_VERSION
+            && certified(&snapshot.generation, reader, path).ok()?
+        {
+            stats.cache_bytes += serde_json::to_vec(&snapshot).ok()?.len() as u64;
+            return Some(snapshot);
+        }
+        live_snapshots().lock().ok()?.remove(path);
+    }
+    let data = std::fs::read(cache_path(path)).ok()?;
+    stats.cache_bytes += data.len() as u64;
+    let snapshot: Snapshot = serde_json::from_slice(&data).ok()?;
+    if snapshot.version != SNAPSHOT_VERSION
+        || !certified(&snapshot.generation, reader, path).ok()?
+    {
+        return None;
+    }
+    live_snapshots()
+        .lock()
+        .ok()?
+        .insert(path.to_owned(), snapshot.clone());
+    Some(snapshot)
+}
+/// Drop the in-process snapshot so a test exercises the on-disk sidecar.
+#[cfg(all(test, unix))] // only the unix-only windowed-reader tests use it
+pub(super) fn evict_live_snapshot(path: &Path) {
+    if let Ok(mut snapshots) = live_snapshots().lock() {
+        snapshots.remove(path);
+    }
+}
+
+pub(super) fn save(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
+    let result = (|| {
+        let mut file = pa_types::platform::AtomicFile::create(
+            &cache_path(path),
+            pa_types::platform::ReplaceOptions {
+                durability: pa_types::platform::Durability::Unsynced,
+                mode: pa_types::platform::FileMode::Private,
+                symlinks: pa_types::platform::Symlinks::ReplaceLink,
+            },
+        )?;
+        serde_json::to_writer(&mut file, snapshot)?;
+        file.commit()
+    })();
+    if let (Ok(()), Ok(mut snapshots)) = (&result, live_snapshots().lock()) {
+        snapshots.insert(path.to_owned(), snapshot.clone());
+    }
+    result
+}
+
+/// Persist the live certified snapshot for `path` to the sidecar cache.
+///
+/// # Errors
+///
+/// Sidecar write error when saving fails; a path without a live snapshot
+/// never touches the disk.
+pub fn flush(path: &Path) -> io::Result<()> {
+    let snapshot = live_snapshots()
+        .lock()
+        .ok()
+        .and_then(|snapshots| snapshots.get(path).cloned());
+    match snapshot {
+        Some(snapshot) => save(path, &snapshot),
+        None => Ok(()),
+    }
+}
+/// Ownership required before extending a certified session snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendOwnership {
+    /// Caller retains the canonical session's exclusive runtime lease through
+    /// this entire call. Noncooperative external writes are unsupported.
+    SessionLeaseHeld,
+    /// No runtime lease: append without publishing an incremental snapshot.
+    Unleased,
+}
+/// Append authoritative JSONL bytes. Only a caller holding the existing session
+/// lease may incrementally certify the cache. Rows must have fresh writer IDs.
+/// Cache failures never fail a successful durable append.
+///
+/// # Errors
+///
+/// The durable append's I/O error; a failed incremental certification is dropped.
+pub fn append_cached(path: &Path, bytes: &[u8], ownership: AppendOwnership) -> io::Result<()> {
+    let generation = store().append(path, bytes)?;
+    if ownership != AppendOwnership::SessionLeaseHeld || !bytes.ends_with(b"\n") {
+        if let Ok(mut snapshots) = live_snapshots().lock() {
+            snapshots.remove(path);
+        }
+        return Ok(());
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(());
+    };
+    let Ok(mut snapshots) = live_snapshots().lock() else {
+        return Ok(());
+    };
+    let Some(snapshot) = snapshots.get_mut(path) else {
+        return Ok(());
+    };
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<pa_types::session::FileEntry>(line) else {
+            snapshots.remove(path);
+            return Ok(());
+        };
+        if entry.parent_id() != Some(snapshot.leaf.as_str())
+            || matches!(
+                entry,
+                pa_types::session::FileEntry::Compaction { .. }
+                    | pa_types::session::FileEntry::ChildUsageAttributed { .. }
+            )
+        {
+            snapshots.remove(path);
+            return Ok(());
+        }
+        let Some(id) = entry.id() else {
+            snapshots.remove(path);
+            return Ok(());
+        };
+        if id == snapshot.leaf {
+            snapshots.remove(path);
+            return Ok(());
+        }
+        id.clone_into(&mut snapshot.leaf);
+        super::window::update_snapshot(snapshot, &entry);
+    }
+    snapshot.generation = generation;
+    Ok(())
+}
+
+// JSON decimal parsing need not round-trip every IEEE value. The subtotal must
+// retain its bits so continuing chronological additions matches the full reader.
+pub(super) mod float_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `serialize_with` contract passes the field as `&T`"
+    )]
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.to_bits())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        u64::deserialize(deserializer).map(f64::from_bits)
+    }
+}

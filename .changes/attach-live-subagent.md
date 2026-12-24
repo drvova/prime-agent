@@ -1,0 +1,1 @@
+- Fixed opening a running subagent from the agents view, `/resume` or `prime-agent <id>`: the daemon refused it ("session ... is not open in the runtime daemon" or "session ... is open already"); it now attaches to the live subagent and shows its transcript and stream.
