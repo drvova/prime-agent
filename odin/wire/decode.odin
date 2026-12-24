@@ -14,7 +14,7 @@ decode :: proc(document: json.Value, into: ^$T) -> bool {
 	return decode_any(document, any{into, typeid_of(T)})
 }
 
-@(private)
+// `decode` into a value whose type is known only at run time.
 decode_any :: proc(document: json.Value, into: any) -> bool {
 	if into.id == json.Value {
 		(^json.Value)(into.data)^ = document

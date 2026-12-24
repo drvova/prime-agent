@@ -1,39 +1,8 @@
 #+private
 package sources
 
-import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
-
-// `text` in double quotes with what a line of output cannot show escaped, for a
-// message about it.
-quoted :: proc(text: string) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_byte(&b, '"')
-	for c in text {
-		switch c {
-		case '"', '\\':
-			strings.write_byte(&b, '\\')
-			strings.write_rune(&b, c)
-		case '\n':
-			strings.write_string(&b, "\\n")
-		case '\r':
-			strings.write_string(&b, "\\r")
-		case '\t':
-			strings.write_string(&b, "\\t")
-		case 0:
-			strings.write_string(&b, "\\0")
-		case:
-			if c < ' ' || (c >= 0x7f && c < 0xa0) {
-				fmt.sbprintf(&b, "\\u{{%x}}", int(c))
-			} else {
-				strings.write_rune(&b, c)
-			}
-		}
-	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
-}
 
 // `bytes` as text, each part that is not UTF-8 replaced by one U+FFFD: a part
 // is as much as could have begun a character.

@@ -5,9 +5,9 @@ on:
   push:
     branches:
       - main
-    paths: ["odin/**", "Makefile", ".github/workflows/odin.yml"]
+    paths: ["odin/**", "vendor/sqlite/**", "Makefile", ".github/workflows/odin.yml"]
   pull_request:
-    paths: ["odin/**", "Makefile", ".github/workflows/odin.yml"]
+    paths: ["odin/**", "vendor/sqlite/**", "Makefile", ".github/workflows/odin.yml"]
 
 permissions:
   contents: read

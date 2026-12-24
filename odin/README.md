@@ -11,10 +11,13 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 | --- | --- | --- |
 | `odin/json` | JSON values: read, compared, written | none |
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
+| `odin/events` | What the event bus carries and the tasks it starts, for every package that publishes, runs or stores them | `json` |
+| `odin/sqlite` | SQLite (`vendor/sqlite`), with parameters and columns named as a type's fields | `json`, `wire` |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
 | `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `wire` |
-| `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `json`, `wire` |
+| `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `events`, `json`, `wire` |
+| `odin/store` | The agent's one database: events, tasks, transcripts, and the state that was files (was `pa-log`) | `events`, `json`, `sqlite`, `wire` |
 
 ## How it is put together
 
@@ -35,6 +38,12 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   starting, stopping and joining one is written once, over that value. A glob is
   a list of tokens in which an alternative holds globs, and matching follows
   that shape: a token turns the places a match has reached into the next ones.
+
+- **A statement is SQL and a type.** Its parameters (`:id`) and its columns are
+  fields found by name, through `using` fields recursively, so no code counts
+  columns or converts one. A change is a procedure and its `data`; how changes
+  are queued, kept apart and committed together is written once
+  (`odin/store/store.odin`).
 
 ## Contracts
 
@@ -57,6 +66,12 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   publisher is called on that thread and must queue the event, not wait.
 - **A webhook's secret is in no message.** What is wrong with a source's options
   is said by the option's name and the kind it should be, never its value.
+- **A change to the store is committed when its call returns**, and waits for
+  that: for the changes committed with it, and up to 5 seconds for another
+  process's lock. It is never made where the user waits for a frame. A crash of
+  the process loses nothing committed; a power loss may lose the last commits.
+- **The schema only grows.** A migration that a release applied is never edited
+  (`odin/store/schema/`), and a database of a newer schema is refused.
 - **A panic ends the process.** Odin does not unwind. The Rust daemon ends only
   the session whose thread panicked (AGENTS.md, "Reliability model"); before
   sessions run on this package, they need isolation of another kind.
@@ -102,13 +117,32 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   Rust ended it.
 - A source has no handle that stops it when dropped: `stop` is called, once.
 
+`pa-log`:
+
+- A change blocks until it is committed. The Rust one returned a receipt, which
+  each caller waited for at once.
+- When no transaction can be begun, each waiting change is refused. Rust ran them
+  one by one outside of any.
+- A transcript replaced while it is read is reported gone. Rust could report its
+  end instead, and the reader took what it had for the whole.
+- A partition's sources and subscriptions are read as of one moment. Rust read
+  them in turn, so a replacement in between could mix two sets.
+- A transcript line that is a JSON array names nothing; Rust read
+  `["session","id",null]` as a header.
+- An event on a malformed topic is refused when it is stored.
+- What no code called is not here: the import and export of session files, the
+  `sessions` and `entries` they filled, and reading events by topic filter. The
+  two tables stay, being part of migration 1.
+
+`prune_events` has no caller in the Rust product, so its events never expired.
+
 The watches of macOS and Windows are type-checked and have run on neither.
 
 ## Tests
 
 `make odin-check` type-checks the packages, runs their tests, and runs those
 of the packages with threads again under AddressSanitizer. It needs `odin`
-dev-2026-12 on `PATH`, clang, and the headers of libcurl and zlib
+dev-2026-12 on `PATH`, clang (which also builds SQLite, once), and the headers of libcurl and zlib
 (`.github/workflows/odin.yml` installs them all). No test reaches the network:
 the analytics sink is given a server on this machine, and webhooks are asked
 from it.
@@ -130,3 +164,8 @@ it, and is found the same way.
 globs and options, and how its webhook answered requests sent byte for byte
 (`crates/pa-sources/examples/record_golden.rs`, found the same way). It was
 recorded without IPv6, which one of its cases shows.
+
+`odin/store/testdata/scenarios.json` declares calls of the store, one after the
+other on a new database, and `golden.json` is what the Rust crate answered to
+each, rows of the database included
+(`crates/pa-log/examples/record_golden.rs`, found the same way).

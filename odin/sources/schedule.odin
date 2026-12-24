@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 
+import "pa:events"
+
 /*
 When a timer fires, and when a scheduled job runs next. All times are Unix
 milliseconds, and cron fields are read in UTC.
@@ -84,7 +86,7 @@ parse_schedule :: proc(
 		if !ok || delay > max(u64) - now_ms {
 			return {}, "", fmt.tprintf(
 				"`in` takes a delay of minutes, hours or days (in 10m, in 2 hours), got %s",
-				quoted(text),
+				events.quoted(text),
 			)
 		}
 		return At{now_ms + delay}, text, ""
@@ -118,7 +120,7 @@ parse_every :: proc(text: string, shortest: time.Duration) -> (every: Every, pro
 	if !ok {
 		return {}, fmt.tprintf(
 			"an interval is like 30s, 10m, 1h30m or 2 hours, got %s",
-			quoted(text),
+			events.quoted(text),
 		)
 	}
 	if interval_ms < max(1, u64(shortest / time.Millisecond)) {
@@ -138,7 +140,7 @@ parse_at :: proc(text: string) -> (at: At, problem: string) {
 	if !ok {
 		return {}, fmt.tprintf(
 			"`at` is an ISO time such as 2026-11-25T09:30:00Z, got %s",
-			quoted(text),
+			events.quoted(text),
 		)
 	}
 	return {unix_ms}, ""
@@ -367,7 +369,7 @@ parse_cron :: proc(text: string) -> (cron: Cron, problem: string) {
 	if len(fields) != 5 {
 		return {}, fmt.tprintf(
 			"a cron expression has five fields (minute hour day-of-month month day-of-week) or is @hourly, @daily, @weekly, @monthly or @yearly, got %s",
-			quoted(text),
+			events.quoted(text),
 		)
 	}
 	Field :: struct {
@@ -386,7 +388,7 @@ parse_cron :: proc(text: string) -> (cron: Cron, problem: string) {
 		if field.values^, ok = parse_field(field.text, field.least, field.most); !ok {
 			return {}, fmt.tprintf(
 				"cron field %s is not values in %d-%d",
-				quoted(field.text),
+				events.quoted(field.text),
 				field.least,
 				field.most,
 			)
@@ -396,7 +398,7 @@ parse_cron :: proc(text: string) -> (cron: Cron, problem: string) {
 		cron.days_of_week = cron.days_of_week - {7} + {0}
 	}
 	if next_after(cron, 0) == nil {
-		return {}, fmt.tprintf("the cron expression %s matches no date", quoted(text))
+		return {}, fmt.tprintf("the cron expression %s matches no date", events.quoted(text))
 	}
 	return cron, ""
 }

@@ -9,6 +9,7 @@ import "core:net"
 import "core:strings"
 import "core:time"
 
+import "pa:events"
 import "pa:json"
 
 /*
@@ -86,7 +87,7 @@ ACCEPT_PAUSE :: time.Second
 @(private = "file")
 Webhook :: struct {
 	name:        string,
-	topic:       Topic,
+	topic:       events.Topic,
 	path:        string,
 	token:       Secret,
 	hmac_secret: Secret,
@@ -145,7 +146,7 @@ start_webhook :: proc(
 	if !is_endpoint {
 		return nil, fmt.tprintf(
 			"invalid options for Webhook source %s: invalid socket address syntax",
-			quoted(name),
+			events.quoted(name),
 		)
 	}
 	hook := new(Webhook)
@@ -162,7 +163,7 @@ start_webhook :: proc(
 	if !is_loopback(endpoint.address) && !options.allow_remote {
 		return nil, fmt.tprintf(
 			"webhook %s: %s is not a loopback address; listening on it needs `allow_remote: true`",
-			quoted(name),
+			events.quoted(name),
 			options.bind,
 		)
 	}
@@ -171,21 +172,21 @@ start_webhook :: proc(
 	if hook.token == "" && hook.hmac_secret == "" {
 		return nil, fmt.tprintf(
 			"webhook %s: needs a `token`, an `hmac_secret`, or both",
-			quoted(name),
+			events.quoted(name),
 		)
 	}
 	if !strings.has_prefix(options.path, "/") {
 		return nil, fmt.tprintf(
 			"webhook %s: `path` starts with `/`: %s",
-			quoted(name),
-			quoted(options.path),
+			events.quoted(name),
+			events.quoted(options.path),
 		)
 	}
 	hook.path = strings.clone(options.path)
 	if err := listen(hook, &endpoint); err != nil {
 		return nil, fmt.tprintf(
 			"webhook %s: bind %s: %s",
-			quoted(name),
+			events.quoted(name),
 			options.bind,
 			network_error_text(),
 		)
@@ -282,7 +283,7 @@ run_webhook :: proc(data: rawptr, source: ^Source) -> (problem: string) {
 			timeout = max(0, time.tick_diff(now, end))
 		}
 		if problem = wait_for_sockets(waits[:], timeout); problem != "" {
-			return fmt.tprintf("webhook %s: %s", quoted(hook.name), problem)
+			return fmt.tprintf("webhook %s: %s", events.quoted(hook.name), problem)
 		}
 
 		now = time.tick_now()
@@ -315,7 +316,7 @@ run_webhook :: proc(data: rawptr, source: ^Source) -> (problem: string) {
 			case .Invalid_Argument, .Unsupported_Socket, .Not_Listening:
 				return fmt.tprintf(
 					"webhook %s: accept: %s",
-					quoted(hook.name),
+					events.quoted(hook.name),
 					network_error_text(),
 				)
 			}
@@ -549,7 +550,12 @@ receive :: proc(hook: ^Webhook, request: ^Request, body: []byte) -> Status {
 		append(&payload, json.Member{"body", document})
 		append(&payload, json.Member{"headers", json.Object(reported[:])})
 	}
-	event := Event{hook.topic, hook.name, json.Object(payload[:]), .Untrusted}
+	event := events.New_Event {
+		topic   = hook.topic,
+		source  = hook.name,
+		payload = json.Object(payload[:]),
+		trust   = .Untrusted,
+	}
 	taken := hook.publisher.publish(hook.publisher.data, event)
 	return taken ? .Accepted : .Service_Unavailable
 }

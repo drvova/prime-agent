@@ -19,26 +19,9 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 
+import "pa:events"
 import "pa:json"
 import "pa:wire"
-
-// Slash-separated levels an event is published on.
-Topic :: distinct string
-
-// Where an event came from, which bounds what a task it starts may do:
-// `Untrusted` is anything that carries content from outside.
-Trust :: enum {
-	Owner,
-	Untrusted,
-}
-
-Event :: struct {
-	topic:   Topic,
-	// The name of the source that published it.
-	source:  string,
-	payload: json.Value,
-	trust:   Trust,
-}
 
 // Takes a source's events. `publish` is called on the source's thread and must
 // not block: it queues the event and returns. The event is the source's and is
@@ -46,7 +29,7 @@ Event :: struct {
 // false only once it will never take another; the source then ends, or, a
 // webhook, answers 503 until it is stopped.
 Publisher :: struct {
-	publish: proc(data: rawptr, event: Event) -> bool,
+	publish: proc(data: rawptr, event: events.New_Event) -> bool,
 	data:    rawptr,
 }
 
@@ -114,7 +97,7 @@ start :: proc(
 ) {
 	context.allocator = allocator
 	invalid :: proc(kind: Kind, name, problem: string) -> string {
-		return fmt.tprintf("invalid options for %v source %s: %s", kind, quoted(name), problem)
+		return fmt.tprintf("invalid options for %v source %s: %s", kind, events.quoted(name), problem)
 	}
 	switch kind {
 	case .Timer:
@@ -193,61 +176,14 @@ is_stopping :: proc(source: ^Source) -> bool {
 // The topic `<root>/<name>` or `<root>/<name>/<leaf>`, in `context.allocator`:
 // a source's name is one of its levels.
 @(private)
-source_topic :: proc(root, name: string, leaf := "") -> (topic: Topic, problem: string) {
+source_topic :: proc(root, name: string, leaf := "") -> (topic: events.Topic, problem: string) {
 	if strings.contains(name, "/") {
-		return "", fmt.tprintf("a source name is one topic level, without `/`: %s", quoted(name))
+		return "", fmt.tprintf("a source name is one topic level, without `/`: %s", events.quoted(name))
 	}
 	text := strings.join(leaf == "" ? {root, name} : {root, name, leaf}, "/")
-	if problem = topic_problem(text); problem != "" {
+	if problem = events.topic_problem(text); problem != "" {
 		delete(text)
-		return "", fmt.tprintf("source name %s: %s", quoted(name), problem)
+		return "", fmt.tprintf("source name %s: %s", events.quoted(name), problem)
 	}
-	return Topic(text), ""
-}
-
-@(private)
-MAX_TOPIC_LEVELS :: 16
-@(private)
-MAX_TOPIC_BYTES :: 256
-
-// Why `text` is no topic. `+` and `#` are what a filter matches levels with.
-@(private)
-topic_problem :: proc(text: string) -> (problem: string) {
-	levels := strings.split(text, "/", context.temp_allocator)
-	if text == "" || len(text) > MAX_TOPIC_BYTES || len(levels) > MAX_TOPIC_LEVELS {
-		return fmt.tprintf(
-			"a topic has 1 to %d levels and at most %d bytes: %s",
-			MAX_TOPIC_LEVELS,
-			MAX_TOPIC_BYTES,
-			quoted(text),
-		)
-	}
-	wildcards := false
-	for level in levels {
-		if level == "" {
-			return fmt.tprintf("topic %s has an empty level", quoted(text))
-		}
-		if level == "+" || level == "#" {
-			wildcards = true
-			continue
-		}
-		for c in transmute([]byte)level {
-			switch c {
-			case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '_', '.', ':', '@', '~':
-			case:
-				return fmt.tprintf(
-					"topic level %s of %s is not letters, digits, `-`, `_`, `.`, `:`, `@` and `~`",
-					quoted(level),
-					quoted(text),
-				)
-			}
-		}
-	}
-	if wildcards {
-		return fmt.tprintf(
-			"`+` and `#` are filter wildcards, not topic levels: %s",
-			quoted(text),
-		)
-	}
-	return ""
+	return events.Topic(text), ""
 }

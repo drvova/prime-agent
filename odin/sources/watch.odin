@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 
+import "pa:events"
 import "pa:json"
 import "pa:wire"
 
@@ -28,7 +29,7 @@ Watch_Options :: struct {
 	// Whether what changes in subfolders is reported too.
 	recursive:   bool `wire:",optional"`,
 	debounce_ms: u64 `wire:"debounce_ms,optional"`,
-	trust:       Trust `wire:",optional"`,
+	trust:       events.Trust `wire:",optional"`,
 }
 
 DEFAULT_WATCH_OPTIONS :: Watch_Options {
@@ -79,14 +80,14 @@ Watch_Report :: union {
 @(private = "file")
 Watch :: struct {
 	name:      string,
-	changed:   Topic,
-	failed:    Topic,
+	changed:   events.Topic,
+	failed:    events.Topic,
 	root:      string,
 	glob:      Maybe(Glob),
 	// The glob is matched with the path below the root, not the file's name.
 	by_path:   bool,
 	debounce:  time.Duration,
-	trust:     Trust,
+	trust:     events.Trust,
 	publisher: Publisher,
 	watcher:   ^Watcher,
 	// Since the window opened.
@@ -118,7 +119,7 @@ start_watch :: proc(
 		return nil, problem
 	}
 	refused :: proc(name, what, problem: string) -> string {
-		return fmt.tprintf("watch %s: %s: %s", quoted(name), what, problem)
+		return fmt.tprintf("watch %s: %s: %s", events.quoted(name), what, problem)
 	}
 	root: string
 	if root, problem = canonical(options.path); problem != "" {
@@ -158,7 +159,7 @@ run_watch :: proc(data: rawptr, source: ^Source) -> (problem: string) {
 		}
 		reports: []Watch_Report
 		if reports, problem = next_changes(watch.watcher, left); problem != "" {
-			return fmt.tprintf("watch %s: %s", quoted(watch.name), problem)
+			return fmt.tprintf("watch %s: %s", events.quoted(watch.name), problem)
 		}
 		for report in reports {
 			switch r in report {
@@ -175,7 +176,12 @@ run_watch :: proc(data: rawptr, source: ^Source) -> (problem: string) {
 				}
 			case Watch_Failure:
 				payload := json.Object{{"error", string(r)}}
-				event := Event{watch.failed, watch.name, payload, watch.trust}
+				event := events.New_Event {
+					topic   = watch.failed,
+					source  = watch.name,
+					payload = payload,
+					trust   = watch.trust,
+				}
 				if !watch.publisher.publish(watch.publisher.data, event) {
 					return CLOSED
 				}
@@ -222,7 +228,12 @@ publish_changes :: proc(watch: ^Watch) -> bool {
 		append(&kinds, wire.encode(kind))
 	}
 	payload := json.Object{{"paths", json.Array(named)}, {"kinds", json.Array(kinds[:])}}
-	event := Event{watch.changed, watch.name, payload, watch.trust}
+	event := events.New_Event {
+		topic   = watch.changed,
+		source  = watch.name,
+		payload = payload,
+		trust   = watch.trust,
+	}
 	taken := watch.publisher.publish(watch.publisher.data, event)
 	for path in paths {
 		delete(path)

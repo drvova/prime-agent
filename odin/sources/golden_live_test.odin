@@ -7,6 +7,7 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 
+import "pa:events"
 import "pa:json"
 import "pa:wire"
 
@@ -14,12 +15,12 @@ import "pa:wire"
 Inbox :: struct {
 	mutex:   sync.Mutex,
 	arrived: sync.Cond,
-	events:  [dynamic]Event,
+	events:  [dynamic]events.New_Event,
 	closed:  bool,
 }
 
 inbox_publisher :: proc(inbox: ^Inbox) -> Publisher {
-	return {data = inbox, publish = proc(data: rawptr, event: Event) -> bool {
+	return {data = inbox, publish = proc(data: rawptr, event: events.New_Event) -> bool {
 			inbox := (^Inbox)(data)
 			sync.guard(&inbox.mutex)
 			if inbox.closed {

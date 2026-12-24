@@ -76,7 +76,7 @@ parse_value :: proc(p: ^Parser) -> (value: Value, err: Error) {
 	return value, advance(p)
 }
 
-@(private = "file")
+@(private)
 parse_string :: proc(token: core_json.Token) -> (text: string, err: Error) {
 	if !core_json.is_valid_string_literal(token.text, .JSON) {
 		return "", .Invalid_String

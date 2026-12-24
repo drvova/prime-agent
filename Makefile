@@ -42,7 +42,16 @@ windows-msvc-cross:
 # again under AddressSanitizer. A test build type-checks what it imports.
 ODIN_FLAGS = -collection:pa=odin -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 ODIN_ASAN_FLAGS = -sanitize:address -debug -define:ODIN_TEST_LOG_LEVEL=info
-odin-check:
+# SQLite as `odin/sqlite` links it: the vendored release, compared with its
+# checksum and built with what vendor/sqlite/UPSTREAM.md says and why.
+target/odin/sqlite3.a: vendor/sqlite/sqlite3.c vendor/sqlite/MANIFEST.sha256
+	cd vendor/sqlite && shasum -a 256 -c MANIFEST.sha256
+	mkdir -p target/odin
+	clang -c -O2 -fPIC -DSQLITE_THREADSAFE=1 -DHAVE_USLEEP=1 -DSQLITE_OMIT_LOAD_EXTENSION vendor/sqlite/sqlite3.c -o target/odin/sqlite3.o
+	rm -f $@
+	ar rcs $@ target/odin/sqlite3.o
+
+odin-check: target/odin/sqlite3.a
 	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
 	mkdir -p target/odin
 	odin test odin/json $(ODIN_FLAGS) -out:target/odin/json
@@ -53,6 +62,8 @@ odin-check:
 	odin test odin/telemetry $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/telemetry-asan
 	odin test odin/sources $(ODIN_FLAGS) -out:target/odin/sources
 	odin test odin/sources $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/sources-asan
+	odin test odin/store $(ODIN_FLAGS) -out:target/odin/store
+	odin test odin/store $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/store-asan
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).

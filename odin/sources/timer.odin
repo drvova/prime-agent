@@ -6,6 +6,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
+import "pa:events"
 import "pa:json"
 import "pa:wire"
 
@@ -53,7 +54,7 @@ timer_schedule :: proc(options: Timer_Options) -> (schedule: Schedule, problem: 
 	if zone, given := options.tz.?; given && zone != "UTC" {
 		return {}, fmt.tprintf(
 			"a timer's `tz` is only \"UTC\" (time zones are not supported), got %s",
-			quoted(zone),
+			events.quoted(zone),
 		)
 	}
 	every, is_every := options.every.?
@@ -76,7 +77,7 @@ timer_schedule :: proc(options: Timer_Options) -> (schedule: Schedule, problem: 
 @(private = "file")
 Timer :: struct {
 	name:      string,
-	topic:     Topic,
+	topic:     events.Topic,
 	schedule:  Schedule,
 	publisher: Publisher,
 	clock:     Clock,
@@ -96,7 +97,7 @@ start_timer :: proc(
 	source: ^Source,
 	problem: string,
 ) {
-	topic: Topic
+	topic: events.Topic
 	if topic, problem = source_topic("timer", name); problem != "" {
 		return nil, problem
 	}
@@ -135,7 +136,12 @@ run_timer :: proc(data: rawptr, source: ^Source) -> (problem: string) {
 			{"scheduledFor", json.from_u64(latest_due(timer.schedule, due, fired_at))},
 			{"firedAt", json.from_u64(fired_at)},
 		}
-		event := Event{timer.topic, timer.name, payload, .Owner}
+		event := events.New_Event {
+			topic   = timer.topic,
+			source  = timer.name,
+			payload = payload,
+			trust   = .Owner,
+		}
 		if !timer.publisher.publish(timer.publisher.data, event) {
 			return CLOSED
 		}
