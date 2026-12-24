@@ -51,6 +51,8 @@ odin-check:
 	odin test odin/agent/tests $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/agent-asan
 	odin test odin/telemetry $(ODIN_FLAGS) -out:target/odin/telemetry
 	odin test odin/telemetry $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/telemetry-asan
+	odin test odin/sources $(ODIN_FLAGS) -out:target/odin/sources
+	odin test odin/sources $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/sources-asan
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).

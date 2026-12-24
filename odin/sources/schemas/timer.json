@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "timer",
+  "description": "Fires timer/<name> on a schedule, with Owner trust. Exactly one of every, cron and at.",
+  "type": "object",
+  "properties": {
+    "every": {
+      "type": "string",
+      "description": "An interval of <count><unit> parts, units s, m, h, d (or sec, min, hour, day, ...): 30s, 10m, 1h30m, 2 hours. At least 1s."
+    },
+    "cron": {
+      "type": "string",
+      "description": "Five fields (minute hour day-of-month month day-of-week) in UTC, or @hourly, @daily, @weekly, @monthly, @yearly."
+    },
+    "at": {
+      "type": "string",
+      "description": "One ISO time to fire at, once: 2026-11-25T09:30:00Z, 2026-11-25T10:30+01:00; no offset is UTC."
+    },
+    "tz": {
+      "const": "UTC",
+      "description": "Only UTC: time zones are not supported."
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "every"
+      ]
+    },
+    {
+      "required": [
+        "cron"
+      ]
+    },
+    {
+      "required": [
+        "at"
+      ]
+    }
+  ],
+  "additionalProperties": false
+}

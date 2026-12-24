@@ -14,6 +14,7 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
 | `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `wire` |
+| `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `json`, `wire` |
 
 ## How it is put together
 
@@ -30,6 +31,10 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   (`odin/telemetry/events_*.odin`): its key, its kind and whether it is
   required. One procedure, `sanitize`, reads the rows. Keys that repeat over a
   vocabulary are one `Family` (`error_*_count`), spelled recursively.
+- **A source is a value.** Its `Work` is three procedures beside their `data`;
+  starting, stopping and joining one is written once, over that value. A glob is
+  a list of tokens in which an alternative holds globs, and matching follows
+  that shape: a token turns the places a match has reached into the next ones.
 
 ## Contracts
 
@@ -48,6 +53,10 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 - **Nothing undeclared leaves.** A sink sees an event after `sanitize`, which
   drops every property the catalog does not list. A property holds a boolean, a
   number, a string or a map of phase timings; nothing else can be expressed.
+- **A source listens before `start` returns**, and `stop` joins its thread. Its
+  publisher is called on that thread and must queue the event, not wait.
+- **A webhook's secret is in no message.** What is wrong with a source's options
+  is said by the option's name and the kind it should be, never its value.
 - **A panic ends the process.** Odin does not unwind. The Rust daemon ends only
   the session whose thread panicked (AGENTS.md, "Reliability model"); before
   sessions run on this package, they need isolation of another kind.
@@ -77,13 +86,32 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 - `cpu_baseline` is read on every x64 system; Windows reported `unknown`.
 - There is no inert client: one without sinks sends nothing.
 
+`pa-sources`:
+
+- An option of the wrong kind is refused in our own words (`` `every`: expected
+  a string ``); Rust repeated the value it got, a token included.
+- A date's year is at most 9999, and no number in a schedule takes a `+` sign.
+- A watch says on `source/<name>/error` that changes were lost or that the
+  watched path is gone. The Rust docs promised the first; its code did neither.
+- On Linux, what is already in a new folder when its watch begins is reported.
+  Rust missed what was written before its watch was there.
+- A webhook refuses a head over 64 KiB with 431 (Rust: about 400 KiB). It closes
+  a connection after a refusal whose body has not all arrived, reading on
+  briefly so that the sender still gets the answer.
+- A webhook that cannot accept for lack of sockets waits a second and goes on;
+  Rust ended it.
+- A source has no handle that stops it when dropped: `stop` is called, once.
+
+The watches of macOS and Windows are type-checked and have run on neither.
+
 ## Tests
 
-`make odin-check` type-checks the packages, runs their tests, and runs the
-agent's and the telemetry's again under AddressSanitizer. It needs `odin`
+`make odin-check` type-checks the packages, runs their tests, and runs those
+of the packages with threads again under AddressSanitizer. It needs `odin`
 dev-2026-12 on `PATH`, clang, and the headers of libcurl and zlib
 (`.github/workflows/odin.yml` installs them all). No test reaches the network:
-the analytics sink is given a server on this machine.
+the analytics sink is given a server on this machine, and webhooks are asked
+from it.
 
 `odin/agent/testdata/scenarios.json` declares messages, tool arguments and
 whole runs; `golden.json` is what the Rust crate answered for each, and the
@@ -97,3 +125,8 @@ the commit that removed it.
 made of each kind's probe values, and the exact text of a request and of the
 mirror's lines. `crates/pa-telemetry/examples/record_golden.rs` wrote
 it, and is found the same way.
+
+`odin/sources/testdata/golden.json` is what the Rust crate made of schedules,
+globs and options, and how its webhook answered requests sent byte for byte
+(`crates/pa-sources/examples/record_golden.rs`, found the same way). It was
+recorded without IPv6, which one of its cases shows.
