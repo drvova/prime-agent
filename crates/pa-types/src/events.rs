@@ -156,7 +156,7 @@ impl EventSourceKind {
 }
 
 /// When a timer source fires: exactly one of `every` (`5m`), `cron` (five
-/// fields in UTC) and `at` (an ISO time), in pa-sources' schedule grammar.
+/// fields in UTC) and `at` (an ISO time), in `odin/sources`' schedule grammar.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimerSpec {
