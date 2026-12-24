@@ -13,6 +13,7 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
 | `odin/events` | What the event bus carries and the tasks it starts, for every package that publishes, runs or stores them | `json` |
 | `odin/sqlite` | SQLite (`vendor/sqlite`), with parameters and columns named as a type's fields | `json`, `wire` |
+| `odin/chez` | Chez Scheme (`vendor/chez-scheme`) in this process: confined sandboxes and the cells run in them (was `pa-chez`) | none |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
 | `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `wire` |
@@ -45,6 +46,11 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   are queued, kept apart and committed together is written once
   (`odin/store/store.odin`).
 
+- **What Scheme calls is a table.** The procedures `runtime.ss` reaches are rows
+  of a name and an address (`odin/chez/boot.odin`); a sandbox is the names it
+  allows and its host functions, each a procedure beside its `data`. The
+  collection policy is a value and two decisions over it, which a test replays.
+
 ## Contracts
 
 - **Memory.** A run owns an arena: what the loop builds lives there and is
@@ -72,6 +78,17 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   the process loses nothing committed; a power loss may lose the last commits.
 - **The schema only grows.** A migration that a release applied is never edited
   (`odin/store/schema/`), and a database of a newer schema is refused.
+- **A cell reaches the names its sandbox allows**, and nothing else, by whatever
+  form Chez's reader spells them (`odin/chez/testdata`, "escapes").
+- **A stopped cell leaves within a slice** of 10,000 steps, about 0.1 ms,
+  whatever it runs; one in a host function leaves once that returned. So a host
+  function that blocks observes the cell's `stop`, and what a cell may ask Chez
+  to allocate at once is bounded by whoever runs it.
+- **A thread is active for Chez only inside `make_sandbox`, `run_cell` and
+  `destroy_sandbox`**, and in no host function, so no waiting thread holds up a
+  collection. Its context ends with it if `core:thread` started it.
+- **A fault Chez cannot survive ends the process**, once `set_fatal_exit`'s
+  procedure has run on the thread that had it.
 - **A panic ends the process.** Odin does not unwind. The Rust daemon ends only
   the session whose thread panicked (AGENTS.md, "Reliability model"); before
   sessions run on this package, they need isolation of another kind.
@@ -134,16 +151,36 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   `sessions` and `entries` they filled, and reading events by topic filter. The
   two tables stay, being part of migration 1.
 
+`pa-chez`:
+
+- A thread is activated by each call, not by a guard its caller holds, so none
+  can stay active by mistake.
+- A stop is any `bool` set atomically (`&signal.aborted` of an `Abort_Signal`),
+  and a budget is a struct its owner keeps, not a shared handle. Without a
+  budget nothing is counted.
+- A host function's answer is freed after each call. A panic in one ends the
+  process; Rust raised it in the cell.
+- A host function answers its own sandbox's cells only. Rust kept a table for
+  the process, where any cell that got hold of one could call it.
+- An invalid name is quoted as Odin quotes it.
+- There is no build without Chez: type-checking the package needs the boot files.
+
+Two things are as they were, though the Rust docs said otherwise: a host
+function's problem reads `Exception in <name>: ~a with irritant "<problem>"`,
+the text being the irritant and not the message; and a sandbox that is given no
+name at all is refused.
+
 `prune_events` has no caller in the Rust product, so its events never expired.
 
 The watches of macOS and Windows are type-checked and have run on neither.
 
 ## Tests
 
-`make odin-check` type-checks the packages, runs their tests, and runs those
+`make odin-check` compares the vendored Chez with its manifest, type-checks the packages, runs their tests, and runs those
 of the packages with threads again under AddressSanitizer. It needs `odin`
-dev-2026-12 on `PATH`, clang (which also builds SQLite, once), and the headers of libcurl and zlib
-(`.github/workflows/odin.yml` installs them all). No test reaches the network:
+dev-2026-12 on `PATH`, clang (which also builds SQLite, once), a C toolchain and
+`make` for Chez (about 5 minutes on 4 cores, once), and the headers of libcurl
+and zlib (`.github/workflows/odin.yml` installs them all). No test reaches the network:
 the analytics sink is given a server on this machine, and webhooks are asked
 from it.
 
@@ -169,3 +206,10 @@ recorded without IPv6, which one of its cases shows.
 other on a new database, and `golden.json` is what the Rust crate answered to
 each, rows of the database included
 (`crates/pa-log/examples/record_golden.rs`, found the same way).
+
+`odin/chez/testdata/scenarios.json` declares sandboxes and the cells run in each,
+one after the other, and trips of the collection policy; `golden.json` is how the
+Rust crate answered (`crates/pa-chez/examples/record_golden.rs`, found the same
+way). What changes or measures the whole process, such as the heap cap, the
+signal handlers or a fatal fault, runs in a process of its own: the test binary,
+started again (`odin/chez/process_test.odin`).

@@ -51,7 +51,39 @@ target/odin/sqlite3.a: vendor/sqlite/sqlite3.c vendor/sqlite/MANIFEST.sha256
 	rm -f $@
 	ar rcs $@ target/odin/sqlite3.o
 
-odin-check: target/odin/sqlite3.a
+# Chez Scheme as `odin/chez` links and embeds it: upstream's own build (about 5
+# minutes on 4 cores, once), made on a copy of the vendored tree that is named by
+# the tree's digest. ZUO_JOBS is its parallelism; it does not know this make's.
+CHEZ = target/odin/chez
+CHEZ_MACHINE_Linux_x86_64 = ta6le
+CHEZ_MACHINE_Linux_aarch64 = tarm64le
+CHEZ_MACHINE_Darwin_x86_64 = ta6osx
+CHEZ_MACHINE_Darwin_arm64 = tarm64osx
+CHEZ_MACHINE = $(CHEZ_MACHINE_$(shell uname -s)_$(shell uname -m))
+CHEZ_BUILD = $(CHEZ)/build-$(shell shasum -a 256 vendor/chez-scheme/MANIFEST.sha256 | cut -c1-12)
+
+$(CHEZ)/scheme.boot: vendor/chez-scheme/MANIFEST.sha256
+	test -n "$(CHEZ_MACHINE)"
+	mkdir -p $(CHEZ_BUILD)
+	cp -R vendor/chez-scheme/. $(CHEZ_BUILD)
+	cd $(CHEZ_BUILD) && ./configure --threads --disable-x11 --disable-curses -m=$(CHEZ_MACHINE) CFLAGS+=-fPIC
+	cd $(CHEZ_BUILD) && env -u MAKEFLAGS -u MFLAGS ZUO_JOBS="$$(getconf _NPROCESSORS_ONLN)" make
+	cd $(CHEZ_BUILD)/$(CHEZ_MACHINE) && cp zlib/libz.a lz4/lib/liblz4.a $(CURDIR)/$(CHEZ)
+	cd $(CHEZ_BUILD)/$(CHEZ_MACHINE)/boot/$(CHEZ_MACHINE) && \
+		cp libkernel.a scheme.h petite.boot $(CURDIR)/$(CHEZ) && cp scheme.boot $(CURDIR)/$@
+
+$(CHEZ)/shim.a: odin/chez/shim.c $(CHEZ)/scheme.boot
+	clang -c -O2 -fPIC -Wall -Werror -I$(CHEZ) odin/chez/shim.c -o $(CHEZ)/shim.o
+	ar rcs $@ $(CHEZ)/shim.o
+
+# The vendored Chez is upstream's, unmodified: every file is as the manifest says,
+# and none is missing or unlisted, but for the three that are this repository's.
+chez-vendored:
+	cd vendor/chez-scheme && shasum -a 256 -c MANIFEST.sha256 >/dev/null
+	cd vendor/chez-scheme && test "$$(cut -c67- MANIFEST.sha256 | LC_ALL=C sort)" = "$$(find . -type f \
+		! -path ./MANIFEST.sha256 ! -path ./UPSTREAM.md ! -path ./.gitattributes | cut -c3- | LC_ALL=C sort)"
+
+odin-check: chez-vendored target/odin/sqlite3.a $(CHEZ)/shim.a
 	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
 	mkdir -p target/odin
 	odin test odin/json $(ODIN_FLAGS) -out:target/odin/json
@@ -64,6 +96,8 @@ odin-check: target/odin/sqlite3.a
 	odin test odin/sources $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/sources-asan
 	odin test odin/store $(ODIN_FLAGS) -out:target/odin/store
 	odin test odin/store $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/store-asan
+	odin test odin/chez $(ODIN_FLAGS) -out:target/odin/chez-test
+	odin test odin/chez $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/chez-asan
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).
@@ -243,7 +277,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check odin-check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
+.PHONY: check chez-vendored odin-check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:
