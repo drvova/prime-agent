@@ -25,6 +25,8 @@ libc = "0.2"
 # tests/manifest.rs checks vendor/chez-scheme against its MANIFEST.sha256.
 sha2 = "0.10"
 tempfile = "3"
+# examples/record_golden.rs reads the scenarios and writes the recording.
+serde_json.workspace = true
 
 [lints.clippy]
 # pa-chez keeps its OWN lints table (not `workspace = true`): the

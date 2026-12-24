@@ -2248,6 +2248,7 @@ version = "0.10.3"
 dependencies = [
  "cc",
  "libc",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
