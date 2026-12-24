@@ -38,6 +38,6 @@ If a maintainer has invited a pull request:
 4. Run the relevant checks locally and describe the validation in the pull request.
 5. Avoid unrelated refactors or dependency changes.
 
-Development rules are in [AGENTS.md](AGENTS.md); each port's README covers its setup, build and test commands.
+Development rules are in [AGENTS.md](AGENTS.md); [omp/README.md](omp/README.md) covers setup, build and test commands.
 
 Maintainers may close a pull request that changes scope, cannot be validated safely, or no longer fits the project roadmap.

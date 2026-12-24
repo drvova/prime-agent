@@ -1,5 +1,5 @@
 //! Records the request bodies pa-ai sends for the port's compat fixtures
-//! (odin-port/tests/fixtures/parity/compat.json): Responses effort "none" and hashed
+//! (omp/tests/fixtures/parity/compat.json): Responses effort "none" and hashed
 //! message ids, Chat DeepSeek/Z.ai thinking formats and replay, and tool-call id
 //! normalization of foreign ids. Usage: compat-harness <out.json>
 //! Built as the main.rs of a binary crate depending on pa-ai and pa-types (path deps on

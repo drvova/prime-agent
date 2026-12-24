@@ -1,6 +1,6 @@
-# Native coding agents: Odin + Janet
+# Native coding agent: Odin + Janet
 
-This repository holds two native coding agents. Each is one executable: an Odin host
+This repository holds one native coding agent, `omp`. It is one executable: an Odin host
 that owns memory, processes, network, files, terminal, storage, credentials and
 isolation, with the agent itself written in embedded Janet. No Bun, Node, TypeScript,
 Python or Rust runs at run time.
@@ -8,15 +8,15 @@ Python or Rust runs at run time.
 | | Directory | What it is |
 | --- | --- | --- |
 | `omp` | [`omp/`](omp/README.md) | A port of OMP ([oh-my-pi](https://github.com/can1357/oh-my-pi)) that runs on OMP's own `~/.omp` data, next to an OMP install. Progress and known gaps: [`omp/LEDGER.md`](omp/LEDGER.md). |
-| `prime-odin` | [`odin-port/`](odin-port/README.md) | A port of Prime Agent, importing its sessions and settings. Progress: [`odin-port/LEDGER.md`](odin-port/LEDGER.md). |
 
-Both are Linux-only for now. Each README covers building (Odin, a static Janet library,
+It is Linux-only for now. Its README covers building (Odin, a static Janet library,
 libcurl and SQLite development packages), running and testing.
 
-## The Rust Prime Agent
+## Prime Agent
 
-The Rust Prime Agent that this repository used to hold was removed from the tree. Its
-source is in the git history up to that change. Copies already installed keep updating
+The Rust Prime Agent and its Odin + Janet port (`prime-odin`, in `odin-port/`) that this
+repository used to hold were removed from the tree. Their source is in the git history up
+to those changes. Copies of the Rust agent already installed keep updating
 from where they always have (official builds from Prime Intellect's download servers, this
 fork's builds from its [GitHub releases](https://github.com/drvova/prime-agent/releases));
 none of them fetch from this repository's tree.
@@ -33,7 +33,8 @@ MIT; see [LICENSE](LICENSE).
 
 ## Citation
 
-`prime-odin` ports Prime Agent; if you use it in research, cite the original:
+`omp`'s Odin + Janet foundation comes from Prime Agent; if you use it in research, cite the
+original:
 
 ```bibtex
 @article{karten2026prime,

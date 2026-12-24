@@ -1,8 +1,0 @@
-[upload]
-endpoint = "https://storage.invalid/bundles"
-retries = 4
-backoff_ms = 250
-max_backoff_ms = 8000
-
-[bundle]
-compress = true

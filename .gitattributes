@@ -2,5 +2,4 @@
 * text=auto eol=lf
 
 # Wire fixtures keep exact bytes (CRLF framing is under test).
-odin-port/tests/fixtures/** -text
 omp/tests/fixtures/** -text

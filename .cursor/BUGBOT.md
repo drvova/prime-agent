@@ -24,7 +24,7 @@ These rules mirror AGENTS.md: update both whenever either changes.
 
 ## Changes and tests
 
-- One logical change per PR; a port's change stays inside its directory.
+- One logical change per PR.
 - A bug fix needs a regression test that fails without the fix. Flag tests that sleep for
   a fixed time, retry until green, or share ports and paths with other tests.
 - Comments say what the code cannot and describe current behavior, not history.

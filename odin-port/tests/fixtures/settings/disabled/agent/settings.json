@@ -1,1 +1,0 @@
-{ "compaction": { "enabled": false, "thresholdPercent": 80 }, "defaultThinkingLevel": "off" }

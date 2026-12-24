@@ -14,6 +14,11 @@ history in `PRIME-LEDGER.md`), renamed here and evolved toward OMP's functional 
 
 ## Completed
 
+- Slice 57 — the Prime Agent port (`odin-port/`, `prime-odin`) removed from the tree, with its
+  workflow (`odin-janet.yml`) and its lines in `.gitignore`, `.gitattributes`, AGENTS.md,
+  `.cursor/BUGBOT.md`, the PR template, CONTRIBUTING.md and the README. `omp` is the only
+  product here. Nothing in `omp/` built, tested or loaded from it; the history of the shared
+  foundation stays in `PRIME-LEDGER.md`, the source in git history.
 - Slice 56 — skills work: `read skill://<name>` and `read rule://<name>` resolve. The system
   prompt tells the model "Matching skill → MUST read skill://<name> first" and lists
   rule://, but read had no such URLs (the read failed "no such file or directory"), so a
