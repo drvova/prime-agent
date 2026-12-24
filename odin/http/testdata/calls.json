@@ -1,0 +1,27 @@
+{
+  "events": [
+    {"given":["event: message_start\ndata: {\"a\":1}\n\n: ping\n\ndata: one\ndata:two\ndata\ndata:  three\nid: 7\n\nevent: only\n\n\n\nevent\ndata:\n\nretry: 5\n\nevent: a\nevent: b\ndata: é€\n\ndata: [DONE]\n\n"],"answer":[["message_start","{\"a\":1}","event: message_start\ndata: {\"a\":1}"],[null,"one\ntwo\n\n three",": ping\ndata: one\ndata:two\ndata\ndata:  three\nid: 7"],["only","","event: only"],["","","event\ndata:"],["b","é€","retry: 5\nevent: a\nevent: b\ndata: é€"],[null,"[DONE]","data: [DONE]"]]},
+    {"given":["e","v","e","n","t",":"," ","m","e","s","s","a","g","e","_","s","t","a","r","t","\n","d","a","t","a",":"," ","{","\"","a","\"",":","1","}","\n","\n",":"," ","p","i","n","g","\n","\n","d","a","t","a",":"," ","o","n","e","\n","d","a","t","a",":","t","w","o","\n","d","a","t","a","\n","d","a","t","a",":"," "," ","t","h","r","e","e","\n","i","d",":"," ","7","\n","\n","e","v","e","n","t",":"," ","o","n","l","y","\n","\n","\n","\n","e","v","e","n","t","\n","d","a","t","a",":","\n","\n","r","e","t","r","y",":"," ","5","\n","\n","e","v","e","n","t",":"," ","a","\n","e","v","e","n","t",":"," ","b","\n","d","a","t","a",":"," ","é","€","\n","\n","d","a","t","a",":"," ","[","D","O","N","E","]","\n","\n"],"answer":[["message_start","{\"a\":1}","event: message_start\ndata: {\"a\":1}"],[null,"one\ntwo\n\n three",": ping\ndata: one\ndata:two\ndata\ndata:  three\nid: 7"],["only","","event: only"],["","","event\ndata:"],["b","é€","retry: 5\nevent: a\nevent: b\ndata: é€"],[null,"[DONE]","data: [DONE]"]]},
+    {"given":["event: ","message","_start\n","data: {","\"a\":1}\n","\n: ping","\n\ndata:"," one\nda","ta:two\n","data\nda","ta:  th","ree\nid:"," 7\n\neve","nt: onl","y\n\n\n\nev","ent\ndat","a:\n\nret","ry: 5\n\n","event: ","a\nevent",": b\ndat","a: é€\n\n","data: [","DONE]\n\n"],"answer":[["message_start","{\"a\":1}","event: message_start\ndata: {\"a\":1}"],[null,"one\ntwo\n\n three",": ping\ndata: one\ndata:two\ndata\ndata:  three\nid: 7"],["only","","event: only"],["","","event\ndata:"],["b","é€","retry: 5\nevent: a\nevent: b\ndata: é€"],[null,"[DONE]","data: [DONE]"]]},
+    {"given":["event: message_start\r\ndata: {\"a\":1}\r\n\r\n: ping\r\n\r\ndata: one\r\ndata:two\r\ndata\r\ndata:  three\r\nid: 7\r\n\r\nevent: only\r\n\r\n\r\n\r\nevent\r\ndata:\r\n\r\nretry: 5\r\n\r\nevent: a\r\nevent: b\r\ndata: é€\r\n\r\ndata: [DONE]\r\n\r\n"],"answer":[["message_start","{\"a\":1}","event: message_start\ndata: {\"a\":1}"],[null,"one\ntwo\n\n three",": ping\ndata: one\ndata:two\ndata\ndata:  three\nid: 7"],["only","","event: only"],["","","event\ndata:"],["b","é€","retry: 5\nevent: a\nevent: b\ndata: é€"],[null,"[DONE]","data: [DONE]"]]},
+    {"given":["event: message_start\rdata: {\"a\":1}\r\r: ping\r\rdata: one\rdata:two\rdata\rdata:  three\rid: 7\r\revent: only\r\r\r\revent\rdata:\r\rretry: 5\r\revent: a\revent: b\rdata: é€\r\rdata: [DONE]\r\r"],"answer":[["message_start","{\"a\":1}","event: message_start\ndata: {\"a\":1}"],[null,"one\ntwo\n\n three",": ping\ndata: one\ndata:two\ndata\ndata:  three\nid: 7"],["only","","event: only"],["","","event\ndata:"],["b","é€","retry: 5\nevent: a\nevent: b\ndata: é€"],[null,"[DONE]","data: [DONE]"]]},
+    {"given":[],"answer":[]},
+    {"given":[""],"answer":[]},
+    {"given":["data: cut"],"answer":[[null,"cut","data: cut"]]},
+    {"given":["data: cut\n"],"answer":[[null,"cut","data: cut"]]},
+    {"given":["data: cut\r"],"answer":[[null,"cut","data: cut"]]},
+    {"given":["event: x"],"answer":[["x","","event: x"]]},
+    {"given":["\n\n\n"],"answer":[]},
+    {"given":["data"],"answer":[[null,"","data"]]},
+    {"given":[": c"],"answer":[]},
+    {"given":[" data: x\n\n"],"answer":[]},
+    {"given":["data : x\n\n"],"answer":[]},
+    {"given":["DATA: x\n\n"],"answer":[]},
+    {"given":["data: a\n\ndata: b"],"answer":[[null,"a","data: a"],[null,"b","data: b"]]},
+    {"given":["﻿data: x\n\n"],"answer":[]},
+    {"given":["data: a:b: c\n\n"],"answer":[[null,"a:b: c","data: a:b: c"]]},
+    {"given":["data: a\r\n","data: b\r\n\r\n"],"answer":[[null,"a\nb","data: a\ndata: b"]]},
+    {"given":["data: a\r","\ndata: b\r\n\r\n"],"answer":[[null,"a","data: a"],[null,"b","data: b"]]},
+    {"given":["data: a\r","\n\r","\ndata: b\n\n"],"answer":[[null,"a","data: a"],[null,"b","data: b"]]}
+  ]
+}

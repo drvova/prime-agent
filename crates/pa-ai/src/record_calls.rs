@@ -24,7 +24,7 @@ use crate::utils_inner::stream_failure::{
     ProviderConnectionError, ProviderError, ProviderHttpError, ProviderWsTransportError,
     StreamFailureError, StreamFailureInfo, StreamFailureKind,
 };
-use crate::utils_inner::{hash, json_parse, overflow};
+use crate::utils_inner::{hash, json_parse, overflow, sse};
 
 fn read<T: DeserializeOwned>(value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{value}: {error}"))
@@ -46,6 +46,20 @@ fn status(value: &Value) -> Option<u16> {
     value
         .as_u64()
         .map(|status| u16::try_from(status).expect("a status"))
+}
+
+fn http_answer(name: &str, given: &Value) -> Value {
+    assert_eq!(name, "events");
+    let mut decoder = sse::SseDecoder::new();
+    let mut events = Vec::new();
+    for piece in read::<Vec<String>>(given) {
+        events.extend(decoder.push_text(&piece));
+    }
+    events.extend(decoder.finish());
+    json!(events
+        .iter()
+        .map(|event| json!([event.event, event.data, event.raw.join("\n")]))
+        .collect::<Vec<_>>())
 }
 
 fn partial_answer(name: &str, given: &Value) -> Value {
@@ -480,7 +494,8 @@ fn catalog() -> String {
 fn record_calls() {
     let odin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../odin");
     std::fs::write(odin.join("ai/catalog.json"), catalog()).expect("the catalog is written");
-    let packages: [(&str, Answer); 2] = [
+    let packages: [(&str, Answer); 3] = [
+        ("http", http_answer),
         ("json/partial", partial_answer),
         ("providers", failure_answer),
     ];
