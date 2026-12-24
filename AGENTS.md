@@ -221,6 +221,21 @@ The table summarizes each crate's current direct workspace dependencies:
 | `pa-cli` | `prime-agent` binary, composition root | `pa-types`, `pa-core`, `pa-ai`, `pa-agent`, `pa-runtime`, `pa-tui`, `pa-telemetry` |
 | `pa-perf` | Performance corpora + pty bench harness (dev/CI tooling, never shipped) | `pa-types`, `pa-core` |
 
+### Odin packages
+
+The product is moving to Odin one crate at a time, lowest dependencies first
+(`odin/README.md`: the packages, their contracts, and how each is compared with the
+crate it takes over from). `make odin-check` is their gate.
+
+- A crate is removed in the change after the one whose Odin package gives the results
+  recorded from it. A recording is made by running the crate, never by hand.
+- A wire type is declared by its fields and their tags (`odin/wire/shape.odin`); no type
+  has code of its own to read, write, copy or free it.
+- A panic in Odin ends the process, so no package may count on containing one. What the
+  reliability model below says of a panicking session needs process isolation there.
+- A thread started for a run is joined before the run ends, and all blocking work
+  observes the run's abort signal.
+
 Layering rules:
 
 - Dependencies only point from higher crates to lower crates shown above. No cycles or

@@ -34,6 +34,11 @@ either changes.
 - A new dependency (workspace edge or third-party crate) is an architectural change: flag it unless the PR states why existing crates cannot host the functionality, commits the regenerated `Cargo.lock` in the same change, and keeps `make deny` clean.
 - Flag cross-crate `pub use`/re-exports that widen the public API surface. `pa-tui` renders from wire types and must not link the session engine (its only workspace dependency is `pa-types`); `pa-cli` wires crates and contains no business logic.
 
+## Odin packages
+
+- In `odin/` (`odin/README.md`), flag a type with its own code to read, write, copy or free it where `odin/wire` walks its declaration, a thread a run starts that is not joined before the run ends, blocking work that does not observe the abort signal, code that counts on containing a panic (it ends the process), a hand-edited recording under `testdata/`, and a test that waits a fixed time for something it can observe.
+- Flag a crate removed before its Odin package gives the results recorded from it.
+
 ## Sessions share one process
 
 Sessions are hosted inside the daemon process, with their Scheme kernel in the same process (AGENTS.md "Reliability model" and "Surface contract").

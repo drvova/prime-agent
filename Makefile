@@ -38,13 +38,24 @@ windows-msvc-cross:
 	@command -v cargo-xwin >/dev/null 2>&1 || { echo "cargo-xwin not installed (cargo install cargo-xwin --locked; it provisions the MSVC CRT + expects clang-cl/llvm-lib on PATH)"; exit 1; }
 	PA_CHEZ_CHECK_ONLY=1 cargo xwin check --workspace --target x86_64-pc-windows-msvc --all-targets
 
+# The Odin packages (odin/README.md): each package's tests, and the agent's again
+# under AddressSanitizer. A test build type-checks what it imports.
+ODIN_FLAGS = -collection:pa=odin -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+odin-check:
+	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
+	mkdir -p target/odin
+	odin test odin/json $(ODIN_FLAGS) -out:target/odin/json
+	odin test odin/wire $(ODIN_FLAGS) -out:target/odin/wire
+	odin test odin/agent/tests $(ODIN_FLAGS) -out:target/odin/agent
+	odin test odin/agent/tests $(ODIN_FLAGS) -sanitize:address -debug -out:target/odin/agent-asan
+
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).
 actionlint:
 	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint not installed (see rhysd/actionlint releases)"; exit 1; }
 	actionlint .github/workflows/ci.yml .github/workflows/codebase-health.yml .github/workflows/contribution-gate.yml \
 		.github/workflows/continuous.yml .github/workflows/release.yml .github/workflows/windows-runtime-triage.yml \
-		.github/workflows/release-prepare.yml
+		.github/workflows/release-prepare.yml .github/workflows/odin.yml
 
 # GLIBC baseline gate (the continuous.yml/release.yml build-gnu jobs): a
 # GNU/Linux artifact must not require symbols above GLIBC_2.35, the Ubuntu
@@ -216,7 +227,7 @@ shard-gates:
 	python3 scripts/test_ci_test_shard.py
 	python3 scripts/test_ci_pr_crates.py
 
-.PHONY: check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
+.PHONY: check odin-check deny windows-cross actionlint glibc-gate release-dry-run continuous-dry-run audit-build package catalog-assets catalog-assets-fixture catalog-assets-gates fold-gates shard-gates perf compaction-retention kernel-golden kernel-bench
 
 # Offline packaging contract tests for updaters shipped since Prime Agent 0.6.
 legacy-upgrade-gates:
