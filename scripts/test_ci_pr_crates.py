@@ -41,7 +41,6 @@ REPO_ROOT = SCRIPTS_DIR.parent
 
 # Deliberate conservative edges with no Cargo.toml link (over-selecting is safe).
 INTENDED_OVER_SELECTION = {
-    "pa-agent": {"pa-ai", "pa-types"},
     "pa-tui": {"pa-core"},
     "pa-cli": {"pa-models"},
 }

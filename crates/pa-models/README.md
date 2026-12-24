@@ -69,6 +69,6 @@ Port of the TS catalog client (branch `feat/catalog-client`:
 
 Depends on `pa-ai` (compiled transport templates: `models_generated`) and
 `pa-types` (shared `Model`). Nothing else in the workspace; no crate below
-`pa-ai` is touched. Consumers live at or above `pa-agent` (registry wiring
-in `pa-core`). The plugins lane must not place its catalog code in `pa-ai`
+`pa-ai` is touched. Consumers live at or above `pa-core` (registry wiring
+there). The plugins lane must not place its catalog code in `pa-ai`
 (pa-models already depends on it).

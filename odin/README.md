@@ -2,8 +2,10 @@
 
 Prime Agent is moving from Rust to Odin one crate at a time, lowest
 dependencies first. A crate is removed from `crates/` once its Odin package
-gives the results recorded from it; until every crate has moved, the crates
-that depended on a removed one do not build.
+gives the results recorded from it. The crates that depended on a removed one
+stop building and leave the workspace (`exclude` in `Cargo.toml`), so **the
+product does not build from this tree until they have moved as well**. The last
+tree that builds it is the parent of the commit that removed `pa-agent`.
 
 | Package | Purpose | Imports |
 | --- | --- | --- |
