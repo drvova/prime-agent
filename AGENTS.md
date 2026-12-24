@@ -230,7 +230,7 @@ the embedded Chez Scheme, which was `pa-chez`, is `odin/chez`; the shared types,
 `pa-types`, are `odin/ai`, `odin/session`, `odin/events`, `odin/daemon`, `odin/wire2` and the
 smaller packages `odin/README.md` lists, the session scope `odin/scope` and the platform layer
 `odin/platform`. `pa-ai` is moving in parts: what decides without the network is
-`odin/providers` and `odin/json/partial`; the crate stays, as the reference, until its requests
+`odin/providers` and `odin/json/partial`, and its HTTP client is `odin/http`; the crate stays, as the reference, until its requests
 and streams have moved as well.
 Every crate left needs one of them, so none builds and the workspace has no members: the
 product cannot be built or released from this tree until they have moved too. To run a crate,

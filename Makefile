@@ -82,7 +82,7 @@ chez-vendored:
 		! -path ./MANIFEST.sha256 ! -path ./UPSTREAM.md ! -path ./.gitattributes | cut -c3- | LC_ALL=C sort)"
 
 # Each package's tests run as they ship and again under the address sanitizer.
-ODIN_PACKAGES = json json/partial wire text scope platform sqlite ai commands control daemon events frames \
+ODIN_PACKAGES = json json/partial http wire text scope platform sqlite ai commands control daemon events frames \
 	incident providers session themes wire2 agent/tests telemetry sources store chez
 
 odin-check: chez-vendored $(ODIN_PACKAGES:%=odin-test/%) $(ODIN_PACKAGES:%=odin-asan/%)

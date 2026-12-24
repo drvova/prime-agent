@@ -18,6 +18,8 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 | `odin/wire/recorded` | Replays what the Rust crates answered, in a package's test | `json`, `wire` |
 | `odin/scope` | A session's own environment, directory, log and lifetime, in a process that hosts many | `wire` |
 | `odin/platform` | What the systems do differently: files replaced whole, processes, the terminal, local streams | `scope` |
+| `odin/abort` | How work is told to stop | none |
+| `odin/http` | A request whose answer is read as it comes, and the server-sent events in it (part of `pa-ai`) | `abort`, `scope`, `text`, `wire` |
 | `odin/ai` | Messages, models, what the catalog says of them, and the built-in catalog | `json`, `wire` |
 | `odin/providers` | What is decided about a provider without asking it: failures, waits, keys, budgets, prices, what is replayed, and when a reply only repeats itself (part of `pa-ai`) | `ai`, `control`, `json`, `platform`, `scope`, `text`, `wire` |
 | `odin/commands` | The slash commands and how a line names one | `json`, `text` |
@@ -31,9 +33,9 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 | `odin/themes` | The built-in themes | none |
 | `odin/sqlite` | SQLite (`vendor/sqlite`), with parameters and columns named as a type's fields | `json`, `wire` |
 | `odin/chez` | Chez Scheme (`vendor/chez-scheme`) in this process: confined sandboxes and the cells run in them (was `pa-chez`) | none |
-| `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
-| `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
-| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `platform`, `text`, `wire` |
+| `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `abort`, `json`, `wire` |
+| `odin/agent/scripted` | A model that answers from a script, for tests | `abort`, `agent`, `json`, `wire` |
+| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `http`, `json`, `platform`, `text`, `wire` |
 | `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `events`, `json`, `wire` |
 | `odin/store` | The agent's one database: events, tasks, transcripts, and the state that was files (was `pa-log`) | `events`, `json`, `sqlite`, `wire` |
 
@@ -192,7 +194,7 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 
 - A thread is activated by each call, not by a guard its caller holds, so none
   can stay active by mistake.
-- A stop is any `bool` set atomically (`&signal.aborted` of an `Abort_Signal`),
+- A stop is any `bool` set atomically (`&signal.aborted` of an `abort.Signal`),
   and a budget is a struct its owner keeps, not a shared handle. Without a
   budget nothing is counted.
 - A host function's answer is freed after each call. A panic in one ends the
@@ -224,7 +226,7 @@ builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 - A scope is entered by the thread. There is no runtime whose threads inherit it.
 - The streams block their thread; there is none to await.
 
-`pa-ai`, of which only `odin/providers`, `odin/json/partial` and the catalog have
+`pa-ai`, of which only `odin/http`, `odin/providers`, `odin/json/partial` and the catalog have
 moved so far:
 
 - JSON with an escape such as `\u00e9` that needs a repair elsewhere keeps the
@@ -234,6 +236,12 @@ moved so far:
   its stack ended.
 - An IPv4 address is four numbers: the short forms (`127.1`) count as names, so a
   call to one is billed. A rate limit takes no `+` sign.
+- A CR LF that comes in two pieces is one end of a line. Rust took it for two, which
+  ended a server-sent event early.
+- A connection is kept by the thread that is done with it for the next request to
+  the same server, 16 at most. Over HTTP/2 two requests at once have one each.
+- `NODE_EXTRA_CA_CERTS` adds to the certificates of the system. The Mozilla
+  certificates that Rust had built in are not here.
 - Rust computed a budget of its own for two APIs by names no API has, so it never
   applied. `default_max_tokens` is what was in effect.
 
@@ -299,8 +307,10 @@ where the package answers otherwise. `odin/session/testdata/captured.jsonl` and
 so nothing is recorded of them: their tests make the files, processes, sockets and
 terminals they need.
 
-`testdata/calls.json` of `providers` and `json/partial`, and `odin/ai/catalog.json`,
+`testdata/calls.json` of `http`, `providers` and `json/partial`, and `odin/ai/catalog.json`,
 are what `pa-ai` answered and holds (`crates/pa-ai/src/record_calls.rs`, an ignored
 test there: `cargo test -p pa-ai --lib record_calls -- --ignored`, run in the last
 tree that builds the crate). What the recording cannot have, such as a moment still
-to come, is in `odin/providers/providers_test.odin`.
+to come, is in `odin/providers/providers_test.odin`. Requests are asked of a server on
+this machine; that a connection is made over TLS or HTTP/2
+has no test yet.

@@ -5,8 +5,8 @@ import "core:c"
 import "core:fmt"
 import "core:log"
 import "core:strings"
-import "core:sync"
 import "core:time"
+import "pa:http"
 import "pa:json"
 import "vendor:curl"
 
@@ -36,10 +36,7 @@ analytics_init :: proc(
 	ca_file := "",
 	timeout := ANALYTICS_TIMEOUT,
 ) -> bool {
-	@(static) started: sync.Once
-	sync.once_do(&started, proc() {
-		curl.global_init(curl.GLOBAL_DEFAULT)
-	})
+	http.start()
 	analytics.handle = curl.easy_init()
 	(analytics.handle != nil) or_return
 	analytics.headers = curl.slist_append(nil, "content-type: application/json")
