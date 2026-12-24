@@ -164,6 +164,8 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   the process, where any cell that got hold of one could call it.
 - An invalid name is quoted as Odin quotes it.
 - There is no build without Chez: type-checking the package needs the boot files.
+- The Makefile builds Chez for Linux and macOS, of which x86-64 Linux has run. The
+  crate's build for Windows (`build.bat`) and its cross builds are not here yet.
 
 Two things are as they were, though the Rust docs said otherwise: a host
 function's problem reads `Exception in <name>: ~a with irritant "<problem>"`,

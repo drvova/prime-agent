@@ -1,6 +1,9 @@
 # cargo-about clarifications, appended to the config assemble_artifacts.py writes.
 #
-# pa-chez compiles in sources that are not Rust crates, so cargo-about cannot find their license
+# These files belong in the notices of whatever links Chez Scheme. That was the crate pa-chez and
+# is odin/chez now, which cargo-about does not see: a release of the Odin product has to add them.
+#
+# pa-chez compiled in sources that are not Rust crates, so cargo-about cannot find their license
 # texts by scanning the crate: each file is named here (paths are relative to the crate) with
 # its SHA-256, so a vendored file that changes fails the release until it is reviewed again.
 # vendor/chez-scheme/UPSTREAM.md "Licenses" lists the same files; a Chez bump updates both.
@@ -39,8 +42,8 @@ license = "BSD-2-Clause"
 checksum = "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c"
 
 # The Unicode data Chez's character tables are generated from (named by Chez's NOTICE); the
-# upstream tree does not carry its license, so pa-chez does.
+# upstream tree does not carry its license, so odin/chez does.
 [[pa-chez.clarify.files]]
-path = "LICENSE-Unicode"
+path = "../../odin/chez/LICENSE-Unicode"
 license = "Unicode-3.0"
 checksum = "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"

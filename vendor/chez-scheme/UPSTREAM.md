@@ -1,10 +1,10 @@
 # Chez Scheme 10.4.1, vendored
 
-The sources `crates/pa-chez` builds and embeds. Every file here except this one,
+The sources of the Chez that `odin/chez` links and embeds. Every file here except this one,
 `MANIFEST.sha256` and `.gitattributes` (which keeps git from converting line endings, so a
 checkout is byte-exact on every platform) is an **unmodified** upstream file; files the build
 does not need are left out, never edited. `MANIFEST.sha256` lists each kept file with its SHA-256, and
-`crates/pa-chez/tests/manifest.rs` fails when a file differs from its entry, an entry's file is
+`make chez-vendored` (part of `make odin-check`) fails when a file differs from its entry, an entry's file is
 missing, or a file has no entry.
 
 ## Upstream
@@ -22,7 +22,7 @@ missing, or a file has no entry.
 
 `./configure --threads --disable-x11 --disable-curses` then `make` (no installed Scheme is
 needed: the build bootstraps from the portable-bytecode boot files in `boot/pb`), or
-`build.bat` for MSVC. `crates/pa-chez/build.rs` runs it on a copy of this tree in `OUT_DIR`.
+`build.bat` for MSVC. The Makefile runs it on a copy of this tree in `target/odin/chez`.
 The upstream tree is 1,167 tracked files and 36.2 MB; 397 files and 14.5 MB are kept.
 
 ## What was left out, and why
@@ -57,21 +57,21 @@ The upstream tree is 1,167 tracked files and 36.2 MB; 397 files and 14.5 MB are 
 | Nanopass framework | MIT | `nanopass/Copyright` |
 | Zuo (build tool only) | MIT or Apache-2.0 | `zuo/LICENSE.txt` |
 | stex (`Mf-stex` only, unused by the build) | MIT | `stex/ReadMe` |
-| Unicode character data (`unicode/unicode-charinfo.ss`, `unicode/unicode-char-cases.ss`) | Unicode-3.0 | not in the upstream tree: `crates/pa-chez/LICENSE-Unicode` |
+| Unicode character data (`unicode/unicode-charinfo.ss`, `unicode/unicode-char-cases.ss`) | Unicode-3.0 | not in the upstream tree: `odin/chez/LICENSE-Unicode` |
 
 Chez's `NOTICE` names the Unicode data files its character tables are generated from, but
 upstream keeps no license text for them (`unicode/UNIDATA/`, left out above, holds the data
 itself). The tables of this release are Unicode 17.0's (U+10940, assigned in 17.0, is a letter
 there). The Unicode License V3 that covers Unicode's data files (from Unicode 15.1 on) is kept
-beside pa-chez, from https://www.unicode.org/license.txt, rather than added to this tree, which
+beside `odin/chez`, from https://www.unicode.org/license.txt, rather than added to this tree, which
 holds upstream files only.
 
 The repository's third-party notices (`THIRD-PARTY-NOTICES.txt` in a release archive) are
 rendered by `scripts/release/assemble_artifacts.py` with cargo-about from the Rust crates linked
-into the `prime-agent` binary. cargo-about sees only the Rust crate, so
-`scripts/release/about-clarify.toml` gives it pa-chez's files: Chez Scheme's `LICENSE` and
-`NOTICE`, Nanopass's, zlib's, LZ4's library license and the Unicode license, each pinned by its
-SHA-256.
+into the `prime-agent` binary. No Rust crate links Chez any more, so they would not name it:
+what packages the Odin product has to carry the files `scripts/release/about-clarify.toml`
+lists, each pinned by its SHA-256: Chez Scheme's `LICENSE` and `NOTICE`, Nanopass's, zlib's,
+LZ4's library license and the Unicode license.
 
 ## Bumping
 
@@ -81,10 +81,9 @@ SHA-256.
    applying the same exclusions as above, and keep this file and `.gitattributes`.
 3. Regenerate the manifest from this directory:
    `find . -type f ! -name MANIFEST.sha256 ! -name UPSTREAM.md ! -path ./.gitattributes | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > MANIFEST.sha256`.
-4. Update the table above, `CHEZ_VERSION` in `crates/pa-chez/build.rs`, the CI cache key that
-   names the version (`.github/actions/restore-chez-build`), and the checksums in
+4. Update the table above,  and the checksums in
    `scripts/release/about-clarify.toml` of any license file that changed (after reading the
    change).
-5. `cargo test -p pa-chez` builds the new tree and runs the manifest check and the sandbox,
+5. `make odin-check` builds the new tree and runs the manifest check and the sandbox,
    threading, cancellation and heap-cap tests. A file the new build needs that an exclusion
    removed shows up as a build failure; keep it, unmodified.

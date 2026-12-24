@@ -5,10 +5,9 @@ members = [
     "crates/pa-ai",
     "crates/pa-models",
     "crates/pa-shell",
-    "crates/pa-chez",
     "crates/pa-tui",
 ]
-# These need pa-agent, pa-telemetry, pa-sources and pa-log, which are Odin
+# These need pa-agent, pa-telemetry, pa-sources, pa-log and pa-chez, which are Odin
 # packages now (odin/README.md), and do not build until they have moved too.
 # Left out so that the crates above still do.
 exclude = [
@@ -71,7 +70,6 @@ tracing = { version = "0.1", features = ["attributes"] }
 pa-types = { path = "crates/pa-types" }
 pa-ai = { path = "crates/pa-ai" }
 pa-shell = { path = "crates/pa-shell" }
-pa-chez = { path = "crates/pa-chez" }
 thiserror = "2"
 futures = "0.3"
 toml = "0.9"
