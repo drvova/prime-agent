@@ -126,8 +126,13 @@ read_value :: proc(statement: ^Statement, index: c.int, into: any) -> (problem: 
 		if !v.signed && number < 0 {
 			return fmt.tprintf("%d, which is below 0", number)
 		}
-		assert(type.size == size_of(i64), "sqlite: a column's integer has 64 bits")
-		(^i64)(into.data)^ = number
+		// The sign takes one of a signed number's bits.
+		bits := uint(type.size) * 8 - uint(v.signed)
+		if bits < 63 && (number >= i64(1) << bits || number < -(i64(1) << bits)) {
+			return fmt.tprintf("%d, which %v cannot hold", number, into.id)
+		}
+		// The low bytes, which come first on every system the product runs on.
+		runtime.mem_copy(into.data, &number, type.size)
 		return nil
 	case ^runtime.Type_Info_String:
 		(^string)(into.data)^ = read_text(statement, index) or_return

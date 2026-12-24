@@ -81,21 +81,21 @@ chez-vendored:
 	cd vendor/chez-scheme && test "$$(cut -c67- MANIFEST.sha256 | LC_ALL=C sort)" = "$$(find . -type f \
 		! -path ./MANIFEST.sha256 ! -path ./UPSTREAM.md ! -path ./.gitattributes | cut -c3- | LC_ALL=C sort)"
 
-odin-check: chez-vendored target/odin/sqlite3.a $(CHEZ)/shim.a
+# Each package's tests run as they ship and again under the address sanitizer.
+ODIN_PACKAGES = json wire text scope platform sqlite ai commands control daemon events frames \
+	incident session themes wire2 agent/tests telemetry sources store chez
+
+odin-check: chez-vendored $(ODIN_PACKAGES:%=odin-test/%) $(ODIN_PACKAGES:%=odin-asan/%)
+
+$(ODIN_PACKAGES:%=odin-test/%): odin-test/%: odin-libraries
+	odin test odin/$* $(ODIN_FLAGS) -out:target/odin/test-$(subst /,-,$*)
+
+$(ODIN_PACKAGES:%=odin-asan/%): odin-asan/%: odin-libraries
+	odin test odin/$* $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/asan-$(subst /,-,$*)
+
+# What the packages link, and the compiler.
+odin-libraries: target/odin/sqlite3.a $(CHEZ)/shim.a
 	@command -v odin >/dev/null 2>&1 || { echo "odin not installed (see .github/workflows/odin.yml for the pinned release)"; exit 1; }
-	mkdir -p target/odin
-	odin test odin/json $(ODIN_FLAGS) -out:target/odin/json
-	odin test odin/wire $(ODIN_FLAGS) -out:target/odin/wire
-	odin test odin/agent/tests $(ODIN_FLAGS) -out:target/odin/agent
-	odin test odin/agent/tests $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/agent-asan
-	odin test odin/telemetry $(ODIN_FLAGS) -out:target/odin/telemetry
-	odin test odin/telemetry $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/telemetry-asan
-	odin test odin/sources $(ODIN_FLAGS) -out:target/odin/sources
-	odin test odin/sources $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/sources-asan
-	odin test odin/store $(ODIN_FLAGS) -out:target/odin/store
-	odin test odin/store $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/store-asan
-	odin test odin/chez $(ODIN_FLAGS) -out:target/odin/chez-test
-	odin test odin/chez $(ODIN_FLAGS) $(ODIN_ASAN_FLAGS) -out:target/odin/chez-asan
 
 # Lints every workflow file (.github/workflows/ is the one home for
 # workflow files).

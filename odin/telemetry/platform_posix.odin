@@ -2,7 +2,6 @@
 #+private
 package telemetry
 
-import "core:os"
 import "core:strings"
 import "core:sys/posix"
 
@@ -27,8 +26,4 @@ system_release :: proc() -> string {
 		return ""
 	}
 	return strings.clone(string(cstring(raw_data(name.release[:]))), context.temp_allocator)
-}
-
-rename_onto :: proc(from, to: string) -> os.Error {
-	return os.rename(from, to)
 }

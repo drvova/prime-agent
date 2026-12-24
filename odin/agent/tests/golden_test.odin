@@ -431,17 +431,10 @@ record :: proc(
 	case agent.Turn_Start:
 		row = object({"type", "turnStart"})
 	case agent.Turn_End:
-		// The Rust release writes a tool result that is not in a transcript
-		// without its role.
-		results := make([]json.Value, len(e.tool_results))
-		for result, i in e.tool_results {
-			tagged := wire.encode(result).(json.Object)
-			results[i] = json.Object(tagged[1:])
-		}
 		row = object(
 			{"type", "turnEnd"},
-			{"message", wire.encode(e.message)},
-			{"toolResults", json.Array(results)},
+			{"message", wire.encode((agent.Agent_Message)(e.message))},
+			{"toolResults", wire.encode(e.tool_results)},
 		)
 	case agent.Message_Start:
 		row = object({"type", "messageStart"}, {"message", wire.encode(e.message)})
@@ -455,7 +448,11 @@ record :: proc(
 		case agent.Block_End:
 			update = UPDATES[step.kind][2]
 		}
-		row = object({"type", "messageUpdate"}, {"message", wire.encode(e.message)}, {"update", update})
+		row = object(
+			{"type", "messageUpdate"},
+			{"message", wire.encode((agent.Agent_Message)(e.message))},
+			{"update", update},
+		)
 	case agent.Message_End:
 		row = object({"type", "messageEnd"}, {"message", wire.encode(e.message)})
 	case agent.Tool_Execution_Start:

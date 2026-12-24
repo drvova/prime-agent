@@ -6,6 +6,7 @@ import "core:encoding/uuid"
 import "core:os"
 import "core:strings"
 import "pa:json"
+import "pa:platform"
 import "pa:wire"
 
 /*
@@ -152,7 +153,7 @@ replace :: proc(path, state: string) -> os.Error {
 	beside := sibling(path)
 	err := create_file(beside, state)
 	if err == nil {
-		err = rename_onto(beside, path)
+		err = platform.rename_onto(beside, path)
 	}
 	if err != nil {
 		os.remove(beside)

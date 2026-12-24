@@ -10,6 +10,10 @@ a map, which loses that order.
 */
 package json
 
+import "core:strings"
+
+import "pa:text"
+
 // `nil` is JSON's null. A `u64` holds only what an `i64` cannot, so two equal
 // integers always have the same variant.
 Value :: union {
@@ -39,6 +43,68 @@ get :: proc(value: Value, key: string) -> (found: Value, ok: bool) #optional_ok 
 		}
 	}
 	return nil, false
+}
+
+// What the JSON Pointer `at` leads to in `value`.
+pointer :: proc(value: Value, at: string) -> (found: Value, ok: bool) {
+	if at == "" {
+		return value, true
+	}
+	strings.has_prefix(at, "/") or_return
+	found = value
+	// Not split by an iterator: an empty last step is one too.
+	for steps := at; steps != ""; {
+		end := strings.index_byte(steps[1:], '/') + 1
+		if end == 0 {
+			end = len(steps)
+		}
+		step, _ := strings.replace_all(steps[1:end], "~1", "/", context.temp_allocator)
+		steps = steps[end:]
+		step, _ = strings.replace_all(step, "~0", "~", context.temp_allocator)
+		#partial switch v in found {
+		case Object:
+			found = get(v, step) or_return
+		case Array:
+			index := text.whole_number(step) or_return
+			(index < u64(len(v)) && (step == "0" || step[0] != '0')) or_return
+			found = v[index]
+		case:
+			return nil, false
+		}
+	}
+	return found, true
+}
+
+// `value` with `key` set to `member`, in its place if it had one. A `value` that is
+// no object counts as an empty one. The object is allocated in `context.allocator`
+// and shares everything else.
+with :: proc(value: Value, key: string, member: Value) -> Value {
+	object, _ := value.(Object)
+	members := make([dynamic]Member, 0, len(object) + 1)
+	append(&members, ..([]Member)(object))
+	for &old in members {
+		if old.key == key {
+			old.value = member
+			return Object(members[:])
+		}
+	}
+	append(&members, Member{key, member})
+	return Object(members[:])
+}
+
+// `value` without the member `key`; allocated as `with` does.
+without :: proc(value: Value, key: string) -> Value {
+	object, is_object := value.(Object)
+	if !is_object {
+		return value
+	}
+	members := make([dynamic]Member, 0, len(object))
+	for member in object {
+		if member.key != key {
+			append(&members, member)
+		}
+	}
+	return Object(members[:])
 }
 
 as_f64 :: proc(value: Value) -> (number: f64, ok: bool) {

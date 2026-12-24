@@ -500,10 +500,11 @@ what_the_database_should_not_hold_is_named :: proc(t: ^testing.T) {
 		problem.? or_else "",
 		"store the event: `+` and `#` are filter wildcards, not topic levels: \"a/+\"",
 	)
+	_, problem = prune_events(store, max(u64))
 	testing.expect_value(
 		t,
-		save_task(store, {id = "x", trigger = "evt-1", attempts = max(u64)}).? or_else "",
-		"store the task: attempts: the number is past the largest a database holds",
+		problem.? or_else "",
+		"now: the number is past the largest a database holds",
 	)
 	_, problem = append_event(store, {topic = "a", reply = events.Topic("")})
 	testing.expect(t, problem != nil)

@@ -85,7 +85,7 @@ Worded_Task :: struct {
 	trigger:  string,
 	prompt:   string,
 	trust:    string,
-	attempts: u64,
+	attempts: u32,
 	error:    Maybe(string),
 }
 

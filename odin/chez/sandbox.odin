@@ -8,6 +8,8 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 
+import "pa:text"
+
 // The names a session's cells can use, and what the cells define. Nothing else
 // is reachable from them: not Chez's other names, by whatever form its reader
 // spells them, nor another environment, a library, native code or a file, unless
@@ -153,15 +155,7 @@ make_sandbox :: proc(
 	return {environment, slice.clone(hosts), first_host, context.allocator}, nil
 
 	check_name :: proc(name: string) -> Problem {
-		// As Unicode and Chez have it; core's `is_space` takes more.
-		is_white_space :: proc(r: rune) -> bool {
-			switch r {
-			case '\t' ..= '\r', ' ', 0x85, 0xa0, 0x1680, 0x2000 ..= 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000:
-				return true
-			}
-			return false
-		}
-		if name == "" || strings.index_proc(name, is_white_space) >= 0 {
+		if name == "" || strings.index_proc(name, text.is_space) >= 0 {
 			return fmt.tprintf("invalid Scheme name %q", name)
 		}
 		return nil

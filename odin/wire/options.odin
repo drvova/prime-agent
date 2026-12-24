@@ -53,7 +53,7 @@ decode_fields :: proc(
 	}
 	for i in 0 ..< type.field_count {
 		field := field_of(at, type, i, buffer[:])
-		if _, found := json.get(document, field.key); !found && field.presence == .Required {
+		if _, found := json.get(document, field.key); !found && field.options & MAY_BE_MISSING == {} {
 			return fmt.tprintf("missing field `%s`", field.key)
 		}
 	}
@@ -73,7 +73,7 @@ expectation :: proc(type: ^runtime.Type_Info) -> string {
 		names := make([]string, len(v.names), context.temp_allocator)
 		for &name, i in names {
 			buffer: [128]byte
-			name = fmt.tprintf("`%s`", camel_case(v.names[i], buffer[:]))
+			name = fmt.tprintf("`%s`", spelled(v.names[i], rule_of(type.id).spelling, buffer[:]))
 		}
 		return strings.join(names, " or ", context.temp_allocator)
 	case ^runtime.Type_Info_Union:

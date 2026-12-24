@@ -171,6 +171,7 @@ Tool_Result_Message :: struct {
 // A host's own row: any role, and whatever else its object holds. A document
 // with a standard role that does not fit that role's message reads as one too.
 Custom_Message :: struct {
+	_:       struct {} `wire:",fallback"`,
 	role:    string,
 	payload: json.Value `wire:",flatten"`,
 }

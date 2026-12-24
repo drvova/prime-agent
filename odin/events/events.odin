@@ -8,6 +8,7 @@ do.
 package events
 
 import "pa:json"
+import "pa:wire"
 
 // An event's id, unique in the log.
 Event_Id :: distinct string
@@ -24,7 +25,7 @@ Cause :: struct {
 	id:    Event_Id,
 	trust: Trust,
 	// The cause's own place in its chain: 0 for an event nothing caused.
-	hops:  u64,
+	hops:  u8,
 }
 
 // An event before the log has given it an id, a sequence number and a time.
@@ -48,6 +49,27 @@ Event :: struct {
 	// Unix milliseconds.
 	ts:          u64,
 	using event: New_Event,
+}
+
+// The most events that may cause one another in a row.
+MAX_HOPS :: 8
+
+hops_of :: proc(event: Event) -> u8 {
+	cause, was_caused := event.cause.?
+	return cause.hops + 1 if was_caused else 0
+}
+
+// What `event` makes happen: `caused` as its effect, trusted no more than it is.
+// False when the chain of causes is at its longest: the effect is then dropped.
+caused_by :: proc(event: Event, caused: New_Event) -> (effect: New_Event, ok: bool) {
+	hops := hops_of(event)
+	if hops + 1 >= MAX_HOPS {
+		return {}, false
+	}
+	effect = caused
+	effect.trust = max(caused.trust, event.trust)
+	effect.cause = Cause{event.id, event.trust, hops}
+	return effect, true
 }
 
 // A task's place in its session's lane: the first runs first.
@@ -82,6 +104,17 @@ Task :: struct {
 	trigger:  Event_Id,
 	prompt:   string,
 	trust:    Trust,
-	attempts: u64,
+	attempts: u32,
 	error:    Maybe(string),
+}
+
+@(init, private)
+declare_rules :: proc "contextless" () {
+	wire.declare(Topic, {check = proc(text: string) -> bool {return topic_problem(text) == ""}})
+	wire.declare(
+		Topic_Filter,
+		{check = proc(text: string) -> bool {return filter_problem(text) == ""}},
+	)
+	wire.declare(Priority, {spelling = .Snake})
+	wire.declare(Delivery_Mode, {spelling = .Snake})
 }

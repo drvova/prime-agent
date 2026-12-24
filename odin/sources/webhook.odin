@@ -46,7 +46,7 @@ DEFAULT_WEBHOOK_OPTIONS :: Webhook_Options {
 }
 
 // Never to be printed, nor put in a message.
-Secret :: distinct string
+Secret :: events.Secret
 
 // The headers an event carries: what kind of delivery it is, no credentials.
 REPORTED_HEADERS :: [?]string {

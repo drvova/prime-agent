@@ -9,23 +9,42 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 
 | Package | Purpose | Imports |
 | --- | --- | --- |
-| `odin/json` | JSON values: read, compared, written | none |
+| `odin/text` | Text and dates as Unicode and ISO 8601 have them, where core differs | none |
+| `odin/json` | JSON values: read, compared, changed, written | `text` |
 | `odin/wire` | Any Odin type to and from JSON, copied and freed, by its fields and their tags | `json` |
-| `odin/events` | What the event bus carries and the tasks it starts, for every package that publishes, runs or stores them | `json` |
+| `odin/wire/recorded` | Replays what the Rust crates answered, in a package's test | `json`, `wire` |
+| `odin/scope` | A session's own environment, directory, log and lifetime, in a process that hosts many | `wire` |
+| `odin/platform` | What the systems do differently: files replaced whole, processes, the terminal, local streams | `scope` |
+| `odin/ai` | Messages, models and what the catalog says of them | `json`, `wire` |
+| `odin/commands` | The slash commands and how a line names one | `json`, `text` |
+| `odin/control` | The rate a provider is asked at, and how deep children may go | `json`, `wire` |
+| `odin/events` | What the event bus carries and the tasks it starts, for every package that publishes, runs or stores them | `ai`, `json`, `wire` |
+| `odin/session` | A transcript's rows and what a session keeps beside them: goal, todos, questions, spend | `ai`, `control`, `json`, `text`, `wire` |
+| `odin/frames` | Length-prefixed frames, cut from a stream as it comes | `json` |
+| `odin/daemon` | The older wire: commands, answers, message deltas, the roster, and the update's artifacts | `ai`, `events`, `json`, `session`, `text`, `wire` |
+| `odin/wire2` | The runtime daemon's wire | `events`, `frames`, `json`, `wire` |
+| `odin/incident` | What went wrong in a daemon, told from its log | `json`, `text` |
+| `odin/themes` | The built-in themes | none |
 | `odin/sqlite` | SQLite (`vendor/sqlite`), with parameters and columns named as a type's fields | `json`, `wire` |
 | `odin/chez` | Chez Scheme (`vendor/chez-scheme`) in this process: confined sandboxes and the cells run in them (was `pa-chez`) | none |
 | `odin/agent` | Provider-independent agent loop (was `pa-agent`) | `json`, `wire` |
 | `odin/agent/scripted` | A model that answers from a script, for tests | `agent`, `json`, `wire` |
-| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `wire` |
+| `odin/telemetry` | The events the product may report, and their delivery (was `pa-telemetry`) | `json`, `platform`, `wire` |
 | `odin/sources` | Timers, folder watches and webhooks, and the schedule grammar scheduled jobs share (was `pa-sources`) | `events`, `json`, `wire` |
 | `odin/store` | The agent's one database: events, tasks, transcripts, and the state that was files (was `pa-log`) | `events`, `json`, `sqlite`, `wire` |
+
+`text` to `themes`, but for `json` and `wire`, were one crate, `pa-types`.
 
 ## How it is put together
 
 - **Declared, not coded.** A wire type is a struct or a union and the tags on
   its fields (`odin/wire/shape.odin` has the grammar). `encode`, `decode`,
   `clone` and `destroy` each walk that one declaration recursively, so a type
-  has no code of its own to read, write, copy or free it.
+  has no code of its own to read, write, copy or free it. A tag such as `type`
+  belongs to the union, so a struct on its own neither writes it nor asks for it.
+- **Rules are rows.** How a log line is told (`odin/incident/classify.odin`) and
+  what a slash command is (`odin/commands/builtin.odin`) are tables that one
+  procedure reads.
 - **Composed.** A tool call is a pipeline of four stages: `begin`, `perform`,
   `conclude`, `report` (`odin/agent/tools.odin`). Running calls in order, side
   by side or before their message ends are three schedules of the same stages.
@@ -89,6 +108,13 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   collection. Its context ends with it if `core:thread` started it.
 - **A fault Chez cannot survive ends the process**, once `set_fatal_exit`'s
   procedure has run on the thread that had it.
+- **A session's code asks its scope**, never the process, for the environment, the
+  directory and the log. A thread it starts enters the scope it was started from;
+  work of a lifetime that has ended asks `live_problem` and does not write.
+- **A stream or a listener is closed when no thread is in a call on it.**
+  `hang_up` and `stop_listening` let a waiting one go first.
+- **A file is replaced whole or not at all** (`platform.replace_file`), and is as
+  durable as its caller asked.
 - **A panic ends the process.** Odin does not unwind. The Rust daemon ends only
   the session whose thread panicked (AGENTS.md, "Reliability model"); before
   sessions run on this package, they need isolation of another kind.
@@ -167,6 +193,26 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
 - The Makefile builds Chez for Linux and macOS, of which x86-64 Linux has run. The
   crate's build for Windows (`build.bat`) and its cross builds are not here yet.
 
+`pa-types`:
+
+- A row of a type this release does not know, and an error of a code it does not
+  know, are kept and written back as they came. Rust added `"type":"unknown"` to
+  the one, and dropped the code of the other and what stood beside it.
+- A choice given as an object stays one; Rust wrote one with a value alone as a
+  string.
+- A row's `data` or `details` that is null is left out.
+- Each member is written once. Rust wrote some twice: the members of a custom
+  row, the type of an unknown one, and the unlisted members of a snapshot's
+  beginning.
+- When an update's marker expires is read more strictly (a zone is `Z`, never
+  `z`) and to the millisecond.
+- A refusal of a topic shows an invisible character as it is; Rust escaped it.
+- What JSON is wrong in a frame's header is said in this parser's words.
+- A panic is contained nowhere (see "Contracts"), so `catching_panics` has no
+  counterpart. Neither has the list of known providers, which no code read.
+- A scope is entered by the thread. There is no runtime whose threads inherit it.
+- The streams block their thread; there is none to await.
+
 Two things are as they were, though the Rust docs said otherwise: a host
 function's problem reads `Exception in <name>: ~a with irritant "<problem>"`,
 the text being the irritant and not the message; and a sandbox that is given no
@@ -174,17 +220,18 @@ name at all is refused.
 
 `prune_events` has no caller in the Rust product, so its events never expired.
 
-The watches of macOS and Windows are type-checked and have run on neither.
+The watches, streams, terminal and process procedures of macOS and Windows are
+type-checked and have run on neither.
 
 ## Tests
 
-`make odin-check` compares the vendored Chez with its manifest, type-checks the packages, runs their tests, and runs those
-of the packages with threads again under AddressSanitizer. It needs `odin`
-dev-2026-12 on `PATH`, clang (which also builds SQLite, once), a C toolchain and
-`make` for Chez (about 5 minutes on 4 cores, once), and the headers of libcurl
-and zlib (`.github/workflows/odin.yml` installs them all). No test reaches the network:
-the analytics sink is given a server on this machine, and webhooks are asked
-from it.
+`make odin-check` compares the vendored Chez with its manifest and runs each
+package's tests, as they ship and again under AddressSanitizer; `-j` runs
+packages side by side. It needs `odin` dev-2026-12 on `PATH`, clang (which also
+builds SQLite, once), a C toolchain and `make` for Chez (about 5 minutes on 4
+cores, once), and the headers of libcurl and zlib (`.github/workflows/odin.yml`
+installs them all). No test reaches the network: the analytics sink is given a
+server on this machine, and webhooks are asked from it.
 
 `odin/agent/testdata/scenarios.json` declares messages, tool arguments and
 whole runs; `golden.json` is what the Rust crate answered for each, and the
@@ -215,3 +262,15 @@ Rust crate answered (`crates/pa-chez/examples/record_golden.rs`, found the same
 way). What changes or measures the whole process, such as the heap cap, the
 signal handlers or a fatal fault, runs in a process of its own: the test binary,
 started again (`odin/chez/process_test.odin`).
+
+`testdata/documents.json` of `ai`, `control`, `daemon`, `events`, `session` and
+`wire2` has, for each type, documents and what became of each when one member at a
+time was left out or given another kind of value
+(`crates/pa-types/examples/record_documents.rs`; `odin/wire/recorded` has the
+form). `testdata/calls.json` of `ai`, `commands`, `control`, `daemon`, `events`,
+`frames`, `incident` and `session` has what the crate's functions were given and
+answered (`record_calls.rs`, both found the same way). A test names every case
+where the package answers otherwise. `odin/session/testdata/captured.jsonl` and
+`foreign.jsonl` are lines of real sessions. `scope` and `platform` ask the system,
+so nothing is recorded of them: their tests make the files, processes, sockets and
+terminals they need.

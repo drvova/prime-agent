@@ -69,3 +69,42 @@ a_clone_owns_everything_it_holds :: proc(t: ^testing.T) {
 		`{"type":"branch","children":[{"type":"leaf","leafId":"a","count":1}],"note":"a","k":"a"}`,
 	)
 }
+
+@(private = "file")
+Point :: struct {
+	x: i8,
+	y: int `wire:",optional"`,
+}
+
+@(private = "file")
+Closed :: struct {
+	_:        struct {} `wire:",kebab,closed"`,
+	at_point: Point `wire:",lenient"`,
+}
+
+@(test)
+a_struct_says_what_it_takes :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	cases := []struct {
+		document: string,
+		// "" when it is refused.
+		written:  string,
+	} {
+		{`{"at-point":{"x":1,"y":2}}`, `{"at-point":{"x":1,"y":2}}`},
+		// Nothing stays of what was read before the member that does not fit.
+		{`{"at-point":{"x":1,"y":"2"}}`, `{}`},
+		{`{"at-point":{"x":-128}}`, `{"at-point":{"x":-128,"y":0}}`},
+		{`{"at-point":{"x":128}}`, `{}`},
+		{`{"at-point":{"x":1},"more":1}`, ""},
+		{`{"atPoint":{"x":1}}`, ""},
+	}
+	for c in cases {
+		document, _ := json.parse(c.document)
+		value: Closed
+		is_read := decode(document, &value)
+		testing.expectf(t, is_read == (c.written != ""), "%s", c.document)
+		if is_read {
+			testing.expect_value(t, json.to_string(encode(value)), c.written)
+		}
+	}
+}
