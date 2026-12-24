@@ -373,9 +373,10 @@ pub fn tool_call_turn_steps(
     let mut content_index = 0usize;
     if let Some(text) = text {
         steps.extend(text_delta_steps(&partial, 0, text));
-        if let Some(AssistantContent::Text(text_content)) = partial.content.get_mut(0) {
-            text_content.text = text.to_string();
-        }
+        partial.content.push(AssistantContent::Text(TextContent {
+            text: text.to_string(),
+            text_signature: None,
+        }));
         content_index = 1;
     }
     for (id, name, arguments) in tool_calls {
