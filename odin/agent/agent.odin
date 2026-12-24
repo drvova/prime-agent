@@ -6,6 +6,7 @@ import "core:slice"
 import "core:sync"
 import "core:thread"
 
+import "pa:abort"
 import "pa:json"
 import "pa:wire"
 
@@ -40,7 +41,7 @@ Agent_State :: struct {
 // or wait for it. What it keeps of the event it must clone: an event is the
 // run's memory. A listener that fails fails the run.
 Agent_Listener :: Hook(
-	proc(data: rawptr, event: Agent_Event, signal: ^Abort_Signal) -> Error,
+	proc(data: rawptr, event: Agent_Event, signal: ^abort.Signal) -> Error,
 )
 
 Listener_Id :: distinct u64
@@ -92,7 +93,7 @@ Agent :: struct {
 Active_Run :: struct {
 	agent:         ^Agent,
 	arena:         virtual.Arena,
-	signal:        Abort_Signal,
+	signal:        abort.Signal,
 	// The model as the run began, which its failure is reported for.
 	model:         Model,
 	reasoning:     Thinking_Level,
@@ -198,7 +199,7 @@ is_running :: proc(agent: ^Agent) -> bool {
 abort_run :: proc(agent: ^Agent) {
 	sync.guard(&agent.run_mutex)
 	if agent.run != nil {
-		abort(&agent.run.signal)
+		abort.raise(&agent.run.signal)
 	}
 }
 
@@ -531,7 +532,7 @@ reduce :: proc(agent: ^Agent, event: ^Agent_Event) {
 @(private = "file")
 report_failure :: proc(run: ^Active_Run, err: Error) {
 	agent := run.agent
-	aborted := is_aborted(&run.signal)
+	aborted := abort.is_raised(&run.signal)
 	message := empty_message(run.model, aborted ? .Aborted : .Error, error_text(err))
 	if !aborted {
 		reason := make([]json.Member, 1)

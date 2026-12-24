@@ -12,6 +12,7 @@ package agent
 
 import "core:time"
 
+import "pa:abort"
 import "pa:json"
 
 // How a call that takes long is shown to still run: nothing for `after`, then an
@@ -74,7 +75,7 @@ Transform_Context :: Hook(
 	proc(
 		data: rawptr,
 		messages: []Agent_Message,
-		signal: ^Abort_Signal,
+		signal: ^abort.Signal,
 	) -> (
 		[]Agent_Message,
 		Error,
@@ -92,14 +93,14 @@ Should_Stop_Before_Turn :: Hook(proc(data: rawptr) -> bool)
 Poll_Messages :: Hook(proc(data: rawptr) -> ([]Agent_Message, Error))
 
 Get_Continuation_Messages :: Hook(
-	proc(data: rawptr, turn: Turn_Context, signal: ^Abort_Signal) -> ([]Agent_Message, Error),
+	proc(data: rawptr, turn: Turn_Context, signal: ^abort.Signal) -> ([]Agent_Message, Error),
 )
 
 Before_Tool_Call :: Hook(
 	proc(
 		data: rawptr,
 		call: Before_Tool_Call_Context,
-		signal: ^Abort_Signal,
+		signal: ^abort.Signal,
 	) -> (
 		Before_Tool_Call_Result,
 		Error,
@@ -110,7 +111,7 @@ After_Tool_Call :: Hook(
 	proc(
 		data: rawptr,
 		call: After_Tool_Call_Context,
-		signal: ^Abort_Signal,
+		signal: ^abort.Signal,
 	) -> (
 		After_Tool_Call_Result,
 		Error,
@@ -159,7 +160,7 @@ Loop_Config :: struct {
 @(private)
 Run :: struct {
 	config:        ^Loop_Config,
-	signal:        ^Abort_Signal,
+	signal:        ^abort.Signal,
 	emit:          Event_Sink,
 	system_prompt: string,
 	tools:         []Agent_Tool,
@@ -176,7 +177,7 @@ run_agent_loop :: proc(
 	agent_context: Agent_Context,
 	config: ^Loop_Config,
 	emit: Event_Sink,
-	signal: ^Abort_Signal,
+	signal: ^abort.Signal,
 ) -> (
 	new_messages: []Agent_Message,
 	err: Error,
@@ -198,7 +199,7 @@ continue_agent_loop :: proc(
 	agent_context: Agent_Context,
 	config: ^Loop_Config,
 	emit: Event_Sink,
-	signal: ^Abort_Signal,
+	signal: ^abort.Signal,
 ) -> (
 	new_messages: []Agent_Message,
 	err: Error,
@@ -221,7 +222,7 @@ run_make :: proc(
 	agent_context: Agent_Context,
 	config: ^Loop_Config,
 	emit: Event_Sink,
-	signal: ^Abort_Signal,
+	signal: ^abort.Signal,
 ) -> (
 	run: Run,
 ) {
@@ -270,7 +271,7 @@ run_turns :: proc(run: ^Run) -> Error {
 		turn, more := run_turn(run, pending) or_return
 		if turn.message.stop_reason == .Error ||
 		   turn.message.stop_reason == .Aborted ||
-		   is_aborted(run.signal) ||
+		   abort.is_raised(run.signal) ||
 		   (stops_after(run, turn) or_return) ||
 		   stops_before(run) {
 			break
@@ -366,7 +367,7 @@ settled :: proc(run: ^Run, answer: $T, err: Error) -> (settled: T, aborted: bool
 	if err == nil {
 		return answer, false, nil
 	}
-	if is_aborted(run.signal) {
+	if abort.is_raised(run.signal) {
 		return {}, true, nil
 	}
 	return {}, false, err
@@ -374,7 +375,7 @@ settled :: proc(run: ^Run, answer: $T, err: Error) -> (settled: T, aborted: bool
 
 @(private = "file")
 poll :: proc(run: ^Run, source: Poll_Messages) -> ([]Agent_Message, Error) {
-	if source.call == nil || is_aborted(run.signal) {
+	if source.call == nil || abort.is_raised(run.signal) {
 		return nil, nil
 	}
 	return settle(run.signal, source.call(source.data))

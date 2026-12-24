@@ -3,6 +3,8 @@ package agent
 import "core:sync"
 import "core:thread"
 
+import "pa:abort"
+
 /*
 The calls of one message that start before it ends.
 
@@ -26,8 +28,8 @@ Early :: struct {
 	// The last call whose block ended, until the next block starts.
 	pending:       Maybe(Early_Call),
 	// Stops the lane's calls: when the run aborts, or the message is done with them.
-	stop:          Abort_Signal,
-	run_aborted:   Abort_Listener,
+	stop:          abort.Signal,
+	run_aborted:   abort.Listener,
 	lane:          ^thread.Thread,
 	// Guards what the lane and the run's thread share, below.
 	mutex:         sync.Mutex,
@@ -55,8 +57,8 @@ early_make :: proc(run: ^Run) -> ^Early {
 	early.open = run.config.tool_start == .At_Block_End
 	early.calls = make([dynamic]^Early_Call)
 	early.held = make([dynamic]Agent_Event)
-	early.run_aborted.notify = proc(listener: ^Abort_Listener) {
-		abort(&container_of(listener, Early, "run_aborted").stop)
+	early.run_aborted.notify = proc(listener: ^abort.Listener) {
+		abort.raise(&container_of(listener, Early, "run_aborted").stop)
 	}
 	return early
 }
@@ -110,7 +112,7 @@ early_block_started :: proc(early: ^Early) {
 			early.open = false
 			return
 		}
-		on_abort(early.run.signal, &early.run_aborted)
+		abort.listen(early.run.signal, &early.run_aborted)
 	}
 	if hook := config.tool_started_early; hook.call != nil {
 		hook.call(hook.data)
@@ -134,7 +136,7 @@ run_lane :: proc(early: ^Early) {
 			}
 			call = early.calls[index]
 		}
-		if is_aborted(&early.stop) {
+		if abort.is_raised(&early.stop) {
 			call.dropped = true
 		} else {
 			begin(call)
@@ -204,7 +206,7 @@ early_close :: proc(early: ^Early) {
 	if early.lane == nil {
 		return
 	}
-	abort(&early.stop)
+	abort.raise(&early.stop)
 	{
 		sync.guard(&early.mutex)
 		early.sealed = true
@@ -212,5 +214,5 @@ early_close :: proc(early: ^Early) {
 	}
 	thread.destroy(early.lane)
 	early.lane = nil
-	off_abort(early.run.signal, &early.run_aborted)
+	abort.unlisten(early.run.signal, &early.run_aborted)
 }

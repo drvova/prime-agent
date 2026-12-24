@@ -1,5 +1,7 @@
 package agent
 
+import "pa:abort"
+
 // One assistant message being streamed.
 @(private = "file")
 Response :: struct {
@@ -26,7 +28,7 @@ stream_response :: proc(
 	failed: Error
 	message, failed = request(&response)
 	if failed != nil {
-		if _, aborted := failed.(Aborted); !aborted || !is_aborted(run.signal) {
+		if _, aborted := failed.(Aborted); !aborted || !abort.is_raised(run.signal) {
 			return {}, failed
 		}
 		message = aborted_message(run.config.model, response.partial)

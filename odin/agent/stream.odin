@@ -3,6 +3,7 @@ package agent
 import "core:sync"
 import "core:thread"
 
+import "pa:abort"
 import "pa:json"
 
 // One step of a model's answer. `partial` is the message as far as it has
@@ -101,7 +102,7 @@ Stream_Request_Options :: struct {
 	// Whether the provider may keep that prefix in a server-side cache entry.
 	explicit_cache:           Maybe(bool),
 	api_key:                  Maybe(string) `fmt:"-"`,
-	signal:                   ^Abort_Signal,
+	signal:                   ^abort.Signal,
 	// Sees the request's payload before it is sent, and answers the one to send.
 	on_payload:               Hook(proc(data: rawptr, payload: json.Value, model: Model) -> json.Value),
 	// Sees the response before its body is read.
@@ -145,15 +146,15 @@ Event_Stream :: struct {
 	result:   Maybe(Assistant_Message),
 	ended:    bool,
 	closed:   bool,
-	signal:   ^Abort_Signal,
-	listener: Abort_Listener,
+	signal:   ^abort.Signal,
+	listener: abort.Listener,
 	producer: ^thread.Thread,
 }
 
 // A stream whose events `produce(data, stream)` pushes, on a thread of its own.
 // The producer must return soon after a push answers false or `signal` aborts.
 event_stream :: proc(
-	signal: ^Abort_Signal,
+	signal: ^abort.Signal,
 	data: rawptr,
 	produce: proc(data: rawptr, stream: ^Event_Stream),
 ) -> (
@@ -168,18 +169,18 @@ event_stream :: proc(
 	stream := new(Event_Stream)
 	stream.events = make([dynamic]Assistant_Message_Event)
 	stream.signal = signal
-	stream.listener.notify = proc(listener: ^Abort_Listener) {
+	stream.listener.notify = proc(listener: ^abort.Listener) {
 		stream := container_of(listener, Event_Stream, "listener")
 		sync.guard(&stream.mutex)
 		sync.cond_broadcast(&stream.cond)
 	}
-	on_abort(signal, &stream.listener)
+	abort.listen(signal, &stream.listener)
 	stream.producer = start_thread(Producer{stream, data, produce}, proc(p: Producer) {
 		p.run(p.data, p.stream)
 		event_stream_end(p.stream)
 	})
 	if stream.producer == nil {
-		off_abort(signal, &stream.listener)
+		abort.unlisten(signal, &stream.listener)
 		return {}, Failure{"Could not start a thread for the model stream"}
 	}
 	return {
@@ -217,7 +218,7 @@ event_stream_next :: proc(data: rawptr) -> (Assistant_Message_Event, bool, Error
 	stream := (^Event_Stream)(data)
 	sync.guard(&stream.mutex)
 	for stream.taken == len(stream.events) {
-		if is_aborted(stream.signal) {
+		if abort.is_raised(stream.signal) {
 			return nil, false, Aborted{}
 		}
 		if stream.ended {
@@ -237,7 +238,7 @@ event_stream_result :: proc(data: rawptr) -> (Assistant_Message, Error) {
 		if message, ready := stream.result.?; ready {
 			return message, nil
 		}
-		if is_aborted(stream.signal) {
+		if abort.is_raised(stream.signal) {
 			return {}, Aborted{}
 		}
 		if stream.ended {
@@ -257,5 +258,5 @@ event_stream_close :: proc(data: rawptr) {
 		stream.closed = true
 	}
 	thread.destroy(stream.producer)
-	off_abort(stream.signal, &stream.listener)
+	abort.unlisten(stream.signal, &stream.listener)
 }

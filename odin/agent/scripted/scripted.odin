@@ -7,6 +7,7 @@ import "core:slice"
 import "core:sync"
 import "core:time"
 
+import "pa:abort"
 import "pa:agent"
 import "pa:json"
 import "pa:wire"
@@ -50,7 +51,7 @@ destroy :: proc(provider: ^Provider) {
 Script :: struct {
 	turn:   Turn,
 	events: []agent.Assistant_Message_Event,
-	signal: ^agent.Abort_Signal,
+	signal: ^abort.Signal,
 }
 
 @(private)
@@ -88,10 +89,10 @@ play :: proc(data: rawptr, stream: ^agent.Event_Stream) {
 	for event, i in script.events {
 		if i == last {
 			if script.turn.stalls {
-				for !agent.sleep_unless_aborted(script.signal, time.Hour) {}
+				for !abort.sleep(script.signal, time.Hour) {}
 				return
 			}
-			if agent.sleep_unless_aborted(script.signal, script.turn.pause) {
+			if abort.sleep(script.signal, script.turn.pause) {
 				return
 			}
 		}

@@ -5,6 +5,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "pa:abort"
 import "pa:json"
 
 // One tool call on its way through three stages: `begin` announces and prepares
@@ -15,7 +16,7 @@ import "pa:json"
 @(private)
 Pipeline :: struct {
 	config:   ^Loop_Config,
-	signal:   ^Abort_Signal,
+	signal:   ^abort.Signal,
 	emit:     Event_Sink,
 	agent:    Agent_Context,
 	message:  Assistant_Message,
@@ -101,7 +102,7 @@ run_tool_calls :: proc(
 		}
 	case alone:
 		for &pipeline in rest {
-			if is_aborted(run.signal) {
+			if abort.is_raised(run.signal) {
 				break
 			}
 			begin(&pipeline)
@@ -243,7 +244,7 @@ before_context :: proc(pipeline: ^Pipeline) -> Before_Tool_Call_Context {
 Reporter :: struct {
 	pipeline: ^Pipeline,
 	started:  time.Tick,
-	returned: Abort_Signal,
+	returned: abort.Signal,
 	mutex:    sync.Mutex,
 	open:     bool,
 	err:      Error,
@@ -271,7 +272,7 @@ perform :: proc(pipeline: ^Pipeline) {
 			{&reporter, report_update},
 		)
 	}
-	abort(&reporter.returned)
+	abort.raise(&reporter.returned)
 	if heartbeat != nil {
 		thread.destroy(heartbeat)
 	}
@@ -282,7 +283,7 @@ perform :: proc(pipeline: ^Pipeline) {
 	}
 	sync.unlock(&reporter.mutex)
 	if err != nil {
-		aborted := is_aborted(pipeline.signal)
+		aborted := abort.is_raised(pipeline.signal)
 		details := make([]json.Member, 2)
 		details[0] = {"status", aborted ? "aborted" : "error"}
 		details[1] = {
@@ -302,7 +303,7 @@ report_progress :: proc(reporter: ^Reporter) {
 	pipeline := reporter.pipeline
 	progress := pipeline.config.tool_progress
 	wait := progress.after == 0 ? time.Minute : progress.after
-	for !sleep_unless_aborted(&reporter.returned, wait) {
+	for !abort.sleep(&reporter.returned, wait) {
 		// The call's own result says whether the sink still works.
 		_ = tell(
 			pipeline,
@@ -321,7 +322,7 @@ report_update :: proc(data: rawptr, partial: Agent_Tool_Result) {
 	reporter := (^Reporter)(data)
 	pipeline := reporter.pipeline
 	sync.guard(&reporter.mutex)
-	if !reporter.open || reporter.err != nil || is_aborted(pipeline.signal) {
+	if !reporter.open || reporter.err != nil || abort.is_raised(pipeline.signal) {
 		return
 	}
 	reporter.err = tell(

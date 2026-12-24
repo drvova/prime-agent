@@ -9,6 +9,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
+import "pa:abort"
 import "pa:agent"
 import "pa:agent/scripted"
 import "pa:json"
@@ -45,7 +46,7 @@ fixture_init :: proc(
 	options.state.model = MODEL
 	options.loop.stream = scripted.stream_fn(&f.provider)
 	f.agent = agent.agent_make(options)
-	agent.subscribe(f.agent, {f, proc(data: rawptr, event: agent.Agent_Event, _: ^agent.Abort_Signal) -> agent.Error {
+	agent.subscribe(f.agent, {f, proc(data: rawptr, event: agent.Agent_Event, _: ^abort.Signal) -> agent.Error {
 				f := (^Fixture)(data)
 				sync.guard(&f.mutex)
 				append(&f.kinds, reflect.union_variant_typeid(event))
@@ -122,7 +123,7 @@ slow_tool :: proc(slow: ^Slow_Tool) -> agent.Agent_Tool {
 			data: rawptr,
 			_: string,
 			_: json.Value,
-			signal: ^agent.Abort_Signal,
+			signal: ^abort.Signal,
 			_: agent.Tool_Update,
 		) -> (
 			agent.Agent_Tool_Result,
@@ -130,7 +131,7 @@ slow_tool :: proc(slow: ^Slow_Tool) -> agent.Agent_Tool {
 		) {
 			slow := (^Slow_Tool)(data)
 			sync.one_shot_event_signal(&slow.started)
-			slow.stopped = agent.sleep_unless_aborted(signal, slow.limit)
+			slow.stopped = abort.sleep(signal, slow.limit)
 			if slow.stopped {
 				return {}, agent.Failure{"stopped"}
 			}
@@ -198,7 +199,7 @@ what_is_steered_while_a_tool_runs_is_in_the_next_request :: proc(t: ^testing.T) 
 			data: rawptr,
 			_: string,
 			_: json.Value,
-			_: ^agent.Abort_Signal,
+			_: ^abort.Signal,
 			_: agent.Tool_Update,
 		) -> (
 			agent.Agent_Tool_Result,
@@ -344,14 +345,14 @@ a_listener_may_change_the_state_the_next_one_reads :: proc(t: ^testing.T) {
 	reader := Reader {
 		agent = f.agent,
 	}
-	agent.subscribe(f.agent, {&reader, proc(data: rawptr, _: agent.Agent_Event, _: ^agent.Abort_Signal) -> agent.Error {
+	agent.subscribe(f.agent, {&reader, proc(data: rawptr, _: agent.Agent_Event, _: ^abort.Signal) -> agent.Error {
 				reader := (^Reader)(data)
 				restored := MODEL
 				restored.id = "restored"
 				agent.set(reader.agent, &reader.agent.state.model, restored)
 				return nil
 			}})
-	agent.subscribe(f.agent, {&reader, proc(data: rawptr, _: agent.Agent_Event, _: ^agent.Abort_Signal) -> agent.Error {
+	agent.subscribe(f.agent, {&reader, proc(data: rawptr, _: agent.Agent_Event, _: ^abort.Signal) -> agent.Error {
 				reader := (^Reader)(data)
 				state := agent.state_of(reader.agent)
 				reader.misses += state.model.id == "restored" ? 0 : 1
@@ -366,7 +367,7 @@ a_failing_listener_fails_the_run :: proc(t: ^testing.T) {
 	f: Fixture
 	fixture_init(t, &f, {{text = "ok"}}, {})
 	defer fixture_destroy(&f)
-	id := agent.subscribe(f.agent, {nil, proc(_: rawptr, event: agent.Agent_Event, _: ^agent.Abort_Signal) -> agent.Error {
+	id := agent.subscribe(f.agent, {nil, proc(_: rawptr, event: agent.Agent_Event, _: ^abort.Signal) -> agent.Error {
 				_, ended := event.(agent.Turn_End)
 				return ended ? agent.Failure{"the disk is full"} : nil
 			}})
@@ -548,7 +549,7 @@ a_stream_that_ends_early_is_an_error :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	context.allocator = virtual.arena_allocator(&arena)
 	defer virtual.arena_destroy(&arena)
-	signal: agent.Abort_Signal
+	signal: abort.Signal
 	stream, _ := agent.event_stream(&signal, nil, proc(_: rawptr, stream: ^agent.Event_Stream) {
 		agent.event_stream_push(stream, agent.Stream_Start{})
 	})

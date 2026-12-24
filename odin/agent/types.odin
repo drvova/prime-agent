@@ -2,6 +2,7 @@ package agent
 
 import "core:time"
 
+import "pa:abort"
 import "pa:json"
 
 Thinking_Level :: enum {
@@ -244,7 +245,7 @@ Agent_Tool :: struct {
 		data: rawptr,
 		tool_call_id: string,
 		params: json.Value,
-		signal: ^Abort_Signal,
+		signal: ^abort.Signal,
 		on_update: Tool_Update,
 	) -> (
 		Agent_Tool_Result,

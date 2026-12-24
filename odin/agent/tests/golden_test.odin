@@ -11,6 +11,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
+import "pa:abort"
 import "pa:agent"
 import "pa:agent/scripted"
 import "pa:json"
@@ -303,7 +304,7 @@ golden_execute :: proc(
 	data: rawptr,
 	_: string,
 	params: json.Value,
-	signal: ^agent.Abort_Signal,
+	signal: ^abort.Signal,
 	on_update: agent.Tool_Update,
 ) -> (
 	result: agent.Agent_Tool_Result,
@@ -311,7 +312,7 @@ golden_execute :: proc(
 ) {
 	name := (^string)(data)^
 	delay, _ := json.get(params, "delayMs").(i64)
-	agent.sleep_unless_aborted(signal, time.Duration(delay) * time.Millisecond)
+	abort.sleep(signal, time.Duration(delay) * time.Millisecond)
 	switch name {
 	case "bad_tool":
 		return {}, agent.Failure{"boom from bad_tool"}
@@ -330,7 +331,7 @@ golden_execute :: proc(
 continue_with :: proc(
 	data: rawptr,
 	_: agent.Turn_Context,
-	_: ^agent.Abort_Signal,
+	_: ^abort.Signal,
 ) -> (
 	[]agent.Agent_Message,
 	agent.Error,
@@ -366,7 +367,7 @@ reached :: proc(recording: ^Recording, key: string) -> bool {
 block :: proc(
 	data: rawptr,
 	_: agent.Before_Tool_Call_Context,
-	_: ^agent.Abort_Signal,
+	_: ^abort.Signal,
 ) -> (
 	verdict: agent.Before_Tool_Call_Result,
 	err: agent.Error,
@@ -382,7 +383,7 @@ block :: proc(
 override :: proc(
 	data: rawptr,
 	_: agent.After_Tool_Call_Context,
-	_: ^agent.Abort_Signal,
+	_: ^abort.Signal,
 ) -> (
 	overrides: agent.After_Tool_Call_Result,
 	err: agent.Error,
@@ -417,7 +418,7 @@ UPDATES := [agent.Block_Kind][3]string {
 record :: proc(
 	data: rawptr,
 	event: agent.Agent_Event,
-	_: ^agent.Abort_Signal,
+	_: ^abort.Signal,
 ) -> agent.Error {
 	recording := (^Recording)(data)
 	context.allocator = context.temp_allocator
