@@ -195,11 +195,6 @@ class TheMappingTestCase(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(outputs["crates"], "pa-cli,pa-tui")
 
-    def test_pa_types_only_runs_every_crate(self):
-        rc, out, outputs = run_mapper(["crates/pa-types/src/lib.rs"])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(outputs["crates"], ",".join(sorted(ci_pr_crates.WORKSPACE_DEPS)))
-
     def test_pa_tui_only_runs_pa_cli_too(self):
         rc, out, outputs = run_mapper(["crates/pa-tui/src/lib.rs"])
         self.assertEqual(rc, 0, out)

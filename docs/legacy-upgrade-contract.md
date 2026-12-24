@@ -258,7 +258,7 @@ responses' `data`, message and `errorInfo`, verbatim:
     else a supervisor an earlier release left running when only it answers. A user whose supervisor a
     release from before this one started is therefore moved by the update:
     the supervisor is prepared and stopped on the old wire as before (a
-    client built on `pa_types::daemon`; the supervisor's crate, `pa-daemon`,
+    client built on the types of `odin/daemon`; the supervisor's crate, `pa-daemon`,
     is no longer in the workspace), its
     roster (session rows only; the runtime daemon has no workers) is handed
     to the successor, the runtime daemon, which restores the rows with the

@@ -5,7 +5,9 @@ dependencies first. A crate is removed from `crates/` once its Odin package
 gives the results recorded from it. The crates that depended on a removed one
 stop building and leave the workspace (`exclude` in `Cargo.toml`), so **the
 product does not build from this tree until they have moved as well**. The last
-tree that builds it is the parent of the commit that removed `pa-agent`.
+tree that builds it is the parent of the commit that removed `pa-agent`. Since
+`pa-types` went, no crate builds here: its removal's parent is the last tree that
+builds `pa-ai`, `pa-models`, `pa-shell` and `pa-tui`.
 
 | Package | Purpose | Imports |
 | --- | --- | --- |

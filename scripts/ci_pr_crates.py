@@ -74,13 +74,11 @@ def is_guaranteed_metadata(path: str) -> bool:
 # Cargo.toml link. Over-selecting is safe; missing a dependent test is not.
 # The changes job must select without installing Rust or running Cargo.
 WORKSPACE_DEPS = {
-    "pa-types": set(),
     "pa-ai": {"pa-types"},
     "pa-models": {"pa-ai", "pa-types"},
-    "pa-shell": {"pa-types"},
-    "pa-runtime": {"pa-types", "pa-core", "pa-ai"},
-    "pa-core": {"pa-ai", "pa-models", "pa-types",
-                "pa-shell"},
+    "pa-shell": set(),
+    "pa-runtime": {"pa-core", "pa-ai"},
+    "pa-core": {"pa-ai", "pa-models", "pa-shell"},
     "pa-tui": {"pa-types", "pa-core"},
     "pa-cli": {"pa-types", "pa-telemetry", "pa-ai", "pa-models",
                "pa-agent", "pa-core", "pa-runtime", "pa-tui"},
@@ -145,10 +143,6 @@ def select_crates(rows: list[tuple[str, str]]) -> list[str] | None:
     if not crates:
         print("no crate paths in the change list: the full selection runs")
         return None
-    # pa-types owns the shared wire vocabulary: run every workspace test for
-    # its changes, including the crates that do not depend on it.
-    if "pa-types" in crates:
-        return sorted(WORKSPACE_DEPS)
     # Walk upward through the DAG until no dependent is left unselected.
     while True:
         dependents = {crate for crate, deps in WORKSPACE_DEPS.items()
