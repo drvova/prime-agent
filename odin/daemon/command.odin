@@ -371,8 +371,8 @@ Create :: struct {
 	telemetry_disabled: Maybe(bool),
 	runtime_metadata:   json.Value `wire:",omit"`,
 	lifecycle:          Maybe(Lifecycle),
-	env:                Maybe(wire.Texts),
-	launch_env:         Maybe(wire.Texts),
+	env:                Maybe(wire.Texts) `fmt:"-"`,
+	launch_env:         Maybe(wire.Texts) `fmt:"-"`,
 }
 
 Attach :: struct {
@@ -383,8 +383,8 @@ Attach :: struct {
 	resume_cursor:      Maybe(Resume_Cursor),
 	telemetry_disabled: Maybe(bool),
 	recovery_config:    json.Value `wire:",omit"`,
-	env:                Maybe(wire.Texts),
-	launch_env:         Maybe(wire.Texts),
+	env:                Maybe(wire.Texts) `fmt:"-"`,
+	launch_env:         Maybe(wire.Texts) `fmt:"-"`,
 }
 
 Reattach :: struct {
@@ -396,8 +396,8 @@ Reattach :: struct {
 	resume_cursor:            Maybe(Resume_Cursor),
 	telemetry_disabled:       Maybe(bool),
 	recovery_config:          json.Value `wire:",omit"`,
-	env:                      Maybe(wire.Texts),
-	launch_env:               Maybe(wire.Texts),
+	env:                      Maybe(wire.Texts) `fmt:"-"`,
+	launch_env:               Maybe(wire.Texts) `fmt:"-"`,
 }
 
 Detach :: struct {
@@ -702,7 +702,7 @@ Set_Mcp_Static_Token :: struct {
 	_:        struct {} `wire:"type,const=set_mcp_static_token"`,
 	using on: On_Session,
 	server:   string,
-	token:    string,
+	token:    string `fmt:"-"`,
 }
 
 Remove_Mcp_Connection :: struct {
@@ -987,7 +987,7 @@ Set_Session_Name :: struct {
 	_:            struct {} `wire:"type,const=set_session_name"`,
 	using on:     On_Session,
 	name:         string,
-	worker_token: Maybe(string),
+	worker_token: Maybe(string) `fmt:"-"`,
 }
 
 Get_Rlm_Max_Depth_Status :: struct {

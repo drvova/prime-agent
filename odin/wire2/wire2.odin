@@ -145,8 +145,7 @@ Closing :: struct {
 	reason: string,
 }
 
-// The arguments of `session.create`. `launch_env` and `options` may hold secrets:
-// only their names are ever printed.
+// The arguments of `session.create`. `launch_env` and `options` may hold secrets.
 Session_Create :: struct {
 	_:           struct {} `wire:",optional"`,
 	// The new session's id, or that of the one to open.
@@ -158,8 +157,8 @@ Session_Create :: struct {
 	ephemeral:   bool `wire:",omit"`,
 	session_dir: Maybe(string),
 	name:        Maybe(string),
-	launch_env:  Maybe(wire.Texts),
-	options:     json.Value `wire:",omit"`,
+	launch_env:  Maybe(wire.Texts) `fmt:"-"`,
+	options:     json.Value `wire:",omit" fmt:"-"`,
 }
 
 Session_Parent :: struct {

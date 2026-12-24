@@ -357,7 +357,7 @@ Hello :: struct {
 	runtime:                     Maybe(Runtime_Identity),
 	supervisor_generation:       Maybe(string),
 	supervisor_pid:              Maybe(u64),
-	supervisor_owner_token:      Maybe(string),
+	supervisor_owner_token:      Maybe(string) `fmt:"-"`,
 	supervisor_process_start_id: Maybe(string),
 	supervisor_socket_path:      Maybe(string),
 	update_resume:               Maybe(Update_Resume),

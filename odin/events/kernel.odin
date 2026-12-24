@@ -8,7 +8,8 @@ Delivery_Mode :: enum {
 	Steer,
 }
 
-// Never to be printed, nor put in a message.
+// Never to be put in a message. A field that holds one is tagged `fmt:"-"`, so that
+// what has the field prints without it.
 Secret :: distinct string
 
 // What a session's kernel asks of the bus.
@@ -119,8 +120,8 @@ Webhook_Spec :: struct {
 	_:              struct {} `wire:",kebab,closed"`,
 	path:           Maybe(string),
 	port:           Maybe(u16),
-	token:          Maybe(Secret),
-	hmac_secret:    Maybe(Secret),
+	token:          Maybe(Secret) `fmt:"-"`,
+	hmac_secret:    Maybe(Secret) `fmt:"-"`,
 	max_body_bytes: Maybe(u64),
 }
 

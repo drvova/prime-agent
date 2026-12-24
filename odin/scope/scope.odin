@@ -22,7 +22,7 @@ Scope :: struct {
 	id:        string,
 	directory: string,
 	// Laid over the process's environment. It may hold secrets.
-	variables: wire.Texts,
+	variables: wire.Texts `fmt:"-"`,
 	// The names of the process's variables the session does not see.
 	hidden:    []string,
 	log:       Maybe(Log),

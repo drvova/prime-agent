@@ -71,7 +71,7 @@ Process_Identity :: struct {
 	// Tells the process from a later one with its number.
 	process_start_id:       Maybe(string),
 	supervisor_generation:  Maybe(string),
-	supervisor_owner_token: Maybe(string),
+	supervisor_owner_token: Maybe(string) `fmt:"-"`,
 	rest:                   json.Value `wire:",flatten"`,
 }
 
@@ -228,7 +228,7 @@ Roster_Worker :: struct {
 	worker_id:          string,
 	worker_instance_id: Maybe(string),
 	sessions:           []string,
-	launch_env:         wire.Texts,
+	launch_env:         wire.Texts `fmt:"-"`,
 	rest:               json.Value `wire:",flatten"`,
 }
 

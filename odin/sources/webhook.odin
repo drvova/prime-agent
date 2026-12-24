@@ -32,9 +32,9 @@ Webhook_Options :: struct {
 	bind:           string `wire:",optional"`,
 	path:           string `wire:",optional"`,
 	// Expected as `Authorization: Bearer <token>`.
-	token:          Maybe(Secret),
+	token:          Maybe(Secret) `fmt:"-"`,
 	// Expected as `X-Signature-256: sha256=<hex>`, the HMAC-SHA256 of the body.
-	hmac_secret:    Maybe(Secret) `wire:"hmac_secret,optional"`,
+	hmac_secret:    Maybe(Secret) `wire:"hmac_secret,optional" fmt:"-"`,
 	max_body_bytes: u64 `wire:"max_body_bytes,optional"`,
 	allow_remote:   bool `wire:"allow_remote,optional"`,
 }
@@ -89,8 +89,8 @@ Webhook :: struct {
 	name:        string,
 	topic:       events.Topic,
 	path:        string,
-	token:       Secret,
-	hmac_secret: Secret,
+	token:       Secret `fmt:"-"`,
+	hmac_secret: Secret `fmt:"-"`,
 	limit:       u64,
 	publisher:   Publisher,
 	times:       Webhook_Times,

@@ -108,6 +108,8 @@ tree that builds it is the parent of the commit that removed `pa-agent`.
   collection. Its context ends with it if `core:thread` started it.
 - **A fault Chez cannot survive ends the process**, once `set_fatal_exit`'s
   procedure has run on the thread that had it.
+- **What may be secret does not print.** A field that holds a key, a token or an
+  environment is tagged `fmt:"-"`, so printing what has it leaves it out.
 - **A session's code asks its scope**, never the process, for the environment, the
   directory and the log. A thread it starts enters the scope it was started from;
   work of a lifetime that has ended asks `live_problem` and does not write.
